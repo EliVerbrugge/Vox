@@ -79,6 +79,29 @@ impl VoxelWorld {
         std::mem::take(&mut self.edits)
     }
 
+    /// Blocks of the column (x, z) for y in `min_y..=max_y`, bottom first. One chunk lookup per
+    /// chunk the column passes through, instead of one per block.
+    pub fn column(&self, x: i32, z: i32, min_y: i32, max_y: i32, out: &mut Vec<BlockId>) {
+        out.clear();
+        let mut y = min_y;
+        while y <= max_y {
+            let p = IVec3::new(x, y, z);
+            let cp = chunk_of(p);
+            let chunk_top = (cp.y + 1) * CHUNK_SIZE - 1;
+            let end = chunk_top.min(max_y);
+            match self.chunks.get(&cp) {
+                Some(chunk) => {
+                    let l = local_of(p);
+                    for ly in l.y..=l.y + (end - y) {
+                        out.push(chunk.get(IVec3::new(l.x, ly, l.z)));
+                    }
+                }
+                None => out.extend(std::iter::repeat_n(BlockId::AIR, (end - y + 1) as usize)),
+            }
+            y = end + 1;
+        }
+    }
+
     /// Highest y in `[min_y, max_y]` whose block satisfies `pred`, scanning down.
     pub fn top_where(&self, x: i32, z: i32, min_y: i32, max_y: i32, pred: impl Fn(BlockId) -> bool) -> Option<i32> {
         (min_y..=max_y).rev().find(|&y| pred(self.get(IVec3::new(x, y, z))))

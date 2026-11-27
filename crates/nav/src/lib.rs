@@ -1,166 +1,129 @@
-//! Flow fields: one Dijkstra pass from the goal(s) gives every cell its distance and the
-//! direction to walk, so any number of agents can follow it for the cost of a lookup.
+//! Pathfinding over a generic navigation graph.
 //!
-//! The world is seen only through [`CostGrid`]. The voxel adapter maps terrain columns to grid
-//! cells and step heights to costs. Next upgrades: incremental repair around edits, and a GPU
-//! compute implementation behind the same output type.
+//! The world is seen only through [`NavGraph`]: numbered nodes with world positions and
+//! directed, weighted edges. The voxel adapter turns every standable surface into a node (so
+//! walls, bridges and stairs give several levels per column); a navmesh could implement it too.
+//!
+//! - [`FlowField`]: one Dijkstra pass from the goal(s) gives every node its cost-to-goal and the
+//!   next node to walk to, so any number of agents can follow it for the cost of a lookup.
+//! - [`astar`]: point-to-point paths for individual agents.
+//!
+//! Next upgrades: hierarchical (sector) A* for big maps, incremental flow-field repair, and a
+//! GPU implementation behind the same output types.
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 
 use vs_core::bevy_ecs::prelude::*;
-use vs_core::glam::{IVec2, UVec2, Vec2};
+use vs_core::glam::Vec3;
 
-/// A rectangular grid of cells addressed `0..size`.
-pub trait CostGrid {
-    fn size(&self) -> UVec2;
-    /// Cost of stepping from `from` to the adjacent cell `to`, or `None` if impassable.
-    fn step_cost(&self, from: IVec2, to: IVec2) -> Option<f32>;
+pub type NodeId = u32;
+pub const NO_NODE: NodeId = u32::MAX;
+
+pub trait NavGraph {
+    fn node_count(&self) -> usize;
+    /// Append the edges leaving `node` as `(to, cost)`; costs must be >= the straight-line
+    /// horizontal distance for the A* heuristic to stay admissible.
+    fn neighbors(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>);
+    fn position(&self, node: NodeId) -> Vec3;
 }
 
 #[derive(Resource, Debug, Clone, Default)]
 pub struct FlowField {
-    pub size: UVec2,
-    /// Cost-to-goal per cell; `f32::INFINITY` = unreachable.
+    /// Cost-to-goal per node; `f32::INFINITY` = can't reach a goal.
     pub distance: Vec<f32>,
-    /// Unit direction toward the next cell on the cheapest path; zero at goals/unreachable.
-    pub direction: Vec<Vec2>,
+    /// Next node on the cheapest path; [`NO_NODE`] at goals and unreachable nodes.
+    pub next: Vec<NodeId>,
 }
-
-const NEIGHBOURS: [IVec2; 8] = [
-    IVec2::new(1, 0),
-    IVec2::new(-1, 0),
-    IVec2::new(0, 1),
-    IVec2::new(0, -1),
-    IVec2::new(1, 1),
-    IVec2::new(1, -1),
-    IVec2::new(-1, 1),
-    IVec2::new(-1, -1),
-];
 
 impl FlowField {
-    pub fn compute(grid: &dyn CostGrid, goals: &[IVec2]) -> Self {
-        let size = grid.size();
-        let n = (size.x * size.y) as usize;
-        let mut distance = vec![f32::INFINITY; n];
-        let mut heap = BinaryHeap::new();
-        let idx = |p: IVec2| (p.x as u32 + p.y as u32 * size.x) as usize;
-        let inside = |p: IVec2| p.x >= 0 && p.y >= 0 && (p.x as u32) < size.x && (p.y as u32) < size.y;
+    pub fn compute(graph: &dyn NavGraph, goals: &[NodeId]) -> Self {
+        let n = graph.node_count();
 
-        for &g in goals.iter().filter(|g| inside(**g)) {
-            distance[idx(g)] = 0.0;
-            heap.push(Node { cost: 0.0, pos: g });
+        // Reverse adjacency (CSR): Dijkstra runs outward from the goals along incoming edges.
+        let mut buf = Vec::new();
+        let mut counts = vec![0u32; n + 1];
+        let mut edges: Vec<(NodeId, NodeId, f32)> = Vec::new();
+        for from in 0..n as NodeId {
+            buf.clear();
+            graph.neighbors(from, &mut buf);
+            for &(to, c) in &buf {
+                counts[to as usize + 1] += 1;
+                edges.push((from, to, c));
+            }
+        }
+        for i in 0..n {
+            counts[i + 1] += counts[i];
+        }
+        let mut fill = counts.clone();
+        let mut rev: Vec<(NodeId, f32)> = vec![(0, 0.0); edges.len()];
+        for (from, to, c) in edges {
+            let slot = &mut fill[to as usize];
+            rev[*slot as usize] = (from, c);
+            *slot += 1;
         }
 
-        // Dijkstra outward from the goals. Edges are traversed in reverse (neighbour -> current),
-        // because agents walk toward the goal.
-        while let Some(Node { cost, pos }) = heap.pop() {
-            if cost > distance[idx(pos)] {
+        let mut distance = vec![f32::INFINITY; n];
+        let mut next = vec![NO_NODE; n];
+        let mut heap = BinaryHeap::new();
+        for &g in goals.iter().filter(|&&g| (g as usize) < n) {
+            distance[g as usize] = 0.0;
+            heap.push(Entry { cost: 0.0, node: g });
+        }
+        while let Some(Entry { cost, node }) = heap.pop() {
+            if cost > distance[node as usize] {
                 continue;
             }
-            for d in NEIGHBOURS {
-                let nb = pos + d;
-                if !inside(nb) {
-                    continue;
-                }
-                // No diagonal corner-cutting: both orthogonal steps must be passable.
-                if d.x != 0 && d.y != 0 {
-                    let a = nb + IVec2::new(-d.x, 0);
-                    let b = nb + IVec2::new(0, -d.y);
-                    if grid.step_cost(nb, a).is_none() || grid.step_cost(nb, b).is_none() {
-                        continue;
-                    }
-                }
-                let Some(step) = grid.step_cost(nb, pos) else { continue };
-                let len = if d.x != 0 && d.y != 0 { std::f32::consts::SQRT_2 } else { 1.0 };
-                let c = cost + step * len;
-                if c < distance[idx(nb)] {
-                    distance[idx(nb)] = c;
-                    heap.push(Node { cost: c, pos: nb });
+            let (a, b) = (counts[node as usize] as usize, counts[node as usize + 1] as usize);
+            for &(from, c) in &rev[a..b] {
+                let d = cost + c;
+                if d < distance[from as usize] {
+                    distance[from as usize] = d;
+                    next[from as usize] = node;
+                    heap.push(Entry { cost: d, node: from });
                 }
             }
         }
-
-        // Direction = toward the cheapest neighbour.
-        let mut direction = vec![Vec2::ZERO; n];
-        for y in 0..size.y as i32 {
-            for x in 0..size.x as i32 {
-                let p = IVec2::new(x, y);
-                let here = distance[idx(p)];
-                if !here.is_finite() || here == 0.0 {
-                    continue;
-                }
-                let mut best = (here, IVec2::ZERO);
-                for d in NEIGHBOURS {
-                    let nb = p + d;
-                    if inside(nb) && distance[idx(nb)] < best.0 && grid.step_cost(p, nb).is_some() {
-                        best = (distance[idx(nb)], d);
-                    }
-                }
-                direction[idx(p)] = best.1.as_vec2().normalize_or_zero();
-            }
-        }
-
-        Self { size, distance, direction }
+        Self { distance, next }
     }
 
-    pub fn direction_at(&self, cell: IVec2) -> Vec2 {
-        self.index(cell).map_or(Vec2::ZERO, |i| self.direction[i])
+    pub fn next(&self, node: NodeId) -> Option<NodeId> {
+        self.next.get(node as usize).copied().filter(|&n| n != NO_NODE)
     }
 
-    pub fn distance_at(&self, cell: IVec2) -> f32 {
-        self.index(cell).map_or(f32::INFINITY, |i| self.distance[i])
-    }
-
-    fn index(&self, p: IVec2) -> Option<usize> {
-        (p.x >= 0 && p.y >= 0 && (p.x as u32) < self.size.x && (p.y as u32) < self.size.y)
-            .then(|| (p.x as u32 + p.y as u32 * self.size.x) as usize)
+    pub fn distance(&self, node: NodeId) -> f32 {
+        self.distance.get(node as usize).copied().unwrap_or(f32::INFINITY)
     }
 }
 
-/// A* from `start` to any cell within Chebyshev distance `radius` of `target` (radius 0 = the
-/// target itself). Returns the cell path including `start`, or `None` if no path was found
-/// within `max_expanded` node expansions.
-pub fn astar(grid: &dyn CostGrid, start: IVec2, target: IVec2, radius: i32, max_expanded: usize) -> Option<Vec<IVec2>> {
-    astar_where(grid, start, target, radius, &|p| (p - target).abs().max_element() <= radius, max_expanded)
-}
-
-/// A* to any cell accepted by `is_goal`. `target`/`radius` describe the goal region for the
-/// heuristic: every goal cell must lie within Chebyshev `radius` of `target`.
-pub fn astar_where(
-    grid: &dyn CostGrid,
-    start: IVec2,
-    target: IVec2,
-    radius: i32,
-    is_goal: &dyn Fn(IVec2) -> bool,
+/// A* from `start` to any node accepted by `is_goal`. `heuristic` must never overestimate the
+/// remaining cost. Returns the node path including `start`, or `None` if nothing was found
+/// within `max_expanded` expansions.
+pub fn astar(
+    graph: &dyn NavGraph,
+    start: NodeId,
+    is_goal: &dyn Fn(NodeId) -> bool,
+    heuristic: &dyn Fn(NodeId) -> f32,
     max_expanded: usize,
-) -> Option<Vec<IVec2>> {
-    let size = grid.size();
-    let inside = |p: IVec2| p.x >= 0 && p.y >= 0 && (p.x as u32) < size.x && (p.y as u32) < size.y;
-    if !inside(start) {
+) -> Option<Vec<NodeId>> {
+    if start as usize >= graph.node_count() {
         return None;
     }
-    // Octile distance to the goal region; admissible because every step costs >= 1.
-    let h = |p: IVec2| {
-        let d = ((p - target).abs() - IVec2::splat(radius)).max(IVec2::ZERO);
-        let (a, b) = (d.x.max(d.y) as f32, d.x.min(d.y) as f32);
-        a + (std::f32::consts::SQRT_2 - 1.0) * b
-    };
-
-    let mut g: std::collections::HashMap<IVec2, (f32, IVec2)> = std::collections::HashMap::new();
+    let mut g: HashMap<NodeId, (f32, NodeId)> = HashMap::new();
     let mut open = BinaryHeap::new();
+    let mut buf = Vec::new();
     g.insert(start, (0.0, start));
-    open.push(Node { cost: h(start), pos: start });
+    open.push(Entry { cost: heuristic(start), node: start });
     let mut expanded = 0;
 
-    while let Some(Node { cost, pos }) = open.pop() {
-        let gp = g[&pos].0;
-        if cost > gp + h(pos) + 1e-4 {
+    while let Some(Entry { cost, node }) = open.pop() {
+        let gn = g[&node].0;
+        if cost > gn + heuristic(node) + 1e-4 {
             continue; // stale entry
         }
-        if is_goal(pos) {
-            let mut path = vec![pos];
-            let mut p = pos;
+        if is_goal(node) {
+            let mut path = vec![node];
+            let mut p = node;
             while p != start {
                 p = g[&p].1;
                 path.push(p);
@@ -172,23 +135,13 @@ pub fn astar_where(
         if expanded > max_expanded {
             return None;
         }
-        for d in NEIGHBOURS {
-            let nb = pos + d;
-            if !inside(nb) {
-                continue;
-            }
-            let diagonal = d.x != 0 && d.y != 0;
-            if diagonal
-                && (grid.step_cost(pos, pos + IVec2::new(d.x, 0)).is_none()
-                    || grid.step_cost(pos, pos + IVec2::new(0, d.y)).is_none())
-            {
-                continue;
-            }
-            let Some(step) = grid.step_cost(pos, nb) else { continue };
-            let ng = gp + step * if diagonal { std::f32::consts::SQRT_2 } else { 1.0 };
+        buf.clear();
+        graph.neighbors(node, &mut buf);
+        for &(nb, c) in &buf {
+            let ng = gn + c;
             if g.get(&nb).is_none_or(|&(old, _)| ng < old) {
-                g.insert(nb, (ng, pos));
-                open.push(Node { cost: ng + h(nb), pos: nb });
+                g.insert(nb, (ng, node));
+                open.push(Entry { cost: ng + heuristic(nb), node: nb });
             }
         }
     }
@@ -196,26 +149,27 @@ pub fn astar_where(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Node {
+struct Entry {
     cost: f32,
-    pos: IVec2,
+    node: NodeId,
 }
 
-impl PartialEq for Node {
+impl PartialEq for Entry {
     fn eq(&self, o: &Self) -> bool {
         self.cost == o.cost
     }
 }
-impl Eq for Node {}
-impl PartialOrd for Node {
+impl Eq for Entry {}
+impl PartialOrd for Entry {
     fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
         Some(self.cmp(o))
     }
 }
-impl Ord for Node {
-    // Reversed: BinaryHeap is a max-heap, we want the cheapest first.
+impl Ord for Entry {
+    // Reversed: BinaryHeap is a max-heap, we want the cheapest first. Ties broken by node id
+    // so results don't depend on insertion order.
     fn cmp(&self, o: &Self) -> Ordering {
-        o.cost.total_cmp(&self.cost)
+        o.cost.total_cmp(&self.cost).then_with(|| o.node.cmp(&self.node))
     }
 }
 
@@ -223,32 +177,50 @@ impl Ord for Node {
 mod tests {
     use super::*;
 
+    /// 10x10 grid with a wall along x = 5 except a gap at y = 9.
     struct Walls;
-    impl CostGrid for Walls {
-        fn size(&self) -> UVec2 {
-            UVec2::new(10, 10)
+    impl Walls {
+        fn id(x: i32, y: i32) -> Option<NodeId> {
+            ((0..10).contains(&x) && (0..10).contains(&y) && (x != 5 || y == 9)).then(|| (x + y * 10) as NodeId)
         }
-        fn step_cost(&self, _from: IVec2, to: IVec2) -> Option<f32> {
-            // Wall along x = 5 except a gap at y = 9.
-            (to.x != 5 || to.y == 9).then_some(1.0)
+    }
+    impl NavGraph for Walls {
+        fn node_count(&self) -> usize {
+            100
+        }
+        fn neighbors(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>) {
+            let (x, y) = ((node % 10) as i32, (node / 10) as i32);
+            if Walls::id(x, y).is_none() {
+                return;
+            }
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if let Some(n) = Walls::id(x + dx, y + dy) {
+                    out.push((n, 1.0));
+                }
+            }
+        }
+        fn position(&self, node: NodeId) -> Vec3 {
+            Vec3::new((node % 10) as f32, 0.0, (node / 10) as f32)
         }
     }
 
     #[test]
-    fn routes_around_wall() {
-        let f = FlowField::compute(&Walls, &[IVec2::new(9, 0)]);
-        assert!(f.distance_at(IVec2::new(0, 0)).is_finite());
-        assert!(f.distance_at(IVec2::new(0, 0)) > 18.0, "must detour through the gap");
-        assert!(f.direction_at(IVec2::new(4, 0)).y > 0.0, "next to the wall, head toward the gap");
+    fn flow_field_routes_around_wall() {
+        let goal = Walls::id(9, 0).unwrap();
+        let f = FlowField::compute(&Walls, &[goal]);
+        let start = Walls::id(0, 0).unwrap();
+        assert_eq!(f.distance(start), 9.0 + 9.0 * 2.0, "detour through the gap");
+        let next = f.next(Walls::id(4, 0).unwrap()).unwrap();
+        assert_eq!(next, Walls::id(4, 1).unwrap(), "next to the wall, head toward the gap");
+        assert!(f.next(goal).is_none());
     }
 
     #[test]
-    fn astar_detours_and_stops_near_target() {
-        let path = astar(&Walls, IVec2::new(0, 0), IVec2::new(9, 0), 0, 10_000).unwrap();
-        assert_eq!(*path.last().unwrap(), IVec2::new(9, 0));
-        assert!(path.iter().any(|p| *p == IVec2::new(5, 9)), "goes through the gap");
-
-        let near = astar(&Walls, IVec2::new(0, 0), IVec2::new(4, 4), 1, 10_000).unwrap();
-        assert_eq!((*near.last().unwrap() - IVec2::new(4, 4)).abs().max_element(), 1);
+    fn astar_detours() {
+        let goal = Walls::id(9, 0).unwrap();
+        let gp = Walls.position(goal);
+        let path = astar(&Walls, Walls::id(0, 0).unwrap(), &|n| n == goal, &|n| (Walls.position(n) - gp).length(), 10_000).unwrap();
+        assert_eq!(*path.last().unwrap(), goal);
+        assert!(path.contains(&Walls::id(5, 9).unwrap()), "goes through the gap");
     }
 }

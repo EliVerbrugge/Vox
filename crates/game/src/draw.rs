@@ -125,7 +125,7 @@ fn draw_cursor(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation
         Tool::Select => [1.0, 1.0, 1.0, 1.0],
         Tool::Dig => [1.0, 0.6, 0.2, 1.0],
         Tool::Chop => [0.5, 1.0, 0.4, 1.0],
-        Tool::Wall => [0.55, 0.75, 1.0, 1.0],
+        Tool::Wall | Tool::Stairs => [0.55, 0.75, 1.0, 1.0],
         Tool::Deconstruct => [1.0, 0.3, 0.3, 1.0],
         Tool::Turret(k) => k.color(),
     };

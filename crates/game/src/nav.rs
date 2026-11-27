@@ -1,21 +1,27 @@
+use std::collections::BTreeSet;
+
 use bevy_ecs::prelude::*;
-use vs_core::glam::{IVec2, IVec3, UVec2, Vec3};
+use vs_core::glam::{IVec2, IVec3, UVec2, Vec2, Vec3};
 use vs_core::{App, Plugin, Time};
-use vs_nav::{FlowField, astar_where};
+use vs_nav::{FlowField, NavGraph, NodeId, astar};
 use vs_voxel::{BlockRegistry, VoxelWorld};
-use vs_voxel_adapters::VoxelNavGrid;
+use vs_voxel_adapters::VoxelNavGraph;
 
 use crate::SimSet;
 use crate::keep::Keep;
 use crate::world::WorldBounds;
 
-/// Ground navigation: the terrain grid, the enemies' flow field toward the keep, and A* for
-/// workers.
+/// Ground navigation over the layered voxel graph: A* for workers and a flow field toward the
+/// keep for enemies.
 #[derive(Resource)]
 pub struct Navigation {
-    pub grid: VoxelNavGrid,
+    /// Always up to date with the world.
+    pub graph: VoxelNavGraph,
+    /// Snapshot the flow field was computed on (node ids in `field` refer to this).
+    field_graph: VoxelNavGraph,
     pub field: FlowField,
-    goals: Vec<IVec2>,
+    goal_columns: Vec<IVec2>,
+    keep_floor: i32,
     field_dirty: bool,
     cooldown: f32,
 }
@@ -27,52 +33,99 @@ const MAX_EXPANDED: usize = 40_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Goal {
-    /// Stand on the cell or any neighbour.
-    At(IVec2),
-    /// Stand on a neighbour, not on the cell itself (e.g. building a block there).
-    Beside(IVec2),
-    /// Stand within `radius` cells of the target.
-    Near(IVec2, i32),
+    /// Stand where a worker can reach block `block`: a neighbouring column (or its own column if
+    /// `beside` is false) at a height within arm's reach.
+    Reach { block: IVec3, beside: bool },
+    /// Stand on a surface within `radius` columns of `column`; if `level` is set, within one
+    /// block of that height (e.g. "on top of the wall", not "on the ground next to it").
+    Near { column: IVec2, radius: i32, level: Option<i32> },
 }
 
 impl Navigation {
-    /// Walking path (workers) from `from` to `goal`, as world-space waypoints at standing height.
+    /// Walking path (workers) from a body's feet to `goal`, as world-space waypoints.
     pub fn find_path(&self, from: Vec3, goal: Goal) -> Option<Vec<Vec3>> {
-        let g = &self.grid;
-        let start = g.world_to_cell(from.x, from.z);
-        let (target_world, radius) = match goal {
-            Goal::At(c) | Goal::Beside(c) => (c, 1),
-            Goal::Near(c, r) => (c, r),
+        let g = &self.graph;
+        let start = g.node_under(from)?;
+        let (target, radius) = match goal {
+            Goal::Reach { block, .. } => (IVec2::new(block.x, block.z), 1),
+            Goal::Near { column, radius, .. } => (column, radius),
         };
-        let target = target_world - g.origin;
-        let is_goal = |p: IVec2| {
-            let d = (p - target).abs().max_element();
+        let is_goal = |n: NodeId| {
+            let c = g.node_column(n);
+            let d = (c - target).abs().max_element();
             match goal {
-                Goal::At(_) => d <= 1,
-                Goal::Beside(_) => d == 1,
-                Goal::Near(_, r) => d <= r,
+                Goal::Reach { block, beside } => {
+                    let dy = g.surface(n).y - block.y;
+                    d <= 1 && !(beside && d == 0) && (-2..=3).contains(&dy)
+                }
+                Goal::Near { radius, level, .. } => d <= radius && level.is_none_or(|y| (g.surface(n).y - y).abs() <= 1),
             }
         };
-        let cells = astar_where(&g.walkers(), start, target, radius, &is_goal, MAX_EXPANDED)?;
-        Some(
-            cells
-                .into_iter()
-                .skip(1)
-                .map(|c| {
-                    let (x, z) = g.cell_center(c);
-                    Vec3::new(x, g.height(c).unwrap_or(0) as f32, z)
-                })
-                .collect(),
-        )
+        let view = g.walkers();
+        // Octile distance to the goal region (admissible: every horizontal step costs >= 1).
+        let heuristic = |n: NodeId| {
+            let d = ((g.node_column(n) - target).abs() - IVec2::splat(radius)).max(IVec2::ZERO).as_vec2();
+            d.max_element() + (std::f32::consts::SQRT_2 - 1.0) * d.min_element()
+        };
+        let nodes = astar(&view, start, &is_goal, &heuristic, MAX_EXPANDED)?;
+        Some(nodes.into_iter().skip(1).map(|n| view.position(n)).collect())
     }
 
-    /// Standing height of the column under world (x, z).
+    /// Standing height of the topmost surface under world (x, z).
     pub fn ground(&self, x: f32, z: f32) -> Option<i32> {
-        self.grid.height(self.grid.world_to_cell(x, z))
+        self.graph.top_height(IVec2::new(x.floor() as i32, z.floor() as i32))
     }
 
+    /// The topmost standing cell of a column (what the player sees and clicks from above).
     pub fn surface_at(&self, column: IVec2) -> Option<IVec3> {
-        self.grid.surface(column - self.grid.origin)
+        self.graph.top_height(column).map(|y| IVec3::new(column.x, y, column.y))
+    }
+
+    /// Is the top of this column under water?
+    pub fn is_water(&self, column: IVec2) -> bool {
+        self.graph.top(column).is_some_and(|n| self.graph.surface(n).water)
+    }
+
+    /// Map extent in world columns: (min corner, size).
+    pub fn extent(&self) -> (IVec2, UVec2) {
+        (self.graph.origin, self.graph.size)
+    }
+
+    /// Where an enemy with feet at `feet` should walk next, following the flow field.
+    pub fn flow_step(&self, feet: Vec3) -> Option<Vec3> {
+        let g = &self.field_graph;
+        let n = g.node_under(feet)?;
+        let next = self.field.next(n)?;
+        let c = g.node_column(next);
+        Some(Vec3::new(c.x as f32 + 0.5, g.surface(next).y as f32, c.y as f32 + 0.5))
+    }
+
+    /// A surface in `column` from which enemies can reach the keep, if any.
+    pub fn enemy_spawn(&self, column: IVec2) -> Option<Vec3> {
+        let g = &self.field_graph;
+        let n = g.top(column)?;
+        self.field.distance(n).is_finite().then(|| {
+            let s = g.surface(n);
+            Vec3::new(column.x as f32 + 0.5, s.y as f32 + 0.1, column.y as f32 + 0.5)
+        })
+    }
+
+    /// Horizontal direction of travel toward `to` from `from`.
+    pub fn heading(from: Vec3, to: Vec3) -> Vec2 {
+        Vec2::new(to.x - from.x, to.z - from.z).normalize_or_zero()
+    }
+
+    fn rebuild_field(&mut self) {
+        self.field_graph = self.graph.clone();
+        let g = &self.field_graph;
+        let goals: Vec<NodeId> = self
+            .goal_columns
+            .iter()
+            .flat_map(|&c| g.surfaces(c).iter().map(move |s| (c, s.y)))
+            .filter(|&(_, y)| (y - self.keep_floor).abs() <= 1)
+            .filter_map(|(c, y)| g.node_at(c, y))
+            .collect();
+        self.field = FlowField::compute(&g.diggers(), &goals);
     }
 }
 
@@ -84,25 +137,34 @@ impl Plugin for NavPlugin {
         let keep = app.world.resource::<Keep>().clone();
         let (min, max) = (bounds.min_block(), bounds.max_block());
         let size = UVec2::new((max.x - min.x + 1) as u32, (max.z - min.z + 1) as u32);
-        let grid = VoxelNavGrid::build(
+        let graph = VoxelNavGraph::build(
             app.world.resource::<VoxelWorld>(),
             app.world.resource::<BlockRegistry>(),
             IVec2::new(min.x, min.z),
             size,
             (min.y, max.y),
         );
-        // Enemies converge on the ring of cells around the keep.
+        // Enemies converge on the ring of columns around the keep, at its floor level.
         let r = keep.half + 1;
-        let mut goals = Vec::new();
+        let mut goal_columns = Vec::new();
         for z in -r..=r {
             for x in -r..=r {
                 if x.abs() == r || z.abs() == r {
-                    goals.push(IVec2::new(keep.base.x + x, keep.base.z + z) - grid.origin);
+                    goal_columns.push(IVec2::new(keep.base.x + x, keep.base.z + z));
                 }
             }
         }
-        let field = FlowField::compute(&grid.diggers(), &goals);
-        app.world.insert_resource(Navigation { grid, field, goals, field_dirty: false, cooldown: 0.0 });
+        let mut nav = Navigation {
+            field_graph: graph.clone(),
+            graph,
+            field: FlowField::default(),
+            goal_columns,
+            keep_floor: keep.base.y,
+            field_dirty: false,
+            cooldown: 0.0,
+        };
+        nav.rebuild_field();
+        app.world.insert_resource(nav);
         app.fixed.add_systems(update_navigation.in_set(SimSet::Cleanup));
     }
 }
@@ -110,16 +172,14 @@ impl Plugin for NavPlugin {
 fn update_navigation(mut world: ResMut<VoxelWorld>, reg: Res<BlockRegistry>, time: Res<Time>, mut nav: ResMut<Navigation>) {
     let edits = world.take_edits();
     if !edits.is_empty() {
-        let origin = nav.grid.origin;
-        for e in edits {
-            nav.grid.update_column(&world, &reg, IVec2::new(e.x, e.z) - origin);
-        }
+        let columns: BTreeSet<(i32, i32)> = edits.iter().map(|e| (e.x, e.z)).collect();
+        let columns: Vec<IVec2> = columns.into_iter().map(|(x, z)| IVec2::new(x, z)).collect();
+        nav.graph.update_columns(&world, &reg, &columns);
         nav.field_dirty = true;
     }
     nav.cooldown -= time.fixed_dt;
     if nav.field_dirty && nav.cooldown <= 0.0 {
-        let field = FlowField::compute(&nav.grid.diggers(), &nav.goals);
-        nav.field = field;
+        nav.rebuild_field();
         nav.field_dirty = false;
         nav.cooldown = FIELD_REBUILD_INTERVAL;
     }

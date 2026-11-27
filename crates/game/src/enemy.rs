@@ -119,12 +119,8 @@ fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut
     for _ in 0..16 {
         let a = rng.range(0.0, std::f32::consts::TAU);
         let p = keep.center() + Vec3::new(a.cos(), 0.0, a.sin()) * SPAWN_RADIUS;
-        let cell = nav.grid.world_to_cell(p.x, p.z);
-        if !nav.field.distance_at(cell).is_finite() {
-            continue;
-        }
-        let Some(surface) = nav.grid.surface(cell) else { continue };
-        let pos = surface.as_vec3() + Vec3::new(0.5, 0.1, 0.5);
+        let column = IVec2::new(p.x.floor() as i32, p.z.floor() as i32);
+        let Some(pos) = nav.enemy_spawn(column) else { continue };
         commands.spawn((
             Enemy { stuck: 0.0, attack_cooldown: 0.0 },
             Hostile,
@@ -182,8 +178,7 @@ fn enemy_ai(
                     enemy.attack_cooldown = ATTACK_INTERVAL;
                 }
             } else {
-                let cell = nav.grid.world_to_cell(body.position.x, body.position.z);
-                let mut dir = nav.field.direction_at(cell);
+                let mut dir = nav.flow_step(body.position).map_or(Vec2::ZERO, |to| Navigation::heading(body.position, to));
                 if dir == Vec2::ZERO {
                     let k = keep.center();
                     dir = (Vec2::new(k.x, k.z) - here).normalize_or_zero();

@@ -13,3 +13,6 @@ vs-mesh.workspace = true
 vs-physics.workspace = true
 vs-nav.workspace = true
 vs-render.workspace = true
+
+[dev-dependencies]
+vs-nav.workspace = true

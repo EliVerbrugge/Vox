@@ -29,17 +29,19 @@ pub enum Tool {
     Dig,
     Chop,
     Wall,
+    Stairs,
     Deconstruct,
     Turret(TurretKind),
 }
 
 impl Tool {
     /// Tools in hotkey order (key 1 = first).
-    pub const ALL: [Tool; 7] = [
+    pub const ALL: [Tool; 8] = [
         Tool::Select,
         Tool::Dig,
         Tool::Chop,
         Tool::Wall,
+        Tool::Stairs,
         Tool::Deconstruct,
         Tool::Turret(TurretKind::Frost),
         Tool::Turret(TurretKind::Blast),
@@ -51,6 +53,7 @@ impl Tool {
             Tool::Dig => "Dig",
             Tool::Chop => "Chop",
             Tool::Wall => "Wall",
+            Tool::Stairs => "Stairs",
             Tool::Deconstruct => "Deconstruct",
             Tool::Turret(k) => k.name(),
         }
@@ -62,6 +65,7 @@ impl Tool {
             Tool::Dig => "Drag to dig the top layer (stone, ore) · Ctrl+drag cancels orders",
             Tool::Chop => "Drag over trees to fell them for wood · Ctrl+drag cancels orders",
             Tool::Wall => "Drag a line to blueprint a 3-high stone wall (1 stone per block)",
+            Tool::Stairs => "Drag from the ground toward a wall to build stairs up onto it",
             Tool::Deconstruct => "Drag over walls or turrets to take them down (refunds stone)",
             Tool::Turret(_) => "Click the ground to place",
         }
@@ -179,8 +183,8 @@ fn camera_control(input: Res<Input>, time: Res<Time>, nav: Res<Navigation>, mut 
     }
 
     // Keep the focus inside the map and glide its height along the terrain.
-    let size = nav.grid.size.as_vec2();
-    let o = nav.grid.origin.as_vec2();
+    let (origin, size) = nav.extent();
+    let (o, size) = (origin.as_vec2(), size.as_vec2());
     cam.focus.x = cam.focus.x.clamp(o.x + 8.0, o.x + size.x - 8.0);
     cam.focus.z = cam.focus.z.clamp(o.y + 8.0, o.y + size.y - 8.0);
     if let Some(h) = nav.ground(cam.focus.x, cam.focus.z) {
@@ -219,7 +223,7 @@ fn drag_columns(tool: Tool, a: IVec2, b: IVec2) -> Vec<IVec2> {
     if tool.is_area() {
         let (lo, hi) = clamp_rect(a, b);
         (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z))).collect()
-    } else if tool == Tool::Wall {
+    } else if matches!(tool, Tool::Wall | Tool::Stairs) {
         let mut l = grid_line(a, b);
         l.truncate(MAX_AREA as usize);
         l
@@ -279,6 +283,15 @@ fn make_order(tool: Tool, a: IVec2, b: IVec2, cancel: bool, planner: &Planner, s
                 let shortfall = if have < need { format!(" — you have {have}, workers build as stone arrives") } else { String::new() };
                 let cmd = PlayerCommand::BuildWall { from: a, to: b, height: WALL_HEIGHT };
                 (cmd, format!("Build wall: {} for {need} {}{shortfall}?", plural(n, "block", "blocks"), resources::name(r).to_lowercase()), true)
+            }
+            Tool::Stairs => {
+                let n = planner.stair_targets(a, b).len();
+                if n == 0 {
+                    return None;
+                }
+                let (r, per) = wall_cost();
+                let cmd = PlayerCommand::BuildStairs { from: a, to: b };
+                (cmd, format!("Build stairs: {} for {} {}?", plural(n, "block", "blocks"), n as u32 * per, resources::name(r).to_lowercase()), true)
             }
             Tool::Turret(kind) => {
                 let cost = kind.cost();

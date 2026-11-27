@@ -31,6 +31,8 @@ pub enum PlayerCommand {
     Cancel { min: IVec2, max: IVec2 },
     /// Blueprint a wall `height` blocks tall along the line `from -> to`.
     BuildWall { from: IVec2, to: IVec2, height: i32 },
+    /// Blueprint a staircase from the ground at `from` up to the top of whatever is at `to`.
+    BuildStairs { from: IVec2, to: IVec2 },
     PlaceTurret { kind: TurretKind, column: IVec2 },
     TrainWorker,
     /// Skip the rest of the build phase and start the next wave.
@@ -63,6 +65,7 @@ fn apply_commands(world: &mut World) {
             PlayerCommand::Designate { kind, min, max } => crate::workers::designate(world, kind, min, max),
             PlayerCommand::Cancel { min, max } => crate::workers::cancel(world, min, max),
             PlayerCommand::BuildWall { from, to, height } => crate::workers::build_wall(world, from, to, height),
+            PlayerCommand::BuildStairs { from, to } => crate::workers::build_stairs(world, from, to),
             PlayerCommand::PlaceTurret { kind, column } => crate::turrets::place(world, kind, column),
             PlayerCommand::TrainWorker => crate::workers::train(world),
             PlayerCommand::CallWave => world.resource_mut::<crate::enemy::Waves>().start_now(),

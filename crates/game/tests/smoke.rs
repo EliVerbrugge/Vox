@@ -62,6 +62,32 @@ fn workers_gather_and_build() {
 }
 
 #[test]
+fn stairs_let_workers_walk_on_walls() {
+    let mut app = vs_game::build_app();
+    app.world.resource_mut::<Stockpile>().0.add(STONE, 60);
+    run(&mut app, 0.5);
+
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -3), to: IVec2::new(6, 3), height: 3 });
+    send(&mut app, PlayerCommand::BuildStairs { from: IVec2::new(10, 0), to: IVec2::new(6, 0) });
+    run(&mut app, 90.0);
+    assert_eq!(app.world.resource::<vs_game::workers::Jobs>().board.len(), 0, "wall and stairs finished");
+
+    let wall_top = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(6, 2)).unwrap().y;
+    let worker = {
+        let mut q = app.world.query_filtered::<bevy_ecs::entity::Entity, With<vs_game::workers::Worker>>();
+        q.iter(&app.world).next().unwrap()
+    };
+    send(&mut app, PlayerCommand::MoveUnits { units: vec![worker], to: IVec2::new(6, 2) });
+    run(&mut app, 25.0);
+    let body = app.world.get::<CharacterBody>(worker).unwrap();
+    assert!(
+        (body.position.y - wall_top as f32).abs() < 0.3 && (body.position.x - 6.5).abs() < 1.6,
+        "worker should stand on the wall top (y {wall_top}), is at {:?}",
+        body.position
+    );
+}
+
+#[test]
 fn waves_attack_and_turrets_fight() {
     let mut app = vs_game::build_app();
     run(&mut app, 0.5);

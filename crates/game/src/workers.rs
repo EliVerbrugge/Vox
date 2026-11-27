@@ -192,11 +192,43 @@ impl Planner<'_> {
         for c in line(from, to).into_iter().take(MAX_AREA as usize) {
             let Some(surface) = self.nav.surface_at(c) else { continue };
             let center = surface.as_vec3() + Vec3::splat(0.5);
-            if self.keep.distance_xz(center) < 0.5 || self.nav.grid.is_water(c - self.nav.grid.origin) {
+            if self.keep.distance_xz(center) < 0.5 || self.nav.is_water(c) {
                 continue;
             }
             for k in 0..height.clamp(1, 8) {
                 let p = surface + IVec3::Y * k;
+                if self.world.get(p).is_air() && !self.jobs.reserved.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
+    /// A staircase climbing one block per column along the line, from the ground at `from` up to
+    /// the top of whatever is at `to` (typically a wall), so units can walk up onto it.
+    pub fn stair_targets(&self, from: IVec2, to: IVec2) -> Vec<IVec3> {
+        let mut out = Vec::new();
+        let (Some(start), Some(end)) = (self.nav.surface_at(from), self.nav.surface_at(to)) else { return out };
+        // Count blueprinted blocks at the target too, so stairs can be planned with a wall that
+        // isn't built yet.
+        let planned = (self.jobs.board.iter())
+            .filter_map(|(_, j)| match j.data {
+                WorkJob::Build(p, _) if p.x == to.x && p.z == to.y => Some(p.y + 1),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(i32::MIN);
+        let top = end.y.max(planned).max(start.y + 1);
+        for (i, c) in line(from, to).into_iter().take(MAX_AREA as usize).enumerate() {
+            let Some(surface) = self.nav.surface_at(c) else { continue };
+            let center = surface.as_vec3() + Vec3::splat(0.5);
+            if self.keep.distance_xz(center) < 0.5 || self.nav.is_water(c) {
+                continue;
+            }
+            let want = (start.y + i as i32 + 1).min(top);
+            for y in surface.y..want {
+                let p = IVec3::new(c.x, y, c.y);
                 if self.world.get(p).is_air() && !self.jobs.reserved.contains(&p) {
                     out.push(p);
                 }
@@ -237,50 +269,46 @@ impl Planner<'_> {
     }
 }
 
-/// Run `f` with a [`Planner`] and mutable access to the job board.
-fn with_planner<R>(world: &mut World, f: impl FnOnce(&Planner, &mut JobBoard<WorkJob>) -> R) -> R {
+/// Plan with a read-only [`Planner`] (which sees the whole job board), then post the jobs it
+/// returned. `before` may drop jobs first (e.g. blueprints being replaced).
+fn plan_and_post(world: &mut World, before: impl FnOnce(&mut JobBoard<WorkJob>), plan: impl FnOnce(&Planner) -> Vec<WorkJob>) {
     world.resource_scope(|world, mut jobs: Mut<Jobs>| {
-        let mut board = std::mem::take(&mut jobs.board);
-        let planner = Planner {
+        before(&mut jobs.board);
+        let forest = world.resource::<Forest>();
+        let new_jobs = plan(&Planner {
             world: world.resource::<VoxelWorld>(),
             reg: world.resource::<BlockRegistry>(),
             blocks: world.resource::<Blocks>(),
             nav: world.resource::<Navigation>(),
-            forest: world.resource::<Forest>(),
+            forest,
             keep: world.resource::<Keep>(),
             jobs: &jobs,
-        };
-        let r = f(&planner, &mut board);
-        jobs.board = board;
-        jobs.rebuild_reserved(world.resource::<Forest>());
-        r
+        });
+        for j in new_jobs {
+            let site = job_key(&j, forest).as_vec3() + Vec3::splat(0.5);
+            jobs.board.post(j, site);
+        }
+        jobs.rebuild_reserved(forest);
     })
 }
 
 pub fn designate(world: &mut World, kind: DesignationKind, min: IVec2, max: IVec2) {
-    with_planner(world, |p, board| match kind {
+    let (lo, hi) = clamp_rect(min, max);
+    match kind {
         DesignationKind::Dig => {
-            for t in p.dig_targets(min, max) {
-                board.post(WorkJob::Dig(t), t.as_vec3() + Vec3::splat(0.5));
-            }
+            plan_and_post(world, |_| {}, |p| p.dig_targets(min, max).into_iter().map(WorkJob::Dig).collect());
         }
         DesignationKind::Chop => {
-            for i in p.chop_targets(min, max) {
-                let base = p.forest.trees[i].base;
-                board.post(WorkJob::Chop(i), base.as_vec3() + Vec3::splat(0.5));
-            }
+            plan_and_post(world, |_| {}, |p| p.chop_targets(min, max).into_iter().map(WorkJob::Chop).collect());
         }
-        DesignationKind::Deconstruct => {
+        DesignationKind::Deconstruct => plan_and_post(
+            world,
             // Unbuilt blueprints in the area are simply dropped.
-            let (lo, hi) = clamp_rect(min, max);
-            board.retain(|j| !matches!(j, WorkJob::Build(b, _) if in_rect(IVec2::new(b.x, b.z), lo, hi)));
-            for t in p.deconstruct_targets(min, max) {
-                board.post(WorkJob::Dig(t), t.as_vec3() + Vec3::splat(0.5));
-            }
-        }
-    });
+            |board| board.retain(|j| !matches!(j, WorkJob::Build(b, _) if in_rect(IVec2::new(b.x, b.z), lo, hi))),
+            |p| p.deconstruct_targets(min, max).into_iter().map(WorkJob::Dig).collect(),
+        ),
+    }
 }
-
 pub fn cancel(world: &mut World, min: IVec2, max: IVec2) {
     let (lo, hi) = clamp_rect(min, max);
     world.resource_scope(|world, mut jobs: Mut<Jobs>| {
@@ -293,15 +321,15 @@ pub fn cancel(world: &mut World, min: IVec2, max: IVec2) {
     });
 }
 
-pub fn build_wall(world: &mut World, from: IVec2, to: IVec2, height: i32) {
+pub fn build_stairs(world: &mut World, from: IVec2, to: IVec2) {
     let wall = world.resource::<Blocks>().wall;
-    with_planner(world, |p, board| {
-        for t in p.wall_targets(from, to, height) {
-            board.post(WorkJob::Build(t, wall), t.as_vec3() + Vec3::splat(0.5));
-        }
-    });
+    plan_and_post(world, |_| {}, |p| p.stair_targets(from, to).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
 }
 
+pub fn build_wall(world: &mut World, from: IVec2, to: IVec2, height: i32) {
+    let wall = world.resource::<Blocks>().wall;
+    plan_and_post(world, |_| {}, |p| p.wall_targets(from, to, height).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
+}
 
 pub fn order_move(world: &mut World, units: &[Entity], to: IVec2) {
     const OFFSETS: [IVec2; 9] = [
@@ -325,7 +353,9 @@ pub fn order_move(world: &mut World, units: &[Entity], to: IVec2) {
                     jobs.board.release(id, 0);
                 }
                 let target = to + OFFSETS[i % OFFSETS.len()] * (1 + i as i32 / 9);
-                w.path = nav.find_path(pos, Goal::Near(target, 1)).unwrap_or_default();
+                // Aim for the clicked surface's level (e.g. the top of a wall).
+                let level = nav.surface_at(to).map(|s| s.y);
+                w.path = nav.find_path(pos, Goal::Near { column: target, radius: 1, level }).unwrap_or_default();
                 w.task = Task::Move;
                 w.stuck = 0.0;
             }
@@ -612,22 +642,25 @@ fn task_goal(
     dropoffs: &Query<(&DropOff, &Position), Without<Worker>>,
     from: Vec3,
 ) -> Option<Goal> {
-    let column = |p: IVec3| IVec2::new(p.x, p.z);
     let nearest_dropoff = |r: Option<ResourceId>| {
         dropoffs
             .iter()
             .filter(|(d, _)| r.is_none_or(|r| d.accepts(r)))
             .min_by(|a, b| a.1.0.distance_squared(from).total_cmp(&b.1.0.distance_squared(from)))
-            .map(|(d, p)| Goal::Near(IVec2::new(p.0.x.floor() as i32, p.0.z.floor() as i32), d.path_radius()))
+            .map(|(d, p)| Goal::Near {
+                column: IVec2::new(p.0.x.floor() as i32, p.0.z.floor() as i32),
+                radius: d.path_radius(),
+                level: None,
+            })
     };
     match task {
         Task::Idle | Task::Move => None,
         Task::Deliver => nearest_dropoff(carrying.map(|c| c.0)),
         Task::Fetch(_) => nearest_dropoff(Some(wall_cost().0)),
         Task::Work(id) => match jobs.board.get(id)?.data {
-            WorkJob::Dig(p) => Some(Goal::At(column(p))),
-            WorkJob::Chop(i) => Some(Goal::Beside(column(forest.trees[i].base))),
-            WorkJob::Build(p, _) => Some(Goal::Beside(column(p))),
+            WorkJob::Dig(p) => Some(Goal::Reach { block: p, beside: false }),
+            WorkJob::Chop(i) => Some(Goal::Reach { block: forest.trees[i].base, beside: true }),
+            WorkJob::Build(p, _) => Some(Goal::Reach { block: p, beside: true }),
         },
     }
 }

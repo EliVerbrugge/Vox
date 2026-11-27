@@ -13,4 +13,4 @@ pub mod navigation;
 
 pub use collision::VoxelGeometry;
 pub use meshing::{PaddedChunk, quads_to_mesh};
-pub use navigation::VoxelNavGrid;
+pub use navigation::{NavView, Surface, VoxelNavGraph};
