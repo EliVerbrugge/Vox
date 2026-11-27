@@ -36,11 +36,28 @@ pub struct HudState {
     pub tools: Vec<ToolView>,
     /// Workers are recalled to the keep.
     pub recalled: bool,
+    pub building: Option<BuildingView>,
 }
 
 /// `Key::Ui` codes for menu actions that aren't tools (tools use their index).
 pub const UI_TRAIN_WORKER: u8 = 200;
 pub const UI_RECRUIT_SOLDIER: u8 = 201;
+/// Selected-building card buttons.
+pub const UI_BUILDING_MOVE: u8 = 210;
+pub const UI_BUILDING_DESTROY: u8 = 211;
+pub const UI_BUILDING_CLOSE: u8 = 212;
+
+/// The selected building's card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuildingView {
+    pub name: String,
+    pub detail: String,
+    pub can_move: bool,
+    /// Moving mode: waiting for the player to click the new spot.
+    pub moving: bool,
+    /// Screen position (CSS pixels); `None` if off-screen.
+    pub at: Option<[f32; 2]>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolView {
@@ -97,6 +114,13 @@ fn update_hud(
     power: Res<vs_power::PowerStats>,
     orders: Res<crate::workers::WorkerOrders>,
     stats: Res<crate::stats::GameStats>,
+    buildings: Query<(
+        &crate::buildings::Building,
+        &vs_core::NetId,
+        Option<&vs_combat::Turret>,
+        Option<&crate::buildings::Farm>,
+        Option<&vs_power::Powered>,
+    )>,
     workers: Query<(), With<Worker>>,
     soldiers: Query<(), With<crate::military::Soldier>>,
     enemies: Query<(), With<Enemy>>,
@@ -127,7 +151,10 @@ fn update_hud(
     h.game_over = stats.over.then(|| crate::stats::summary(&stats, &waves, &stock, workers.iter().count()));
 
     h.banner = match waves.phase {
-        WavePhase::Intermission { remaining } => format!("Build phase · wave {} in {:.0}s (N to call it now)", waves.wave + 1, remaining.ceil()),
+        WavePhase::Intermission { remaining } => {
+            let secs = remaining.ceil() as u32;
+            format!("Build phase · wave {} in {}:{:02} (N to call it now)", waves.wave + 1, secs / 60, secs % 60)
+        }
         WavePhase::GameOver => "The keep has fallen.".into(),
         _ => String::new(),
     };
@@ -144,6 +171,32 @@ fn update_hud(
     }
     h.select_rect = controls.select_rect.map(|(a, b)| [a.x, a.y, b.x, b.y]);
     h.menu = menu.open.then_some(*menu);
+    h.building = controls.selected_building.and_then(|id| buildings.iter().find(|(_, n, ..)| **n == id)).map(|(b, id, turret, farm, powered)| {
+        let detail = if !b.complete {
+            "Under construction".to_string()
+        } else if let Some(t) = turret {
+            let power = match powered {
+                Some(p) if !p.0 => " · NO POWER",
+                Some(_) => " · powered",
+                None => "",
+            };
+            format!("Range {:.0} · damage {:.1} every {:.1}s{power}", t.stats.range, t.stats.damage, t.stats.fire_interval)
+        } else if let Some(f) = farm {
+            format!("Crops {:.0}% grown", f.growth * 100.0)
+        } else {
+            b.kind.description().to_string()
+        };
+        BuildingView {
+            name: b.kind.name().to_string(),
+            detail,
+            can_move: b.kind.footprint() == vs_core::glam::IVec2::ONE,
+            moving: controls.moving == Some(*id),
+            at: controls.selected_screen.map(|p| [p.x, p.y]),
+        }
+    });
+    if controls.moving.is_some() {
+        h.hint = "Click where to move it · Esc or right-click to cancel".into();
+    }
 
     let (wall_r, wall_n) = crate::workers::wall_cost();
     let per_block = format!("{wall_n} {} per block", crate::resources::name(wall_r).to_lowercase());
@@ -156,7 +209,7 @@ fn update_hud(
                 Tool::Dig => ("Stone, iron and gold".into(), true),
                 Tool::Chop => ("Wood".into(), true),
                 Tool::Deconstruct => ("Refunds stone".into(), true),
-                Tool::Wall | Tool::Stairs | Tool::Door => (per_block.clone(), stock.0.get(wall_r) >= wall_n),
+                Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge => (per_block.clone(), stock.0.get(wall_r) >= wall_n),
                 Tool::Building(k) => (format!("{} · {}", cost_text(&k.cost()), k.description()), stock.0.can_afford(&k.cost())),
             };
             ToolView { index: i as u8, hotkey: Tool::hotkey(i), icon: t.icon(), name: t.name(), group: t.group(), detail, available }
@@ -184,7 +237,7 @@ fn update_hud(
     h.pending = controls.pending.as_ref().map(|o| PendingView {
         text: o.summary.clone(),
         allowed: o.allowed,
-        adjustable: o.dig.is_some(),
+        adjustable: o.dig.is_some() || o.wall.is_some(),
         at: controls.pending_screen.map(|p| [p.x, p.y]),
     });
 }

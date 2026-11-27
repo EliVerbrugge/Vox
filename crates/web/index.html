@@ -13,10 +13,20 @@
     <div id="confirm">
       <div id="confirm-text"></div>
       <div id="confirm-buttons">
-        <button data-key="Up" class="adjust" title="Shallower (↑)">▲</button>
-        <button data-key="Down" class="adjust" title="Deeper (↓)">▼</button>
+        <button data-key="Up" class="adjust" title="Up: taller wall / shallower dig (↑)">▲</button>
+        <button data-key="Down" class="adjust" title="Down: lower wall / deeper dig (↓)">▼</button>
         <button data-key="Enter" id="confirm-yes" title="Confirm (Enter)">✓ Confirm</button>
         <button data-key="Escape" id="confirm-no" title="Discard (Esc)">✕</button>
+      </div>
+    </div>
+
+    <div id="building-card">
+      <div id="bc-name"></div>
+      <div id="bc-detail"></div>
+      <div class="bc-buttons">
+        <button data-key="U210" id="bc-move">Move</button>
+        <button data-key="U211" class="danger">Destroy</button>
+        <button data-key="U212" title="Close (Esc)">✕</button>
       </div>
     </div>
 

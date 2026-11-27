@@ -390,6 +390,29 @@ fn frame(s: &mut State) {
         }
     }
 
+    // Selected building card (hidden while an order bubble is up, so they don't overlap).
+    let card = s.app.world.resource::<HudState>().building.clone();
+    if let Some(el) = element("building-card") {
+        let style = el.style();
+        match card.as_ref().filter(|_| pending.is_none()).and_then(|c| c.at.map(|at| (c, at))) {
+            Some((c, [x, y])) => {
+                let vw = s.canvas.client_width() as f32;
+                let x = x.clamp(130.0_f32.min(vw * 0.5), (vw - 130.0).max(vw * 0.5));
+                let _ = style.set_property("display", "block");
+                let _ = style.set_property("left", &format!("{x}px"));
+                let _ = style.set_property("top", &format!("{}px", y.max(110.0)));
+                set_text("bc-name", &c.name);
+                set_text("bc-detail", if c.moving { "Click where to move it" } else { &c.detail });
+                if let Some(m) = element("bc-move") {
+                    let _ = m.style().set_property("display", if c.can_move && !c.moving { "inline-block" } else { "none" });
+                }
+            }
+            None => {
+                let _ = style.set_property("display", "none");
+            }
+        }
+    }
+
     s.hud_timer -= dt;
     if s.hud_timer <= 0.0 {
         s.hud_timer = 0.1;
@@ -510,6 +533,9 @@ fn map_data_key(k: &str) -> Option<Key> {
     match k {
         "Enter" => return Some(Key::Enter),
         "Escape" => return Some(Key::Escape),
+        k if k.starts_with('U') && k.len() > 1 && k[1..].bytes().all(|b| b.is_ascii_digit()) => {
+            return k[1..].parse().ok().map(Key::Ui);
+        }
         "Up" => return Some(Key::Up),
         "Down" => return Some(Key::Down),
         _ => {}
@@ -762,7 +788,7 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
     }
 
     // Buttons with a data-key act like that key.
-    if let Ok(list) = document.query_selector_all("#bar button[data-key], #confirm button") {
+    if let Ok(list) = document.query_selector_all("#bar button[data-key], #confirm button, #building-card button") {
         for idx in 0..list.length() {
             let Some(node) = list.item(idx) else { continue };
             let Some(el) = node.dyn_ref::<Element>() else { continue };

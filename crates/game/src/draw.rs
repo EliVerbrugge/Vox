@@ -32,7 +32,7 @@ impl Plugin for DrawPlugin {
         let mesh = rq.alloc_mesh();
         rq.upload(mesh, MeshData::cube([255, 255, 255, 255]));
         app.world.insert_resource(UnitMesh(mesh));
-        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings).in_set(FrameSet::Draw));
+        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_selection).in_set(FrameSet::Draw));
     }
 }
 
@@ -154,7 +154,7 @@ fn draw_cursor(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation
         Tool::Select => [1.0, 1.0, 1.0, 1.0],
         Tool::Dig => [1.0, 0.6, 0.2, 1.0],
         Tool::Chop => [0.5, 1.0, 0.4, 1.0],
-        Tool::Wall | Tool::Stairs | Tool::Door => [0.55, 0.75, 1.0, 1.0],
+        Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge => [0.55, 0.75, 1.0, 1.0],
         Tool::Deconstruct => [1.0, 0.3, 0.3, 1.0],
         Tool::Building(crate::buildings::BuildingKind::Turret(k)) => k.color(),
         Tool::Building(_) => [1.0, 0.86, 0.55, 1.0],
@@ -240,6 +240,76 @@ fn draw_buildings(
     for (t, p) in &turrets {
         if !t.enabled {
             cube(&mut rq, m, p.0 + Vec3::Y * 0.9, Vec3::splat(0.25), Quat::IDENTITY, [1.0, 0.15, 0.1, 1.0]);
+        }
+    }
+}
+
+/// Doors as wooden panels with a yellow handle; they swing open when a friendly unit is close.
+fn draw_doors(
+    mesh: Res<UnitMesh>,
+    doors: Res<crate::nav::Doors>,
+    world: Res<vs_voxel::VoxelWorld>,
+    reg: Res<vs_voxel::BlockRegistry>,
+    mut rq: ResMut<RenderQueue>,
+    friends: Query<&Position, With<crate::military::Friendly>>,
+) {
+    let m = mesh.0;
+    let wood = [0.55, 0.36, 0.20, 1.0];
+    let handle = [1.0, 0.82, 0.15, 1.0];
+    let near: Vec<Vec3> = friends.iter().map(|p| p.0).collect();
+    for &(x, y, z) in &doors.0 {
+        let p = IVec3::new(x, y, z);
+        let base = p.as_vec3();
+        let center = base + Vec3::splat(0.5);
+        // The panel runs along the wall: whichever horizontal axis has solid neighbours.
+        let solid = |q: IVec3| reg.is_solid(world.get(q));
+        let along_x = solid(p + IVec3::X) || solid(p - IVec3::X) || !(solid(p + IVec3::Z) || solid(p - IVec3::Z));
+        let open = near.iter().any(|f| f.distance(center) < 2.0);
+        let lower = world.get(p - IVec3::Y) != world.get(p);
+        let (size, pos) = match (along_x, open) {
+            (true, false) => (Vec3::new(1.0, 1.0, 0.16), center),
+            (true, true) => (Vec3::new(0.16, 1.0, 1.0), base + Vec3::new(0.08, 0.5, 1.0)),
+            (false, false) => (Vec3::new(0.16, 1.0, 1.0), center),
+            (false, true) => (Vec3::new(1.0, 1.0, 0.16), base + Vec3::new(1.0, 0.5, 0.08)),
+        };
+        cube(&mut rq, m, pos, size, Quat::IDENTITY, wood);
+        if lower && !open {
+            // Handles on both faces, near the free edge, at hand height.
+            for side in [-1.0, 1.0] {
+                let off = if along_x { Vec3::new(0.32, 0.45, side * 0.12) } else { Vec3::new(side * 0.12, 0.45, 0.32) };
+                cube(&mut rq, m, base + Vec3::new(0.5, 0.0, 0.5) + off, Vec3::splat(0.12), Quat::IDENTITY, handle);
+            }
+        }
+    }
+}
+
+/// Outline of the selected building, plus a turret's range as a ring on the ground.
+fn draw_selection(
+    mesh: Res<UnitMesh>,
+    controls: Res<Controls>,
+    nav: Res<Navigation>,
+    mut rq: ResMut<RenderQueue>,
+    buildings: Query<(&crate::buildings::Building, &vs_core::NetId, Option<&Turret>, Option<&Position>)>,
+) {
+    let Some(id) = controls.selected_building else { return };
+    let Some((b, _, turret, pos)) = buildings.iter().find(|(_, n, ..)| **n == id) else { return };
+    let m = mesh.0;
+    let green = [0.45, 1.0, 0.45, 1.0];
+    let (lo, hi) = b.footprint();
+    for z in lo.y..=hi.y {
+        for x in lo.x..=hi.x {
+            let c = Vec3::new(x as f32 + 0.5, b.origin.y as f32 + 0.04, z as f32 + 0.5);
+            cube(&mut rq, m, c, Vec3::new(1.04, 0.06, 1.04), Quat::IDENTITY, green);
+        }
+    }
+    if let (Some(t), Some(p)) = (turret, pos) {
+        let r = t.stats.range;
+        let n = (r * 5.0) as usize;
+        for i in 0..n {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            let (x, z) = (p.0.x + a.cos() * r, p.0.z + a.sin() * r);
+            let y = nav.ground(x, z).map_or(p.0.y - 2.5, |g| g as f32) + 0.05;
+            cube(&mut rq, m, Vec3::new(x, y, z), Vec3::new(0.35, 0.08, 0.35), Quat::from_rotation_y(-a), [0.55, 0.85, 1.0, 1.0]);
         }
     }
 }

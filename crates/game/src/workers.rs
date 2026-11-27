@@ -65,6 +65,12 @@ fn job_key(job: &WorkJob, forest: &Forest) -> IVec3 {
     }
 }
 
+/// Blueprint cells may hold air, water or foliage; workers build over them.
+fn replaceable(world: &VoxelWorld, reg: &BlockRegistry, blocks: &Blocks, p: IVec3) -> bool {
+    let b = world.get(p);
+    b.is_air() || reg.is_liquid(b) || b == blocks.leaves
+}
+
 /// A block can be placed if something solid is below it or beside it (so roofs can be built
 /// out from their posts).
 fn supported(world: &VoxelWorld, reg: &BlockRegistry, p: IVec3) -> bool {
@@ -349,6 +355,35 @@ impl Planner<'_> {
             .collect()
     }
 
+    /// A bridge along the line: a deck level with the higher bank, extending out from it, with
+    /// arch supports under both ends. Can span water and gaps.
+    pub fn bridge_targets(&self, from: IVec2, to: IVec2) -> Vec<IVec3> {
+        let mut out = Vec::new();
+        let (Some(a), Some(b)) = (self.nav.surface_at(from), self.nav.surface_at(to)) else { return out };
+        let deck = a.y.max(b.y) - 1;
+        let cols: Vec<IVec2> = line(from, to).into_iter().take(MAX_AREA as usize).collect();
+        let n = cols.len() as i32;
+        let free = |p: IVec3| {
+            let blk = self.world.get(p);
+            (blk.is_air() || self.reg.is_liquid(blk) || blk == self.blocks.leaves) && !self.jobs.reserved.contains(&p)
+        };
+        for (i, &c) in cols.iter().enumerate() {
+            let p = IVec3::new(c.x, deck, c.y);
+            if free(p) {
+                out.push(p);
+            }
+            // Arch: hangs one block under the deck near the ends, two at the very ends.
+            let from_end = (i as i32).min(n - 1 - i as i32);
+            for depth in 1..=(2 - from_end).max(0) {
+                let q = p - IVec3::Y * depth;
+                if free(q) {
+                    out.push(q);
+                }
+            }
+        }
+        out
+    }
+
     /// Empty cells a wall along the line would fill.
     pub fn wall_targets(&self, from: IVec2, to: IVec2, height: i32) -> Vec<IVec3> {
         let mut out = Vec::new();
@@ -369,9 +404,23 @@ impl Planner<'_> {
     }
 
     /// A doorway along the line: two door blocks with a wall block on top, matching wall height.
+    /// Columns a doorway covers: a single click makes it two wide, along the wall it sits in
+    /// (the direction where the neighbouring columns are taller); a drag covers the line.
+    pub fn door_columns(&self, from: IVec2, to: IVec2) -> Vec<IVec2> {
+        if from != to {
+            return line(from, to).into_iter().take(MAX_AREA as usize).collect();
+        }
+        let h = |c: IVec2| self.nav.surface_at(c).map_or(i32::MIN, |s| s.y);
+        let here = h(from);
+        let taller = |c: IVec2| h(c) > here + 1;
+        let axis = if taller(from + IVec2::X) || taller(from - IVec2::X) { IVec2::X } else { IVec2::Y };
+        let second = if taller(from + axis) { from - axis } else { from + axis };
+        vec![from, second]
+    }
+
     pub fn door_targets(&self, from: IVec2, to: IVec2) -> Vec<(IVec3, BlockId)> {
         let mut out = Vec::new();
-        for c in line(from, to).into_iter().take(MAX_AREA as usize) {
+        for c in self.door_columns(from, to) {
             let Some(surface) = self.nav.surface_at(c) else { continue };
             if self.keep.distance_xz(surface.as_vec3() + Vec3::splat(0.5)) < 0.5 || self.nav.is_water(c) {
                 continue;
@@ -507,6 +556,31 @@ pub fn cancel(world: &mut World, min: IVec2, max: IVec2) {
 pub fn build_stairs(world: &mut World, from: IVec2, to: IVec2) {
     let wall = world.resource::<Blocks>().wall;
     plan_and_post(world, |_| {}, |p| p.stair_targets(from, to).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
+}
+
+/// Post dig jobs for specific blocks (e.g. taking a building down).
+pub fn dig_blocks(world: &mut World, cells: Vec<IVec3>) {
+    plan_and_post(world, |_| {}, |p| cells.into_iter().filter(|c| !p.jobs.is_reserved(*c)).map(WorkJob::Dig).collect());
+}
+
+/// Drop any build/construct/dig jobs on these cells.
+pub fn cancel_blocks(world: &mut World, cells: &[IVec3]) {
+    let set: std::collections::BTreeSet<(i32, i32, i32)> = cells.iter().map(|p| (p.x, p.y, p.z)).collect();
+    plan_and_post(
+        world,
+        |board| {
+            board.retain(|j| match *j {
+                WorkJob::Build(p, _) | WorkJob::Construct(p, _) | WorkJob::Dig(p) => !set.contains(&(p.x, p.y, p.z)),
+                _ => true,
+            })
+        },
+        |_| Vec::new(),
+    );
+}
+
+pub fn build_bridge(world: &mut World, from: IVec2, to: IVec2) {
+    let wall = world.resource::<Blocks>().wall;
+    plan_and_post(world, |_| {}, |p| p.bridge_targets(from, to).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
 }
 
 pub fn build_door(world: &mut World, from: IVec2, to: IVec2) {
@@ -799,7 +873,7 @@ fn worker_ai(
                         }
                         WorkJob::Build(p, block) => {
                             let cell = Aabb::new(p.as_vec3(), p.as_vec3() + Vec3::ONE);
-                            if !world.get(p).is_air() {
+                            if !replaceable(&world, &reg, &blocks, p) {
                                 jobs.board.complete(id);
                                 jobs.reserved.remove(&p);
                                 w.task = Task::Idle; // keeps the material; it gets delivered back
@@ -815,7 +889,7 @@ fn worker_ai(
                         }
                         WorkJob::Construct(p, block) => {
                             let cell = Aabb::new(p.as_vec3(), p.as_vec3() + Vec3::ONE);
-                            if !world.get(p).is_air() {
+                            if !replaceable(&world, &reg, &blocks, p) {
                                 jobs.board.complete(id);
                                 jobs.reserved.remove(&p);
                                 w.task = Task::Idle;
@@ -975,7 +1049,7 @@ fn validate_jobs(
             d.solid && d.hardness > 0
         }
         WorkJob::Chop(i) => forest.trees[i].standing(&world, blocks.log),
-        WorkJob::Build(p, _) | WorkJob::Construct(p, _) => world.get(p).is_air(),
+        WorkJob::Build(p, _) | WorkJob::Construct(p, _) => replaceable(&world, &reg, &blocks, p),
         WorkJob::Harvest(origin) => farms.iter().any(|b| b.origin == origin && b.complete),
     });
     if jobs.board.len() != before {

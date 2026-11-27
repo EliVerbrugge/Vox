@@ -35,12 +35,15 @@ pub enum Tool {
     Stairs,
     Door,
     Deconstruct,
+    /// Single blocks (a 1-high wall); stack them by clicking on top.
+    Block,
+    Bridge,
     Building(BuildingKind),
 }
 
 impl Tool {
     /// Every tool, in menu order. The first ten have number-key shortcuts (1–9, 0).
-    pub const ALL: [Tool; 13] = [
+    pub const ALL: [Tool; 15] = [
         Tool::Select,
         Tool::Dig,
         Tool::Chop,
@@ -51,6 +54,8 @@ impl Tool {
         Tool::Building(BuildingKind::Turret(TurretKind::Frost)),
         Tool::Building(BuildingKind::Turret(TurretKind::Blast)),
         Tool::Building(BuildingKind::Farm),
+        Tool::Block,
+        Tool::Bridge,
         Tool::Building(BuildingKind::LumberCamp),
         Tool::Building(BuildingKind::MiningCamp),
         Tool::Building(BuildingKind::Windmill),
@@ -73,6 +78,8 @@ impl Tool {
             Tool::Wall => "Wall",
             Tool::Stairs => "Stairs",
             Tool::Door => "Doorway",
+            Tool::Block => "Block",
+            Tool::Bridge => "Bridge",
             Tool::Deconstruct => "Deconstruct",
             Tool::Building(k) => k.name(),
         }
@@ -83,9 +90,11 @@ impl Tool {
             Tool::Select => "Click or drag to select workers and soldiers · Right-click to move them",
             Tool::Dig => "Drag an area to dig it level · ↑/↓ change depth before confirming · Ctrl+drag cancels",
             Tool::Chop => "Drag over trees to fell them for wood · Ctrl+drag cancels orders",
-            Tool::Wall => "Drag a line to blueprint a 3-high stone wall (1 stone per block)",
+            Tool::Wall => "Drag a line for a stone wall (3 high; ↑/↓ change height before confirming)",
             Tool::Stairs => "Drag from the ground toward a wall to build stairs up onto it",
-            Tool::Door => "Drag a line to build a doorway in a gap: workers pass, enemies must break it",
+            Tool::Door => "Click for a 2-wide doorway (or drag a line): workers pass, enemies must break it",
+            Tool::Block => "Click to place single blocks; click on top of one to stack",
+            Tool::Bridge => "Drag from bank to bank: a deck at bank height with arched ends",
             Tool::Deconstruct => "Drag over walls, buildings or turrets to take them down",
             Tool::Building(_) => "Click to place the blueprint; workers build it",
         }
@@ -100,6 +109,8 @@ impl Tool {
             Tool::Wall => "🧱",
             Tool::Stairs => "🪜",
             Tool::Door => "🚪",
+            Tool::Block => "🟫",
+            Tool::Bridge => "🌉",
             Tool::Deconstruct => "🔨",
             Tool::Building(k) => k.icon(),
         }
@@ -110,7 +121,7 @@ impl Tool {
         match self {
             Tool::Select => "Command",
             Tool::Dig | Tool::Chop | Tool::Deconstruct => "Work",
-            Tool::Wall | Tool::Stairs | Tool::Door => "Construction",
+            Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge => "Construction",
             Tool::Building(BuildingKind::Turret(_)) => "Defense",
             Tool::Building(_) => "Economy",
         }
@@ -152,6 +163,8 @@ pub struct PendingOrder {
     pub allowed: bool,
     /// For dig orders: the parameters, so the depth can still be changed before confirming.
     pub dig: Option<DigOrder>,
+    /// For wall orders: the parameters, so the height can still be changed.
+    pub wall: Option<WallOrder>,
     /// For dig orders: the height each column will end up at.
     pub floors: Vec<(IVec2, i32)>,
 }
@@ -167,6 +180,15 @@ pub struct DigOrder {
 }
 
 pub const MAX_DIG_DEPTH: i32 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WallOrder {
+    pub a: IVec2,
+    pub b: IVec2,
+    pub height: i32,
+}
+
+pub const MAX_WALL_HEIGHT: i32 = 8;
 
 /// UI state (not simulation state).
 #[derive(Resource, Debug)]
@@ -188,6 +210,12 @@ pub struct Controls {
     pub pending: Option<PendingOrder>,
     /// Screen position of the pending order's bubble (None if off-screen or no order).
     pub pending_screen: Option<Vec2>,
+    /// A building picked with the Select tool (shows its card; turrets show their range).
+    pub selected_building: Option<NetId>,
+    /// Choosing a new spot for this building.
+    pub moving: Option<NetId>,
+    /// Screen position for the selected building's card.
+    pub selected_screen: Option<Vec2>,
 }
 
 const PAN_SPEED: f32 = 1.1;
@@ -214,6 +242,9 @@ impl Plugin for ControlsPlugin {
             preview_floors: Vec::new(),
             pending: None,
             pending_screen: None,
+            selected_building: None,
+            moving: None,
+            selected_screen: None,
         });
         app.frame.add_systems((camera_control, pick, tool_input, place_bubble).chain().in_set(FrameSet::Controls));
     }
@@ -291,7 +322,9 @@ fn drag_columns(tool: Tool, a: IVec2, b: IVec2) -> Vec<IVec2> {
     if tool.is_area() {
         let (lo, hi) = clamp_rect(a, b);
         (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z))).collect()
-    } else if matches!(tool, Tool::Wall | Tool::Stairs | Tool::Door) {
+    } else if tool == Tool::Door && a == b {
+        vec![a, a + IVec2::X] // refined by the planner; good enough for the drag preview
+    } else if matches!(tool, Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge) {
         let mut l = grid_line(a, b);
         l.truncate(MAX_AREA as usize);
         l
@@ -322,6 +355,10 @@ fn make_order(
     if tool == Tool::Dig && !cancel {
         return dig_order(DigOrder { a, b, start_y, depth: 1 }, planner);
     }
+    if matches!(tool, Tool::Wall | Tool::Block) && !cancel {
+        let height = if tool == Tool::Block { 1 } else { WALL_HEIGHT };
+        return wall_order(WallOrder { a, b, height }, tool, planner, stock);
+    }
     let mut preview = drag_columns(tool, a, b);
     let (command, summary, allowed) = if cancel && tool != Tool::Select {
         let n = planner.jobs_in(a, b);
@@ -349,17 +386,15 @@ fn make_order(
                 let cmd = PlayerCommand::Designate { kind: DesignationKind::Deconstruct, min: a, max: b };
                 (cmd, format!("Deconstruct {}? (+{n} stone)", plural(n, "block", "blocks")), true)
             }
-            Tool::Wall => {
-                let n = planner.wall_targets(a, b, WALL_HEIGHT).len();
+            Tool::Wall | Tool::Block => unreachable!("handled by wall_order"),
+            Tool::Bridge => {
+                let n = planner.bridge_targets(a, b).len();
                 if n == 0 {
                     return None;
                 }
                 let (r, per) = wall_cost();
-                let need = n as u32 * per;
-                let have = stock.0.get(r);
-                let shortfall = if have < need { format!(" — you have {have}, workers build as stone arrives") } else { String::new() };
-                let cmd = PlayerCommand::BuildWall { from: a, to: b, height: WALL_HEIGHT };
-                (cmd, format!("Build wall: {} for {need} {}{shortfall}?", plural(n, "block", "blocks"), resources::name(r).to_lowercase()), true)
+                let cmd = PlayerCommand::BuildBridge { from: a, to: b };
+                (cmd, format!("Build bridge: {} for {} {}?", plural(n, "block", "blocks"), n as u32 * per, resources::name(r).to_lowercase()), true)
             }
             Tool::Door => {
                 let n = planner.door_targets(a, b).len();
@@ -367,6 +402,7 @@ fn make_order(
                     return None;
                 }
                 let (r, per) = wall_cost();
+                preview = planner.door_columns(a, b);
                 let cmd = PlayerCommand::BuildDoor { from: a, to: b };
                 (cmd, format!("Build doorway: {} for {} {}?", plural(n, "block", "blocks"), n as u32 * per, resources::name(r).to_lowercase()), true)
             }
@@ -399,7 +435,7 @@ fn make_order(
     };
     let last = *preview.last()?;
     let anchor = planner.nav.surface_at(last).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 1.5, 0.5));
-    Some(PendingOrder { command, summary, tool, preview, anchor, allowed, dig: None, floors: Vec::new() })
+    Some(PendingOrder { command, summary, tool, preview, anchor, allowed, dig: None, wall: None, floors: Vec::new() })
 }
 
 /// A dig order at a given depth. Kept even when there's nothing to dig at this depth, so the
@@ -431,7 +467,38 @@ fn dig_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
         anchor,
         allowed: n > 0,
         dig: Some(d),
+        wall: None,
         floors: plan.floors,
+    })
+}
+
+/// A wall (or single block) order at a given height. Building on top of an existing wall
+/// extends it upward.
+fn wall_order(w: WallOrder, tool: Tool, planner: &Planner, stock: &Stockpile) -> Option<PendingOrder> {
+    let n = planner.wall_targets(w.a, w.b, w.height).len();
+    let (r, per) = wall_cost();
+    let need = n as u32 * per;
+    let have = stock.0.get(r);
+    let what = if tool == Tool::Block { "Place" } else { "Build wall:" };
+    let summary = if n == 0 {
+        format!("Nothing to build at height {}", w.height)
+    } else {
+        let short = if have < need { format!(" (have {have})") } else { String::new() };
+        format!("{what} {} · {} high · {need} {}{short}", plural(n, "block", "blocks"), w.height, resources::name(r).to_lowercase())
+    };
+    let preview = drag_columns(tool, w.a, w.b);
+    let last = *preview.last()?;
+    let anchor = planner.nav.surface_at(last).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 1.5, 0.5));
+    Some(PendingOrder {
+        command: PlayerCommand::BuildWall { from: w.a, to: w.b, height: w.height },
+        summary,
+        tool,
+        preview,
+        anchor,
+        allowed: n > 0,
+        dig: None,
+        wall: Some(w),
+        floors: Vec::new(),
     })
 }
 
@@ -472,7 +539,7 @@ pub fn tool_input(
     waves: Res<Waves>,
     menu: Res<Menu>,
     workers: Query<(Entity, &Position, &CharacterBody, &NetId), With<crate::military::Selectable>>,
-    buildings_q: Query<&Building>,
+    buildings_q: Query<(&Building, &NetId)>,
     orders: Res<crate::workers::WorkerOrders>,
 ) {
     let c = &mut *controls;
@@ -485,11 +552,15 @@ pub fn tool_input(
     let nav = &*pp.nav;
 
     // --- Pending order: confirm or discard. -----------------------------------------------
-    if let Some(d) = c.pending.as_ref().and_then(|o| o.dig) {
-        let delta = input.key_pressed(Key::Down) as i32 - input.key_pressed(Key::Up) as i32;
-        if delta != 0 {
-            let depth = (d.depth + delta).clamp(1, MAX_DIG_DEPTH);
+    let up_down = input.key_pressed(Key::Up) as i32 - input.key_pressed(Key::Down) as i32;
+    if up_down != 0 {
+        if let Some(d) = c.pending.as_ref().and_then(|o| o.dig) {
+            // Up = shallower, down = deeper.
+            let depth = (d.depth - up_down).clamp(1, MAX_DIG_DEPTH);
             c.pending = dig_order(DigOrder { depth, ..d }, &planner);
+        } else if let Some((w, tool)) = c.pending.as_ref().and_then(|o| o.wall.map(|w| (w, o.tool))) {
+            let height = (w.height + up_down).clamp(1, MAX_WALL_HEIGHT);
+            c.pending = wall_order(WallOrder { height, ..w }, tool, &planner, &stock);
         }
     }
     if c.pending.is_some() {
@@ -502,12 +573,48 @@ pub fn tool_input(
             c.pending = None;
         }
     } else if input.key_pressed(Key::Escape) {
-        c.tool = Tool::Select;
-        c.selection.clear();
-        c.drag = None;
+        if c.moving.take().is_some() || c.selected_building.take().is_some() {
+            // Esc first backs out of moving / deselects the building.
+        } else {
+            c.tool = Tool::Select;
+            c.selection.clear();
+            c.drag = None;
+        }
     }
 
-    let taken: Vec<(IVec2, IVec2)> = buildings_q.iter().map(Building::footprint).collect();
+    let taken: Vec<(IVec2, IVec2)> = buildings_q.iter().map(|(b, _)| b.footprint()).collect();
+
+    // --- Selected building: card actions. --------------------------------------------------
+    let selected = c.selected_building.and_then(|id| buildings_q.iter().find(|(_, n)| **n == id).map(|(b, _)| b.clone()));
+    if selected.is_none() {
+        c.selected_building = None;
+        c.moving = None;
+    }
+    if let (Some(id), Some(b)) = (c.selected_building, &selected) {
+        if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_MOVE)) && b.kind.footprint() == IVec2::ONE {
+            c.moving = Some(id);
+            c.pending = None;
+        }
+        if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_DESTROY)) {
+            let (lo, hi) = b.footprint();
+            let preview = (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z))).collect();
+            c.pending = Some(PendingOrder {
+                command: PlayerCommand::DestroyBuilding { id },
+                summary: format!("Destroy {}? Workers take it down", b.kind.name()),
+                tool: Tool::Deconstruct,
+                preview,
+                anchor: b.center() + Vec3::Y * 3.0,
+                allowed: true,
+                dig: None,
+                wall: None,
+                floors: Vec::new(),
+            });
+        }
+        if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_CLOSE)) {
+            c.selected_building = None;
+            c.moving = None;
+        }
+    }
     for (i, &tool) in Tool::ALL.iter().enumerate() {
         let by_key = Tool::hotkey(i).is_some_and(|k| input.key_pressed(Key::Digit(k)));
         if by_key || input.key_pressed(Key::Ui(i as u8)) {
@@ -555,6 +662,9 @@ pub fn tool_input(
         } else if let (Some(a), Some(b)) = (start_voxel, hover_col) {
             c.preview = drag_columns(c.tool, IVec2::new(a.x, a.z), b);
         }
+    } else if let (Some(b), Some(col)) = (selected.as_ref().filter(|_| c.moving.is_some()), hover_col) {
+        c.preview = vec![col];
+        c.preview_tool = Tool::Building(b.kind);
     } else if let (Tool::Building(kind), Some(col)) = (c.tool, hover_col) {
         c.preview = match buildings::plan(kind, col, &planner, &taken) {
             Ok(p) => p.columns,
@@ -566,7 +676,27 @@ pub fn tool_input(
     if input.button_released(MouseButton::Left)
         && let Some((start_px, start_voxel)) = c.drag.take()
     {
-        if c.tool == Tool::Select {
+        if let (Some(id), Some(b), Some(col)) = (c.moving, selected.as_ref(), hover_col) {
+            // Pick the new spot for the building being moved.
+            let others: Vec<(IVec2, IVec2)> = buildings_q.iter().filter(|(_, n)| **n != id).map(|(b, _)| b.footprint()).collect();
+            let (summary, allowed) = match buildings::plan(b.kind, col, &planner, &others) {
+                Ok(_) => (format!("Move {} here?", b.kind.name()), true),
+                Err(why) => (format!("Can't move here: {why}"), false),
+            };
+            let anchor = planner.nav.surface_at(col).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 2.5, 0.5));
+            c.pending = Some(PendingOrder {
+                command: PlayerCommand::MoveBuilding { id, column: col },
+                summary,
+                tool: Tool::Building(b.kind),
+                preview: vec![col],
+                anchor,
+                allowed,
+                dig: None,
+                wall: None,
+                floors: Vec::new(),
+            });
+            c.moving = None;
+        } else if c.tool == Tool::Select {
             let vp = view_proj(&rq, &input);
             if start_px.distance(input.cursor) <= CLICK_PIXELS {
                 let (origin, dir) = cursor_ray(&rq, &input);
@@ -575,6 +705,22 @@ pub fn tool_input(
                     .filter_map(|(e, _, b, _)| crate::draw::ray_aabb(origin, dir, &b.aabb().inflate(0.2)).map(|t| (t, e)))
                     .min_by(|a, b| a.0.total_cmp(&b.0));
                 c.selection = hit.map(|(_, e)| vec![e]).unwrap_or_default();
+                // No unit under the cursor: maybe a building.
+                c.selected_building = if hit.is_some() {
+                    None
+                } else {
+                    buildings_q
+                        .iter()
+                        .filter_map(|(b, id)| {
+                            let lo = b.blocks.iter().map(|(p, _)| p.as_vec3()).fold(Vec3::splat(f32::MAX), Vec3::min);
+                            let hi = b.blocks.iter().map(|(p, _)| p.as_vec3() + Vec3::ONE).fold(Vec3::splat(f32::MIN), Vec3::max);
+                            // Turret heads float above their pillar.
+                            let hi = if matches!(b.kind, BuildingKind::Turret(_)) { hi + Vec3::Y * 1.2 } else { hi };
+                            crate::draw::ray_aabb(origin, dir, &vs_core::Aabb::new(lo, hi)).map(|t| (t, *id))
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, id)| id)
+                };
             } else {
                 let (lo, hi) = (start_px.min(input.cursor), start_px.max(input.cursor));
                 c.selection = workers
@@ -594,6 +740,8 @@ pub fn tool_input(
     if input.button_pressed(MouseButton::Right) {
         if c.pending.is_some() {
             c.pending = None;
+        } else if c.moving.is_some() {
+            c.moving = None;
         } else if c.tool != Tool::Select {
             c.tool = Tool::Select;
             c.drag = None;
@@ -607,9 +755,13 @@ pub fn tool_input(
 }
 
 /// Keep the approval bubble attached to its spot in the world as the camera moves.
-fn place_bubble(input: Res<Input>, rq: Res<RenderQueue>, mut controls: ResMut<Controls>) {
+fn place_bubble(input: Res<Input>, rq: Res<RenderQueue>, mut controls: ResMut<Controls>, buildings: Query<(&Building, &NetId)>) {
     let vp = view_proj(&rq, &input);
     controls.pending_screen = controls.pending.as_ref().and_then(|o| world_to_screen(vp, &input, o.anchor));
+    let sel = controls.selected_building;
+    controls.selected_screen = sel
+        .and_then(|id| buildings.iter().find(|(_, n)| **n == id))
+        .and_then(|(b, _)| world_to_screen(vp, &input, b.center() + Vec3::Y * 3.5));
 }
 
 /// Project a world point to screen pixels; `None` if behind the camera.

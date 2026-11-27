@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use bevy_ecs::prelude::*;
 use vs_combat::Turret;
 use vs_core::glam::{IVec2, IVec3, Vec3};
-use vs_core::{App, Plugin, Position, Time};
+use vs_core::{App, NetId, Plugin, Position, Time};
 use vs_economy::{Cost, ResourceId};
 use vs_power::{PowerNode, PowerSet, Powered};
 use vs_voxel::{BlockId, VoxelWorld};
@@ -249,6 +249,11 @@ pub fn place(world: &mut World, kind: BuildingKind, column: IVec2) {
     if !world.resource_mut::<Stockpile>().0.spend(&kind.cost()) {
         return;
     }
+    spawn_blueprint(world, kind, placement);
+}
+
+/// Put down an (already paid for) blueprint: clear foliage, post construction, spawn the entity.
+fn spawn_blueprint(world: &mut World, kind: BuildingKind, placement: Placement) {
     {
         // Clear foliage in the way.
         let leaves = world.resource::<Blocks>().leaves;
@@ -264,6 +269,56 @@ pub fn place(world: &mut World, kind: BuildingKind, column: IVec2) {
     let pos = building.center();
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
     world.spawn((building, id, Position(pos)));
+}
+
+/// The building entity with this id.
+pub fn find(world: &mut World, id: NetId) -> Option<(Entity, Building)> {
+    let mut q = world.query::<(Entity, &Building, &NetId)>();
+    q.iter(world).find(|(_, _, n)| **n == id).map(|(e, b, _)| (e, b.clone()))
+}
+
+/// Command handler: take a building down. Finished ones are deconstructed by workers (block
+/// refunds); unfinished blueprints are cancelled (unbuilt part refunded).
+pub fn destroy(world: &mut World, id: NetId) {
+    let Some((_, b)) = find(world, id) else { return };
+    let cells: Vec<IVec3> = b.blocks.iter().map(|(p, _)| *p).collect();
+    crate::workers::cancel_blocks(world, &cells);
+    if b.complete {
+        let built: Vec<IVec3> = {
+            let (vw, blocks) = (world.resource::<VoxelWorld>(), world.resource::<Blocks>());
+            b.blocks.iter().map(|(p, _)| *p).filter(|p| blocks.is_player_built(vw.get(*p))).collect()
+        };
+        crate::workers::dig_blocks(world, built);
+    }
+}
+
+/// Command handler: move a 1×1 building (turret) to a new column. The old one is removed at
+/// once and a free blueprint is placed at the new spot for workers to build.
+pub fn relocate(world: &mut World, id: NetId, column: IVec2) {
+    let Some((entity, b)) = find(world, id) else { return };
+    if b.kind.footprint() != IVec2::ONE {
+        return;
+    }
+    let mut q = world.query::<(&Building, &NetId)>();
+    let taken: Vec<(IVec2, IVec2)> = q.iter(world).filter(|(_, n)| **n != id).map(|(b, _)| b.footprint()).collect();
+    let cells: Vec<IVec3> = b.blocks.iter().map(|(p, _)| *p).collect();
+    crate::workers::cancel_blocks(world, &cells);
+    {
+        let blocks = *world.resource::<Blocks>();
+        let mut vw = world.resource_mut::<VoxelWorld>();
+        for p in &cells {
+            if blocks.is_player_built(vw.get(*p)) {
+                vw.set(*p, BlockId::AIR);
+            }
+        }
+    }
+    let placement = crate::workers::with_planner(world, |p| plan(b.kind, column, p, &taken));
+    world.despawn(entity);
+    match placement {
+        Ok(pl) => spawn_blueprint(world, b.kind, pl),
+        // Couldn't fit there after all: refund it rather than lose it.
+        Err(_) => world.resource_mut::<Stockpile>().0.add_cost(&b.kind.cost()),
+    }
 }
 
 pub struct BuildingsPlugin;

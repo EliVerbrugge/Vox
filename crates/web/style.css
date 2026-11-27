@@ -296,6 +296,54 @@ kbd {
   display: inline-block;
 }
 
+#building-card {
+  position: fixed;
+  display: none;
+  transform: translate(-50%, calc(-100% - 10px));
+  min-width: 190px;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 9px 11px;
+  background: var(--panel-solid);
+  border: 1px solid #8fd18f88;
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  text-align: center;
+}
+
+#bc-name {
+  font-weight: 700;
+}
+
+#bc-detail {
+  margin: 2px 0 7px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.bc-buttons {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+}
+
+#building-card button {
+  padding: 5px 11px;
+  font: inherit;
+  color: var(--text);
+  background: #ffffff18;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+#building-card button:hover {
+  background: #ffffff2a;
+}
+
+#building-card button.danger {
+  background: var(--danger);
+}
+
 #select-rect {
   position: fixed;
   display: none;
@@ -636,7 +684,8 @@ body.in-menu #top,
 body.in-menu #hud-banner,
 body.in-menu #resources,
 body.in-menu #bottom,
-body.in-menu #hud-perf {
+body.in-menu #hud-perf,
+body.in-menu #building-card {
   display: none !important;
 }
 

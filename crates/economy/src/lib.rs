@@ -48,6 +48,13 @@ impl Stock {
         cost.0.iter().all(|&(r, n)| self.get(r) >= n)
     }
 
+    /// Give back a whole cost (refunds).
+    pub fn add_cost(&mut self, cost: &Cost) {
+        for &(r, n) in &cost.0 {
+            self.add(r, n);
+        }
+    }
+
     /// Pay `cost` if affordable. All-or-nothing.
     pub fn spend(&mut self, cost: &Cost) -> bool {
         if !self.can_afford(cost) {

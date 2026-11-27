@@ -168,12 +168,32 @@ impl Plugin for NavPlugin {
         };
         nav.rebuild_field();
         app.world.insert_resource(nav);
+        app.world.init_resource::<Doors>();
         app.fixed.add_systems(update_navigation.in_set(SimSet::Cleanup));
     }
 }
 
-fn update_navigation(mut world: ResMut<VoxelWorld>, reg: Res<BlockRegistry>, time: Res<Time>, mut nav: ResMut<Navigation>) {
+/// Positions of door blocks (for drawing them as panels). Kept up to date from block edits.
+#[derive(Resource, Debug, Default)]
+pub struct Doors(pub BTreeSet<(i32, i32, i32)>);
+
+fn update_navigation(
+    mut world: ResMut<VoxelWorld>,
+    reg: Res<BlockRegistry>,
+    blocks: Res<crate::world::Blocks>,
+    time: Res<Time>,
+    mut nav: ResMut<Navigation>,
+    mut doors: ResMut<Doors>,
+) {
     let edits = world.take_edits();
+    for e in &edits {
+        let key = (e.x, e.y, e.z);
+        if world.get(*e) == blocks.door {
+            doors.0.insert(key);
+        } else {
+            doors.0.remove(&key);
+        }
+    }
     if !edits.is_empty() {
         let columns: BTreeSet<(i32, i32)> = edits.iter().map(|e| (e.x, e.z)).collect();
         let columns: Vec<IVec2> = columns.into_iter().map(|(x, z)| IVec2::new(x, z)).collect();
