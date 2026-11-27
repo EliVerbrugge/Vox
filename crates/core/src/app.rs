@@ -24,6 +24,15 @@ pub struct App {
     accumulator: f32,
 }
 
+/// Requests from gameplay to whoever drives the [`App`].
+#[derive(Resource, Debug, Default, Clone, Copy)]
+pub struct SimControl {
+    /// While true, fixed (simulation) ticks don't run; frame systems still do.
+    pub paused: bool,
+    /// The host should throw this app away and build a fresh one.
+    pub restart_requested: bool,
+}
+
 /// Cap on fixed ticks per frame so a long stall (tab in background) doesn't spiral.
 const MAX_TICKS_PER_FRAME: u32 = 5;
 
@@ -32,6 +41,7 @@ impl App {
         let mut world = World::new();
         world.insert_resource(Time::new(1.0 / fixed_hz));
         world.insert_resource(Input::default());
+        world.insert_resource(SimControl::default());
         Self {
             world,
             startup: Schedule::default(),
@@ -55,7 +65,11 @@ impl App {
         }
 
         let fixed_dt = self.world.resource::<Time>().fixed_dt;
-        self.accumulator = (self.accumulator + frame_dt).min(fixed_dt * MAX_TICKS_PER_FRAME as f32);
+        if self.world.resource::<SimControl>().paused {
+            self.accumulator = 0.0;
+        } else {
+            self.accumulator = (self.accumulator + frame_dt).min(fixed_dt * MAX_TICKS_PER_FRAME as f32);
+        }
 
         while self.accumulator >= fixed_dt {
             self.fixed.run(&mut self.world);

@@ -1,4 +1,4 @@
-﻿use std::collections::HashSet;
+use std::collections::HashSet;
 
 use bevy_ecs::prelude::*;
 use glam::Vec2;

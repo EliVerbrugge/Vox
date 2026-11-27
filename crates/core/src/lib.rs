@@ -11,7 +11,7 @@ pub mod time;
 pub use bevy_ecs;
 pub use glam;
 
-pub use app::{App, Plugin};
+pub use app::{App, Plugin, SimControl};
 pub use geom::Aabb;
 pub use input::{Input, Key, MouseButton};
 pub use time::Time;

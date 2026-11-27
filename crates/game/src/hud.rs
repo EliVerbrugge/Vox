@@ -7,6 +7,7 @@ use crate::FrameSet;
 use crate::controls::{Controls, Tool};
 use crate::enemy::{Enemy, WavePhase, Waves};
 use crate::keep::Keep;
+use crate::menu::Menu;
 use crate::resources::{ALL, Stockpile};
 use crate::workers::{Jobs, Worker, train_cost};
 
@@ -25,6 +26,8 @@ pub struct HudState {
     /// Order awaiting approval: its text, whether it can be confirmed, and where to show the
     /// bubble (CSS pixels; `None` = off-screen).
     pub pending: Option<PendingView>,
+    /// The pause menu, when open.
+    pub menu: Option<Menu>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +54,7 @@ fn update_hud(
     stock: Res<Stockpile>,
     jobs: Res<Jobs>,
     controls: Res<Controls>,
+    menu: Res<Menu>,
     workers: Query<(), With<Worker>>,
     enemies: Query<(), With<Enemy>>,
 ) {
@@ -74,7 +78,7 @@ fn update_hud(
 
     h.banner = match waves.phase {
         WavePhase::Intermission { remaining } => format!("Build phase · wave {} in {:.0}s (N to call it now)", waves.wave + 1, remaining.ceil()),
-        WavePhase::GameOver => "The keep has fallen. Refresh to play again.".into(),
+        WavePhase::GameOver => "The keep has fallen. Press Esc to restart.".into(),
         _ => String::new(),
     };
 
@@ -86,6 +90,7 @@ fn update_hud(
         h.hint = format!("{} · costs {} · {}", controls.tool.hint(), cost.join(", "), h.hint);
     }
     h.select_rect = controls.select_rect.map(|(a, b)| [a.x, a.y, b.x, b.y]);
+    h.menu = menu.open.then_some(*menu);
     h.pending = controls.pending.as_ref().map(|o| PendingView {
         text: o.summary.clone(),
         allowed: o.allowed,

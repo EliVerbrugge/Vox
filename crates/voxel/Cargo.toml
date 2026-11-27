@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "vs-voxel"
 description = "Voxel world data: block registry, palette-compressed chunks, edits, raycasts, terrain generation."
 version.workspace = true

@@ -10,6 +10,7 @@ pub mod draw;
 pub mod enemy;
 pub mod hud;
 pub mod keep;
+pub mod menu;
 pub mod nav;
 pub mod resources;
 pub mod rng;
@@ -59,6 +60,7 @@ pub fn build_app() -> App {
         .add_plugin(enemy::EnemyPlugin)
         .add_plugin(commands::CommandsPlugin)
         .add_plugin(controls::ControlsPlugin)
+        .add_plugin(menu::MenuPlugin)
         .add_plugin(draw::DrawPlugin)
         .add_plugin(hud::HudPlugin);
     app

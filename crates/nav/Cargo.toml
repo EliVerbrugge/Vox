@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "vs-nav"
 description = "Flow-field pathfinding over a generic 2D cost grid."
 version.workspace = true

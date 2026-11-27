@@ -190,6 +190,11 @@ impl Renderer {
         })
     }
 
+    /// Drop every uploaded mesh (e.g. when the game restarts with a fresh `RenderQueue`).
+    pub fn clear_meshes(&mut self) {
+        self.meshes.clear();
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 || (width == self.config.width && height == self.config.height) {
             return;

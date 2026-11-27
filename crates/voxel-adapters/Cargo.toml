@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "vs-voxel-adapters"
 description = "Bridges the voxel world to generic subsystems: mesh Volume, physics StaticGeometry, nav CostGrid, render mesh data."
 version.workspace = true

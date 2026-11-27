@@ -1,4 +1,4 @@
-﻿use std::collections::HashMap;
+use std::collections::HashMap;
 
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec3, Mat4};

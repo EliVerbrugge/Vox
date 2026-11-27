@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "vs-physics"
 description = "Physics interface: static geometry queries and a swept-AABB character controller. Backend-agnostic, world-representation-agnostic."
 version.workspace = true

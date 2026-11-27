@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "vs-game"
 description = "Gameplay plugins: world, keep, workers, jobs, turrets, enemies, RTS controls. Chooses which engine modules to install."
 version.workspace = true

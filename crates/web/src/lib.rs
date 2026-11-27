@@ -1,4 +1,4 @@
-﻿//! Browser entry point. Owns the canvas, DOM input events, the frame loop, the renderer and the
+//! Browser entry point. Owns the canvas, DOM input events, the frame loop, the renderer and the
 //! HTML HUD, and forwards everything to the platform-neutral game `App`.
 
 #![cfg(target_arch = "wasm32")]
@@ -6,8 +6,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use vs_core::{App, Input, Key, MouseButton};
+use vs_core::{App, Input, Key, MouseButton, SimControl};
 use vs_game::hud::HudState;
+use vs_game::menu::MenuAction;
 use vs_render::{RenderQueue, Renderer};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -127,6 +128,28 @@ fn frame(s: &mut State) {
 
     s.app.update(dt);
     s.renderer.render(&mut s.app.world.resource_mut::<RenderQueue>());
+
+    if s.app.world.resource::<SimControl>().restart_requested {
+        s.app = vs_game::build_app();
+        s.renderer.clear_meshes();
+        s.last_tool = None;
+        return;
+    }
+
+    // Pause menu.
+    let menu = s.app.world.resource::<HudState>().menu;
+    if let Some(el) = element("menu") {
+        let _ = el.style().set_property("display", if menu.is_some() { "flex" } else { "none" });
+    }
+    if let Some(m) = menu {
+        let show = |id: &str, on: bool| {
+            if let Some(e) = element(id) {
+                let _ = e.style().set_property("display", if on { "flex" } else { "none" });
+            }
+        };
+        show("menu-main", !m.confirm_restart);
+        show("menu-confirm", m.confirm_restart);
+    }
 
     // The selection box follows the mouse, so update it every frame.
     let rect = s.app.world.resource::<HudState>().select_rect;
@@ -347,6 +370,22 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         with_input(&s, |i| i.scroll += e.delta_y().signum() as f32);
     })?;
     listen(canvas_target, "contextmenu", |e: web_sys::Event| e.prevent_default())?;
+
+    // Pause-menu buttons.
+    if let Ok(list) = document.query_selector_all("#menu button") {
+        for idx in 0..list.length() {
+            let Some(node) = list.item(idx) else { continue };
+            let Some(el) = node.dyn_ref::<Element>() else { continue };
+            let Some(action) = el.get_attribute("data-menu").as_deref().and_then(MenuAction::parse) else { continue };
+            let s = state.clone();
+            let target: &web_sys::EventTarget = node.as_ref();
+            listen(target, "click", move |_: MouseEvent| {
+                if let Ok(mut st) = s.try_borrow_mut() {
+                    vs_game::menu::apply(&mut st.app.world, action);
+                }
+            })?;
+        }
+    }
 
     // Toolbar buttons act like their hotkeys.
     if let Ok(list) = document.query_selector_all("#toolbar button, #confirm button") {

@@ -1,4 +1,4 @@
-﻿//! World features placed after terrain: trees (which span chunk borders).
+//! World features placed after terrain: trees (which span chunk borders).
 
 use vs_core::glam::IVec3;
 

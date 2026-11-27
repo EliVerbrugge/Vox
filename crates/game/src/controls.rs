@@ -16,6 +16,7 @@ use crate::FrameSet;
 use crate::commands::{CommandQueue, DesignationKind, PlayerCommand};
 use crate::enemy::{WavePhase, Waves};
 use crate::keep::Keep;
+use crate::menu::Menu;
 use crate::nav::Navigation;
 use crate::resources::{self, Stockpile};
 use crate::turrets::TurretKind;
@@ -299,7 +300,7 @@ fn make_order(tool: Tool, a: IVec2, b: IVec2, cancel: bool, planner: &Planner, s
 }
 
 #[allow(clippy::too_many_arguments)]
-fn tool_input(
+pub fn tool_input(
     input: Res<Input>,
     rq: Res<RenderQueue>,
     world: Res<VoxelWorld>,
@@ -313,9 +314,15 @@ fn tool_input(
     mut controls: ResMut<Controls>,
     mut queue: ResMut<CommandQueue>,
     waves: Res<Waves>,
+    menu: Res<Menu>,
     workers: Query<(Entity, &Position, &CharacterBody), With<Worker>>,
 ) {
     let c = &mut *controls;
+    if menu.open {
+        c.drag = None;
+        c.select_rect = None;
+        return;
+    }
     let planner = Planner {
         world: &world,
         reg: &reg,

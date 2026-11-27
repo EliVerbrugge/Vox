@@ -1,4 +1,4 @@
-﻿//! Workers and their jobs: digging, felling trees, hauling to drop-offs, building blueprints.
+//! Workers and their jobs: digging, felling trees, hauling to drop-offs, building blueprints.
 //!
 //! Player designations become jobs on a [`JobBoard`]. Idle workers claim the nearest job they
 //! can do, walk there (A*), work, and haul what they gathered to the nearest drop-off that
