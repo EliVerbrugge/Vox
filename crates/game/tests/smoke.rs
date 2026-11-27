@@ -47,6 +47,18 @@ fn workers_gather_and_build() {
         .count();
     assert!(built >= 7, "wall blocks built: {built}");
     assert!(stock(&app, STONE) < stone0 + 50, "stone was spent");
+
+    // Take it down again: blocks disappear and the stone comes back.
+    let stone_before = stock(&app, STONE);
+    send(&mut app, PlayerCommand::Designate { kind: DesignationKind::Deconstruct, min: IVec2::new(6, -3), max: IVec2::new(6, 3) });
+    run(&mut app, 60.0);
+    let world = app.world.resource::<VoxelWorld>();
+    let left = (-3..=3)
+        .flat_map(|z| (0..80).map(move |y| vs_core::glam::IVec3::new(6, y, z)))
+        .filter(|&p| world.get(p) == wall)
+        .count();
+    assert_eq!(left, 0, "wall fully deconstructed");
+    assert!(stock(&app, STONE) >= stone_before + built as u32, "deconstruction refunds stone");
 }
 
 #[test]

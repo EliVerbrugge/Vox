@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+﻿use std::collections::HashMap;
 
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec3, Mat4};
@@ -36,7 +36,7 @@ impl Blocks {
     /// What a worker gets for digging out `b`.
     pub fn dig_yield(&self, b: BlockId) -> Option<(ResourceId, u32)> {
         match b {
-            b if b == self.stone || b == self.wall => Some((STONE, 1)),
+            b if b == self.stone || b == self.wall || b == self.turret_base => Some((STONE, 1)),
             b if b == self.iron_ore => Some((IRON, 1)),
             b if b == self.gold_ore => Some((GOLD, 1)),
             b if b == self.log => Some((WOOD, 1)),

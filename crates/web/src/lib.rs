@@ -1,4 +1,4 @@
-//! Browser entry point. Owns the canvas, DOM input events, the frame loop, the renderer and the
+﻿//! Browser entry point. Owns the canvas, DOM input events, the frame loop, the renderer and the
 //! HTML HUD, and forwards everything to the platform-neutral game `App`.
 
 #![cfg(target_arch = "wasm32")]
@@ -146,6 +146,26 @@ fn frame(s: &mut State) {
         }
     }
 
+    // The approval bubble follows its anchor in the world.
+    let pending = s.app.world.resource::<HudState>().pending.clone();
+    if let Some(el) = element("confirm") {
+        let style = el.style();
+        match pending.as_ref().and_then(|p| p.at.map(|at| (p, at))) {
+            Some((p, [x, y])) => {
+                let vw = s.canvas.client_width() as f32;
+                let x = x.clamp(160.0_f32.min(vw * 0.5), (vw - 160.0).max(vw * 0.5));
+                let _ = style.set_property("display", "block");
+                let _ = style.set_property("left", &format!("{x}px"));
+                let _ = style.set_property("top", &format!("{}px", y.max(90.0)));
+                el.set_class_name(if p.allowed { "" } else { "blocked" });
+                set_text("confirm-text", &p.text);
+            }
+            None => {
+                let _ = style.set_property("display", "none");
+            }
+        }
+    }
+
     s.hud_timer -= dt;
     if s.hud_timer <= 0.0 {
         s.hud_timer = 0.1;
@@ -214,6 +234,7 @@ fn map_key(code: &str) -> Option<Key> {
         "ShiftLeft" | "ShiftRight" => Key::Shift,
         "ControlLeft" | "ControlRight" => Key::Ctrl,
         "Escape" => Key::Escape,
+        "Enter" | "NumpadEnter" => Key::Enter,
         _ => {
             if let Some(d) = code.strip_prefix("Digit") {
                 Key::Digit(d.parse().ok()?)
@@ -228,6 +249,11 @@ fn map_key(code: &str) -> Option<Key> {
 
 /// Map a toolbar button's `data-key` to a key.
 fn map_data_key(k: &str) -> Option<Key> {
+    match k {
+        "Enter" => return Some(Key::Enter),
+        "Escape" => return Some(Key::Escape),
+        _ => {}
+    }
     match k.parse::<u8>() {
         Ok(d) => Some(Key::Digit(d)),
         Err(_) => k.chars().next().map(|c| Key::Char(c.to_ascii_uppercase())),
@@ -323,7 +349,7 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
     listen(canvas_target, "contextmenu", |e: web_sys::Event| e.prevent_default())?;
 
     // Toolbar buttons act like their hotkeys.
-    if let Ok(list) = document.query_selector_all("#toolbar button") {
+    if let Ok(list) = document.query_selector_all("#toolbar button, #confirm button") {
         for idx in 0..list.length() {
             let Some(node) = list.item(idx) else { continue };
             let Some(el) = node.dyn_ref::<Element>() else { continue };

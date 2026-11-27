@@ -40,12 +40,6 @@ pub struct Jobs {
 }
 
 impl Jobs {
-    fn post(&mut self, job: WorkJob, key: IVec3) {
-        if self.reserved.insert(key) {
-            self.board.post(job, key.as_vec3() + Vec3::splat(0.5));
-        }
-    }
-
     fn rebuild_reserved(&mut self, forest: &Forest) {
         self.reserved = self.board.iter().map(|(_, j)| job_key(&j.data, forest)).collect();
     }
@@ -135,44 +129,153 @@ fn spawn_worker(world: &mut World, near: Vec3) {
 // Command handlers (called from `commands::apply_commands`)
 // ---------------------------------------------------------------------------------------------
 
-const MAX_AREA: i32 = 64;
+/// Largest side of a designation rectangle or wall line, in blocks.
+pub const MAX_AREA: i32 = 64;
 
-fn clamp_rect(min: IVec2, max: IVec2) -> (IVec2, IVec2) {
+pub fn clamp_rect(min: IVec2, max: IVec2) -> (IVec2, IVec2) {
     let (lo, hi) = (min.min(max), min.max(max));
     (lo, hi.min(lo + IVec2::splat(MAX_AREA - 1)))
 }
 
-pub fn designate(world: &mut World, kind: DesignationKind, min: IVec2, max: IVec2) {
-    let (lo, hi) = clamp_rect(min, max);
-    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
-        let (vw, reg, blocks, nav, forest) = (
-            world.resource::<VoxelWorld>(),
-            world.resource::<BlockRegistry>(),
-            world.resource::<Blocks>(),
-            world.resource::<Navigation>(),
-            world.resource::<Forest>(),
-        );
-        match kind {
-            DesignationKind::Dig => {
-                for z in lo.y..=hi.y {
-                    for x in lo.x..=hi.x {
-                        let Some(top) = nav.surface_at(IVec2::new(x, z)) else { continue };
-                        let p = top - IVec3::Y;
-                        let b = vw.get(p);
-                        let def = reg.get(b);
-                        if def.solid && def.hardness > 0 && b != blocks.log && b != blocks.leaves {
-                            jobs.post(WorkJob::Dig(p), p);
-                        }
+fn in_rect(c: IVec2, lo: IVec2, hi: IVec2) -> bool {
+    c.cmpge(lo).all() && c.cmple(hi).all()
+}
+
+/// Read-only view of what designations need. Shared by the command handlers (which post the
+/// jobs) and the controls (which preview and summarise an order before it is confirmed), so the
+/// two can never disagree.
+pub struct Planner<'a> {
+    pub world: &'a VoxelWorld,
+    pub reg: &'a BlockRegistry,
+    pub blocks: &'a Blocks,
+    pub nav: &'a Navigation,
+    pub forest: &'a Forest,
+    pub keep: &'a Keep,
+    pub jobs: &'a Jobs,
+}
+
+impl Planner<'_> {
+    /// Top blocks of the columns in the rectangle that can be dug.
+    pub fn dig_targets(&self, min: IVec2, max: IVec2) -> Vec<IVec3> {
+        let (lo, hi) = clamp_rect(min, max);
+        let mut out = Vec::new();
+        for z in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let Some(top) = self.nav.surface_at(IVec2::new(x, z)) else { continue };
+                let p = top - IVec3::Y;
+                let b = self.world.get(p);
+                let def = self.reg.get(b);
+                if def.solid && def.hardness > 0 && b != self.blocks.log && !self.jobs.reserved.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
+    /// Standing trees whose trunk is in the rectangle.
+    pub fn chop_targets(&self, min: IVec2, max: IVec2) -> Vec<usize> {
+        let (lo, hi) = clamp_rect(min, max);
+        (self.forest.trees.iter().enumerate())
+            .filter(|(_, t)| {
+                in_rect(IVec2::new(t.base.x, t.base.z), lo, hi)
+                    && t.standing(self.world, self.blocks.log)
+                    && !self.jobs.reserved.contains(&t.base)
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Empty cells a wall along the line would fill.
+    pub fn wall_targets(&self, from: IVec2, to: IVec2, height: i32) -> Vec<IVec3> {
+        let mut out = Vec::new();
+        for c in line(from, to).into_iter().take(MAX_AREA as usize) {
+            let Some(surface) = self.nav.surface_at(c) else { continue };
+            let center = surface.as_vec3() + Vec3::splat(0.5);
+            if self.keep.distance_xz(center) < 0.5 || self.nav.grid.is_water(c - self.nav.grid.origin) {
+                continue;
+            }
+            for k in 0..height.clamp(1, 8) {
+                let p = surface + IVec3::Y * k;
+                if self.world.get(p).is_air() && !self.jobs.reserved.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
+    /// Player-built blocks (walls, turret mounts) in the rectangle, top first.
+    pub fn deconstruct_targets(&self, min: IVec2, max: IVec2) -> Vec<IVec3> {
+        let (lo, hi) = clamp_rect(min, max);
+        let built = |b: BlockId| b == self.blocks.wall || b == self.blocks.turret_base;
+        let mut out = Vec::new();
+        for z in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let Some(top) = self.nav.surface_at(IVec2::new(x, z)) else { continue };
+                // Built blocks sit on the terrain, so they're within a few blocks of the top.
+                for y in (top.y - 12..top.y).rev() {
+                    let p = IVec3::new(x, y, z);
+                    if built(self.world.get(p)) && !self.jobs.reserved.contains(&p) {
+                        out.push(p);
                     }
                 }
             }
-            DesignationKind::Chop => {
-                for (i, t) in forest.trees.iter().enumerate() {
-                    let c = IVec2::new(t.base.x, t.base.z);
-                    if c.cmpge(lo).all() && c.cmple(hi).all() && t.standing(vw, blocks.log) {
-                        jobs.post(WorkJob::Chop(i), t.base);
-                    }
-                }
+        }
+        out
+    }
+
+    /// Jobs (designations and blueprints) in the rectangle.
+    pub fn jobs_in(&self, min: IVec2, max: IVec2) -> usize {
+        let (lo, hi) = clamp_rect(min, max);
+        (self.jobs.board.iter())
+            .filter(|(_, j)| {
+                let k = job_key(&j.data, self.forest);
+                in_rect(IVec2::new(k.x, k.z), lo, hi)
+            })
+            .count()
+    }
+}
+
+/// Run `f` with a [`Planner`] and mutable access to the job board.
+fn with_planner<R>(world: &mut World, f: impl FnOnce(&Planner, &mut JobBoard<WorkJob>) -> R) -> R {
+    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
+        let mut board = std::mem::take(&mut jobs.board);
+        let planner = Planner {
+            world: world.resource::<VoxelWorld>(),
+            reg: world.resource::<BlockRegistry>(),
+            blocks: world.resource::<Blocks>(),
+            nav: world.resource::<Navigation>(),
+            forest: world.resource::<Forest>(),
+            keep: world.resource::<Keep>(),
+            jobs: &jobs,
+        };
+        let r = f(&planner, &mut board);
+        jobs.board = board;
+        jobs.rebuild_reserved(world.resource::<Forest>());
+        r
+    })
+}
+
+pub fn designate(world: &mut World, kind: DesignationKind, min: IVec2, max: IVec2) {
+    with_planner(world, |p, board| match kind {
+        DesignationKind::Dig => {
+            for t in p.dig_targets(min, max) {
+                board.post(WorkJob::Dig(t), t.as_vec3() + Vec3::splat(0.5));
+            }
+        }
+        DesignationKind::Chop => {
+            for i in p.chop_targets(min, max) {
+                let base = p.forest.trees[i].base;
+                board.post(WorkJob::Chop(i), base.as_vec3() + Vec3::splat(0.5));
+            }
+        }
+        DesignationKind::Deconstruct => {
+            // Unbuilt blueprints in the area are simply dropped.
+            let (lo, hi) = clamp_rect(min, max);
+            board.retain(|j| !matches!(j, WorkJob::Build(b, _) if in_rect(IVec2::new(b.x, b.z), lo, hi)));
+            for t in p.deconstruct_targets(min, max) {
+                board.post(WorkJob::Dig(t), t.as_vec3() + Vec3::splat(0.5));
             }
         }
     });
@@ -184,8 +287,7 @@ pub fn cancel(world: &mut World, min: IVec2, max: IVec2) {
         let forest = world.resource::<Forest>();
         jobs.board.retain(|j| {
             let k = job_key(j, forest);
-            let c = IVec2::new(k.x, k.z);
-            !(c.cmpge(lo).all() && c.cmple(hi).all())
+            !in_rect(IVec2::new(k.x, k.z), lo, hi)
         });
         jobs.rebuild_reserved(forest);
     });
@@ -193,23 +295,13 @@ pub fn cancel(world: &mut World, min: IVec2, max: IVec2) {
 
 pub fn build_wall(world: &mut World, from: IVec2, to: IVec2, height: i32) {
     let wall = world.resource::<Blocks>().wall;
-    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
-        let (vw, nav, keep) = (world.resource::<VoxelWorld>(), world.resource::<Navigation>(), world.resource::<Keep>());
-        for c in line(from, to).into_iter().take(MAX_AREA as usize) {
-            let Some(surface) = nav.surface_at(c) else { continue };
-            let center = surface.as_vec3() + Vec3::splat(0.5);
-            if keep.distance_xz(center) < 0.5 || nav.grid.is_water(c - nav.grid.origin) {
-                continue;
-            }
-            for k in 0..height.clamp(1, 8) {
-                let p = surface + IVec3::Y * k;
-                if vw.get(p).is_air() {
-                    jobs.post(WorkJob::Build(p, wall), p);
-                }
-            }
+    with_planner(world, |p, board| {
+        for t in p.wall_targets(from, to, height) {
+            board.post(WorkJob::Build(t, wall), t.as_vec3() + Vec3::splat(0.5));
         }
     });
 }
+
 
 pub fn order_move(world: &mut World, units: &[Entity], to: IVec2) {
     const OFFSETS: [IVec2; 9] = [
@@ -353,10 +445,11 @@ fn worker_ai(
                     // Keep gathering the same resource nearby until full, then haul.
                     Some((r, n)) if n < CARRY_CAPACITY => jobs.board.find_nearest(pos, tick, |j| {
                         matches!(j, WorkJob::Dig(p) if blocks.dig_yield(world.get(*p)).is_none_or(|(y, _)| y == r)
-                            && p.as_vec3().distance(pos) < 12.0)
+                            && p.as_vec3().distance(pos) < 12.0
+                            && !jobs.reserved.contains(&(*p + IVec3::Y)))
                     }),
                     Some(_) => None,
-                    None => jobs.board.find_nearest(pos, tick, |j| job_ready(j, &world, &reg, &stock)),
+                    None => jobs.board.find_nearest(pos, tick, |j| job_ready(j, &world, &reg, &stock, &jobs.reserved)),
                 };
                 if let Some(id) = job {
                     let data = jobs.board.get(id).unwrap().data;
@@ -490,9 +583,11 @@ fn abandon(w: &mut Worker, jobs: &mut Jobs, tick: u64) {
     w.repaths = 0;
 }
 
-fn job_ready(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry, stock: &Stockpile) -> bool {
+fn job_ready(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry, stock: &Stockpile, reserved: &HashSet<IVec3>) -> bool {
     match *job {
-        WorkJob::Dig(_) | WorkJob::Chop(_) => true,
+        // Dig stacks from the top down: wait while the block above is also designated.
+        WorkJob::Dig(p) => !reserved.contains(&(p + IVec3::Y)),
+        WorkJob::Chop(_) => true,
         WorkJob::Build(p, _) => {
             let (r, n) = wall_cost();
             reg.is_solid(world.get(p - IVec3::Y)) && stock.0.get(r) >= n

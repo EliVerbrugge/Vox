@@ -10,6 +10,13 @@
   <body>
     <canvas id="game"></canvas>
     <div id="select-rect"></div>
+    <div id="confirm">
+      <div id="confirm-text"></div>
+      <div id="confirm-buttons">
+        <button data-key="Enter" id="confirm-yes" title="Confirm (Enter)">✓ Confirm</button>
+        <button data-key="Escape" id="confirm-no" title="Discard (Esc)">✕</button>
+      </div>
+    </div>
     <div id="top">
       <div id="hud-status"></div>
       <div id="hud-resources"></div>
@@ -23,8 +30,9 @@
         <button data-key="2"><kbd>2</kbd>Dig</button>
         <button data-key="3"><kbd>3</kbd>Chop</button>
         <button data-key="4"><kbd>4</kbd>Wall</button>
-        <button data-key="5"><kbd>5</kbd>Frost turret</button>
-        <button data-key="6"><kbd>6</kbd>Blast turret</button>
+        <button data-key="5"><kbd>5</kbd>Deconstruct</button>
+        <button data-key="6"><kbd>6</kbd>Frost turret</button>
+        <button data-key="7"><kbd>7</kbd>Blast turret</button>
         <button data-key="T" class="action"><kbd>T</kbd>Train worker</button>
         <button data-key="N" class="action"><kbd>N</kbd>Call wave</button>
       </div>

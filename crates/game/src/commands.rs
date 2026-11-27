@@ -1,4 +1,4 @@
-//! Player commands: the only way player intent enters the simulation.
+﻿//! Player commands: the only way player intent enters the simulation.
 //!
 //! Controls/UI push [`PlayerCommand`]s into the [`CommandQueue`]; they are applied at the start
 //! of the next fixed tick. Because the simulation is deterministic, a recorded command stream
@@ -17,6 +17,8 @@ pub enum DesignationKind {
     Dig,
     /// Fell trees.
     Chop,
+    /// Take down player-built blocks (walls, turret mounts), refunding stone.
+    Deconstruct,
 }
 
 #[derive(Debug, Clone, PartialEq)]

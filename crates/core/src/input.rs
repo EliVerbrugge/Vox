@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+﻿use std::collections::HashSet;
 
 use bevy_ecs::prelude::*;
 use glam::Vec2;
@@ -13,6 +13,7 @@ pub enum Key {
     Shift,
     Ctrl,
     Escape,
+    Enter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

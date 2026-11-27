@@ -121,16 +121,18 @@ fn draw_jobs(mesh: Res<UnitMesh>, jobs: Res<Jobs>, forest: Res<Forest>, mut rq: 
 
 fn draw_cursor(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation>, mut rq: ResMut<RenderQueue>) {
     let m = mesh.0;
-    let tint = match controls.tool {
+    let tint_for = |tool: Tool| match tool {
         Tool::Select => [1.0, 1.0, 1.0, 1.0],
         Tool::Dig => [1.0, 0.6, 0.2, 1.0],
         Tool::Chop => [0.5, 1.0, 0.4, 1.0],
         Tool::Wall => [0.55, 0.75, 1.0, 1.0],
+        Tool::Deconstruct => [1.0, 0.3, 0.3, 1.0],
         Tool::Turret(k) => k.color(),
     };
+    let tint = tint_for(controls.preview_tool);
     for &col in &controls.preview {
         let Some(s) = nav.surface_at(col) else { continue };
-        match controls.tool {
+        match controls.preview_tool {
             Tool::Wall => {
                 let c = s.as_vec3() + Vec3::new(0.5, 1.5, 0.5);
                 cube(&mut rq, m, c, Vec3::new(0.7, 3.0, 0.7), Quat::IDENTITY, tint);
@@ -146,10 +148,13 @@ fn draw_cursor(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation
         }
     }
     if controls.drag.is_none()
-        && let Some(h) = controls.hover {
-            let top: IVec3 = h.voxel + IVec3::Y;
-            cube(&mut rq, m, top.as_vec3() + Vec3::new(0.5, 0.03, 0.5), Vec3::new(1.02, 0.05, 1.02), Quat::IDENTITY, tint);
-        }
+        && controls.pending.is_none()
+        && let Some(h) = controls.hover
+    {
+        let top: IVec3 = h.voxel + IVec3::Y;
+        let t = tint_for(controls.tool);
+        cube(&mut rq, m, top.as_vec3() + Vec3::new(0.5, 0.03, 0.5), Vec3::new(1.02, 0.05, 1.02), Quat::IDENTITY, t);
+    }
 }
 
 /// Ray vs box slab test; returns the entry distance.

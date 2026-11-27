@@ -22,6 +22,16 @@ pub struct HudState {
     pub tool: usize,
     /// Selection rectangle in CSS pixels (min, max).
     pub select_rect: Option<[f32; 4]>,
+    /// Order awaiting approval: its text, whether it can be confirmed, and where to show the
+    /// bubble (CSS pixels; `None` = off-screen).
+    pub pending: Option<PendingView>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingView {
+    pub text: String,
+    pub allowed: bool,
+    pub at: Option<[f32; 2]>,
 }
 
 pub struct HudPlugin;
@@ -76,4 +86,9 @@ fn update_hud(
         h.hint = format!("{} · costs {} · {}", controls.tool.hint(), cost.join(", "), h.hint);
     }
     h.select_rect = controls.select_rect.map(|(a, b)| [a.x, a.y, b.x, b.y]);
+    h.pending = controls.pending.as_ref().map(|o| PendingView {
+        text: o.summary.clone(),
+        allowed: o.allowed,
+        at: controls.pending_screen.map(|p| [p.x, p.y]),
+    });
 }

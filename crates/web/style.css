@@ -127,6 +127,66 @@ kbd {
   color: var(--muted);
 }
 
+#confirm {
+  position: fixed;
+  display: none;
+  transform: translate(-50%, calc(-100% - 14px));
+  max-width: min(360px, calc(100vw - 32px));
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  box-shadow: 0 6px 20px #0008;
+  text-align: center;
+}
+
+#confirm::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -7px;
+  margin-left: -7px;
+  border: 7px solid transparent;
+  border-bottom: 0;
+  border-top-color: var(--panel);
+}
+
+#confirm-text {
+  margin-bottom: 6px;
+}
+
+#confirm-buttons {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+}
+
+#confirm button {
+  padding: 4px 12px;
+  font: inherit;
+  color: var(--text);
+  background: #ffffff14;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+#confirm button:hover {
+  background: #ffffff26;
+}
+
+#confirm-yes {
+  background: #2f8f4e !important;
+}
+
+#confirm-yes:hover {
+  background: #37a85b !important;
+}
+
+#confirm.blocked #confirm-yes {
+  display: none;
+}
+
 #select-rect {
   position: fixed;
   display: none;

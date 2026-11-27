@@ -1,5 +1,9 @@
 //! RTS controls: camera, picking, tools, selection. Runs in the frame schedule and only *reads*
 //! the simulation; every action becomes a [`PlayerCommand`].
+//!
+//! Task orders (dig, chop, wall, deconstruct, turret, cancel) are not sent right away: finishing
+//! a drag creates a [`PendingOrder`] that the player confirms (Enter / ✓) or discards
+//! (Esc / ✕). Unit moves are immediate, as is usual for RTS games.
 
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec2, IVec3, Mat4, Vec2, Vec3};
@@ -11,11 +15,12 @@ use vs_voxel::{BlockRegistry, RayHit, VoxelWorld, raycast};
 use crate::FrameSet;
 use crate::commands::{CommandQueue, DesignationKind, PlayerCommand};
 use crate::enemy::{WavePhase, Waves};
-use crate::workers::line as grid_line;
 use crate::keep::Keep;
 use crate::nav::Navigation;
+use crate::resources::{self, Stockpile};
 use crate::turrets::TurretKind;
-use crate::workers::Worker;
+use crate::workers::{Jobs, MAX_AREA, Planner, Worker, clamp_rect, line as grid_line, wall_cost};
+use crate::world::{Blocks, Forest};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -23,13 +28,21 @@ pub enum Tool {
     Dig,
     Chop,
     Wall,
+    Deconstruct,
     Turret(TurretKind),
 }
 
 impl Tool {
     /// Tools in hotkey order (key 1 = first).
-    pub const ALL: [Tool; 6] =
-        [Tool::Select, Tool::Dig, Tool::Chop, Tool::Wall, Tool::Turret(TurretKind::Frost), Tool::Turret(TurretKind::Blast)];
+    pub const ALL: [Tool; 7] = [
+        Tool::Select,
+        Tool::Dig,
+        Tool::Chop,
+        Tool::Wall,
+        Tool::Deconstruct,
+        Tool::Turret(TurretKind::Frost),
+        Tool::Turret(TurretKind::Blast),
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -37,6 +50,7 @@ impl Tool {
             Tool::Dig => "Dig",
             Tool::Chop => "Chop",
             Tool::Wall => "Wall",
+            Tool::Deconstruct => "Deconstruct",
             Tool::Turret(k) => k.name(),
         }
     }
@@ -44,11 +58,17 @@ impl Tool {
     pub fn hint(self) -> &'static str {
         match self {
             Tool::Select => "Click or drag to select workers · Right-click to move them",
-            Tool::Dig => "Drag to dig the top layer (stone, ore) · Ctrl+drag cancels",
-            Tool::Chop => "Drag over trees to fell them for wood · Ctrl+drag cancels",
+            Tool::Dig => "Drag to dig the top layer (stone, ore) · Ctrl+drag cancels orders",
+            Tool::Chop => "Drag over trees to fell them for wood · Ctrl+drag cancels orders",
             Tool::Wall => "Drag a line to blueprint a 3-high stone wall (1 stone per block)",
+            Tool::Deconstruct => "Drag over walls or turrets to take them down (refunds stone)",
             Tool::Turret(_) => "Click the ground to place",
         }
+    }
+
+    /// Does this tool select an area (vs. a line or a single spot)?
+    fn is_area(self) -> bool {
+        matches!(self, Tool::Dig | Tool::Chop | Tool::Deconstruct)
     }
 }
 
@@ -66,6 +86,22 @@ impl RtsCamera {
     }
 }
 
+/// An order waiting for the player's approval.
+#[derive(Debug, Clone)]
+pub struct PendingOrder {
+    pub command: PlayerCommand,
+    /// One-line description, e.g. "Dig 24 blocks".
+    pub summary: String,
+    /// The tool that created it (decides the preview colour).
+    pub tool: Tool,
+    /// Columns to highlight while waiting.
+    pub preview: Vec<IVec2>,
+    /// World point the approval bubble is anchored to.
+    pub anchor: Vec3,
+    /// False when the order can't be carried out (e.g. too expensive); only "discard" is offered.
+    pub allowed: bool,
+}
+
 /// UI state (not simulation state).
 #[derive(Resource, Debug)]
 pub struct Controls {
@@ -77,8 +113,13 @@ pub struct Controls {
     pub drag: Option<(Vec2, Option<IVec3>)>,
     /// Current drag rectangle in screen pixels (selection box), for the HUD.
     pub select_rect: Option<(Vec2, Vec2)>,
-    /// Columns the current drag would affect, for previews.
+    /// Columns the current drag (or pending order) would affect, for previews.
     pub preview: Vec<IVec2>,
+    /// Tool whose colour the preview should use.
+    pub preview_tool: Tool,
+    pub pending: Option<PendingOrder>,
+    /// Screen position of the pending order's bubble (None if off-screen or no order).
+    pub pending_screen: Option<Vec2>,
 }
 
 const PAN_SPEED: f32 = 1.1;
@@ -86,6 +127,7 @@ const ROTATE_SPEED: f32 = 1.8;
 const MIN_DISTANCE: f32 = 12.0;
 const MAX_DISTANCE: f32 = 140.0;
 const CLICK_PIXELS: f32 = 6.0;
+pub const WALL_HEIGHT: i32 = 3;
 
 pub struct ControlsPlugin;
 
@@ -100,8 +142,11 @@ impl Plugin for ControlsPlugin {
             drag: None,
             select_rect: None,
             preview: Vec::new(),
+            preview_tool: Tool::Select,
+            pending: None,
+            pending_screen: None,
         });
-        app.frame.add_systems((camera_control, pick, tool_input).chain().in_set(FrameSet::Controls));
+        app.frame.add_systems((camera_control, pick, tool_input, place_bubble).chain().in_set(FrameSet::Controls));
     }
 }
 
@@ -133,10 +178,10 @@ fn camera_control(input: Res<Input>, time: Res<Time>, nav: Res<Navigation>, mut 
     }
 
     // Keep the focus inside the map and glide its height along the terrain.
-    let half = nav.grid.size.as_vec2() * 0.5;
+    let size = nav.grid.size.as_vec2();
     let o = nav.grid.origin.as_vec2();
-    cam.focus.x = cam.focus.x.clamp(o.x + 8.0, o.x + half.x * 2.0 - 8.0);
-    cam.focus.z = cam.focus.z.clamp(o.y + 8.0, o.y + half.y * 2.0 - 8.0);
+    cam.focus.x = cam.focus.x.clamp(o.x + 8.0, o.x + size.x - 8.0);
+    cam.focus.z = cam.focus.z.clamp(o.y + 8.0, o.y + size.y - 8.0);
     if let Some(h) = nav.ground(cam.focus.x, cam.focus.z) {
         cam.focus.y += (h as f32 - cam.focus.y) * (dt * 4.0).min(1.0);
     }
@@ -168,27 +213,141 @@ fn pick(input: Res<Input>, rq: Res<RenderQueue>, world: Res<VoxelWorld>, reg: Re
     });
 }
 
+/// Columns covered by a drag from `a` to `b` for `tool`.
+fn drag_columns(tool: Tool, a: IVec2, b: IVec2) -> Vec<IVec2> {
+    if tool.is_area() {
+        let (lo, hi) = clamp_rect(a, b);
+        (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z))).collect()
+    } else if tool == Tool::Wall {
+        let mut l = grid_line(a, b);
+        l.truncate(MAX_AREA as usize);
+        l
+    } else {
+        vec![b]
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Turn a finished drag into an order awaiting approval. `None` if it would do nothing.
+fn make_order(tool: Tool, a: IVec2, b: IVec2, cancel: bool, planner: &Planner, stock: &Stockpile) -> Option<PendingOrder> {
+    let preview = drag_columns(tool, a, b);
+    let (command, summary, allowed) = if cancel && tool != Tool::Select {
+        let n = planner.jobs_in(a, b);
+        if n == 0 {
+            return None;
+        }
+        (PlayerCommand::Cancel { min: a, max: b }, format!("Cancel {} here?", plural(n, "order", "orders")), true)
+    } else {
+        match tool {
+            Tool::Select => return None,
+            Tool::Dig => {
+                let n = planner.dig_targets(a, b).len();
+                if n == 0 {
+                    return None;
+                }
+                let cmd = PlayerCommand::Designate { kind: DesignationKind::Dig, min: a, max: b };
+                (cmd, format!("Dig {}?", plural(n, "block", "blocks")), true)
+            }
+            Tool::Chop => {
+                let n = planner.chop_targets(a, b).len();
+                if n == 0 {
+                    return None;
+                }
+                let cmd = PlayerCommand::Designate { kind: DesignationKind::Chop, min: a, max: b };
+                (cmd, format!("Fell {}?", plural(n, "tree", "trees")), true)
+            }
+            Tool::Deconstruct => {
+                let n = planner.deconstruct_targets(a, b).len();
+                if n == 0 {
+                    return None;
+                }
+                let cmd = PlayerCommand::Designate { kind: DesignationKind::Deconstruct, min: a, max: b };
+                (cmd, format!("Deconstruct {}? (+{n} stone)", plural(n, "block", "blocks")), true)
+            }
+            Tool::Wall => {
+                let n = planner.wall_targets(a, b, WALL_HEIGHT).len();
+                if n == 0 {
+                    return None;
+                }
+                let (r, per) = wall_cost();
+                let need = n as u32 * per;
+                let have = stock.0.get(r);
+                let shortfall = if have < need { format!(" — you have {have}, workers build as stone arrives") } else { String::new() };
+                let cmd = PlayerCommand::BuildWall { from: a, to: b, height: WALL_HEIGHT };
+                (cmd, format!("Build wall: {} for {need} {}{shortfall}?", plural(n, "block", "blocks"), resources::name(r).to_lowercase()), true)
+            }
+            Tool::Turret(kind) => {
+                let cost = kind.cost();
+                let price: Vec<String> =
+                    cost.0.iter().map(|(r, n)| format!("{n} {}", resources::name(*r).to_lowercase())).collect();
+                let ok = stock.0.can_afford(&cost);
+                let text = if ok {
+                    format!("Place {} for {}?", kind.name(), price.join(", "))
+                } else {
+                    format!("{} needs {} — not enough resources", kind.name(), price.join(", "))
+                };
+                (PlayerCommand::PlaceTurret { kind, column: b }, text, ok)
+            }
+        }
+    };
+    let last = *preview.last()?;
+    let anchor = planner.nav.surface_at(last).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 1.5, 0.5));
+    Some(PendingOrder { command, summary, tool, preview, anchor, allowed })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn tool_input(
     input: Res<Input>,
     rq: Res<RenderQueue>,
+    world: Res<VoxelWorld>,
+    reg: Res<BlockRegistry>,
+    blocks: Res<Blocks>,
     nav: Res<Navigation>,
+    forest: Res<Forest>,
+    keep: Res<Keep>,
+    jobs: Res<Jobs>,
+    stock: Res<Stockpile>,
     mut controls: ResMut<Controls>,
     mut queue: ResMut<CommandQueue>,
     waves: Res<Waves>,
     workers: Query<(Entity, &Position, &CharacterBody), With<Worker>>,
 ) {
     let c = &mut *controls;
+    let planner = Planner {
+        world: &world,
+        reg: &reg,
+        blocks: &blocks,
+        nav: &nav,
+        forest: &forest,
+        keep: &keep,
+        jobs: &jobs,
+    };
+
+    // --- Pending order: confirm or discard. -----------------------------------------------
+    if c.pending.is_some() {
+        if input.key_pressed(Key::Enter) {
+            let order = c.pending.take().unwrap();
+            if order.allowed {
+                queue.push(order.command);
+            }
+        } else if input.key_pressed(Key::Escape) {
+            c.pending = None;
+        }
+    } else if input.key_pressed(Key::Escape) {
+        c.tool = Tool::Select;
+        c.selection.clear();
+        c.drag = None;
+    }
+
     for (i, &tool) in Tool::ALL.iter().enumerate() {
         if input.key_pressed(Key::Digit(i as u8 + 1)) {
             c.tool = tool;
             c.drag = None;
+            c.pending = None;
         }
-    }
-    if input.key_pressed(Key::Escape) {
-        c.tool = Tool::Select;
-        c.selection.clear();
-        c.drag = None;
     }
     if input.key_pressed(Key::Char('T')) {
         queue.push(PlayerCommand::TrainWorker);
@@ -201,102 +360,76 @@ fn tool_input(
     let hover_col = c.hover.map(|h| IVec2::new(h.voxel.x, h.voxel.z));
 
     if input.button_pressed(MouseButton::Left) && !input.over_ui {
+        // Starting something new discards an order that was never confirmed.
+        c.pending = None;
         c.drag = Some((input.cursor, c.hover.map(|h| h.voxel)));
     }
 
-    // Live previews while dragging.
+    // --- Previews. -------------------------------------------------------------------------
     c.select_rect = None;
     c.preview.clear();
-    if let Some((start_px, start_voxel)) = c.drag {
-        match c.tool {
-            Tool::Select => {
-                if start_px.distance(input.cursor) > CLICK_PIXELS {
-                    c.select_rect = Some((start_px.min(input.cursor), start_px.max(input.cursor)));
-                }
+    c.preview_tool = c.tool;
+    if let Some(order) = &c.pending {
+        c.preview.clone_from(&order.preview);
+        c.preview_tool = order.tool;
+    } else if let Some((start_px, start_voxel)) = c.drag {
+        if c.tool == Tool::Select {
+            if start_px.distance(input.cursor) > CLICK_PIXELS {
+                c.select_rect = Some((start_px.min(input.cursor), start_px.max(input.cursor)));
             }
-            Tool::Dig | Tool::Chop => {
-                if let (Some(a), Some(b)) = (start_voxel, hover_col) {
-                    let (lo, hi) = (IVec2::new(a.x, a.z).min(b), IVec2::new(a.x, a.z).max(b));
-                    let hi = hi.min(lo + IVec2::splat(63));
-                    for z in lo.y..=hi.y {
-                        for x in lo.x..=hi.x {
-                            c.preview.push(IVec2::new(x, z));
-                        }
-                    }
-                }
-            }
-            Tool::Wall => {
-                if let (Some(a), Some(b)) = (start_voxel, hover_col) {
-                    c.preview = grid_line(IVec2::new(a.x, a.z), b);
-                    c.preview.truncate(64);
-                }
-            }
-            Tool::Turret(_) => {}
+        } else if let (Some(a), Some(b)) = (start_voxel, hover_col) {
+            c.preview = drag_columns(c.tool, IVec2::new(a.x, a.z), b);
         }
     } else if let (Tool::Turret(_), Some(col)) = (c.tool, hover_col) {
         c.preview.push(col);
     }
 
+    // --- Finish a drag. --------------------------------------------------------------------
     if input.button_released(MouseButton::Left)
-        && let Some((start_px, start_voxel)) = c.drag.take() {
-            let start_col = start_voxel.map(|v| IVec2::new(v.x, v.z));
-            match c.tool {
-                Tool::Select => {
-                    let vp = view_proj(&rq, &input);
-                    if start_px.distance(input.cursor) <= CLICK_PIXELS {
-                        let (origin, dir) = cursor_ray(&rq, &input);
-                        let hit = workers
-                            .iter()
-                            .filter_map(|(e, _, b)| crate::draw::ray_aabb(origin, dir, &b.aabb().inflate(0.2)).map(|t| (t, e)))
-                            .min_by(|a, b| a.0.total_cmp(&b.0));
-                        c.selection = hit.map(|(_, e)| vec![e]).unwrap_or_default();
-                    } else {
-                        let (lo, hi) = (start_px.min(input.cursor), start_px.max(input.cursor));
-                        c.selection = workers
-                            .iter()
-                            .filter(|(_, p, _)| {
-                                world_to_screen(vp, &input, p.0).is_some_and(|s| s.cmpge(lo).all() && s.cmple(hi).all())
-                            })
-                            .map(|(e, _, _)| e)
-                            .collect();
-                    }
-                }
-                Tool::Dig | Tool::Chop => {
-                    if let (Some(a), Some(b)) = (start_col, hover_col) {
-                        if input.key_down(Key::Ctrl) {
-                            queue.push(PlayerCommand::Cancel { min: a, max: b });
-                        } else {
-                            let kind = if c.tool == Tool::Dig { DesignationKind::Dig } else { DesignationKind::Chop };
-                            queue.push(PlayerCommand::Designate { kind, min: a, max: b });
-                        }
-                    }
-                }
-                Tool::Wall => {
-                    if let (Some(a), Some(b)) = (start_col, hover_col) {
-                        if input.key_down(Key::Ctrl) {
-                            queue.push(PlayerCommand::Cancel { min: a, max: b });
-                        } else {
-                            queue.push(PlayerCommand::BuildWall { from: a, to: b, height: 3 });
-                        }
-                    }
-                }
-                Tool::Turret(kind) => {
-                    if let Some(col) = hover_col {
-                        queue.push(PlayerCommand::PlaceTurret { kind, column: col });
-                    }
-                }
+        && let Some((start_px, start_voxel)) = c.drag.take()
+    {
+        if c.tool == Tool::Select {
+            let vp = view_proj(&rq, &input);
+            if start_px.distance(input.cursor) <= CLICK_PIXELS {
+                let (origin, dir) = cursor_ray(&rq, &input);
+                let hit = workers
+                    .iter()
+                    .filter_map(|(e, _, b)| crate::draw::ray_aabb(origin, dir, &b.aabb().inflate(0.2)).map(|t| (t, e)))
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                c.selection = hit.map(|(_, e)| vec![e]).unwrap_or_default();
+            } else {
+                let (lo, hi) = (start_px.min(input.cursor), start_px.max(input.cursor));
+                c.selection = workers
+                    .iter()
+                    .filter(|(_, p, _)| world_to_screen(vp, &input, p.0).is_some_and(|s| s.cmpge(lo).all() && s.cmple(hi).all()))
+                    .map(|(e, _, _)| e)
+                    .collect();
             }
+        } else if let Some(b) = hover_col {
+            let a = start_voxel.map_or(b, |v| IVec2::new(v.x, v.z));
+            let a = if matches!(c.tool, Tool::Turret(_)) { b } else { a };
+            c.pending = make_order(c.tool, a, b, input.key_down(Key::Ctrl), &planner, &stock);
         }
+    }
 
     if input.button_pressed(MouseButton::Right) {
-        if c.tool != Tool::Select {
+        if c.pending.is_some() {
+            c.pending = None;
+        } else if c.tool != Tool::Select {
             c.tool = Tool::Select;
             c.drag = None;
         } else if let (false, Some(col)) = (c.selection.is_empty(), hover_col)
-            && nav.surface_at(col).is_some() {
-                queue.push(PlayerCommand::MoveUnits { units: c.selection.clone(), to: col });
-            }
+            && nav.surface_at(col).is_some()
+        {
+            queue.push(PlayerCommand::MoveUnits { units: c.selection.clone(), to: col });
+        }
     }
+}
+
+/// Keep the approval bubble attached to its spot in the world as the camera moves.
+fn place_bubble(input: Res<Input>, rq: Res<RenderQueue>, mut controls: ResMut<Controls>) {
+    let vp = view_proj(&rq, &input);
+    controls.pending_screen = controls.pending.as_ref().and_then(|o| world_to_screen(vp, &input, o.anchor));
 }
 
 /// Project a world point to screen pixels; `None` if behind the camera.
