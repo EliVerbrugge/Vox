@@ -7,6 +7,8 @@ use vs_voxel::{BlockRegistry, VoxelWorld};
 pub struct VoxelGeometry<'a> {
     pub world: &'a VoxelWorld,
     pub registry: &'a BlockRegistry,
+    /// Solid blocks this body may pass through anyway (e.g. doors, for friendly units).
+    pub passable: &'a [vs_voxel::BlockId],
 }
 
 impl StaticGeometry for VoxelGeometry<'_> {
@@ -17,7 +19,8 @@ impl StaticGeometry for VoxelGeometry<'_> {
             for z in min.z..=max.z {
                 for x in min.x..=max.x {
                     let p = IVec3::new(x, y, z);
-                    if self.registry.is_solid(self.world.get(p)) {
+                    let b = self.world.get(p);
+                    if self.registry.is_solid(b) && !self.passable.contains(&b) {
                         let lo = p.as_vec3();
                         out.push(Aabb::new(lo, lo + Vec3::ONE));
                     }

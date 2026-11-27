@@ -8,6 +8,7 @@ pub mod buildings;
 pub mod commands;
 pub mod controls;
 pub mod draw;
+pub mod effects;
 pub mod enemy;
 pub mod hud;
 pub mod keep;
@@ -15,6 +16,7 @@ pub mod menu;
 pub mod nav;
 pub mod resources;
 pub mod rng;
+pub mod stats;
 pub mod turrets;
 pub mod workers;
 pub mod world;
@@ -60,10 +62,12 @@ pub fn build_app() -> App {
         .add_plugin(turrets::TurretsPlugin)
         .add_plugin(buildings::BuildingsPlugin)
         .add_plugin(enemy::EnemyPlugin)
+        .add_plugin(stats::StatsPlugin)
         .add_plugin(commands::CommandsPlugin)
         .add_plugin(controls::ControlsPlugin)
         .add_plugin(menu::MenuPlugin)
         .add_plugin(draw::DrawPlugin)
+        .add_plugin(effects::EffectsPlugin)
         .add_plugin(hud::HudPlugin);
     app
 }

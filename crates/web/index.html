@@ -19,22 +19,30 @@
         <button data-key="Escape" id="confirm-no" title="Discard (Esc)">✕</button>
       </div>
     </div>
-    <div id="top">
+
+    <div id="top" class="panel">
       <div id="hud-status"></div>
-      <div id="hud-resources"></div>
-      <div id="hud-banner"></div>
+      <div id="keep-bar" title="Keep health">
+        <div id="keep-fill"></div>
+        <span id="keep-text"></span>
+      </div>
     </div>
+    <div id="hud-banner"></div>
+    <div id="resources" class="panel"></div>
     <div id="hud-perf"></div>
+
     <div id="bottom">
       <div id="hud-hint"></div>
-      <div id="bar">
+      <div id="bar" class="panel">
         <button id="current-tool" title="Build menu (Space)">
           <span id="current-icon">👆</span><span id="current-name">Select</span><kbd>Space</kbd>
         </button>
         <button data-key="T" class="action"><kbd>T</kbd>Train worker</button>
+        <button data-key="R" class="action" id="recall-button"><kbd>R</kbd><span id="recall-label">Recall workers</span></button>
         <button data-key="N" class="action"><kbd>N</kbd>Call wave</button>
       </div>
     </div>
+
     <div id="radial">
       <div id="radial-ring"></div>
       <div id="radial-center">
@@ -42,14 +50,15 @@
         <div id="radial-detail"></div>
       </div>
     </div>
-    <div id="menu">
-      <div id="menu-panel">
+
+    <div id="menu" class="screen">
+      <div class="screen-panel">
         <h2>Paused</h2>
-        <div id="menu-main">
+        <div id="menu-main" class="stack">
           <button data-menu="resume">Resume</button>
           <button data-menu="restart">Restart game</button>
         </div>
-        <div id="menu-confirm">
+        <div id="menu-confirm" class="stack">
           <p>Restart? All progress in this game will be lost.</p>
           <button data-menu="restart-yes" class="danger">Yes, restart</button>
           <button data-menu="restart-no">Cancel</button>
@@ -57,6 +66,17 @@
         <p class="menu-help">Esc to resume · WASD pan · Q/E or middle-drag rotate · wheel zoom</p>
       </div>
     </div>
+
+    <div id="gameover" class="screen">
+      <div class="screen-panel wide">
+        <h2>The keep has fallen</h2>
+        <table id="gameover-stats"></table>
+        <div class="stack">
+          <button data-menu="restart-yes" class="primary">Play again</button>
+        </div>
+      </div>
+    </div>
+
     <div id="overlay">Loading…</div>
   </body>
 </html>

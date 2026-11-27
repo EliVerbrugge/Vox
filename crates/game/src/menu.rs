@@ -60,8 +60,14 @@ impl Plugin for MenuPlugin {
     }
 }
 
-fn toggle_menu(input: Res<Input>, controls: Res<Controls>, mut menu: ResMut<Menu>, mut sim: ResMut<SimControl>) {
-    if !input.key_pressed(Key::Escape) {
+fn toggle_menu(
+    input: Res<Input>,
+    controls: Res<Controls>,
+    stats: Res<crate::stats::GameStats>,
+    mut menu: ResMut<Menu>,
+    mut sim: ResMut<SimControl>,
+) {
+    if !input.key_pressed(Key::Escape) || stats.over {
         return;
     }
     if menu.open {

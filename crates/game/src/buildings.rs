@@ -283,6 +283,7 @@ fn update_buildings(
     world: Res<VoxelWorld>,
     jobs: Res<Jobs>,
     mut stock: ResMut<Stockpile>,
+    mut stats: ResMut<crate::stats::GameStats>,
     mut q: Query<(Entity, &mut Building)>,
 ) {
     if !time.tick.is_multiple_of(10) {
@@ -299,6 +300,7 @@ fn update_buildings(
         let placed = b.blocks.iter().filter(|(p, blk)| world.get(*p) == *blk).count();
         if placed == b.blocks.len() {
             b.complete = true;
+            stats.buildings_built += 1;
             activate(&mut commands, e, &b);
             continue;
         }

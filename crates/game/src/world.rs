@@ -33,13 +33,15 @@ pub struct Blocks {
     pub planks: BlockId,
     pub beam: BlockId,
     pub crop_bed: BlockId,
+    /// Workers walk through doors; enemies have to break them (a bit weaker than walls).
+    pub door: BlockId,
 }
 
 impl Blocks {
     /// What a worker gets for digging out `b`.
     pub fn dig_yield(&self, b: BlockId) -> Option<(ResourceId, u32)> {
         match b {
-            b if b == self.stone || b == self.wall || b == self.turret_base => Some((STONE, 1)),
+            b if b == self.stone || b == self.wall || b == self.turret_base || b == self.door => Some((STONE, 1)),
             b if b == self.iron_ore => Some((IRON, 1)),
             b if b == self.gold_ore => Some((GOLD, 1)),
             b if b == self.log || b == self.planks || b == self.beam => Some((WOOD, 1)),
@@ -49,7 +51,7 @@ impl Blocks {
 
     /// Blocks the player placed (walls, stairs, buildings) — what Deconstruct takes down.
     pub fn is_player_built(&self, b: BlockId) -> bool {
-        [self.wall, self.turret_base, self.planks, self.beam, self.crop_bed].contains(&b)
+        [self.wall, self.turret_base, self.planks, self.beam, self.crop_bed, self.door].contains(&b)
     }
 }
 
@@ -127,6 +129,7 @@ impl Plugin for WorldPlugin {
             planks: def(BlockDef::solid("planks", [0.74, 0.56, 0.34], 4)),
             beam: def(BlockDef::solid("beam", [0.44, 0.30, 0.18], 4)),
             crop_bed: def(BlockDef::solid("crop bed", [0.42, 0.29, 0.17], 2).with_sides([0.55, 0.40, 0.25])),
+            door: def(BlockDef::solid("door", [0.50, 0.33, 0.20], 7)),
             water: def(BlockDef::liquid("water", [0.22, 0.52, 0.82])),
             // Foliage is drawn but not solid: units walk under canopies (keeps forests navigable).
             leaves: def(BlockDef { solid: false, ..BlockDef::solid("leaves", [0.28, 0.58, 0.23], 1) }),

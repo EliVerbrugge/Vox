@@ -14,6 +14,7 @@ use vs_voxel_adapters::VoxelGeometry;
 use crate::SimSet;
 use crate::keep::Keep;
 use crate::nav::Navigation;
+use crate::effects::Effects;
 use crate::rng::Rng;
 use crate::workers::Worker;
 
@@ -50,7 +51,7 @@ const ATTACK_INTERVAL: f32 = 0.8;
 const KEEP_DAMAGE: f32 = 3.0;
 const WORKER_DAMAGE: f32 = 2.0;
 const SPAWN_RADIUS: f32 = 105.0;
-const FIRST_INTERMISSION: f32 = 120.0;
+const FIRST_INTERMISSION: f32 = 480.0;
 const INTERMISSION: f32 = 60.0;
 const SEPARATION_RADIUS: f32 = 0.9;
 
@@ -89,6 +90,7 @@ fn wave_director(
     keep: Res<Keep>,
     nav: Res<Navigation>,
     mut rng: ResMut<Rng>,
+    mut fx: ResMut<Effects>,
     enemies: Query<(), With<Enemy>>,
 ) {
     let dt = time.fixed_dt;
@@ -105,7 +107,7 @@ fn wave_director(
         WavePhase::Intermission { remaining } => WavePhase::Intermission { remaining: remaining - dt },
         WavePhase::Spawning { left: 0, .. } => WavePhase::Fighting,
         WavePhase::Spawning { left, timer } if timer <= 0.0 => {
-            spawn_enemy(&mut commands, &keep, &nav, &mut rng, wave_hp(waves.wave));
+            spawn_enemy(&mut commands, &keep, &nav, &mut rng, wave_hp(waves.wave), &mut fx);
             WavePhase::Spawning { left: left - 1, timer: 0.5 }
         }
         WavePhase::Spawning { left, timer } => WavePhase::Spawning { left, timer: timer - dt },
@@ -114,7 +116,7 @@ fn wave_director(
     };
 }
 
-fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32) {
+fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, fx: &mut Effects) {
     // Pick a reachable point on a ring around the keep.
     for _ in 0..16 {
         let a = rng.range(0.0, std::f32::consts::TAU);
@@ -129,6 +131,7 @@ fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut
             CharacterBody::new(pos, ENEMY_HALF),
             Position(pos),
         ));
+        fx.poof(pos + Vec3::Y * 0.8, [0.55, 0.45, 0.5, 1.0]);
         return;
     }
 }
@@ -143,7 +146,7 @@ fn enemy_ai(
     mut keep: ResMut<Keep>,
     mut damage: ResMut<BlockDamage>,
     mut q: Query<(&mut Enemy, &mut CharacterBody, &mut Position, &Status), Without<Worker>>,
-    mut workers: Query<(&Position, &mut Health), (With<Worker>, Without<Enemy>)>,
+    mut workers: Query<(&Position, &mut Health, &Worker), Without<Enemy>>,
     mut scratch: Local<Vec<Aabb>>,
     mut buckets: Local<HashMap<IVec2, Vec<Vec2>>>,
 ) {
@@ -171,8 +174,8 @@ fn enemy_ai(
         } else {
             // Hit a worker in reach, otherwise march.
             let center = body.aabb().center();
-            let victim = workers.iter_mut().find(|(p, h)| !h.dead() && p.0.distance_squared(center) < 1.6 * 1.6);
-            if let Some((_, mut h)) = victim {
+            let victim = workers.iter_mut().find(|(p, h, w)| !w.sheltered && !h.dead() && p.0.distance_squared(center) < 1.6 * 1.6);
+            if let Some((_, mut h, _)) = victim {
                 if enemy.attack_cooldown <= 0.0 {
                     h.damage(WORKER_DAMAGE);
                     enemy.attack_cooldown = ATTACK_INTERVAL;
@@ -217,7 +220,7 @@ fn enemy_ai(
         body.velocity.x = wish.x;
         body.velocity.z = wish.y;
         body.velocity += physics.gravity * dt;
-        let geo = VoxelGeometry { world: &world, registry: &registry };
+        let geo = VoxelGeometry { world: &world, registry: &registry, passable: &[] };
         let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
         if (res.blocked[0] || res.blocked[2]) && body.grounded && wish != Vec2::ZERO {
             body.velocity.y = JUMP_SPEED;
@@ -242,9 +245,16 @@ fn enemy_ai(
     }
 }
 
-fn enemy_deaths(mut commands: Commands, q: Query<(Entity, &Health, &CharacterBody), With<Enemy>>) {
+fn enemy_deaths(
+    mut commands: Commands,
+    mut stats: ResMut<crate::stats::GameStats>,
+    q: Query<(Entity, &Health, &CharacterBody), With<Enemy>>,
+) {
     for (e, h, body) in &q {
         if h.dead() || body.position.y < -20.0 {
+            if h.dead() {
+                stats.enemies_killed += 1;
+            }
             commands.entity(e).despawn();
         }
     }

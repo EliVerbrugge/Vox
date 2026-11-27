@@ -31,18 +31,20 @@ pub enum Tool {
     Chop,
     Wall,
     Stairs,
+    Door,
     Deconstruct,
     Building(BuildingKind),
 }
 
 impl Tool {
     /// Every tool, in menu order. The first ten have number-key shortcuts (1–9, 0).
-    pub const ALL: [Tool; 12] = [
+    pub const ALL: [Tool; 13] = [
         Tool::Select,
         Tool::Dig,
         Tool::Chop,
         Tool::Wall,
         Tool::Stairs,
+        Tool::Door,
         Tool::Deconstruct,
         Tool::Building(BuildingKind::Turret(TurretKind::Frost)),
         Tool::Building(BuildingKind::Turret(TurretKind::Blast)),
@@ -68,6 +70,7 @@ impl Tool {
             Tool::Chop => "Chop",
             Tool::Wall => "Wall",
             Tool::Stairs => "Stairs",
+            Tool::Door => "Doorway",
             Tool::Deconstruct => "Deconstruct",
             Tool::Building(k) => k.name(),
         }
@@ -80,6 +83,7 @@ impl Tool {
             Tool::Chop => "Drag over trees to fell them for wood · Ctrl+drag cancels orders",
             Tool::Wall => "Drag a line to blueprint a 3-high stone wall (1 stone per block)",
             Tool::Stairs => "Drag from the ground toward a wall to build stairs up onto it",
+            Tool::Door => "Drag a line to build a doorway in a gap: workers pass, enemies must break it",
             Tool::Deconstruct => "Drag over walls, buildings or turrets to take them down",
             Tool::Building(_) => "Click to place the blueprint; workers build it",
         }
@@ -93,6 +97,7 @@ impl Tool {
             Tool::Chop => "🪓",
             Tool::Wall => "🧱",
             Tool::Stairs => "🪜",
+            Tool::Door => "🚪",
             Tool::Deconstruct => "🔨",
             Tool::Building(k) => k.icon(),
         }
@@ -103,7 +108,7 @@ impl Tool {
         match self {
             Tool::Select => "Command",
             Tool::Dig | Tool::Chop | Tool::Deconstruct => "Work",
-            Tool::Wall | Tool::Stairs => "Build",
+            Tool::Wall | Tool::Stairs | Tool::Door => "Build",
             Tool::Building(BuildingKind::Turret(_)) => "Defense",
             Tool::Building(_) => "Economy",
         }
@@ -284,7 +289,7 @@ fn drag_columns(tool: Tool, a: IVec2, b: IVec2) -> Vec<IVec2> {
     if tool.is_area() {
         let (lo, hi) = clamp_rect(a, b);
         (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z))).collect()
-    } else if matches!(tool, Tool::Wall | Tool::Stairs) {
+    } else if matches!(tool, Tool::Wall | Tool::Stairs | Tool::Door) {
         let mut l = grid_line(a, b);
         l.truncate(MAX_AREA as usize);
         l
@@ -354,6 +359,15 @@ fn make_order(
                 let cmd = PlayerCommand::BuildWall { from: a, to: b, height: WALL_HEIGHT };
                 (cmd, format!("Build wall: {} for {need} {}{shortfall}?", plural(n, "block", "blocks"), resources::name(r).to_lowercase()), true)
             }
+            Tool::Door => {
+                let n = planner.door_targets(a, b).len();
+                if n == 0 {
+                    return None;
+                }
+                let (r, per) = wall_cost();
+                let cmd = PlayerCommand::BuildDoor { from: a, to: b };
+                (cmd, format!("Build doorway: {} for {} {}?", plural(n, "block", "blocks"), n as u32 * per, resources::name(r).to_lowercase()), true)
+            }
             Tool::Stairs => {
                 let n = planner.stair_targets(a, b).len();
                 if n == 0 {
@@ -419,17 +433,37 @@ fn dig_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
     })
 }
 
+/// Everything a [`Planner`] reads, as one system parameter.
+#[derive(bevy_ecs::system::SystemParam)]
+pub struct PlannerParams<'w> {
+    world: Res<'w, VoxelWorld>,
+    reg: Res<'w, BlockRegistry>,
+    blocks: Res<'w, Blocks>,
+    nav: Res<'w, Navigation>,
+    forest: Res<'w, Forest>,
+    keep: Res<'w, Keep>,
+    jobs: Res<'w, Jobs>,
+}
+
+impl PlannerParams<'_> {
+    pub fn planner(&self) -> Planner<'_> {
+        Planner {
+            world: &self.world,
+            reg: &self.reg,
+            blocks: &self.blocks,
+            nav: &self.nav,
+            forest: &self.forest,
+            keep: &self.keep,
+            jobs: &self.jobs,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn tool_input(
     input: Res<Input>,
     rq: Res<RenderQueue>,
-    world: Res<VoxelWorld>,
-    reg: Res<BlockRegistry>,
-    blocks: Res<Blocks>,
-    nav: Res<Navigation>,
-    forest: Res<Forest>,
-    keep: Res<Keep>,
-    jobs: Res<Jobs>,
+    pp: PlannerParams,
     stock: Res<Stockpile>,
     mut controls: ResMut<Controls>,
     mut queue: ResMut<CommandQueue>,
@@ -437,6 +471,7 @@ pub fn tool_input(
     menu: Res<Menu>,
     workers: Query<(Entity, &Position, &CharacterBody), With<Worker>>,
     buildings_q: Query<&Building>,
+    orders: Res<crate::workers::WorkerOrders>,
 ) {
     let c = &mut *controls;
     if menu.open {
@@ -444,15 +479,8 @@ pub fn tool_input(
         c.select_rect = None;
         return;
     }
-    let planner = Planner {
-        world: &world,
-        reg: &reg,
-        blocks: &blocks,
-        nav: &nav,
-        forest: &forest,
-        keep: &keep,
-        jobs: &jobs,
-    };
+    let planner = pp.planner();
+    let nav = &*pp.nav;
 
     // --- Pending order: confirm or discard. -----------------------------------------------
     if let Some(d) = c.pending.as_ref().and_then(|o| o.dig) {
@@ -488,6 +516,9 @@ pub fn tool_input(
     }
     if input.key_pressed(Key::Char('T')) {
         queue.push(PlayerCommand::TrainWorker);
+    }
+    if input.key_pressed(Key::Char('R')) {
+        queue.push(PlayerCommand::SetRecall(!orders.recall));
     }
     if input.key_pressed(Key::Char('N')) && matches!(waves.phase, WavePhase::Intermission { .. }) {
         queue.push(PlayerCommand::CallWave);

@@ -16,7 +16,11 @@ use crate::workers::{Jobs, Worker, train_cost};
 #[derive(Resource, Default)]
 pub struct HudState {
     pub status: String,
-    pub resources: String,
+    /// Keep hit points (current, max).
+    pub keep_hp: (f32, f32),
+    pub resources: Vec<ResourceView>,
+    /// End-of-game summary rows, once the keep has fallen.
+    pub game_over: Option<Vec<(String, String)>>,
     pub banner: String,
     pub hint: String,
     /// Index of the active tool in [`Tool::ALL`].
@@ -30,6 +34,8 @@ pub struct HudState {
     pub menu: Option<Menu>,
     /// Every tool, in hotkey order, for build menus.
     pub tools: Vec<ToolView>,
+    /// Workers are recalled to the keep.
+    pub recalled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +51,15 @@ pub struct ToolView {
     pub detail: String,
     /// False if it can't be used right now (e.g. not enough resources).
     pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResourceView {
+    pub icon: &'static str,
+    pub name: &'static str,
+    pub value: String,
+    /// Draw attention to it (e.g. power shortage).
+    pub warn: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -75,6 +90,8 @@ fn update_hud(
     controls: Res<Controls>,
     menu: Res<Menu>,
     power: Res<vs_power::PowerStats>,
+    orders: Res<crate::workers::WorkerOrders>,
+    stats: Res<crate::stats::GameStats>,
     workers: Query<(), With<Worker>>,
     enemies: Query<(), With<Enemy>>,
 ) {
@@ -82,29 +99,35 @@ fn update_hud(
     h.status.clear();
     let _ = write!(
         h.status,
-        "Wave {} · Enemies {} · Keep {:.0}/{:.0} · Workers {} · Jobs {}",
+        "Wave {} · Enemies {} · Workers {} · Jobs {}",
         waves.wave,
         enemies.iter().count(),
-        keep.hp,
-        keep.max_hp,
         workers.iter().count(),
         jobs.board.len()
     );
+    h.keep_hp = (keep.hp, keep.max_hp);
 
     h.resources.clear();
     for (r, name) in ALL {
-        let _ = write!(h.resources, "{name} {}   ", stock.0.get(r));
+        h.resources.push(ResourceView { icon: resource_icon(r), name, value: stock.0.get(r).to_string(), warn: false });
     }
-    let _ = write!(h.resources, "Power {:.0}/{:.0}", power.supply, power.demand);
-    if power.unmet > 0.0 {
-        h.resources.push_str(" (short!)");
-    }
+    h.resources.push(ResourceView {
+        icon: "⚡",
+        name: "Power (supply / demand)",
+        value: format!("{:.0}/{:.0}", power.supply, power.demand),
+        warn: power.unmet > 0.0,
+    });
+    h.game_over = stats.over.then(|| crate::stats::summary(&stats, &waves, &stock, workers.iter().count()));
 
     h.banner = match waves.phase {
         WavePhase::Intermission { remaining } => format!("Build phase · wave {} in {:.0}s (N to call it now)", waves.wave + 1, remaining.ceil()),
-        WavePhase::GameOver => "The keep has fallen. Press Esc to restart.".into(),
+        WavePhase::GameOver => "The keep has fallen.".into(),
         _ => String::new(),
     };
+    h.recalled = orders.recall;
+    if orders.recall {
+        h.banner = format!("Workers are sheltering in the keep · R to send them out{}", if h.banner.is_empty() { String::new() } else { format!(" · {}", h.banner) });
+    }
 
     h.tool = Tool::ALL.iter().position(|&t| t == controls.tool).unwrap_or(0);
     let train = cost_text(&train_cost());
@@ -126,7 +149,7 @@ fn update_hud(
                 Tool::Dig => ("Stone, iron and gold".into(), true),
                 Tool::Chop => ("Wood".into(), true),
                 Tool::Deconstruct => ("Refunds stone".into(), true),
-                Tool::Wall | Tool::Stairs => (per_block.clone(), stock.0.get(wall_r) >= wall_n),
+                Tool::Wall | Tool::Stairs | Tool::Door => (per_block.clone(), stock.0.get(wall_r) >= wall_n),
                 Tool::Building(k) => (format!("{} · {}", cost_text(&k.cost()), k.description()), stock.0.can_afford(&k.cost())),
             };
             ToolView { index: i as u8, hotkey: Tool::hotkey(i), icon: t.icon(), name: t.name(), group: t.group(), detail, available }
@@ -138,4 +161,16 @@ fn update_hud(
         adjustable: o.dig.is_some(),
         at: controls.pending_screen.map(|p| [p.x, p.y]),
     });
+}
+
+pub fn resource_icon(r: vs_economy::ResourceId) -> &'static str {
+    use crate::resources::{FOOD, GOLD, IRON, STONE, WOOD};
+    match r {
+        r if r == STONE => "🪨",
+        r if r == WOOD => "🪵",
+        r if r == IRON => "⛓️",
+        r if r == GOLD => "🪙",
+        r if r == FOOD => "🌾",
+        _ => "•",
+    }
 }

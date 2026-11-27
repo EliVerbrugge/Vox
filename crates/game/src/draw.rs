@@ -18,8 +18,9 @@ use crate::turrets::TurretMount;
 use crate::workers::{Jobs, WorkJob, Worker};
 use crate::world::Forest;
 
+/// One white cube mesh, tinted per instance, for all placeholder art.
 #[derive(Resource)]
-struct UnitMesh(MeshId);
+pub struct UnitMesh(pub MeshId);
 
 pub struct DrawPlugin;
 
@@ -33,7 +34,7 @@ impl Plugin for DrawPlugin {
     }
 }
 
-fn cube(rq: &mut RenderQueue, mesh: MeshId, center: Vec3, size: Vec3, rot: Quat, tint: [f32; 4]) {
+pub fn cube(rq: &mut RenderQueue, mesh: MeshId, center: Vec3, size: Vec3, rot: Quat, tint: [f32; 4]) {
     // Alpha is the per-block colour variation; units and markers are smooth.
     let tint = [tint[0], tint[1], tint[2], 0.0];
     rq.draw(mesh, Instance::new(Mat4::from_scale_rotation_translation(size, rot, center), tint));
@@ -58,7 +59,7 @@ fn draw_units(
     enemies: Query<(&CharacterBody, &Health, &Status), With<Enemy>>,
 ) {
     let m = mesh.0;
-    for (e, w, body, h) in &workers {
+    for (e, w, body, h) in workers.iter().filter(|(_, w, ..)| !w.sheltered) {
         let c = body.aabb().center();
         let hurt = h.hp / h.max;
         let tint = [1.0, 0.82 * hurt + 0.1, 0.30 * hurt, 1.0];
@@ -136,7 +137,7 @@ fn draw_cursor(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation
         Tool::Select => [1.0, 1.0, 1.0, 1.0],
         Tool::Dig => [1.0, 0.6, 0.2, 1.0],
         Tool::Chop => [0.5, 1.0, 0.4, 1.0],
-        Tool::Wall | Tool::Stairs => [0.55, 0.75, 1.0, 1.0],
+        Tool::Wall | Tool::Stairs | Tool::Door => [0.55, 0.75, 1.0, 1.0],
         Tool::Deconstruct => [1.0, 0.3, 0.3, 1.0],
         Tool::Building(crate::buildings::BuildingKind::Turret(k)) => k.color(),
         Tool::Building(_) => [1.0, 0.86, 0.55, 1.0],

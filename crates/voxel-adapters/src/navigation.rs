@@ -33,6 +33,8 @@ pub struct VoxelNavGraph {
     pub origin: IVec2,
     pub size: UVec2,
     y_range: (i32, i32),
+    /// Solid blocks treated as open (e.g. doors for friendly units).
+    passable: Vec<BlockId>,
     /// Node ids of column `i` are `col_start[i]..col_start[i + 1]`, bottom first.
     col_start: Vec<u32>,
     nodes: Vec<Surface>,
@@ -41,15 +43,35 @@ pub struct VoxelNavGraph {
 
 impl VoxelNavGraph {
     pub fn build(world: &VoxelWorld, reg: &BlockRegistry, origin: IVec2, size: UVec2, y_range: (i32, i32)) -> Self {
+        Self::build_with(world, reg, origin, size, y_range, &[])
+    }
+
+    /// Like [`VoxelNavGraph::build`], treating the `passable` blocks as open space.
+    pub fn build_with(
+        world: &VoxelWorld,
+        reg: &BlockRegistry,
+        origin: IVec2,
+        size: UVec2,
+        y_range: (i32, i32),
+        passable: &[BlockId],
+    ) -> Self {
         let cols = (size.x * size.y) as usize;
         let mut per_col: Vec<Vec<Surface>> = Vec::with_capacity(cols);
         let mut scratch = Vec::new();
         for z in 0..size.y as i32 {
             for x in 0..size.x as i32 {
-                per_col.push(scan_column(world, reg, origin.x + x, origin.y + z, y_range, &mut scratch));
+                per_col.push(scan_column(world, reg, origin.x + x, origin.y + z, y_range, passable, &mut scratch));
             }
         }
-        let mut g = Self { origin, size, y_range, col_start: Vec::new(), nodes: Vec::new(), node_col: Vec::new() };
+        let mut g = Self {
+            origin,
+            size,
+            y_range,
+            passable: passable.to_vec(),
+            col_start: Vec::new(),
+            nodes: Vec::new(),
+            node_col: Vec::new(),
+        };
         g.pack(per_col);
         g
     }
@@ -73,7 +95,7 @@ impl VoxelNavGraph {
         let mut scratch = Vec::new();
         for &c in columns {
             if let Some(i) = self.col_index(c - self.origin) {
-                per_col[i] = scan_column(world, reg, c.x, c.y, self.y_range, &mut scratch);
+                per_col[i] = scan_column(world, reg, c.x, c.y, self.y_range, &self.passable, &mut scratch);
             }
         }
         self.pack(per_col);
@@ -168,9 +190,17 @@ impl VoxelNavGraph {
     }
 }
 
-fn scan_column(world: &VoxelWorld, reg: &BlockRegistry, x: i32, z: i32, (min_y, max_y): (i32, i32), scratch: &mut Vec<BlockId>) -> Vec<Surface> {
+fn scan_column(
+    world: &VoxelWorld,
+    reg: &BlockRegistry,
+    x: i32,
+    z: i32,
+    (min_y, max_y): (i32, i32),
+    passable: &[BlockId],
+    scratch: &mut Vec<BlockId>,
+) -> Vec<Surface> {
     world.column(x, z, min_y, max_y + HEADROOM_CAP as i32, scratch);
-    let solid = |i: usize| scratch.get(i).is_some_and(|&b| reg.is_solid(b));
+    let solid = |i: usize| scratch.get(i).is_some_and(|&b| reg.is_solid(b) && !passable.contains(&b));
     let mut out = Vec::new();
     for i in 1..=(max_y - min_y) as usize {
         if !solid(i - 1) || solid(i) {

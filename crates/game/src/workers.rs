@@ -4,7 +4,7 @@
 //! can do, walk there (A*), work, and haul what they gathered to the nearest drop-off that
 //! accepts it. Building fetches material from a drop-off first.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use bevy_ecs::prelude::*;
 use vs_combat::Health;
@@ -18,6 +18,8 @@ use vs_voxel_adapters::VoxelGeometry;
 
 use crate::SimSet;
 use crate::commands::DesignationKind;
+use crate::effects::Effects;
+use crate::stats::GameStats;
 use crate::keep::{DropOff, Keep};
 use crate::nav::{Goal, Navigation};
 use crate::buildings::{Building, Farm, harvest_yield};
@@ -109,6 +111,17 @@ pub enum Task {
     /// Getting building material for a job from a drop-off.
     Fetch(JobId),
     Deliver,
+    /// Heading into the keep to shelter.
+    Recall,
+}
+
+/// Standing orders for all workers.
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct WorkerOrders {
+    /// Everyone shelters in the keep (and stays there) while true.
+    pub recall: bool,
+    keep_column: IVec2,
+    keep_radius: i32,
 }
 
 #[derive(Component, Debug)]
@@ -119,11 +132,26 @@ pub struct Worker {
     work_left: f32,
     stuck: f32,
     repaths: u32,
+    /// Inside the keep: hidden, safe, not working.
+    pub sheltered: bool,
+    /// Seconds since this worker last took damage (for healing).
+    calm: f32,
+    last_hp: f32,
 }
 
 impl Worker {
     fn new() -> Self {
-        Self { task: Task::Idle, carrying: None, path: Vec::new(), work_left: 0.0, stuck: 0.0, repaths: 0 }
+        Self {
+            task: Task::Idle,
+            carrying: None,
+            path: Vec::new(),
+            work_left: 0.0,
+            stuck: 0.0,
+            repaths: 0,
+            sheltered: false,
+            calm: 0.0,
+            last_hp: WORKER_HP,
+        }
     }
 
     pub fn has_path(&self) -> bool {
@@ -139,6 +167,10 @@ const REACH_Y: f32 = 3.4;
 pub const WORKER_HP: f32 = 10.0;
 pub const WORKER_HALF: Vec3 = Vec3::new(0.3, 0.6, 0.3);
 const START_WORKERS: usize = 6;
+/// Seconds without damage before a worker starts healing, and the rates (hp per second).
+const HEAL_DELAY: f32 = 6.0;
+const HEAL_RATE: f32 = 0.5;
+const SHELTER_HEAL_RATE: f32 = 2.0;
 /// Ticks to wait before offering a job again after a worker couldn't reach it.
 const RETRY_TICKS: u64 = 150;
 
@@ -155,6 +187,15 @@ pub struct WorkersPlugin;
 impl Plugin for WorkersPlugin {
     fn build(&self, app: &mut App) {
         app.world.init_resource::<Jobs>();
+        {
+            let keep = app.world.resource::<Keep>();
+            let orders = WorkerOrders {
+                recall: false,
+                keep_column: IVec2::new(keep.base.x, keep.base.z),
+                keep_radius: keep.half + 1,
+            };
+            app.world.insert_resource(orders);
+        }
         app.world.init_resource::<PhysicsConfig>();
         let keep = app.world.resource::<Keep>().clone();
         for i in 0..START_WORKERS {
@@ -171,6 +212,9 @@ fn spawn_worker(world: &mut World, near: Vec3) {
     let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
     let pos = Vec3::new(near.x, ground + 0.05, near.z);
     world.spawn((Worker::new(), CharacterBody::new(pos, WORKER_HALF), Position(pos), Health::new(WORKER_HP)));
+    if let Some(mut fx) = world.get_resource_mut::<Effects>() {
+        fx.poof(pos + Vec3::Y * 0.6, [0.95, 0.92, 0.8, 1.0]);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -314,6 +358,24 @@ impl Planner<'_> {
         out
     }
 
+    /// A doorway along the line: two door blocks with a wall block on top, matching wall height.
+    pub fn door_targets(&self, from: IVec2, to: IVec2) -> Vec<(IVec3, BlockId)> {
+        let mut out = Vec::new();
+        for c in line(from, to).into_iter().take(MAX_AREA as usize) {
+            let Some(surface) = self.nav.surface_at(c) else { continue };
+            if self.keep.distance_xz(surface.as_vec3() + Vec3::splat(0.5)) < 0.5 || self.nav.is_water(c) {
+                continue;
+            }
+            for (k, b) in [(0, self.blocks.door), (1, self.blocks.door), (2, self.blocks.wall)] {
+                let p = surface + IVec3::Y * k;
+                if self.world.get(p).is_air() && !self.jobs.reserved.contains(&p) {
+                    out.push((p, b));
+                }
+            }
+        }
+        out
+    }
+
     /// A staircase climbing one block per column along the line, from the ground at `from` up to
     /// the top of whatever is at `to` (typically a wall), so units can walk up onto it.
     pub fn stair_targets(&self, from: IVec2, to: IVec2) -> Vec<IVec3> {
@@ -437,6 +499,10 @@ pub fn build_stairs(world: &mut World, from: IVec2, to: IVec2) {
     plan_and_post(world, |_| {}, |p| p.stair_targets(from, to).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
 }
 
+pub fn build_door(world: &mut World, from: IVec2, to: IVec2) {
+    plan_and_post(world, |_| {}, |p| p.door_targets(from, to).into_iter().map(|(t, b)| WorkJob::Build(t, b)).collect());
+}
+
 pub fn build_wall(world: &mut World, from: IVec2, to: IVec2, height: i32) {
     let wall = world.resource::<Blocks>().wall;
     plan_and_post(world, |_| {}, |p| p.wall_targets(from, to, height).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
@@ -484,6 +550,7 @@ pub fn train(world: &mut World) {
     let a = (tick % 360) as f32 * 0.37;
     let p = keep.base.as_vec3() + Vec3::new(0.5 + a.cos() * 3.0, 0.0, 0.5 + a.sin() * 3.0);
     spawn_worker(world, p);
+    world.resource_mut::<GameStats>().workers_trained += 1;
 }
 
 /// Grid line between two columns (Bresenham).
@@ -528,18 +595,46 @@ fn worker_ai(
     mut stock: ResMut<Stockpile>,
     dropoffs: Query<(&DropOff, &Position), Without<Worker>>,
     others: Query<&CharacterBody, Without<Worker>>,
-    mut workers: Query<(Entity, &mut Worker, &mut CharacterBody, &mut Position)>,
+    mut workers: Query<(Entity, &mut Worker, &mut CharacterBody, &mut Position, &mut Health)>,
     mut farms: Query<(&Building, &mut Farm)>,
+    orders: Res<WorkerOrders>,
+    mut fx: ResMut<Effects>,
     mut scratch: Local<Vec<Aabb>>,
 ) {
     let dt = time.fixed_dt;
     let tick = time.tick;
     let mut occupied: Vec<Aabb> = others.iter().map(|b| b.aabb()).collect();
-    occupied.extend(workers.iter().map(|(_, _, b, _)| b.aabb()));
+    occupied.extend(workers.iter().filter(|(_, w, ..)| !w.sheltered).map(|(_, _, b, ..)| b.aabb()));
+    let dig_tops = DigTops::from_board(&jobs.board);
+    let keep_goal = Goal::Near { column: orders.keep_column, radius: orders.keep_radius, level: None };
 
-    for (entity, mut w, mut body, mut position) in &mut workers {
+    for (entity, mut w, mut body, mut position, mut health) in &mut workers {
         let agent = entity.to_bits();
         let w = &mut *w;
+
+        // --- Healing: after a while without taking damage (faster inside the keep). ---------
+        w.calm = if health.hp < w.last_hp { 0.0 } else { w.calm + dt };
+        if w.calm > HEAL_DELAY || w.sheltered {
+            let rate = if w.sheltered { SHELTER_HEAL_RATE } else { HEAL_RATE };
+            health.hp = (health.hp + rate * dt).min(health.max);
+        }
+        w.last_hp = health.hp;
+
+        // --- Recall: shelter in the keep until sent back out. -------------------------------
+        if orders.recall {
+            if w.sheltered {
+                continue;
+            }
+            if w.task != Task::Recall {
+                abandon(w, &mut jobs, tick);
+                w.task = Task::Recall;
+                w.path = nav.find_path(body.position, keep_goal).unwrap_or_default();
+            }
+        } else if w.sheltered {
+            w.sheltered = false;
+            w.task = Task::Idle;
+            fx.poof(body.aabb().center(), [0.95, 0.92, 0.8, 1.0]);
+        }
 
         // --- Move along the current path. -------------------------------------------------
         let here = body.position;
@@ -556,7 +651,7 @@ fn worker_ai(
         body.velocity.x = wish.x;
         body.velocity.z = wish.y;
         body.velocity += physics.gravity * dt;
-        let geo = VoxelGeometry { world: &world, registry: &reg };
+        let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
         let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
         if (res.blocked[0] || res.blocked[2]) && body.grounded && wish != Vec2::ZERO {
             body.velocity.y = JUMP_SPEED;
@@ -588,10 +683,10 @@ fn worker_ai(
                     Some((r, n)) if n < CARRY_CAPACITY => jobs.board.find_nearest(pos, tick, |j| {
                         matches!(j, WorkJob::Dig(p) if blocks.dig_yield(world.get(*p)).is_none_or(|(y, _)| y == r)
                             && p.as_vec3().distance(pos) < 12.0
-                            && !jobs.reserved.contains(&(*p + IVec3::Y)))
+                            && dig_tops.ready(*p))
                     }),
                     Some(_) => None,
-                    None => jobs.board.find_nearest(pos, tick, |j| job_ready(j, &world, &reg, &stock, &jobs.reserved)),
+                    None => jobs.board.find_nearest(pos, tick, |j| job_ready(j, &world, &reg, &stock, &dig_tops)),
                 };
                 if let Some(id) = job {
                     let data = jobs.board.get(id).unwrap().data;
@@ -615,6 +710,18 @@ fn worker_ai(
             Task::Move => {
                 if w.path.is_empty() {
                     w.task = Task::Idle;
+                }
+            }
+            Task::Recall => {
+                if dropoffs.iter().any(|(d, p)| d.in_reach(p.0, pos)) && w.path.is_empty() {
+                    if let Some((r, n)) = w.carrying.take() {
+                        stock.deposit(r, n);
+                    }
+                    w.sheltered = true;
+                    body.velocity = Vec3::ZERO;
+                    fx.poof(body.aabb().center(), [0.95, 0.92, 0.8, 1.0]);
+                } else if w.path.is_empty() {
+                    w.path = nav.find_path(pos, keep_goal).unwrap_or_default();
                 }
             }
             Task::Fetch(id) => {
@@ -719,7 +826,7 @@ fn worker_ai(
                     continue;
                 };
                 if dropoffs.iter().any(|(d, p)| d.accepts(r) && d.in_reach(p.0, pos)) {
-                    stock.0.add(r, n);
+                    stock.deposit(r, n);
                     w.carrying = None;
                     w.task = Task::Idle;
                 } else if w.path.is_empty() {
@@ -750,10 +857,32 @@ fn abandon(w: &mut Worker, jobs: &mut Jobs, tick: u64) {
     w.repaths = 0;
 }
 
-fn job_ready(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry, stock: &Stockpile, reserved: &HashSet<IVec3>) -> bool {
+/// Highest designated dig block per column, so excavations go down one layer at a time.
+struct DigTops(HashMap<IVec2, i32>);
+
+impl DigTops {
+    fn from_board(board: &JobBoard<WorkJob>) -> Self {
+        let mut m: HashMap<IVec2, i32> = HashMap::new();
+        for (_, j) in board.iter() {
+            if let WorkJob::Dig(p) = j.data {
+                let e = m.entry(IVec2::new(p.x, p.z)).or_insert(p.y);
+                *e = (*e).max(p.y);
+            }
+        }
+        Self(m)
+    }
+
+    /// A block may be dug once nothing higher is still designated in its own or any
+    /// neighbouring column. Pits then deepen layer by layer, so workers never end up at the
+    /// bottom of a shaft they can't climb out of.
+    fn ready(&self, p: IVec3) -> bool {
+        (-1..=1).all(|dz| (-1..=1).all(|dx| self.0.get(&IVec2::new(p.x + dx, p.z + dz)).is_none_or(|&top| top <= p.y)))
+    }
+}
+
+fn job_ready(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry, stock: &Stockpile, dig_tops: &DigTops) -> bool {
     match *job {
-        // Dig stacks from the top down: wait while the block above is also designated.
-        WorkJob::Dig(p) => !reserved.contains(&(p + IVec3::Y)),
+        WorkJob::Dig(p) => dig_tops.ready(p),
         WorkJob::Chop(_) | WorkJob::Harvest(_) => true,
         WorkJob::Construct(p, _) => supported(world, reg, p),
         WorkJob::Build(p, _) => {
@@ -792,7 +921,7 @@ fn task_goal(
             })
     };
     match task {
-        Task::Idle | Task::Move => None,
+        Task::Idle | Task::Move | Task::Recall => None,
         Task::Deliver => nearest_dropoff(carrying.map(|c| c.0)),
         Task::Fetch(_) => nearest_dropoff(Some(wall_cost().0)),
         Task::Work(id) => match jobs.board.get(id)?.data {
@@ -833,10 +962,11 @@ fn validate_jobs(
     }
 }
 
-fn worker_deaths(mut commands: Commands, mut jobs: ResMut<Jobs>, q: Query<(Entity, &Health), With<Worker>>) {
+fn worker_deaths(mut commands: Commands, mut jobs: ResMut<Jobs>, mut stats: ResMut<GameStats>, q: Query<(Entity, &Health), With<Worker>>) {
     for (e, h) in &q {
         if h.dead() {
             jobs.board.release_all(e.to_bits());
+            stats.workers_lost += 1;
             commands.entity(e).despawn();
         }
     }

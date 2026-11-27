@@ -15,8 +15,10 @@ use crate::world::WorldBounds;
 /// keep for enemies.
 #[derive(Resource)]
 pub struct Navigation {
-    /// Always up to date with the world.
+    /// Workers' view (doors are open), always up to date with the world.
     pub graph: VoxelNavGraph,
+    /// Enemies' view (doors are solid), always up to date with the world.
+    dig_graph: VoxelNavGraph,
     /// Snapshot the flow field was computed on (node ids in `field` refer to this).
     field_graph: VoxelNavGraph,
     pub field: FlowField,
@@ -118,7 +120,7 @@ impl Navigation {
     }
 
     fn rebuild_field(&mut self) {
-        self.field_graph = self.graph.clone();
+        self.field_graph = self.dig_graph.clone();
         let g = &self.field_graph;
         let goals: Vec<NodeId> = self
             .goal_columns
@@ -139,13 +141,11 @@ impl Plugin for NavPlugin {
         let keep = app.world.resource::<Keep>().clone();
         let (min, max) = (bounds.min_block(), bounds.max_block());
         let size = UVec2::new((max.x - min.x + 1) as u32, (max.z - min.z + 1) as u32);
-        let graph = VoxelNavGraph::build(
-            app.world.resource::<VoxelWorld>(),
-            app.world.resource::<BlockRegistry>(),
-            IVec2::new(min.x, min.z),
-            size,
-            (min.y, max.y),
-        );
+        let door = app.world.resource::<crate::world::Blocks>().door;
+        let (vw, reg) = (app.world.resource::<VoxelWorld>(), app.world.resource::<BlockRegistry>());
+        let origin = IVec2::new(min.x, min.z);
+        let graph = VoxelNavGraph::build_with(vw, reg, origin, size, (min.y, max.y), &[door]);
+        let dig_graph = VoxelNavGraph::build(vw, reg, origin, size, (min.y, max.y));
         // Enemies converge on the ring of columns around the keep, at its floor level.
         let r = keep.half + 1;
         let mut goal_columns = Vec::new();
@@ -157,7 +157,8 @@ impl Plugin for NavPlugin {
             }
         }
         let mut nav = Navigation {
-            field_graph: graph.clone(),
+            field_graph: dig_graph.clone(),
+            dig_graph,
             graph,
             field: FlowField::default(),
             goal_columns,
@@ -177,6 +178,7 @@ fn update_navigation(mut world: ResMut<VoxelWorld>, reg: Res<BlockRegistry>, tim
         let columns: BTreeSet<(i32, i32)> = edits.iter().map(|e| (e.x, e.z)).collect();
         let columns: Vec<IVec2> = columns.into_iter().map(|(x, z)| IVec2::new(x, z)).collect();
         nav.graph.update_columns(&world, &reg, &columns);
+        nav.dig_graph.update_columns(&world, &reg, &columns);
         nav.field_dirty = true;
     }
     nav.cooldown -= time.fixed_dt;

@@ -1,0 +1,118 @@
+//! Recall/heal, doorways, layer-by-layer digging and game over.
+
+use bevy_ecs::entity::Entity;
+use bevy_ecs::query::With;
+use vs_combat::Health;
+use vs_core::glam::{IVec2, IVec3, Vec3};
+use vs_core::{App, SimControl};
+use vs_game::commands::{CommandQueue, PlayerCommand};
+use vs_game::hud::HudState;
+use vs_game::keep::Keep;
+use vs_game::nav::{Goal, Navigation};
+use vs_game::resources::{STONE, Stockpile};
+use vs_game::stats::GameStats;
+use vs_game::workers::Worker;
+use vs_game::world::Blocks;
+use vs_physics::CharacterBody;
+use vs_voxel::VoxelWorld;
+
+fn run(app: &mut App, seconds: f32) {
+    let dt = 1.0 / 60.0;
+    for _ in 0..(seconds / dt) as usize {
+        app.update(dt);
+    }
+}
+
+fn send(app: &mut App, c: PlayerCommand) {
+    app.world.resource_mut::<CommandQueue>().push(c);
+}
+
+fn workers(app: &mut App) -> Vec<Entity> {
+    let mut q = app.world.query_filtered::<Entity, With<Worker>>();
+    q.iter(&app.world).collect()
+}
+
+#[test]
+fn recall_shelters_and_heals() {
+    let mut app = vs_game::build_app();
+    run(&mut app, 0.5);
+    let hurt = workers(&mut app)[0];
+    app.world.get_mut::<Health>(hurt).unwrap().hp = 3.0;
+
+    send(&mut app, PlayerCommand::SetRecall(true));
+    run(&mut app, 20.0);
+    for w in workers(&mut app) {
+        assert!(app.world.get::<Worker>(w).unwrap().sheltered, "everyone is inside the keep");
+    }
+    assert!(app.world.get::<Health>(hurt).unwrap().hp > 9.0, "sheltered workers heal quickly");
+
+    send(&mut app, PlayerCommand::SetRecall(false));
+    run(&mut app, 1.0);
+    assert!(!app.world.get::<Worker>(hurt).unwrap().sheltered, "sent back out");
+}
+
+#[test]
+fn doorways_let_workers_through() {
+    let mut app = vs_game::build_app();
+    app.world.resource_mut::<Stockpile>().0.add(STONE, 60);
+    run(&mut app, 0.5);
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -4), to: IVec2::new(6, -1), height: 3 });
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, 1), to: IVec2::new(6, 4), height: 3 });
+    send(&mut app, PlayerCommand::BuildDoor { from: IVec2::new(6, 0), to: IVec2::new(6, 0) });
+    run(&mut app, 120.0);
+
+    let door = app.world.resource::<Blocks>().door;
+    let nav = app.world.resource::<Navigation>();
+    let ground = nav.surface_at(IVec2::new(4, 0)).unwrap().y;
+    let world = app.world.resource::<VoxelWorld>();
+    assert_eq!(world.get(IVec3::new(6, ground, 0)), door, "door built");
+    assert_eq!(world.get(IVec3::new(6, ground + 1, 0)), door);
+
+    let from = Vec3::new(4.5, ground as f32, 0.5);
+    let path = nav.find_path(from, Goal::Near { column: IVec2::new(8, 0), radius: 0, level: None }).expect("path through the door");
+    assert!(path.len() <= 6, "straight through, not around the wall: {} steps", path.len());
+}
+
+#[test]
+fn deep_digs_go_layer_by_layer() {
+    let mut app = vs_game::build_app();
+    run(&mut app, 0.5);
+    let ground = app.world.resource::<Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(12, 3), floor: ground - 4 });
+    // While digging, neighbouring columns inside the pit never differ by more than a short step.
+    // (x = 7 is the access ramp along the edge nearest the keep; its side is meant to be tall.)
+    for _ in 0..12 {
+        run(&mut app, 10.0);
+        let nav = app.world.resource::<Navigation>();
+        for z in -3..3 {
+            for x in 8..12 {
+                let h = |x: i32, z: i32| nav.surface_at(IVec2::new(x, z)).unwrap().y;
+                assert!((h(x, z) - h(x + 1, z)).abs() <= 2 && (h(x, z) - h(x, z + 1)).abs() <= 2, "no shafts at ({x},{z})");
+            }
+        }
+    }
+    // Nobody is stuck at the bottom of a hole: every worker can walk back to the keep.
+    let keep = app.world.resource::<Keep>().base;
+    let bodies: Vec<Vec3> = {
+        let mut q = app.world.query_filtered::<&CharacterBody, With<Worker>>();
+        q.iter(&app.world).map(|b| b.position).collect()
+    };
+    let nav = app.world.resource::<Navigation>();
+    for p in bodies {
+        let goal = Goal::Near { column: IVec2::new(keep.x, keep.z), radius: 3, level: None };
+        assert!(nav.find_path(p, goal).is_some(), "worker at {p:?} can get home");
+    }
+}
+
+#[test]
+fn losing_the_keep_ends_the_game() {
+    let mut app = vs_game::build_app();
+    run(&mut app, 1.0);
+    app.world.resource_mut::<Keep>().hp = 0.0;
+    run(&mut app, 1.0);
+    assert!(app.world.resource::<GameStats>().over);
+    assert!(app.world.resource::<SimControl>().paused, "simulation stops");
+    let rows = app.world.resource::<HudState>().game_over.clone().expect("end screen data");
+    assert!(rows.iter().any(|(k, _)| k == "Enemies killed"));
+    assert!(rows.iter().any(|(k, _)| k == "Wood gathered"));
+}

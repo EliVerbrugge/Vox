@@ -26,6 +26,9 @@ struct State {
     hud_timer: f32,
     last_tool: Option<usize>,
     radial: Radial,
+    /// Last HTML written to panels that are rebuilt wholesale (skip DOM work if unchanged).
+    last_resources: String,
+    last_gameover: String,
 }
 
 impl State {
@@ -93,6 +96,8 @@ async fn run() -> Result<(), String> {
         hud_timer: 0.0,
         last_tool: None,
         radial: Radial::default(),
+        last_resources: String::new(),
+        last_gameover: String::new(),
     }));
 
     install_input(&document, &canvas, state.clone())?;
@@ -156,8 +161,25 @@ fn frame(s: &mut State) {
         s.app = vs_game::build_app();
         s.renderer.clear_meshes();
         s.last_tool = None;
+        s.last_resources.clear();
+        s.last_gameover.clear();
         s.close_radial();
         return;
+    }
+
+    // Game over screen.
+    let game_over = s.app.world.resource::<HudState>().game_over.clone();
+    if let Some(el) = element("gameover") {
+        let _ = el.style().set_property("display", if game_over.is_some() { "flex" } else { "none" });
+    }
+    if let Some(rows) = game_over {
+        let html: String = rows.iter().map(|(k, v)| format!("<tr><td>{}</td><td>{}</td></tr>", escape(k), escape(v))).collect();
+        if html != s.last_gameover {
+            if let Some(t) = element("gameover-stats") {
+                t.set_inner_html(&html);
+            }
+            s.last_gameover = html;
+        }
     }
 
     // Pause menu.
@@ -229,8 +251,38 @@ fn frame(s: &mut State) {
         let hud = s.app.world.resource::<HudState>();
         let st = s.renderer.stats;
         set_text("hud-status", &hud.status);
-        set_text("hud-resources", &hud.resources);
         set_text("hud-banner", &hud.banner);
+        let (hp, max) = hud.keep_hp;
+        let frac = (hp / max.max(1.0)).clamp(0.0, 1.0);
+        if let Some(fill) = element("keep-fill") {
+            let _ = fill.style().set_property("width", &format!("{:.1}%", frac * 100.0));
+            fill.set_class_name(if frac < 0.3 { "low" } else { "" });
+        }
+        set_text("keep-text", &format!("Keep {hp:.0} / {max:.0}"));
+        let resources: String = hud
+            .resources
+            .iter()
+            .map(|r| {
+                format!(
+                    r#"<div class="res{}" title="{}"><span class="icon">{}</span><span class="name">{}</span><span class="value">{}</span></div>"#,
+                    if r.warn { " warn" } else { "" },
+                    escape(r.name),
+                    r.icon,
+                    escape(r.name.split(' ').next().unwrap_or(r.name)),
+                    escape(&r.value)
+                )
+            })
+            .collect();
+        if resources != s.last_resources {
+            if let Some(panel) = element("resources") {
+                panel.set_inner_html(&resources);
+            }
+            s.last_resources = resources;
+        }
+        set_text("recall-label", if hud.recalled { "Send workers out" } else { "Recall workers" });
+        if let Some(b) = element("recall-button") {
+            b.set_class_name(if hud.recalled { "action on" } else { "action" });
+        }
         set_text("hud-hint", &hud.hint);
         set_text(
             "hud-perf",
@@ -252,6 +304,10 @@ fn frame(s: &mut State) {
             }
         }
     }
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 fn doc() -> Option<Document> {
@@ -480,7 +536,7 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
     }
 
     // Pause-menu buttons.
-    if let Ok(list) = document.query_selector_all("#menu button") {
+    if let Ok(list) = document.query_selector_all("button[data-menu]") {
         for idx in 0..list.length() {
             let Some(node) = list.item(idx) else { continue };
             let Some(el) = node.dyn_ref::<Element>() else { continue };

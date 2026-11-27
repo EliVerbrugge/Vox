@@ -18,7 +18,25 @@ pub fn name(r: ResourceId) -> &'static str {
 
 /// Resources delivered to drop-off buildings.
 #[derive(Resource, Debug, Default)]
-pub struct Stockpile(pub Stock);
+pub struct Stockpile(pub Stock, pub Produced);
+
+/// Everything ever delivered (for end-of-game stats).
+#[derive(Debug, Default)]
+pub struct Produced(Stock);
+
+impl Produced {
+    pub fn get(&self, r: ResourceId) -> u32 {
+        self.0.get(r)
+    }
+}
+
+impl Stockpile {
+    /// Goods gathered by workers arrive: counts toward the stock and the production total.
+    pub fn deposit(&mut self, r: ResourceId, n: u32) {
+        self.0.add(r, n);
+        self.1.0.add(r, n);
+    }
+}
 
 pub struct ResourcesPlugin;
 
@@ -28,6 +46,6 @@ impl Plugin for ResourcesPlugin {
         stock.add(STONE, 30);
         stock.add(WOOD, 40);
         stock.add(FOOD, 40);
-        app.world.insert_resource(Stockpile(stock));
+        app.world.insert_resource(Stockpile(stock, Produced::default()));
     }
 }
