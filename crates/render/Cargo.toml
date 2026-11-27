@@ -1,0 +1,13 @@
+[package]
+name = "vs-render"
+description = "Generic wgpu renderer: meshes, instances, camera, lighting. Knows nothing about voxels."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vs-core.workspace = true
+bevy_ecs.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+log.workspace = true

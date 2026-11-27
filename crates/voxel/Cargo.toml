@@ -1,0 +1,10 @@
+﻿[package]
+name = "vs-voxel"
+description = "Voxel world data: block registry, palette-compressed chunks, edits, raycasts, terrain generation."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vs-core.workspace = true
+bevy_ecs.workspace = true

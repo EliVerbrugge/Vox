@@ -1,0 +1,15 @@
+﻿[package]
+name = "vs-voxel-adapters"
+description = "Bridges the voxel world to generic subsystems: mesh Volume, physics StaticGeometry, nav CostGrid, render mesh data."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vs-core.workspace = true
+bevy_ecs.workspace = true
+vs-voxel.workspace = true
+vs-mesh.workspace = true
+vs-physics.workspace = true
+vs-nav.workspace = true
+vs-render.workspace = true

@@ -1,0 +1,9 @@
+[package]
+name = "vs-mesh"
+description = "Grid meshing algorithms (culled, greedy) over a generic volume trait. Knows nothing about voxel storage or the GPU."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vs-core.workspace = true

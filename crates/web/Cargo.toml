@@ -1,0 +1,38 @@
+[package]
+name = "vs-web"
+description = "Browser entry point: canvas, input events, frame loop. Wires the game to the renderer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Everything here is browser-only; on native targets this crate is empty.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+vs-core.workspace = true
+vs-game.workspace = true
+vs-render.workspace = true
+log.workspace = true
+wgpu.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+console_error_panic_hook.workspace = true
+console_log.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.web-sys]
+workspace = true
+features = [
+    "Window",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "HtmlCanvasElement",
+    "KeyboardEvent",
+    "MouseEvent",
+    "Event",
+    "EventTarget",
+    "Performance",
+    "CssStyleDeclaration",
+]

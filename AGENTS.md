@@ -1,0 +1,133 @@
+# Voxel Siege — Agent Instructions
+
+A browser voxel **top-down RTS / colony-defense** game. Rust compiled to WASM, rendered with
+WebGPU, with a focus on performance and physics.
+
+## Game concept (from the design doc)
+
+- **View and control:** top-down RTS camera. The player commands units and places structures;
+  there is no first-person avatar.
+- **World:** large voxel maps, mostly grassland and forest, with rivers and some mountains.
+  Terrain is fully deformable.
+- **Workers** are assigned to gathering, building and digging jobs. Gathered resources must be
+  carried to the matching drop-off structure (Age of Empires style).
+- **Castle building:** the player builds from a basic set of blocks; workers place them.
+- **Automated turrets** (tower-defense style) have range, rate of fire and composable modifiers
+  (slow, AoE blast, poison). Some need electricity.
+- **Terrain deformation as strategy:** dig and build to slow enemies and create chokepoints for
+  their pathfinding.
+- **Enemies** come in escalating waves, cross rough terrain and slowly break castle blocks and
+  walls. You lose when you are fully eliminated.
+- **Day/night cycle.**
+- **Rivers carry barges** that ferry resources.
+- **Neutral trading posts** buy and sell goods for gold.
+- **Multiplayer later.** Single-player wave survival comes first.
+
+| Resource | Source | Use |
+|---|---|---|
+| Stone | Mining | Building |
+| Wood | Chopping trees | Building |
+| Iron | Mining | Building |
+| Gold | Mining | Trading (buy/sell) |
+| Electricity | Windmills | Powering turrets |
+| Food | Farmland | More workers |
+
+### Design constraints that follow from this
+
+- **The simulation is deterministic** so lockstep multiplayer and replays stay possible:
+  - fixed tick and seeded RNG only;
+  - no iteration over `std::collections::HashMap`/`HashSet` in simulation logic (use
+    `BTreeMap`, `IndexMap` or sorted keys);
+  - no wall-clock time inside the simulation.
+- **All player actions are `Command`s** submitted to the simulation, never direct mutations from
+  input or UI code. This is the seam for networking and replays.
+- **Built for scale:** hundreds of workers, thousands of enemies, and a camera that sees many
+  chunks at once. Rendering needs LOD and GPU-driven culling.
+
+## Core rule: modular engine, no hidden coupling
+
+The engine is a set of **independent, swappable modules**. We must be able to pick and choose
+subsystems and upgrade or replace any one of them (mesher, renderer, physics backend,
+pathfinding, storage) without touching the others.
+
+**Voxels are a game-world representation, not an engine assumption.** Physics, rendering,
+navigation, audio and so on must not know that the world is made of voxels. They work on
+generic concepts (shapes, AABBs, meshes, cost fields, spatial queries). The voxel world
+connects to them only through **adapter crates**.
+
+### Rules
+
+1. **Dependency direction is one-way.** Generic subsystem crates (`physics`, `render`, `nav`, …)
+   must never depend on `voxel` or on each other's implementations. Only adapter crates
+   (`*-voxel`, `*-rapier`, …) and the `game` crate may depend on more than one subsystem.
+2. **Talk through interfaces, not implementations.** Each subsystem exposes traits and plain
+   data types in its own interface crate. Consumers depend on the interface. The implementation
+   (e.g. Rapier) lives in a separate backend crate or behind a cargo feature.
+3. **No third-party types in public interfaces.** `rapier3d`, `wgpu`, `parry` and similar types
+   must not appear in the public API of an interface crate. Wrap or convert at the boundary so a
+   backend can be replaced without a ripple through the codebase.
+4. **The world provides data; subsystems ask for it.** A subsystem that needs world information
+   defines the query trait it needs (for example, physics defines `StaticGeometry` with
+   "give me the solid boxes overlapping this region"). The voxel adapter implements that trait.
+   The subsystem never reaches into chunk storage directly.
+5. **Algorithms are replaceable behind a trait.** Meshing (naive → greedy → binary greedy),
+   flow fields (CPU → GPU compute), collision (custom swept-AABB → Rapier voxel shape) each sit
+   behind a trait so implementations can be swapped or A/B benchmarked.
+6. **Each module registers itself.** A module exposes one entry point (e.g. a `Plugin` with
+   `fn build(&self, app: &mut App)`) that adds its resources and systems. The `game` crate
+   chooses which modules to install. Removing a module must not break unrelated ones.
+7. **Shared vocabulary lives in `core`.** Math types, IDs, time/tick, events and small common
+   traits go in `core`. Keep it small and free of subsystem logic.
+8. **Before adding a dependency between workspace crates, check it against the graph below.**
+   If a change seems to need a forbidden edge, add a trait or an adapter instead, and say so
+   in the PR/commit message.
+
+### Crate layout and allowed dependencies
+
+| Crate | Purpose | May depend on |
+|---|---|---|
+| `core` | Math, IDs, fixed-tick time, events, common traits | external utility crates only |
+| `voxel` | Chunk storage, palette compression, block registry, edits | `core` |
+| `mesh` | Meshing traits + implementations (greedy, binary greedy) over a generic "occupancy source" | `core` |
+| `render` | Generic GPU renderer on `wgpu`: buffers, pipelines, GPU-driven culling, indirect draws. Knows meshes and materials, not voxels | `core` |
+| `physics` | Physics interface: bodies, colliders, queries, `StaticGeometry`, character controller | `core` |
+| `physics-rapier` | Rapier backend for `physics` | `core`, `physics` |
+| `nav` | Flow fields / pathfinding over a generic cost-grid trait | `core` |
+| `voxel-adapters` (or one `*-voxel` crate each) | Implements `mesh`, `physics` and `nav` traits for the voxel world | `core`, `voxel`, and the interfaces it adapts |
+| `game` | Gameplay: building, resources, enemies, waves. Picks which modules to install | anything |
+| `web` | WASM entry point, canvas/worker setup, HTML UI bridge | `game` and anything it wires up |
+
+Forbidden examples: `physics → voxel`, `render → voxel`, `nav → physics-rapier`,
+`physics → render`.
+
+## Tech stack
+
+- **Language/build:** Rust → `wasm32-unknown-unknown`, `wasm-bindgen`, `trunk` or `wasm-pack`.
+- **Rendering:** `wgpu` (WebGPU in browsers), WGSL shaders, GPU-driven (vertex pulling,
+  compute culling, indirect draws).
+- **ECS:** `bevy_ecs` standalone (or `hecs`).
+- **Physics:** Rapier via the `physics-rapier` backend; custom swept-AABB character collision
+  behind the same interface.
+- **Threads:** WASM threads with `SharedArrayBuffer` + `wasm-bindgen-rayon`. The dev server and
+  hosting **must** send `Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp`.
+- **UI:** HTML/CSS over the canvas; `egui` only for debug tools.
+- **Persistence:** IndexedDB / OPFS.
+
+## Commands
+
+Rust lives in `%USERPROFILE%\.cargo\bin` (it may not be on PATH in every shell).
+
+- Run in the browser: `trunk serve` from the repo root → http://127.0.0.1:8080 (serves with the
+  COOP/COEP headers from `Trunk.toml`). Needs a WebGPU browser; pointer lock needs a real browser
+  tab, not an embedded preview.
+- Tests (native, headless, includes a full-game smoke test): `cargo test --workspace`
+- Web compile check: `cargo check -p vs-web --target wasm32-unknown-unknown`
+
+## Engineering conventions
+
+- Simulation runs on a fixed tick (30–60 Hz); rendering interpolates between ticks.
+- Hot paths are data-oriented: flat arrays, no per-voxel allocations, voxels are not ECS entities.
+- Performance claims need a measurement (benchmark or in-game timing), not a guess.
+- Keep each crate buildable and testable on its own (`cargo test -p <crate>`), including on
+  native targets where possible, so subsystems can be developed without the browser.

@@ -1,0 +1,161 @@
+//! Palette-compressed voxel storage.
+//!
+//! A chunk stores a small palette of distinct block ids plus one bit-packed palette index per
+//! voxel. Bits per index grow (0, 1, 2, 4, 8, 16) as the palette grows, so a chunk of pure air
+//! or stone costs a few bytes instead of 64 KiB.
+
+use crate::BlockId;
+
+#[derive(Debug, Clone)]
+pub struct PalettedStorage {
+    len: usize,
+    palette: Vec<BlockId>,
+    bits: u32,
+    data: Vec<u64>,
+}
+
+impl PalettedStorage {
+    /// Storage of `len` entries, all set to `fill`.
+    pub fn new(len: usize, fill: BlockId) -> Self {
+        Self { len, palette: vec![fill], bits: 0, data: Vec::new() }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn palette(&self) -> &[BlockId] {
+        &self.palette
+    }
+
+    /// True if every entry is the same block.
+    pub fn is_uniform(&self) -> bool {
+        self.bits == 0
+    }
+
+    pub fn get(&self, i: usize) -> BlockId {
+        debug_assert!(i < self.len);
+        if self.bits == 0 {
+            return self.palette[0];
+        }
+        self.palette[self.read(i) as usize]
+    }
+
+    pub fn set(&mut self, i: usize, id: BlockId) {
+        debug_assert!(i < self.len);
+        let idx = match self.palette.iter().position(|&p| p == id) {
+            Some(idx) => idx,
+            None => {
+                self.palette.push(id);
+                let needed = bits_for(self.palette.len());
+                if needed > self.bits {
+                    self.repack(needed);
+                }
+                self.palette.len() - 1
+            }
+        };
+        if self.bits > 0 {
+            self.write(i, idx as u64);
+        }
+    }
+
+    /// Remove unused palette entries and shrink the bit width. Call occasionally, e.g. on save.
+    pub fn compact(&mut self) {
+        if self.bits == 0 {
+            return;
+        }
+        let mut used = vec![false; self.palette.len()];
+        for i in 0..self.len {
+            used[self.read(i) as usize] = true;
+        }
+        if used.iter().all(|&u| u) {
+            return;
+        }
+        let values: Vec<BlockId> = (0..self.len).map(|i| self.get(i)).collect();
+        let mut fresh = PalettedStorage::new(self.len, values[0]);
+        for (i, v) in values.into_iter().enumerate() {
+            fresh.set(i, v);
+        }
+        *self = fresh;
+    }
+
+    fn read(&self, i: usize) -> u64 {
+        let bit = i * self.bits as usize;
+        let (word, off) = (bit / 64, bit % 64);
+        (self.data[word] >> off) & mask(self.bits)
+    }
+
+    fn write(&mut self, i: usize, v: u64) {
+        let bit = i * self.bits as usize;
+        let (word, off) = (bit / 64, bit % 64);
+        let m = mask(self.bits) << off;
+        self.data[word] = (self.data[word] & !m) | (v << off);
+    }
+
+    fn repack(&mut self, bits: u32) {
+        let old_bits = self.bits;
+        let old_data = std::mem::take(&mut self.data);
+        let words = (self.len * bits as usize).div_ceil(64);
+        self.data = vec![0; words];
+        self.bits = bits;
+        if old_bits == 0 {
+            return; // every entry was palette index 0
+        }
+        for i in 0..self.len {
+            let bit = i * old_bits as usize;
+            let v = (old_data[bit / 64] >> (bit % 64)) & mask(old_bits);
+            self.write(i, v);
+        }
+    }
+}
+
+/// Bit widths are powers of two so entries never straddle a u64 boundary.
+fn bits_for(palette_len: usize) -> u32 {
+    match palette_len {
+        0..=1 => 0,
+        2 => 1,
+        3..=4 => 2,
+        5..=16 => 4,
+        17..=256 => 8,
+        _ => 16,
+    }
+}
+
+fn mask(bits: u32) -> u64 {
+    if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grows_and_reads_back() {
+        let mut s = PalettedStorage::new(4096, BlockId(0));
+        assert!(s.is_uniform());
+        for i in 0..4096 {
+            s.set(i, BlockId((i % 37) as u16));
+        }
+        for i in 0..4096 {
+            assert_eq!(s.get(i), BlockId((i % 37) as u16));
+        }
+    }
+
+    #[test]
+    fn compacts() {
+        let mut s = PalettedStorage::new(64, BlockId(0));
+        for i in 0..20 {
+            s.set(i, BlockId(i as u16 + 1));
+        }
+        for i in 0..64 {
+            s.set(i, BlockId(5));
+        }
+        s.compact();
+        assert!(s.is_uniform());
+        assert_eq!(s.get(10), BlockId(5));
+    }
+}

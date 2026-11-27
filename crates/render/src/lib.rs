@@ -1,0 +1,17 @@
+//! Generic renderer.
+//!
+//! Two halves, deliberately separated:
+//! - [`scene`]: plain-data types and the [`RenderQueue`] ECS resource. Gameplay code writes mesh
+//!   uploads and draw requests here without touching the GPU.
+//! - [`gpu`]: the wgpu backend ([`Renderer`]) that consumes the queue each frame. It is owned by
+//!   the platform layer, outside the ECS (wgpu objects are not `Send` on the web).
+//!
+//! Nothing here knows about voxels: it draws indexed triangle meshes with per-instance
+//! transforms. Planned upgrades (packed quads with vertex pulling, compute culling, indirect
+//! draws) go behind the same `RenderQueue` interface.
+
+pub mod gpu;
+pub mod scene;
+
+pub use gpu::Renderer;
+pub use scene::{Camera, Instance, MeshData, MeshId, RenderQueue, Vertex};

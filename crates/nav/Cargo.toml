@@ -1,0 +1,10 @@
+﻿[package]
+name = "vs-nav"
+description = "Flow-field pathfinding over a generic 2D cost grid."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vs-core.workspace = true
+bevy_ecs.workspace = true

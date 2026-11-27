@@ -1,0 +1,13 @@
+[build]
+target = "crates/web/index.html"
+dist = "dist"
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8080
+open = false
+
+# Cross-origin isolation: required for SharedArrayBuffer / WASM threads.
+[serve.headers]
+"Cross-Origin-Opener-Policy" = "same-origin"
+"Cross-Origin-Embedder-Policy" = "require-corp"

@@ -1,0 +1,10 @@
+[package]
+name = "vs-core"
+description = "Shared vocabulary: math, AABBs, fixed-tick app/plugin model, input."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy_ecs.workspace = true
+glam.workspace = true

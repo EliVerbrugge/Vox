@@ -1,0 +1,86 @@
+use std::collections::{HashMap, HashSet};
+
+use vs_core::bevy_ecs::prelude::*;
+use vs_core::glam::IVec3;
+
+use crate::chunk::{CHUNK_SIZE, Chunk, ChunkPos, chunk_of, local_of};
+use crate::BlockId;
+
+/// Sparse map of loaded chunks plus change tracking.
+///
+/// Missing chunks read as air. Edits record which chunks changed so adapters (meshing,
+/// navigation) can update incrementally.
+#[derive(Resource, Default)]
+pub struct VoxelWorld {
+    chunks: HashMap<ChunkPos, Chunk>,
+    dirty_chunks: HashSet<ChunkPos>,
+    edits: Vec<IVec3>,
+}
+
+impl VoxelWorld {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self, p: IVec3) -> BlockId {
+        self.chunks.get(&chunk_of(p)).map_or(BlockId::AIR, |c| c.get(local_of(p)))
+    }
+
+    /// Set a block and mark the owning chunk (and neighbours, if on a border) dirty.
+    pub fn set(&mut self, p: IVec3, id: BlockId) {
+        let cp = chunk_of(p);
+        let local = local_of(p);
+        let chunk = self.chunks.entry(cp).or_insert_with(|| Chunk::new(BlockId::AIR));
+        if chunk.get(local) == id {
+            return;
+        }
+        chunk.set(local, id);
+        self.dirty_chunks.insert(cp);
+        for axis in 0..3 {
+            if local[axis] == 0 {
+                let mut n = cp;
+                n[axis] -= 1;
+                self.dirty_chunks.insert(n);
+            } else if local[axis] == CHUNK_SIZE - 1 {
+                let mut n = cp;
+                n[axis] += 1;
+                self.dirty_chunks.insert(n);
+            }
+        }
+        self.edits.push(p);
+    }
+
+    /// Insert a whole chunk (e.g. from generation or loading).
+    pub fn insert_chunk(&mut self, cp: ChunkPos, chunk: Chunk) {
+        self.chunks.insert(cp, chunk);
+        self.dirty_chunks.insert(cp);
+        for d in [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z] {
+            if self.chunks.contains_key(&(cp + d)) {
+                self.dirty_chunks.insert(cp + d);
+            }
+        }
+    }
+
+    pub fn chunk(&self, cp: ChunkPos) -> Option<&Chunk> {
+        self.chunks.get(&cp)
+    }
+
+    pub fn chunk_positions(&self) -> impl Iterator<Item = ChunkPos> + '_ {
+        self.chunks.keys().copied()
+    }
+
+    /// Chunks whose contents (or neighbour borders) changed since the last call.
+    pub fn take_dirty_chunks(&mut self) -> Vec<ChunkPos> {
+        self.dirty_chunks.drain().filter(|c| self.chunks.contains_key(c)).collect()
+    }
+
+    /// Individual voxel positions edited since the last call.
+    pub fn take_edits(&mut self) -> Vec<IVec3> {
+        std::mem::take(&mut self.edits)
+    }
+
+    /// Highest y in `[min_y, max_y]` whose block satisfies `pred`, scanning down.
+    pub fn top_where(&self, x: i32, z: i32, min_y: i32, max_y: i32, pred: impl Fn(BlockId) -> bool) -> Option<i32> {
+        (min_y..=max_y).rev().find(|&y| pred(self.get(IVec3::new(x, y, z))))
+    }
+}

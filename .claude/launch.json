@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "web",
+      "runtimeExecutable": "C:\\Users\\elive\\.cargo\\bin\\trunk.exe",
+      "runtimeArgs": ["serve"],
+      "port": 8080
+    }
+  ]
+}

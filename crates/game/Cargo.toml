@@ -1,0 +1,17 @@
+﻿[package]
+name = "vs-game"
+description = "Gameplay plugins: world, player, building, enemies, waves. Chooses which engine modules to install."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vs-core.workspace = true
+bevy_ecs.workspace = true
+vs-voxel.workspace = true
+vs-mesh.workspace = true
+vs-physics.workspace = true
+vs-nav.workspace = true
+vs-render.workspace = true
+vs-voxel-adapters.workspace = true
+log.workspace = true
