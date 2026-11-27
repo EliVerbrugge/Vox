@@ -10,6 +10,7 @@ members = [
     "crates/jobs",
     "crates/economy",
     "crates/combat",
+    "crates/power",
     "crates/voxel-adapters",
     "crates/game",
     "crates/web",
@@ -31,6 +32,7 @@ vs-nav = { path = "crates/nav" }
 vs-jobs = { path = "crates/jobs" }
 vs-economy = { path = "crates/economy" }
 vs-combat = { path = "crates/combat" }
+vs-power = { path = "crates/power" }
 vs-voxel-adapters = { path = "crates/voxel-adapters" }
 vs-game = { path = "crates/game" }
 

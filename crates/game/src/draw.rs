@@ -4,7 +4,7 @@
 use bevy_ecs::prelude::*;
 use vs_combat::{Health, Projectile, Status, Turret};
 use vs_core::glam::{IVec3, Mat4, Quat, Vec3};
-use vs_core::{Aabb, App, Plugin, Position};
+use vs_core::{Aabb, App, Plugin, Position, Time};
 use vs_physics::CharacterBody;
 use vs_render::{Instance, MeshData, MeshId, RenderQueue};
 
@@ -12,7 +12,8 @@ use crate::FrameSet;
 use crate::controls::{Controls, Tool};
 use crate::enemy::Enemy;
 use crate::nav::Navigation;
-use crate::resources::{GOLD, IRON, STONE, WOOD};
+use crate::buildings::{Building, Farm, Windmill};
+use crate::resources::{FOOD, GOLD, IRON, STONE, WOOD};
 use crate::turrets::TurretMount;
 use crate::workers::{Jobs, WorkJob, Worker};
 use crate::world::Forest;
@@ -28,7 +29,7 @@ impl Plugin for DrawPlugin {
         let mesh = rq.alloc_mesh();
         rq.upload(mesh, MeshData::cube([255, 255, 255, 255]));
         app.world.insert_resource(UnitMesh(mesh));
-        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor).in_set(FrameSet::Draw));
+        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings).in_set(FrameSet::Draw));
     }
 }
 
@@ -44,6 +45,7 @@ fn resource_color(r: vs_economy::ResourceId) -> [f32; 4] {
         r if r == STONE => [0.65, 0.65, 0.68, 1.0],
         r if r == IRON => [0.75, 0.50, 0.40, 1.0],
         r if r == GOLD => [1.0, 0.85, 0.30, 1.0],
+        r if r == FOOD => [0.95, 0.80, 0.35, 1.0],
         _ => [1.0; 4],
     }
 }
@@ -108,6 +110,13 @@ fn draw_jobs(mesh: Res<UnitMesh>, jobs: Res<Jobs>, forest: Res<Forest>, mut rq: 
             WorkJob::Build(p, _) => {
                 cube(&mut rq, m, p.as_vec3() + Vec3::splat(0.5), Vec3::splat(0.86), Quat::IDENTITY, [0.55, 0.75, 1.0, 1.0]);
             }
+            WorkJob::Construct(p, _) => {
+                cube(&mut rq, m, p.as_vec3() + Vec3::splat(0.5), Vec3::splat(0.82), Quat::IDENTITY, [1.0, 0.86, 0.55, 1.0]);
+            }
+            WorkJob::Harvest(origin) => {
+                let marker = origin.as_vec3() + Vec3::new(2.0, 2.6, 2.0);
+                cube(&mut rq, m, marker, Vec3::splat(0.45), Quat::IDENTITY, [1.0, 0.85, 0.3, 1.0]);
+            }
             WorkJob::Dig(p) => {
                 let top = p.as_vec3() + Vec3::new(0.5, 1.02, 0.5);
                 cube(&mut rq, m, top, Vec3::new(0.8, 0.05, 0.8), Quat::IDENTITY, [1.0, 0.55, 0.15, 1.0]);
@@ -129,7 +138,8 @@ fn draw_cursor(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation
         Tool::Chop => [0.5, 1.0, 0.4, 1.0],
         Tool::Wall | Tool::Stairs => [0.55, 0.75, 1.0, 1.0],
         Tool::Deconstruct => [1.0, 0.3, 0.3, 1.0],
-        Tool::Turret(k) => k.color(),
+        Tool::Building(crate::buildings::BuildingKind::Turret(k)) => k.color(),
+        Tool::Building(_) => [1.0, 0.86, 0.55, 1.0],
     };
     let tint = tint_for(controls.preview_tool);
     for &col in &controls.preview {
@@ -139,7 +149,7 @@ fn draw_cursor(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation
                 let c = s.as_vec3() + Vec3::new(0.5, 1.5, 0.5);
                 cube(&mut rq, m, c, Vec3::new(0.7, 3.0, 0.7), Quat::IDENTITY, tint);
             }
-            Tool::Turret(_) => {
+            Tool::Building(crate::buildings::BuildingKind::Turret(_)) => {
                 let c = s.as_vec3() + Vec3::new(0.5, 1.0, 0.5);
                 cube(&mut rq, m, c, Vec3::new(0.8, 2.0, 0.8), Quat::IDENTITY, tint);
             }
@@ -167,4 +177,41 @@ pub fn ray_aabb(origin: Vec3, dir: Vec3, b: &Aabb) -> Option<f32> {
     let tmin = t1.min(t2).max_element();
     let tmax = t1.max(t2).min_element();
     (tmax >= tmin.max(0.0)).then_some(tmin.max(0.0))
+}
+
+/// Crops on farms, windmill sails, and an off marker on unpowered turrets.
+fn draw_buildings(
+    mesh: Res<UnitMesh>,
+    time: Res<Time>,
+    mut rq: ResMut<RenderQueue>,
+    farms: Query<(&Building, &Farm)>,
+    mills: Query<&Building, With<Windmill>>,
+    turrets: Query<(&Turret, &Position)>,
+) {
+    let m = mesh.0;
+    for (b, f) in &farms {
+        // Young crops are short and green; ripe ones tall and golden.
+        let g = f.growth;
+        let color = [0.35 + 0.6 * g, 0.62 + 0.18 * g, 0.22, 1.0];
+        let h = 0.15 + 0.55 * g;
+        for (p, _) in b.blocks.iter().filter(|(p, _)| p.y == b.origin.y) {
+            let c = p.as_vec3() + Vec3::new(0.5, 1.0 + h * 0.5, 0.5);
+            cube(&mut rq, m, c, Vec3::new(0.55, h, 0.55), Quat::IDENTITY, color);
+        }
+    }
+    let spin = time.elapsed as f32 * 1.6;
+    for b in &mills {
+        let hub = b.origin.as_vec3() + Vec3::new(0.5, 3.6, -0.15);
+        for i in 0..4 {
+            let rot = Quat::from_rotation_z(spin + i as f32 * std::f32::consts::FRAC_PI_2);
+            let blade = hub + rot * Vec3::new(1.1, 0.0, 0.0);
+            cube(&mut rq, m, blade, Vec3::new(2.0, 0.35, 0.08), rot, [0.92, 0.90, 0.85, 1.0]);
+        }
+        cube(&mut rq, m, hub, Vec3::splat(0.3), Quat::IDENTITY, [0.35, 0.25, 0.18, 1.0]);
+    }
+    for (t, p) in &turrets {
+        if !t.enabled {
+            cube(&mut rq, m, p.0 + Vec3::Y * 0.9, Vec3::splat(0.25), Quat::IDENTITY, [1.0, 0.15, 0.1, 1.0]);
+        }
+    }
 }

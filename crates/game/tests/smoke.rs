@@ -8,6 +8,7 @@ use vs_game::commands::{CommandQueue, DesignationKind, PlayerCommand};
 use vs_game::enemy::{Enemy, Waves};
 use vs_game::keep::Keep;
 use vs_game::resources::{STONE, Stockpile, WOOD};
+use vs_game::buildings::BuildingKind;
 use vs_game::turrets::TurretKind;
 use vs_game::world::Blocks;
 use vs_physics::CharacterBody;
@@ -91,7 +92,7 @@ fn stairs_let_workers_walk_on_walls() {
 fn waves_attack_and_turrets_fight() {
     let mut app = vs_game::build_app();
     run(&mut app, 0.5);
-    send(&mut app, PlayerCommand::PlaceTurret { kind: TurretKind::Frost, column: IVec2::new(5, 5) });
+    send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Frost), column: IVec2::new(5, 5) });
     send(&mut app, PlayerCommand::CallWave);
     run(&mut app, 8.0);
     assert_eq!(app.world.resource::<Waves>().wave, 1);

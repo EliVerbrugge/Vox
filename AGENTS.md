@@ -96,6 +96,7 @@ connects to them only through **adapter crates**.
 | `jobs` | Deterministic job board: post work at a site, agents claim the nearest | `core` |
 | `economy` | Resource stockpiles and costs keyed by small resource ids | — |
 | `combat` | Health, status effects (slow, poison), turrets, projectiles, AoE | `core` |
+| `power` | Power networks: producers/consumers connect by range and share supply | `core` |
 | `voxel-adapters` (or one `*-voxel` crate each) | Implements `mesh`, `physics` and `nav` traits for the voxel world | `core`, `voxel`, and the interfaces it adapts |
 | `game` | Gameplay: commands, RTS controls, workers, keep, turrets, enemies, waves, HUD. Picks which modules to install | anything |
 | `web` | WASM entry point, canvas/worker setup, HTML UI bridge | `game` and anything it wires up |

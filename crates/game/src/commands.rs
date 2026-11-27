@@ -9,7 +9,7 @@ use vs_core::glam::IVec2;
 use vs_core::{App, Plugin};
 
 use crate::SimSet;
-use crate::turrets::TurretKind;
+use crate::buildings::BuildingKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DesignationKind {
@@ -33,7 +33,8 @@ pub enum PlayerCommand {
     BuildWall { from: IVec2, to: IVec2, height: i32 },
     /// Blueprint a staircase from the ground at `from` up to the top of whatever is at `to`.
     BuildStairs { from: IVec2, to: IVec2 },
-    PlaceTurret { kind: TurretKind, column: IVec2 },
+    /// Blueprint a building (camp, farm, windmill, turret) centred on column. Paid up front.
+    PlaceBuilding { kind: BuildingKind, column: IVec2 },
     TrainWorker,
     /// Skip the rest of the build phase and start the next wave.
     CallWave,
@@ -66,7 +67,7 @@ fn apply_commands(world: &mut World) {
             PlayerCommand::Cancel { min, max } => crate::workers::cancel(world, min, max),
             PlayerCommand::BuildWall { from, to, height } => crate::workers::build_wall(world, from, to, height),
             PlayerCommand::BuildStairs { from, to } => crate::workers::build_stairs(world, from, to),
-            PlayerCommand::PlaceTurret { kind, column } => crate::turrets::place(world, kind, column),
+            PlayerCommand::PlaceBuilding { kind, column } => crate::buildings::place(world, kind, column),
             PlayerCommand::TrainWorker => crate::workers::train(world),
             PlayerCommand::CallWave => world.resource_mut::<crate::enemy::Waves>().start_now(),
         }

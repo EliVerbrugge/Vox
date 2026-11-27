@@ -14,6 +14,8 @@ pub enum Key {
     Ctrl,
     Escape,
     Enter,
+    /// A UI-generated action without a physical key (e.g. "pick tool #n" from a menu).
+    Ui(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,10 +72,12 @@ impl Input {
         Vec2::new(self.cursor.x / v.x * 2.0 - 1.0, 1.0 - self.cursor.y / v.y * 2.0)
     }
 
+    /// A key went down. Always counts as a press, even if we think it was already down: a
+    /// key-up can get lost (focus change, sleep), and a stuck key must not swallow new presses.
+    /// The platform layer filters out auto-repeat.
     pub fn press_key(&mut self, k: Key) {
-        if self.keys_down.insert(k) {
-            self.keys_pressed.insert(k);
-        }
+        self.keys_down.insert(k);
+        self.keys_pressed.insert(k);
     }
     pub fn release_key(&mut self, k: Key) {
         self.keys_down.remove(&k);
@@ -82,10 +86,11 @@ impl Input {
     pub fn tap_key(&mut self, k: Key) {
         self.keys_pressed.insert(k);
     }
+    /// A button went down. Like [`Input::press_key`], always counts (a mouse-up outside the
+    /// window can get lost).
     pub fn press_button(&mut self, b: MouseButton) {
-        if self.buttons_down.insert(b) {
-            self.buttons_pressed.insert(b);
-        }
+        self.buttons_down.insert(b);
+        self.buttons_pressed.insert(b);
     }
     pub fn release_button(&mut self, b: MouseButton) {
         if self.buttons_down.remove(&b) {

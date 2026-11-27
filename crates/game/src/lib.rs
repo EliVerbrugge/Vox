@@ -4,6 +4,7 @@
 //! Simulation (fixed schedule) is deterministic and driven only by [`commands::PlayerCommand`]s.
 //! Controls (frame schedule) turn input into commands and never touch simulation state.
 
+pub mod buildings;
 pub mod commands;
 pub mod controls;
 pub mod draw;
@@ -57,6 +58,7 @@ pub fn build_app() -> App {
         .add_plugin(CombatPlugin)
         .add_plugin(workers::WorkersPlugin)
         .add_plugin(turrets::TurretsPlugin)
+        .add_plugin(buildings::BuildingsPlugin)
         .add_plugin(enemy::EnemyPlugin)
         .add_plugin(commands::CommandsPlugin)
         .add_plugin(controls::ControlsPlugin)

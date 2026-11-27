@@ -27,6 +27,7 @@ impl Plugin for ResourcesPlugin {
         let mut stock = Stock::default();
         stock.add(STONE, 30);
         stock.add(WOOD, 40);
+        stock.add(FOOD, 40);
         app.world.insert_resource(Stockpile(stock));
     }
 }

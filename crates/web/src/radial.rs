@@ -6,7 +6,7 @@ use vs_game::hud::ToolView;
 use wasm_bindgen::JsCast;
 use web_sys::{Document, HtmlElement};
 
-const RADIUS: f32 = 124.0;
+const RADIUS: f32 = 150.0;
 /// Pointer this close to the centre selects nothing.
 const DEAD_ZONE: f32 = 36.0;
 /// Releasing Space after holding at least this long picks the pointed-at tool.
@@ -52,11 +52,11 @@ impl Radial {
             if i == active {
                 class.push_str(" active");
             }
+            let key = t.hotkey.map_or(String::new(), |k| format!("<kbd>{k}</kbd>"));
             html.push_str(&format!(
-                r#"<div class="{class}" data-index="{i}" style="left:{px}px;top:{py}px"><span class="icon">{}</span><span class="label">{}</span><kbd>{}</kbd></div>"#,
+                r#"<div class="{class}" data-index="{i}" style="left:{px}px;top:{py}px"><span class="icon">{}</span><span class="label">{}</span>{key}</div>"#,
                 t.icon,
                 escape(t.name),
-                t.key
             ));
         }
         if let Some(ring) = el(doc, "radial-ring") {
@@ -86,7 +86,9 @@ impl Radial {
             return;
         }
         let (dx, dy) = (x - self.center.0, y - self.center.1);
-        let hovered = if (dx * dx + dy * dy).sqrt() < DEAD_ZONE {
+        let dist = (dx * dx + dy * dy).sqrt();
+        let hovered = if !(DEAD_ZONE..=RADIUS + 60.0).contains(&dist) {
+            // Centre, or well outside the ring: points at nothing (a click just closes).
             None
         } else {
             let n = self.tools.len() as f32;
@@ -121,9 +123,9 @@ impl Radial {
         }
     }
 
-    /// Number key of the item under the pointer.
-    pub fn hovered_key(&self) -> Option<u8> {
-        self.hovered.and_then(|i| self.tools.get(i)).map(|t| t.key)
+    /// Tool index of the item under the pointer.
+    pub fn hovered_tool(&self) -> Option<u8> {
+        self.hovered.and_then(|i| self.tools.get(i)).map(|t| t.index)
     }
 
     /// Releasing the open key after a hold picks the pointed-at item.

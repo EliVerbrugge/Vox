@@ -20,7 +20,8 @@ use crate::SimSet;
 use crate::commands::DesignationKind;
 use crate::keep::{DropOff, Keep};
 use crate::nav::{Goal, Navigation};
-use crate::resources::{STONE, Stockpile, WOOD};
+use crate::buildings::{Building, Farm, harvest_yield};
+use crate::resources::{FOOD, STONE, Stockpile, WOOD};
 use crate::world::{Blocks, Forest};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +29,12 @@ pub enum WorkJob {
     Dig(IVec3),
     /// Index into [`Forest::trees`].
     Chop(usize),
+    /// Place a block, fetching its material from a drop-off first (walls, stairs).
     Build(IVec3, BlockId),
+    /// Place a block of an already-paid-for building blueprint (no hauling).
+    Construct(IVec3, BlockId),
+    /// Harvest the ripe farm whose footprint starts at this corner.
+    Harvest(IVec3),
 }
 
 /// The job board plus the set of voxels already designated (so designations don't duplicate).
@@ -43,13 +49,55 @@ impl Jobs {
     fn rebuild_reserved(&mut self, forest: &Forest) {
         self.reserved = self.board.iter().map(|(_, j)| job_key(&j.data, forest)).collect();
     }
+
+    pub fn is_reserved(&self, p: IVec3) -> bool {
+        self.reserved.contains(&p)
+    }
 }
 
 fn job_key(job: &WorkJob, forest: &Forest) -> IVec3 {
     match *job {
-        WorkJob::Dig(p) | WorkJob::Build(p, _) => p,
+        WorkJob::Dig(p) | WorkJob::Build(p, _) | WorkJob::Construct(p, _) | WorkJob::Harvest(p) => p,
         WorkJob::Chop(i) => forest.trees[i].base,
     }
+}
+
+/// A block can be placed if something solid is below it or beside it (so roofs can be built
+/// out from their posts).
+fn supported(world: &VoxelWorld, reg: &BlockRegistry, p: IVec3) -> bool {
+    [IVec3::NEG_Y, IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z].iter().any(|&d| reg.is_solid(world.get(p + d)))
+}
+
+/// Post construction jobs for a building blueprint.
+pub fn post_construction(world: &mut World, blocks: &[(IVec3, BlockId)]) {
+    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
+        for &(p, b) in blocks {
+            jobs.board.post(WorkJob::Construct(p, b), p.as_vec3() + Vec3::splat(0.5));
+        }
+        jobs.rebuild_reserved(world.resource::<Forest>());
+    });
+}
+
+/// Post a harvest job for the farm at `origin`.
+pub fn post_harvest(jobs: &mut Jobs, origin: IVec3, site: Vec3) {
+    if jobs.reserved.insert(origin) {
+        jobs.board.post(WorkJob::Harvest(origin), site);
+    }
+}
+
+/// Run `f` with a read-only [`Planner`] over the current world.
+pub fn with_planner<R>(world: &mut World, f: impl FnOnce(&Planner) -> R) -> R {
+    world.resource_scope(|world, jobs: Mut<Jobs>| {
+        f(&Planner {
+            world: world.resource::<VoxelWorld>(),
+            reg: world.resource::<BlockRegistry>(),
+            blocks: world.resource::<Blocks>(),
+            nav: world.resource::<Navigation>(),
+            forest: world.resource::<Forest>(),
+            keep: world.resource::<Keep>(),
+            jobs: &jobs,
+        })
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -95,7 +143,7 @@ const START_WORKERS: usize = 6;
 const RETRY_TICKS: u64 = 150;
 
 pub fn train_cost() -> Cost {
-    Cost::of(&[(WOOD, 20)])
+    Cost::of(&[(FOOD, 20)])
 }
 
 pub fn wall_cost() -> (ResourceId, u32) {
@@ -237,10 +285,10 @@ impl Planner<'_> {
         out
     }
 
-    /// Player-built blocks (walls, turret mounts) in the rectangle, top first.
+    /// Player-built blocks (walls, buildings, turret mounts) in the rectangle, top first.
     pub fn deconstruct_targets(&self, min: IVec2, max: IVec2) -> Vec<IVec3> {
         let (lo, hi) = clamp_rect(min, max);
-        let built = |b: BlockId| b == self.blocks.wall || b == self.blocks.turret_base;
+        let built = |b: BlockId| self.blocks.is_player_built(b);
         let mut out = Vec::new();
         for z in lo.y..=hi.y {
             for x in lo.x..=hi.x {
@@ -304,7 +352,7 @@ pub fn designate(world: &mut World, kind: DesignationKind, min: IVec2, max: IVec
         DesignationKind::Deconstruct => plan_and_post(
             world,
             // Unbuilt blueprints in the area are simply dropped.
-            |board| board.retain(|j| !matches!(j, WorkJob::Build(b, _) if in_rect(IVec2::new(b.x, b.z), lo, hi))),
+            |board| board.retain(|j| !matches!(j, WorkJob::Build(b, _) | WorkJob::Construct(b, _) if in_rect(IVec2::new(b.x, b.z), lo, hi))),
             |p| p.deconstruct_targets(min, max).into_iter().map(WorkJob::Dig).collect(),
         ),
     }
@@ -418,6 +466,7 @@ fn worker_ai(
     dropoffs: Query<(&DropOff, &Position), Without<Worker>>,
     others: Query<&CharacterBody, Without<Worker>>,
     mut workers: Query<(Entity, &mut Worker, &mut CharacterBody, &mut Position)>,
+    mut farms: Query<(&Building, &mut Farm)>,
     mut scratch: Local<Vec<Aabb>>,
 ) {
     let dt = time.fixed_dt;
@@ -573,6 +622,31 @@ fn worker_ai(
                                 w.task = Task::Idle;
                             }
                         }
+                        WorkJob::Construct(p, block) => {
+                            let cell = Aabb::new(p.as_vec3(), p.as_vec3() + Vec3::ONE);
+                            if !world.get(p).is_air() {
+                                jobs.board.complete(id);
+                                jobs.reserved.remove(&p);
+                                w.task = Task::Idle;
+                            } else if occupied.iter().any(|b| b.intersects(&cell)) {
+                                w.work_left = 0.5;
+                            } else {
+                                world.set(p, block);
+                                jobs.board.complete(id);
+                                jobs.reserved.remove(&p);
+                                w.task = Task::Idle;
+                            }
+                        }
+                        WorkJob::Harvest(origin) => {
+                            if let Some((_, mut farm)) = farms.iter_mut().find(|(b, _)| b.origin == origin) {
+                                farm.growth = 0.0;
+                                farm.harvest_posted = false;
+                                w.carrying = Some(harvest_yield());
+                            }
+                            jobs.board.complete(id);
+                            jobs.reserved.remove(&origin);
+                            w.task = Task::Idle;
+                        }
                     }
                 }
             }
@@ -617,10 +691,11 @@ fn job_ready(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry, stock: &Sto
     match *job {
         // Dig stacks from the top down: wait while the block above is also designated.
         WorkJob::Dig(p) => !reserved.contains(&(p + IVec3::Y)),
-        WorkJob::Chop(_) => true,
+        WorkJob::Chop(_) | WorkJob::Harvest(_) => true,
+        WorkJob::Construct(p, _) => supported(world, reg, p),
         WorkJob::Build(p, _) => {
             let (r, n) = wall_cost();
-            reg.is_solid(world.get(p - IVec3::Y)) && stock.0.get(r) >= n
+            supported(world, reg, p) && stock.0.get(r) >= n
         }
     }
 }
@@ -628,8 +703,8 @@ fn job_ready(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry, stock: &Sto
 fn work_time(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry) -> f32 {
     match *job {
         WorkJob::Dig(p) => 0.3 + 0.3 * reg.get(world.get(p)).hardness as f32,
-        WorkJob::Chop(_) => 3.0,
-        WorkJob::Build(..) => 1.0,
+        WorkJob::Chop(_) | WorkJob::Harvest(_) => 3.0,
+        WorkJob::Build(..) | WorkJob::Construct(..) => 1.0,
     }
 }
 
@@ -660,7 +735,9 @@ fn task_goal(
         Task::Work(id) => match jobs.board.get(id)?.data {
             WorkJob::Dig(p) => Some(Goal::Reach { block: p, beside: false }),
             WorkJob::Chop(i) => Some(Goal::Reach { block: forest.trees[i].base, beside: true }),
-            WorkJob::Build(p, _) => Some(Goal::Reach { block: p, beside: true }),
+            WorkJob::Build(p, _) | WorkJob::Construct(p, _) => Some(Goal::Reach { block: p, beside: true }),
+            // Stand on the crop beds.
+            WorkJob::Harvest(origin) => Some(Goal::Reach { block: origin + IVec3::new(1, 0, 1), beside: false }),
         },
     }
 }
@@ -673,6 +750,7 @@ fn validate_jobs(
     blocks: Res<Blocks>,
     forest: Res<Forest>,
     mut jobs: ResMut<Jobs>,
+    farms: Query<&Building, With<Farm>>,
 ) {
     if !time.tick.is_multiple_of(15) {
         return;
@@ -684,7 +762,8 @@ fn validate_jobs(
             d.solid && d.hardness > 0
         }
         WorkJob::Chop(i) => forest.trees[i].standing(&world, blocks.log),
-        WorkJob::Build(p, _) => world.get(p).is_air(),
+        WorkJob::Build(p, _) | WorkJob::Construct(p, _) => world.get(p).is_air(),
+        WorkJob::Harvest(origin) => farms.iter().any(|b| b.origin == origin && b.complete),
     });
     if jobs.board.len() != before {
         jobs.rebuild_reserved(&forest);

@@ -19,6 +19,7 @@ use crate::keep::Keep;
 use crate::menu::Menu;
 use crate::nav::Navigation;
 use crate::resources::{self, Stockpile};
+use crate::buildings::{self, Building, BuildingKind};
 use crate::turrets::TurretKind;
 use crate::workers::{Jobs, MAX_AREA, Planner, Worker, clamp_rect, line as grid_line, wall_cost};
 use crate::world::{Blocks, Forest};
@@ -31,21 +32,34 @@ pub enum Tool {
     Wall,
     Stairs,
     Deconstruct,
-    Turret(TurretKind),
+    Building(BuildingKind),
 }
 
 impl Tool {
-    /// Tools in hotkey order (key 1 = first).
-    pub const ALL: [Tool; 8] = [
+    /// Every tool, in menu order. The first ten have number-key shortcuts (1–9, 0).
+    pub const ALL: [Tool; 12] = [
         Tool::Select,
         Tool::Dig,
         Tool::Chop,
         Tool::Wall,
         Tool::Stairs,
         Tool::Deconstruct,
-        Tool::Turret(TurretKind::Frost),
-        Tool::Turret(TurretKind::Blast),
+        Tool::Building(BuildingKind::Turret(TurretKind::Frost)),
+        Tool::Building(BuildingKind::Turret(TurretKind::Blast)),
+        Tool::Building(BuildingKind::Farm),
+        Tool::Building(BuildingKind::LumberCamp),
+        Tool::Building(BuildingKind::MiningCamp),
+        Tool::Building(BuildingKind::Windmill),
     ];
+
+    /// Number key for the tool at `index` in [`Tool::ALL`], if it has one.
+    pub fn hotkey(index: usize) -> Option<u8> {
+        match index {
+            0..=8 => Some(index as u8 + 1),
+            9 => Some(0),
+            _ => None,
+        }
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -55,7 +69,7 @@ impl Tool {
             Tool::Wall => "Wall",
             Tool::Stairs => "Stairs",
             Tool::Deconstruct => "Deconstruct",
-            Tool::Turret(k) => k.name(),
+            Tool::Building(k) => k.name(),
         }
     }
 
@@ -66,8 +80,8 @@ impl Tool {
             Tool::Chop => "Drag over trees to fell them for wood · Ctrl+drag cancels orders",
             Tool::Wall => "Drag a line to blueprint a 3-high stone wall (1 stone per block)",
             Tool::Stairs => "Drag from the ground toward a wall to build stairs up onto it",
-            Tool::Deconstruct => "Drag over walls or turrets to take them down (refunds stone)",
-            Tool::Turret(_) => "Click the ground to place",
+            Tool::Deconstruct => "Drag over walls, buildings or turrets to take them down",
+            Tool::Building(_) => "Click to place the blueprint; workers build it",
         }
     }
 
@@ -80,8 +94,7 @@ impl Tool {
             Tool::Wall => "🧱",
             Tool::Stairs => "🪜",
             Tool::Deconstruct => "🔨",
-            Tool::Turret(TurretKind::Frost) => "❄️",
-            Tool::Turret(TurretKind::Blast) => "💥",
+            Tool::Building(k) => k.icon(),
         }
     }
 
@@ -91,7 +104,8 @@ impl Tool {
             Tool::Select => "Command",
             Tool::Dig | Tool::Chop | Tool::Deconstruct => "Work",
             Tool::Wall | Tool::Stairs => "Build",
-            Tool::Turret(_) => "Defense",
+            Tool::Building(BuildingKind::Turret(_)) => "Defense",
+            Tool::Building(_) => "Economy",
         }
     }
 
@@ -260,13 +274,25 @@ fn drag_columns(tool: Tool, a: IVec2, b: IVec2) -> Vec<IVec2> {
     }
 }
 
+pub fn cost_text(c: &vs_economy::Cost) -> String {
+    c.0.iter().map(|(r, n)| format!("{n} {}", resources::name(*r).to_lowercase())).collect::<Vec<_>>().join(", ")
+}
+
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// Turn a finished drag into an order awaiting approval. `None` if it would do nothing.
-fn make_order(tool: Tool, a: IVec2, b: IVec2, cancel: bool, planner: &Planner, stock: &Stockpile) -> Option<PendingOrder> {
-    let preview = drag_columns(tool, a, b);
+fn make_order(
+    tool: Tool,
+    a: IVec2,
+    b: IVec2,
+    cancel: bool,
+    planner: &Planner,
+    stock: &Stockpile,
+    taken: &[(IVec2, IVec2)],
+) -> Option<PendingOrder> {
+    let mut preview = drag_columns(tool, a, b);
     let (command, summary, allowed) = if cancel && tool != Tool::Select {
         let n = planner.jobs_in(a, b);
         if n == 0 {
@@ -321,17 +347,21 @@ fn make_order(tool: Tool, a: IVec2, b: IVec2, cancel: bool, planner: &Planner, s
                 let cmd = PlayerCommand::BuildStairs { from: a, to: b };
                 (cmd, format!("Build stairs: {} for {} {}?", plural(n, "block", "blocks"), n as u32 * per, resources::name(r).to_lowercase()), true)
             }
-            Tool::Turret(kind) => {
+            Tool::Building(kind) => {
                 let cost = kind.cost();
-                let price: Vec<String> =
-                    cost.0.iter().map(|(r, n)| format!("{n} {}", resources::name(*r).to_lowercase())).collect();
-                let ok = stock.0.can_afford(&cost);
-                let text = if ok {
-                    format!("Place {} for {}?", kind.name(), price.join(", "))
-                } else {
-                    format!("{} needs {} — not enough resources", kind.name(), price.join(", "))
+                let price = cost_text(&cost);
+                let (text, ok) = match buildings::plan(kind, b, planner, taken) {
+                    Err(why) => (format!("{}: {why}", kind.name()), false),
+                    Ok(placement) => {
+                        preview = placement.columns;
+                        if stock.0.can_afford(&cost) {
+                            (format!("Build {} for {price}?", kind.name()), true)
+                        } else {
+                            (format!("{} needs {price} — not enough resources", kind.name()), false)
+                        }
+                    }
                 };
-                (PlayerCommand::PlaceTurret { kind, column: b }, text, ok)
+                (PlayerCommand::PlaceBuilding { kind, column: b }, text, ok)
             }
         }
     };
@@ -357,6 +387,7 @@ pub fn tool_input(
     waves: Res<Waves>,
     menu: Res<Menu>,
     workers: Query<(Entity, &Position, &CharacterBody), With<Worker>>,
+    buildings_q: Query<&Building>,
 ) {
     let c = &mut *controls;
     if menu.open {
@@ -390,8 +421,10 @@ pub fn tool_input(
         c.drag = None;
     }
 
+    let taken: Vec<(IVec2, IVec2)> = buildings_q.iter().map(Building::footprint).collect();
     for (i, &tool) in Tool::ALL.iter().enumerate() {
-        if input.key_pressed(Key::Digit(i as u8 + 1)) {
+        let by_key = Tool::hotkey(i).is_some_and(|k| input.key_pressed(Key::Digit(k)));
+        if by_key || input.key_pressed(Key::Ui(i as u8)) {
             c.tool = tool;
             c.drag = None;
             c.pending = None;
@@ -428,8 +461,11 @@ pub fn tool_input(
         } else if let (Some(a), Some(b)) = (start_voxel, hover_col) {
             c.preview = drag_columns(c.tool, IVec2::new(a.x, a.z), b);
         }
-    } else if let (Tool::Turret(_), Some(col)) = (c.tool, hover_col) {
-        c.preview.push(col);
+    } else if let (Tool::Building(kind), Some(col)) = (c.tool, hover_col) {
+        c.preview = match buildings::plan(kind, col, &planner, &taken) {
+            Ok(p) => p.columns,
+            Err(_) => vec![col],
+        };
     }
 
     // --- Finish a drag. --------------------------------------------------------------------
@@ -455,8 +491,8 @@ pub fn tool_input(
             }
         } else if let Some(b) = hover_col {
             let a = start_voxel.map_or(b, |v| IVec2::new(v.x, v.z));
-            let a = if matches!(c.tool, Tool::Turret(_)) { b } else { a };
-            c.pending = make_order(c.tool, a, b, input.key_down(Key::Ctrl), &planner, &stock);
+            let a = if matches!(c.tool, Tool::Building(_)) { b } else { a };
+            c.pending = make_order(c.tool, a, b, input.key_down(Key::Ctrl), &planner, &stock, &taken);
         }
     }
 

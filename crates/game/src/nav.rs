@@ -55,8 +55,10 @@ impl Navigation {
             let d = (c - target).abs().max_element();
             match goal {
                 Goal::Reach { block, beside } => {
+                    // Feet height minus block height: reach up to 3 blocks above the feet
+                    // (e.g. the top of a windmill) or 2 below (digging down beside you).
                     let dy = g.surface(n).y - block.y;
-                    d <= 1 && !(beside && d == 0) && (-2..=3).contains(&dy)
+                    d <= 1 && !(beside && d == 0) && (-3..=2).contains(&dy)
                 }
                 Goal::Near { radius, level, .. } => d <= radius && level.is_none_or(|y| (g.surface(n).y - y).abs() <= 1),
             }

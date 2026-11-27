@@ -1,0 +1,368 @@
+//! Buildings: multi-block structures that workers construct from a blueprint.
+//!
+//! Placing one pays its cost up front and posts a construction job per block (no hauling
+//! needed). When every block is in place the building comes alive and gains its role:
+//! drop-off camp, farm, windmill (power) or turret. If it loses too many blocks it stops working.
+
+use std::collections::BTreeSet;
+
+use bevy_ecs::prelude::*;
+use vs_combat::Turret;
+use vs_core::glam::{IVec2, IVec3, Vec3};
+use vs_core::{App, Plugin, Position, Time};
+use vs_economy::{Cost, ResourceId};
+use vs_power::{PowerNode, PowerSet, Powered};
+use vs_voxel::{BlockId, VoxelWorld};
+
+use crate::SimSet;
+use crate::keep::DropOff;
+use crate::resources::{FOOD, GOLD, IRON, STONE, Stockpile, WOOD};
+use crate::turrets::{TurretKind, TurretMount};
+use crate::workers::{Jobs, Planner, WorkJob};
+use crate::world::Blocks;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuildingKind {
+    /// Drop-off for wood.
+    LumberCamp,
+    /// Drop-off for stone, iron and gold.
+    MiningCamp,
+    /// Grows food for workers to harvest.
+    Farm,
+    /// Produces power for nearby turrets.
+    Windmill,
+    Turret(TurretKind),
+}
+
+impl BuildingKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::LumberCamp => "Lumber camp",
+            Self::MiningCamp => "Mining camp",
+            Self::Farm => "Farm",
+            Self::Windmill => "Windmill",
+            Self::Turret(k) => k.name(),
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::LumberCamp => "🪵",
+            Self::MiningCamp => "⚒️",
+            Self::Farm => "🌾",
+            Self::Windmill => "🌬️",
+            Self::Turret(TurretKind::Frost) => "❄️",
+            Self::Turret(TurretKind::Blast) => "💥",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::LumberCamp => "Workers drop off wood here",
+            Self::MiningCamp => "Workers drop off stone, iron and gold here",
+            Self::Farm => "Grows food; workers harvest it",
+            Self::Windmill => "Powers turrets within range",
+            Self::Turret(TurretKind::Frost) => "Slows enemies",
+            Self::Turret(TurretKind::Blast) => "Splash + poison; needs power",
+        }
+    }
+
+    pub fn cost(self) -> Cost {
+        match self {
+            Self::LumberCamp => Cost::of(&[(WOOD, 25)]),
+            Self::MiningCamp => Cost::of(&[(WOOD, 20), (STONE, 10)]),
+            Self::Farm => Cost::of(&[(WOOD, 20)]),
+            Self::Windmill => Cost::of(&[(WOOD, 25), (STONE, 10)]),
+            Self::Turret(k) => k.cost(),
+        }
+    }
+
+    /// Footprint in columns (x, z).
+    pub fn footprint(self) -> IVec2 {
+        match self {
+            Self::LumberCamp | Self::MiningCamp => IVec2::new(3, 3),
+            Self::Farm => IVec2::new(4, 4),
+            Self::Windmill | Self::Turret(_) => IVec2::ONE,
+        }
+    }
+
+    /// Blocks relative to the footprint's minimum corner at floor level.
+    fn layout(self, b: &Blocks) -> Vec<(IVec3, BlockId)> {
+        let mut out = Vec::new();
+        match self {
+            Self::LumberCamp | Self::MiningCamp => {
+                let post = if self == Self::LumberCamp { b.beam } else { b.wall };
+                for (x, z) in [(0, 0), (2, 0), (0, 2), (2, 2)] {
+                    for y in 0..2 {
+                        out.push((IVec3::new(x, y, z), post));
+                    }
+                }
+                for z in 0..3 {
+                    for x in 0..3 {
+                        out.push((IVec3::new(x, 2, z), b.planks));
+                    }
+                }
+            }
+            Self::Farm => {
+                for z in 0..4 {
+                    for x in 0..4 {
+                        out.push((IVec3::new(x, 0, z), b.crop_bed));
+                    }
+                }
+            }
+            Self::Windmill => {
+                for y in 0..4 {
+                    out.push((IVec3::new(0, y, 0), b.planks));
+                }
+            }
+            Self::Turret(_) => {
+                out.push((IVec3::ZERO, b.turret_base));
+                out.push((IVec3::Y, b.turret_base));
+            }
+        }
+        out
+    }
+
+    fn foundation(self, b: &Blocks) -> BlockId {
+        match self {
+            Self::Farm => b.dirt,
+            _ => b.stone,
+        }
+    }
+}
+
+#[derive(Component, Debug, Clone)]
+pub struct Building {
+    pub kind: BuildingKind,
+    /// Footprint minimum corner, at floor level.
+    pub origin: IVec3,
+    /// Every block it consists of (foundation included), absolute.
+    pub blocks: Vec<(IVec3, BlockId)>,
+    pub complete: bool,
+}
+
+impl Building {
+    pub fn footprint(&self) -> (IVec2, IVec2) {
+        let lo = IVec2::new(self.origin.x, self.origin.z);
+        (lo, lo + self.kind.footprint() - IVec2::ONE)
+    }
+
+    pub fn center(&self) -> Vec3 {
+        let f = self.kind.footprint().as_vec2();
+        self.origin.as_vec3() + Vec3::new(f.x * 0.5, 0.0, f.y * 0.5)
+    }
+
+    fn intact_fraction(&self, world: &VoxelWorld) -> f32 {
+        let ok = self.blocks.iter().filter(|(p, b)| world.get(*p) == *b).count();
+        ok as f32 / self.blocks.len().max(1) as f32
+    }
+}
+
+/// Crop growth on a finished farm.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct Farm {
+    /// 0 = just planted, 1 = ripe.
+    pub growth: f32,
+    pub harvest_posted: bool,
+}
+
+#[derive(Component, Debug, Clone, Copy)]
+pub struct Windmill;
+
+pub const FARM_GROW_SECS: f32 = 40.0;
+pub const FARM_YIELD: u32 = 10;
+const WINDMILL_POWER: f32 = 5.0;
+const WINDMILL_RANGE: f32 = 16.0;
+/// A finished building with less than this fraction of its blocks stops working.
+const RUIN_THRESHOLD: f32 = 0.6;
+
+pub fn resource_mask(rs: &[ResourceId]) -> u32 {
+    rs.iter().fold(0, |m, r| m | 1 << r.0)
+}
+
+/// Where a building would go and what it would take.
+#[derive(Debug, Clone)]
+pub struct Placement {
+    pub origin: IVec3,
+    pub blocks: Vec<(IVec3, BlockId)>,
+    /// Columns covered, for previews.
+    pub columns: Vec<IVec2>,
+}
+
+/// Work out a placement centred on `column`, or say why it can't go there.
+pub fn plan(kind: BuildingKind, column: IVec2, p: &Planner, taken: &[(IVec2, IVec2)]) -> Result<Placement, &'static str> {
+    let size = kind.footprint();
+    let lo = column - (size - IVec2::ONE) / 2;
+    let hi = lo + size - IVec2::ONE;
+    let mut columns = Vec::new();
+    let (mut floor, mut lowest) = (i32::MIN, i32::MAX);
+    for z in lo.y..=hi.y {
+        for x in lo.x..=hi.x {
+            let c = IVec2::new(x, z);
+            columns.push(c);
+            let s = p.nav.surface_at(c).ok_or("Outside the map")?;
+            if p.nav.is_water(c) {
+                return Err("Can't build on water");
+            }
+            if p.keep.distance_xz(s.as_vec3() + Vec3::splat(0.5)) < 1.0 {
+                return Err("Too close to the keep");
+            }
+            if taken.iter().any(|(a, b)| c.cmpge(*a).all() && c.cmple(*b).all()) {
+                return Err("Another building is in the way");
+            }
+            floor = floor.max(s.y);
+            lowest = lowest.min(s.y);
+        }
+    }
+    if floor - lowest > 2 {
+        return Err("Ground too uneven");
+    }
+    let origin = IVec3::new(lo.x, floor, lo.y);
+    let mut blocks = Vec::new();
+    for &c in &columns {
+        let s = p.nav.surface_at(c).unwrap();
+        for y in s.y..floor {
+            blocks.push((IVec3::new(c.x, y, c.y), kind.foundation(p.blocks)));
+        }
+    }
+    blocks.extend(kind.layout(p.blocks).into_iter().map(|(r, b)| (origin + r, b)));
+    for (q, _) in &blocks {
+        let existing = p.world.get(*q);
+        if !(existing.is_air() || existing == p.blocks.leaves) || p.jobs.is_reserved(*q) {
+            return Err("Something is in the way");
+        }
+    }
+    Ok(Placement { origin, blocks, columns })
+}
+
+/// Footprints of all buildings (finished or not).
+pub fn footprints(world: &mut World) -> Vec<(IVec2, IVec2)> {
+    let mut q = world.query::<&Building>();
+    q.iter(world).map(Building::footprint).collect()
+}
+
+/// Command handler: place a building blueprint if it fits and is affordable.
+pub fn place(world: &mut World, kind: BuildingKind, column: IVec2) {
+    let taken = footprints(world);
+    let placement = crate::workers::with_planner(world, |p| plan(kind, column, p, &taken));
+    let Ok(placement) = placement else { return };
+    if !world.resource_mut::<Stockpile>().0.spend(&kind.cost()) {
+        return;
+    }
+    {
+        // Clear foliage in the way.
+        let leaves = world.resource::<Blocks>().leaves;
+        let mut vw = world.resource_mut::<VoxelWorld>();
+        for (q, _) in &placement.blocks {
+            if vw.get(*q) == leaves {
+                vw.set(*q, BlockId::AIR);
+            }
+        }
+    }
+    crate::workers::post_construction(world, &placement.blocks);
+    let building = Building { kind, origin: placement.origin, blocks: placement.blocks, complete: false };
+    let pos = building.center();
+    world.spawn((building, Position(pos)));
+}
+
+pub struct BuildingsPlugin;
+
+impl Plugin for BuildingsPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugin(vs_power::PowerPlugin);
+        app.fixed.configure_sets(PowerSet.after(SimSet::Act).before(vs_combat::CombatSet));
+        app.fixed.add_systems(grow_farms.in_set(SimSet::Act));
+        app.fixed.add_systems(power_turrets.after(PowerSet).before(vs_combat::CombatSet));
+        app.fixed.add_systems(update_buildings.in_set(SimSet::Cleanup));
+    }
+}
+
+fn update_buildings(
+    mut commands: Commands,
+    time: Res<Time>,
+    world: Res<VoxelWorld>,
+    jobs: Res<Jobs>,
+    mut stock: ResMut<Stockpile>,
+    mut q: Query<(Entity, &mut Building)>,
+) {
+    if !time.tick.is_multiple_of(10) {
+        return;
+    }
+    for (e, mut b) in &mut q {
+        if b.complete {
+            if b.intact_fraction(&world) < RUIN_THRESHOLD {
+                log::info!("{} ruined", b.kind.name());
+                commands.entity(e).despawn();
+            }
+            continue;
+        }
+        let placed = b.blocks.iter().filter(|(p, blk)| world.get(*p) == *blk).count();
+        if placed == b.blocks.len() {
+            b.complete = true;
+            activate(&mut commands, e, &b);
+            continue;
+        }
+        // Blueprint cancelled (its jobs are gone): refund what wasn't built.
+        let cells: BTreeSet<(i32, i32, i32)> = b.blocks.iter().map(|(p, _)| (p.x, p.y, p.z)).collect();
+        let pending = jobs.board.contains_where(|j| matches!(j, WorkJob::Construct(p, _) if cells.contains(&(p.x, p.y, p.z))));
+        if !pending {
+            let missing = (b.blocks.len() - placed) as u32;
+            for &(r, n) in &b.kind.cost().0 {
+                stock.0.add(r, n * missing / b.blocks.len() as u32);
+            }
+            commands.entity(e).despawn();
+        }
+    }
+}
+
+fn activate(commands: &mut Commands, e: Entity, b: &Building) {
+    let center = b.center() + Vec3::Y * 1.0;
+    let half = (b.kind.footprint().max_element() as f32) * 0.5;
+    let mut ent = commands.entity(e);
+    match b.kind {
+        BuildingKind::LumberCamp => {
+            ent.insert((DropOff { accepts: resource_mask(&[WOOD]), half_extent: half }, Position(center)));
+        }
+        BuildingKind::MiningCamp => {
+            ent.insert((DropOff { accepts: resource_mask(&[STONE, IRON, GOLD]), half_extent: half }, Position(center)));
+        }
+        BuildingKind::Farm => {
+            ent.insert(Farm::default());
+        }
+        BuildingKind::Windmill => {
+            ent.insert((Windmill, PowerNode { produce: WINDMILL_POWER, consume: 0.0, radius: WINDMILL_RANGE }));
+        }
+        BuildingKind::Turret(kind) => {
+            let base = b.origin;
+            let head = base.as_vec3() + Vec3::new(0.5, 2.5, 0.5);
+            let mut turret = Turret::new(kind.stats());
+            let need = kind.power_need();
+            turret.enabled = need <= 0.0;
+            ent.insert((turret, TurretMount { kind, blocks: [base, base + IVec3::Y] }, Position(head)));
+            if need > 0.0 {
+                ent.insert((PowerNode { produce: 0.0, consume: need, radius: 0.0 }, Powered(false)));
+            }
+        }
+    }
+}
+
+fn grow_farms(time: Res<Time>, mut jobs: ResMut<Jobs>, mut q: Query<(&Building, &mut Farm)>) {
+    for (b, mut f) in &mut q {
+        f.growth = (f.growth + time.fixed_dt / FARM_GROW_SECS).min(1.0);
+        if f.growth >= 1.0 && !f.harvest_posted {
+            f.harvest_posted = true;
+            crate::workers::post_harvest(&mut jobs, b.origin, b.center());
+        }
+    }
+}
+
+fn power_turrets(mut q: Query<(&mut Turret, &Powered)>) {
+    for (mut t, p) in &mut q {
+        t.enabled = p.0;
+    }
+}
+
+/// What a harvest gives.
+pub fn harvest_yield() -> (ResourceId, u32) {
+    (FOOD, FARM_YIELD)
+}

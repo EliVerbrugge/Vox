@@ -2,16 +2,15 @@
 //! lives in `vs-combat`; this module decides what turrets exist and ties them to the voxel world.
 
 use bevy_ecs::prelude::*;
-use vs_combat::{Effect, Turret, TurretStats};
-use vs_core::glam::{IVec2, IVec3, Vec3};
-use vs_core::{App, Plugin, Position};
+use vs_combat::{Effect, TurretStats};
+use vs_core::glam::IVec3;
+use vs_core::{App, Plugin};
 use vs_economy::Cost;
 use vs_voxel::VoxelWorld;
 
 use crate::SimSet;
-use crate::keep::Keep;
-use crate::nav::Navigation;
-use crate::resources::{IRON, STONE, Stockpile, WOOD};
+
+use crate::resources::{IRON, STONE, WOOD};
 use crate::world::Blocks;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,7 +34,7 @@ impl TurretKind {
     pub fn cost(self) -> Cost {
         match self {
             TurretKind::Frost => Cost::of(&[(STONE, 10), (WOOD, 10)]),
-            TurretKind::Blast => Cost::of(&[(STONE, 15), (WOOD, 10), (IRON, 3)]),
+            TurretKind::Blast => Cost::of(&[(STONE, 12), (WOOD, 10), (IRON, 3)]),
         }
     }
 
@@ -60,6 +59,14 @@ impl TurretKind {
         }
     }
 
+    /// Power the turret needs to fire (0 = none).
+    pub fn power_need(self) -> f32 {
+        match self {
+            TurretKind::Frost => 0.0,
+            TurretKind::Blast => 3.0,
+        }
+    }
+
     pub fn color(self) -> [f32; 4] {
         match self {
             TurretKind::Frost => [0.55, 0.85, 1.0, 1.0],
@@ -81,32 +88,6 @@ impl Plugin for TurretsPlugin {
     fn build(&self, app: &mut App) {
         app.fixed.add_systems(destroy_unmounted.in_set(SimSet::Cleanup));
     }
-}
-
-/// Place a turret on top of `column` if affordable and the spot is free.
-pub fn place(world: &mut World, kind: TurretKind, column: IVec2) {
-    let Some(surface) = world.resource::<Navigation>().surface_at(column) else { return };
-    let keep = world.resource::<Keep>();
-    if keep.distance_xz(surface.as_vec3() + Vec3::splat(0.5)) < 1.0 {
-        return;
-    }
-    let blocks = [surface, surface + IVec3::Y];
-    let base = world.resource::<Blocks>().turret_base;
-    {
-        let vw = world.resource::<VoxelWorld>();
-        if blocks.iter().any(|&p| !vw.get(p).is_air()) {
-            return;
-        }
-    }
-    if !world.resource_mut::<Stockpile>().0.spend(&kind.cost()) {
-        return;
-    }
-    let mut vw = world.resource_mut::<VoxelWorld>();
-    for p in blocks {
-        vw.set(p, base);
-    }
-    let head = surface.as_vec3() + Vec3::new(0.5, 2.5, 0.5);
-    world.spawn((Turret::new(kind.stats()), TurretMount { kind, blocks }, Position(head)));
 }
 
 fn destroy_unmounted(

@@ -49,8 +49,8 @@ impl State {
 
     /// Pick the radial item under the pointer (if any) and close the menu.
     fn choose_radial(&mut self) {
-        if let Some(k) = self.radial.hovered_key() {
-            self.app.world.resource_mut::<Input>().tap_key(Key::Digit(k));
+        if let Some(i) = self.radial.hovered_tool() {
+            self.app.world.resource_mut::<Input>().tap_key(Key::Ui(i));
         }
         self.close_radial();
     }
@@ -384,7 +384,7 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         with_state(&s, |st| {
             if k == Key::Space {
                 // Hold-and-release picks whatever the pointer is on.
-                if st.radial.open && st.radial.held_long_enough(now()) && st.radial.hovered_key().is_some() {
+                if st.radial.open && st.radial.held_long_enough(now()) && st.radial.hovered_tool().is_some() {
                     st.choose_radial();
                 }
                 return;

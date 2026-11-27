@@ -4,7 +4,7 @@ use bevy_ecs::prelude::*;
 use vs_core::{App, Plugin};
 
 use crate::FrameSet;
-use crate::controls::{Controls, Tool};
+use crate::controls::{Controls, Tool, cost_text};
 use crate::enemy::{Enemy, WavePhase, Waves};
 use crate::keep::Keep;
 use crate::menu::Menu;
@@ -34,8 +34,10 @@ pub struct HudState {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolView {
-    /// Number key that selects it.
-    pub key: u8,
+    /// Position in the tool list; the UI selects it by tapping `Key::Ui(index)`.
+    pub index: u8,
+    /// Number key shortcut, if any.
+    pub hotkey: Option<u8>,
     pub icon: &'static str,
     pub name: &'static str,
     pub group: &'static str,
@@ -70,6 +72,7 @@ fn update_hud(
     jobs: Res<Jobs>,
     controls: Res<Controls>,
     menu: Res<Menu>,
+    power: Res<vs_power::PowerStats>,
     workers: Query<(), With<Worker>>,
     enemies: Query<(), With<Enemy>>,
 ) {
@@ -90,6 +93,10 @@ fn update_hud(
     for (r, name) in ALL {
         let _ = write!(h.resources, "{name} {}   ", stock.0.get(r));
     }
+    let _ = write!(h.resources, "Power {:.0}/{:.0}", power.supply, power.demand);
+    if power.unmet > 0.0 {
+        h.resources.push_str(" (short!)");
+    }
 
     h.banner = match waves.phase {
         WavePhase::Intermission { remaining } => format!("Build phase · wave {} in {:.0}s (N to call it now)", waves.wave + 1, remaining.ceil()),
@@ -98,17 +105,14 @@ fn update_hud(
     };
 
     h.tool = Tool::ALL.iter().position(|&t| t == controls.tool).unwrap_or(0);
-    let wood = train_cost().0.first().map_or(0, |c| c.1);
-    h.hint = format!("{} · T: train worker ({wood} wood) · WASD pan · Q/E rotate · wheel zoom", controls.tool.hint());
-    if let Tool::Turret(k) = controls.tool {
-        let cost: Vec<String> = k.cost().0.iter().map(|(r, n)| format!("{n} {}", crate::resources::name(*r))).collect();
-        h.hint = format!("{} · costs {} · {}", controls.tool.hint(), cost.join(", "), h.hint);
+    let train = cost_text(&train_cost());
+    h.hint = format!("{} · T: train worker ({train}) · Space: build menu", controls.tool.hint());
+    if let Tool::Building(k) = controls.tool {
+        h.hint = format!("{} · {} · costs {}", k.description(), controls.tool.hint(), cost_text(&k.cost()));
     }
     h.select_rect = controls.select_rect.map(|(a, b)| [a.x, a.y, b.x, b.y]);
     h.menu = menu.open.then_some(*menu);
-    let cost_text = |c: &vs_economy::Cost| {
-        c.0.iter().map(|(r, n)| format!("{n} {}", crate::resources::name(*r).to_lowercase())).collect::<Vec<_>>().join(", ")
-    };
+
     let (wall_r, wall_n) = crate::workers::wall_cost();
     let per_block = format!("{wall_n} {} per block", crate::resources::name(wall_r).to_lowercase());
     h.tools = Tool::ALL
@@ -121,9 +125,9 @@ fn update_hud(
                 Tool::Chop => ("Wood".into(), true),
                 Tool::Deconstruct => ("Refunds stone".into(), true),
                 Tool::Wall | Tool::Stairs => (per_block.clone(), stock.0.get(wall_r) >= wall_n),
-                Tool::Turret(k) => (cost_text(&k.cost()), stock.0.can_afford(&k.cost())),
+                Tool::Building(k) => (format!("{} · {}", cost_text(&k.cost()), k.description()), stock.0.can_afford(&k.cost())),
             };
-            ToolView { key: i as u8 + 1, icon: t.icon(), name: t.name(), group: t.group(), detail, available }
+            ToolView { index: i as u8, hotkey: Tool::hotkey(i), icon: t.icon(), name: t.name(), group: t.group(), detail, available }
         })
         .collect();
     h.pending = controls.pending.as_ref().map(|o| PendingView {

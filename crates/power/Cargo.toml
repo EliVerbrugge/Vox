@@ -1,0 +1,10 @@
+[package]
+name = "vs-power"
+description = "Power networks: producers and consumers connect by range; each network shares its supply. World-agnostic."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vs-core.workspace = true
+bevy_ecs.workspace = true

@@ -1425,6 +1425,7 @@ dependencies = [
  "vs-mesh",
  "vs-nav",
  "vs-physics",
+ "vs-power",
  "vs-render",
  "vs-voxel",
  "vs-voxel-adapters",
@@ -1454,6 +1455,14 @@ dependencies = [
 
 [[package]]
 name = "vs-physics"
+version = "0.1.0"
+dependencies = [
+ "bevy_ecs",
+ "vs-core",
+]
+
+[[package]]
+name = "vs-power"
 version = "0.1.0"
 dependencies = [
  "bevy_ecs",

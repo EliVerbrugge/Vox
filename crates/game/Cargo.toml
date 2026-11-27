@@ -15,6 +15,7 @@ vs-nav.workspace = true
 vs-jobs.workspace = true
 vs-economy.workspace = true
 vs-combat.workspace = true
+vs-power.workspace = true
 vs-render.workspace = true
 vs-voxel-adapters.workspace = true
 log.workspace = true

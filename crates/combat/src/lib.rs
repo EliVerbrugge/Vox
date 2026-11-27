@@ -106,11 +106,13 @@ pub struct Turret {
     /// Direction the turret last aimed, for presentation.
     pub aim: Vec3,
     pub target: Option<Entity>,
+    /// When false the turret tracks targets but holds fire (e.g. no power). Set by the game.
+    pub enabled: bool,
 }
 
 impl Turret {
     pub fn new(stats: TurretStats) -> Self {
-        Self { stats, cooldown: 0.0, aim: Vec3::X, target: None }
+        Self { stats, cooldown: 0.0, aim: Vec3::X, target: None, enabled: true }
     }
 }
 
@@ -166,7 +168,7 @@ fn turret_fire(
         turret.target = target.map(|t| t.0);
         let Some((entity, pos, _)) = target else { continue };
         turret.aim = (pos.0 - tp.0).normalize_or(turret.aim);
-        if turret.cooldown > 0.0 {
+        if turret.cooldown > 0.0 || !turret.enabled {
             continue;
         }
         turret.cooldown = turret.stats.fire_interval;
