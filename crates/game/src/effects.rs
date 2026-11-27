@@ -1,8 +1,10 @@
 //! Short-lived visual effects (presentation only: the simulation adds them, never reads them).
 
+#![allow(clippy::disallowed_methods)] // presentation only: not simulation state
+
 use bevy_ecs::prelude::*;
 use vs_core::glam::{Quat, Vec3};
-use vs_core::{App, Plugin, Time};
+use vs_core::{App, FrameTime, Plugin};
 
 use crate::FrameSet;
 
@@ -36,7 +38,7 @@ impl Plugin for EffectsPlugin {
     }
 }
 
-fn draw_effects(time: Res<Time>, mut fx: ResMut<Effects>, mut rq: ResMut<vs_render::RenderQueue>, mesh: Res<crate::draw::UnitMesh>) {
+fn draw_effects(time: Res<FrameTime>, mut fx: ResMut<Effects>, mut rq: ResMut<vs_render::RenderQueue>, mesh: Res<crate::draw::UnitMesh>) {
     let dt = time.frame_dt;
     fx.poofs.retain_mut(|p| {
         p.age += dt;

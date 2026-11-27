@@ -215,6 +215,14 @@ pub fn set_map_name(doc: &Document, name: &str) {
     }
 }
 
+/// `?mode=hashcheck`: run the scripted determinism session instead of the game.
+pub fn hashcheck_requested() -> bool {
+    web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok())
+        .is_some_and(|p| p.get("mode").as_deref() == Some("hashcheck"))
+}
+
 /// `?mode=survival` (optionally `&map=<preset index>`) skips the menus.
 pub fn url_shortcut() -> Option<usize> {
     let search = web_sys::window()?.location().search().ok()?;

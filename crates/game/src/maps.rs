@@ -50,7 +50,8 @@ fn ring(m: &mut BiomeMap, inner: f32, outer: f32, b: Biome) {
     let c = MAP_CELLS as f32 / 2.0;
     for z in 0..MAP_CELLS as i32 {
         for x in 0..MAP_CELLS as i32 {
-            let d = ((x as f32 + 0.5 - c).powi(2) + (z as f32 + 0.5 - c).powi(2)).sqrt();
+            let (dx, dz) = (x as f32 + 0.5 - c, z as f32 + 0.5 - c);
+            let d = (dx * dx + dz * dz).sqrt();
             if d >= inner && d < outer {
                 m.set(x, z, b);
             }

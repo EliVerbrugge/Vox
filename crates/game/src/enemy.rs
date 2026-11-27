@@ -1,12 +1,12 @@
 //! Enemy waves: spawn on a ring around the keep, follow the flow field, dig through walls,
 //! attack workers they bump into, and batter the keep.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use bevy_ecs::prelude::*;
 use vs_combat::{Health, Hostile, Status};
 use vs_core::glam::{IVec2, IVec3, Vec2, Vec3};
-use vs_core::{Aabb, App, Plugin, Position, Time};
+use vs_core::{Aabb, App, NetId, Plugin, Position, Time, dmath};
 use vs_physics::{CharacterBody, PhysicsConfig, move_and_slide};
 use vs_voxel::{BlockId, BlockRegistry, VoxelWorld};
 use vs_voxel_adapters::VoxelGeometry;
@@ -42,7 +42,7 @@ pub struct Waves {
 
 /// Accumulated hits on blocks enemies are digging through.
 #[derive(Resource, Default)]
-struct BlockDamage(HashMap<IVec3, u8>);
+struct BlockDamage(BTreeMap<(i32, i32, i32), u8>);
 
 const SPEED: f32 = 3.0;
 const JUMP_SPEED: f32 = 8.5;
@@ -91,6 +91,7 @@ fn wave_director(
     nav: Res<Navigation>,
     mut rng: ResMut<Rng>,
     mut fx: ResMut<Effects>,
+    mut ids: ResMut<vs_core::NetIds>,
     enemies: Query<(), With<Enemy>>,
 ) {
     let dt = time.fixed_dt;
@@ -107,7 +108,7 @@ fn wave_director(
         WavePhase::Intermission { remaining } => WavePhase::Intermission { remaining: remaining - dt },
         WavePhase::Spawning { left: 0, .. } => WavePhase::Fighting,
         WavePhase::Spawning { left, timer } if timer <= 0.0 => {
-            spawn_enemy(&mut commands, &keep, &nav, &mut rng, wave_hp(waves.wave), &mut fx);
+            spawn_enemy(&mut commands, &keep, &nav, &mut rng, wave_hp(waves.wave), &mut fx, ids.allocate());
             WavePhase::Spawning { left: left - 1, timer: 0.5 }
         }
         WavePhase::Spawning { left, timer } => WavePhase::Spawning { left, timer: timer - dt },
@@ -116,15 +117,16 @@ fn wave_director(
     };
 }
 
-fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, fx: &mut Effects) {
+fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, fx: &mut Effects, id: NetId) {
     // Pick a reachable point on a ring around the keep.
     for _ in 0..16 {
         let a = rng.range(0.0, std::f32::consts::TAU);
-        let p = keep.center() + Vec3::new(a.cos(), 0.0, a.sin()) * SPAWN_RADIUS;
+        let p = keep.center() + Vec3::new(dmath::cos(a), 0.0, dmath::sin(a)) * SPAWN_RADIUS;
         let column = IVec2::new(p.x.floor() as i32, p.z.floor() as i32);
         let Some(pos) = nav.enemy_spawn(column) else { continue };
         commands.spawn((
             Enemy { stuck: 0.0, attack_cooldown: 0.0 },
+            id,
             Hostile,
             Health::new(hp),
             Status::default(),
@@ -145,22 +147,25 @@ fn enemy_ai(
     registry: Res<BlockRegistry>,
     mut keep: ResMut<Keep>,
     mut damage: ResMut<BlockDamage>,
-    mut q: Query<(&mut Enemy, &mut CharacterBody, &mut Position, &Status), Without<Worker>>,
-    mut workers: Query<(&Position, &mut Health, Option<&Worker>), (With<crate::military::Friendly>, Without<Enemy>)>,
+    mut q: Query<(&mut Enemy, &mut CharacterBody, &mut Position, &Status, &NetId), Without<Worker>>,
+    mut workers: Query<(&Position, &mut Health, Option<&Worker>, &NetId), (With<crate::military::Friendly>, Without<Enemy>)>,
     mut scratch: Local<Vec<Aabb>>,
-    mut buckets: Local<HashMap<IVec2, Vec<Vec2>>>,
+    mut buckets: Local<HashMap<IVec2, Vec<(NetId, Vec2)>>>,
 ) {
     let dt = time.fixed_dt;
 
     // Spatial hash of positions for cheap separation steering (lookups only, order-independent).
     buckets.values_mut().for_each(Vec::clear);
-    for (_, body, _, _) in &q {
+    for (_, body, _, _, id) in &q {
         let p = Vec2::new(body.position.x, body.position.z);
-        buckets.entry(p.floor().as_ivec2()).or_default().push(p);
+        buckets.entry(p.floor().as_ivec2()).or_default().push((*id, p));
     }
+    // Sum separation forces in NetId order, whatever order the query returned them in
+    // (float addition isn't associative).
+    buckets.values_mut().for_each(|b| b.sort_by_key(|(id, _)| *id));
 
     let mut digs: Vec<IVec3> = Vec::new();
-    for (mut enemy, mut body, mut position, status) in &mut q {
+    for (mut enemy, mut body, mut position, status, _) in &mut q {
         let here = Vec2::new(body.position.x, body.position.z);
         enemy.attack_cooldown -= dt;
         let mut wish = Vec2::ZERO;
@@ -174,10 +179,12 @@ fn enemy_ai(
         } else {
             // Hit a worker in reach, otherwise march.
             let center = body.aabb().center();
+            // Nearest friendly in reach; ties go to the lowest NetId.
             let victim = workers
                 .iter_mut()
-                .find(|(p, h, w)| !w.is_some_and(|w| w.sheltered) && !h.dead() && p.0.distance_squared(center) < 1.6 * 1.6);
-            if let Some((_, mut h, _)) = victim {
+                .filter(|(p, h, w, _)| !w.is_some_and(|w| w.sheltered) && !h.dead() && p.0.distance_squared(center) < 1.6 * 1.6)
+                .min_by(|a, b| a.0.0.distance_squared(center).total_cmp(&b.0.0.distance_squared(center)).then(a.3.cmp(b.3)));
+            if let Some((_, mut h, _, _)) = victim {
                 if enemy.attack_cooldown <= 0.0 {
                     h.damage(WORKER_DAMAGE);
                     enemy.attack_cooldown = ATTACK_INTERVAL;
@@ -192,7 +199,7 @@ fn enemy_ai(
                 let c = here.floor().as_ivec2();
                 for dz in -1..=1 {
                     for dx in -1..=1 {
-                        for &o in buckets.get(&(c + IVec2::new(dx, dz))).map_or(&[][..], Vec::as_slice) {
+                        for &(_, o) in buckets.get(&(c + IVec2::new(dx, dz))).map_or(&[][..], Vec::as_slice) {
                             let d = here - o;
                             let len = d.length();
                             if len > 1e-4 && len < SEPARATION_RADIUS {
@@ -238,10 +245,10 @@ fn enemy_ai(
         if def.hardness == 0 {
             continue;
         }
-        let hits = damage.0.entry(v).or_default();
+        let hits = damage.0.entry((v.x, v.y, v.z)).or_default();
         *hits += 1;
         if *hits >= def.hardness {
-            damage.0.remove(&v);
+            damage.0.remove(&(v.x, v.y, v.z));
             world.set(v, BlockId::AIR);
         }
     }

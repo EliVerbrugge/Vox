@@ -15,6 +15,8 @@ pub struct VoxelWorld {
     chunks: HashMap<ChunkPos, Chunk>,
     dirty_chunks: HashSet<ChunkPos>,
     edits: Vec<IVec3>,
+    /// Rolling hash of every block change in order (for desync detection).
+    edit_hash: u64,
 }
 
 impl VoxelWorld {
@@ -35,6 +37,7 @@ impl VoxelWorld {
             return;
         }
         chunk.set(local, id);
+        self.edit_hash = mix(mix(mix(mix(self.edit_hash, p.x as u32 as u64), p.y as u32 as u64), p.z as u32 as u64), id.0 as u64);
         self.dirty_chunks.insert(cp);
         for axis in 0..3 {
             if local[axis] == 0 {
@@ -79,6 +82,12 @@ impl VoxelWorld {
         std::mem::take(&mut self.edits)
     }
 
+    /// Rolling hash of all block changes made through [`VoxelWorld::set`], in order. Two worlds
+    /// generated the same way and edited the same way have the same hash.
+    pub fn edit_hash(&self) -> u64 {
+        self.edit_hash
+    }
+
     /// Blocks of the column (x, z) for y in `min_y..=max_y`, bottom first. One chunk lookup per
     /// chunk the column passes through, instead of one per block.
     pub fn column(&self, x: i32, z: i32, min_y: i32, max_y: i32, out: &mut Vec<BlockId>) {
@@ -106,4 +115,8 @@ impl VoxelWorld {
     pub fn top_where(&self, x: i32, z: i32, min_y: i32, max_y: i32, pred: impl Fn(BlockId) -> bool) -> Option<i32> {
         (min_y..=max_y).rev().find(|&y| pred(self.get(IVec3::new(x, y, z))))
     }
+}
+
+fn mix(h: u64, v: u64) -> u64 {
+    (h ^ v).wrapping_mul(0x0000_0100_0000_01b3) ^ (h >> 29)
 }

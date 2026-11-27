@@ -111,7 +111,8 @@ fn stairs_let_workers_walk_on_walls() {
         let mut q = app.world.query_filtered::<bevy_ecs::entity::Entity, With<vs_game::workers::Worker>>();
         q.iter(&app.world).next().unwrap()
     };
-    send(&mut app, PlayerCommand::MoveUnits { units: vec![worker], to: IVec2::new(6, 2) });
+    let id = *app.world.get::<vs_core::NetId>(worker).unwrap();
+    send(&mut app, PlayerCommand::MoveUnits { units: vec![id], to: IVec2::new(6, 2) });
     run(&mut app, 25.0);
     let body = app.world.get::<CharacterBody>(worker).unwrap();
     assert!(

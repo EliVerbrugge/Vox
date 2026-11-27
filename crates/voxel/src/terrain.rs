@@ -75,7 +75,7 @@ impl TerrainGen {
         h += mask * ridge * ridge * self.mountain_amplitude;
 
         if let Some((cx, cz, r)) = self.flat_area {
-            let d = ((fx - cx).powi(2) + (fz - cz).powi(2)).sqrt();
+            let d = ((fx - cx) * (fx - cx) + (fz - cz) * (fz - cz)).sqrt();
             let t = smoothstep(r, r * 2.0, d);
             h = self.base_height + (h - self.base_height) * t;
         }
@@ -84,7 +84,7 @@ impl TerrainGen {
         let mut river_distance = f32::INFINITY;
         if let Some(rp) = self.river {
             let wobble = fbm(fz / 40.0, 0.5, s ^ 0x1234, 2) * rp.amplitude * 0.3;
-            let center = rp.x_offset + (fz / rp.wavelength * std::f32::consts::TAU).sin() * rp.amplitude + wobble;
+            let center = rp.x_offset + vs_core::dmath::sin(fz / rp.wavelength * std::f32::consts::TAU) * rp.amplitude + wobble;
             river_distance = (fx - center).abs();
             let bank = rp.half_width + 7.0;
             if river_distance < rp.half_width {
@@ -122,7 +122,7 @@ impl TerrainGen {
         ];
         let mut h: f32 = heights.iter().zip(w.iter()).map(|(h, w)| h * w).sum();
         if let Some((cx, cz, r)) = self.flat_area {
-            let d = ((fx - cx).powi(2) + (fz - cz).powi(2)).sqrt();
+            let d = ((fx - cx) * (fx - cx) + (fz - cz) * (fz - cz)).sqrt();
             let t = smoothstep(r, r * 2.0, d);
             h = base + (h - base) * t;
         }

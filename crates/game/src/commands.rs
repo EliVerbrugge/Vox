@@ -6,7 +6,7 @@
 
 use bevy_ecs::prelude::*;
 use vs_core::glam::IVec2;
-use vs_core::{App, Plugin};
+use vs_core::{App, NetId, Plugin};
 
 use crate::SimSet;
 use crate::buildings::BuildingKind;
@@ -22,7 +22,7 @@ pub enum DesignationKind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerCommand {
     /// Send units to a world column. Their current jobs are dropped.
-    MoveUnits { units: Vec<Entity>, to: IVec2 },
+    MoveUnits { units: Vec<NetId>, to: IVec2 },
     /// Mark work in the world-space column rectangle `min..=max` (x, z).
     Designate { kind: DesignationKind, min: IVec2, max: IVec2 },
     /// Excavate the rectangle down to height `floor`, leaving an access ramp for deep pits.

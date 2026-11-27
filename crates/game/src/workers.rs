@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use bevy_ecs::prelude::*;
 use vs_combat::Health;
 use vs_core::glam::{IVec2, IVec3, Vec2, Vec3};
-use vs_core::{Aabb, App, Plugin, Position, Time};
+use vs_core::{Aabb, App, NetId, NetIds, Plugin, Position, Time, dmath};
 use vs_economy::{Cost, ResourceId};
 use vs_jobs::{JobBoard, JobId};
 use vs_physics::{CharacterBody, PhysicsConfig, move_and_slide};
@@ -201,7 +201,7 @@ impl Plugin for WorkersPlugin {
         let keep = app.world.resource::<Keep>().clone();
         for i in 0..START_WORKERS {
             let a = i as f32 / START_WORKERS as f32 * std::f32::consts::TAU;
-            let p = keep.base.as_vec3() + Vec3::new(0.5 + a.cos() * 3.5, 0.0, 0.5 + a.sin() * 3.5);
+            let p = keep.base.as_vec3() + Vec3::new(0.5 + dmath::cos(a) * 3.5, 0.0, 0.5 + dmath::sin(a) * 3.5);
             spawn_worker(&mut app.world, p);
         }
         app.fixed.add_systems(worker_ai.in_set(SimSet::Act));
@@ -212,8 +212,10 @@ impl Plugin for WorkersPlugin {
 fn spawn_worker(world: &mut World, near: Vec3) {
     let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
     let pos = Vec3::new(near.x, ground + 0.05, near.z);
+    let id = world.resource_mut::<NetIds>().allocate();
     world.spawn((
         Worker::new(),
+        id,
         Friendly,
         Selectable,
         CharacterBody::new(pos, WORKER_HALF),
@@ -516,7 +518,7 @@ pub fn build_wall(world: &mut World, from: IVec2, to: IVec2, height: i32) {
     plan_and_post(world, |_| {}, |p| p.wall_targets(from, to, height).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
 }
 
-pub fn order_move(world: &mut World, units: &[Entity], to: IVec2) {
+pub fn order_move(world: &mut World, units: &[NetId], to: IVec2) {
     const OFFSETS: [IVec2; 9] = [
         IVec2::new(0, 0),
         IVec2::new(1, 0),
@@ -530,7 +532,12 @@ pub fn order_move(world: &mut World, units: &[Entity], to: IVec2) {
     ];
     world.resource_scope(|world, mut jobs: Mut<Jobs>| {
         world.resource_scope(|world, nav: Mut<Navigation>| {
-            for (i, &e) in units.iter().enumerate() {
+            let by_id: std::collections::BTreeMap<NetId, Entity> = {
+                let mut q = world.query::<(Entity, &NetId)>();
+                q.iter(world).map(|(e, id)| (*id, e)).collect()
+            };
+            for (i, id) in units.iter().enumerate() {
+                let Some(&e) = by_id.get(id) else { continue };
                 let Some(mut ent) = world.get_entity_mut(e).ok() else { continue };
                 let Some(pos) = ent.get::<CharacterBody>().map(|b| b.position) else { continue };
                 let target = to + OFFSETS[i % OFFSETS.len()] * (1 + i as i32 / 9);
@@ -562,7 +569,7 @@ pub fn train(world: &mut World) {
     let keep = world.resource::<Keep>().clone();
     let tick = world.resource::<Time>().tick;
     let a = (tick % 360) as f32 * 0.37;
-    let p = keep.base.as_vec3() + Vec3::new(0.5 + a.cos() * 3.0, 0.0, 0.5 + a.sin() * 3.0);
+    let p = keep.base.as_vec3() + Vec3::new(0.5 + dmath::cos(a) * 3.0, 0.0, 0.5 + dmath::sin(a) * 3.0);
     spawn_worker(world, p);
     world.resource_mut::<GameStats>().workers_trained += 1;
 }
@@ -609,7 +616,7 @@ fn worker_ai(
     mut stock: ResMut<Stockpile>,
     dropoffs: Query<(&DropOff, &Position), Without<Worker>>,
     others: Query<&CharacterBody, Without<Worker>>,
-    mut workers: Query<(Entity, &mut Worker, &mut CharacterBody, &mut Position, &mut Health)>,
+    mut workers: Query<(&mut Worker, &mut CharacterBody, &mut Position, &mut Health, &NetId)>,
     mut farms: Query<(&Building, &mut Farm)>,
     orders: Res<WorkerOrders>,
     mut fx: ResMut<Effects>,
@@ -618,12 +625,12 @@ fn worker_ai(
     let dt = time.fixed_dt;
     let tick = time.tick;
     let mut occupied: Vec<Aabb> = others.iter().map(|b| b.aabb()).collect();
-    occupied.extend(workers.iter().filter(|(_, w, ..)| !w.sheltered).map(|(_, _, b, ..)| b.aabb()));
+    occupied.extend(workers.iter().filter(|(w, ..)| !w.sheltered).map(|(_, b, ..)| b.aabb()));
     let dig_tops = DigTops::from_board(&jobs.board);
     let keep_goal = Goal::Near { column: orders.keep_column, radius: orders.keep_radius, level: None };
 
-    for (entity, mut w, mut body, mut position, mut health) in &mut workers {
-        let agent = entity.to_bits();
+    for (mut w, mut body, mut position, mut health, net_id) in &mut workers {
+        let agent = net_id.0 as u64;
         let w = &mut *w;
 
         // --- Healing: after a while without taking damage (faster inside the keep). ---------
@@ -976,10 +983,15 @@ fn validate_jobs(
     }
 }
 
-fn worker_deaths(mut commands: Commands, mut jobs: ResMut<Jobs>, mut stats: ResMut<GameStats>, q: Query<(Entity, &Health), With<Worker>>) {
-    for (e, h) in &q {
+fn worker_deaths(
+    mut commands: Commands,
+    mut jobs: ResMut<Jobs>,
+    mut stats: ResMut<GameStats>,
+    q: Query<(Entity, &Health, &NetId), With<Worker>>,
+) {
+    for (e, h, id) in &q {
         if h.dead() {
-            jobs.board.release_all(e.to_bits());
+            jobs.board.release_all(id.0 as u64);
             stats.workers_lost += 1;
             commands.entity(e).despawn();
         }

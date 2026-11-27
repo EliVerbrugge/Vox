@@ -7,6 +7,7 @@
 pub mod buildings;
 pub mod commands;
 pub mod controls;
+pub mod determinism;
 pub mod draw;
 pub mod effects;
 pub mod enemy;

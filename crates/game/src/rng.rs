@@ -6,6 +6,11 @@ use vs_core::{App, Plugin};
 pub struct Rng(u32);
 
 impl Rng {
+    /// Internal state, for desync hashing.
+    pub fn state(&self) -> u32 {
+        self.0
+    }
+
     pub fn next_u32(&mut self) -> u32 {
         let mut x = self.0;
         x ^= x << 13;

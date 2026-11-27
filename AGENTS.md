@@ -41,6 +41,16 @@ WebGPU, with a focus on performance and physics.
   - no wall-clock time inside the simulation.
 - **All player actions are `Command`s** submitted to the simulation, never direct mutations from
   input or UI code. This is the seam for networking and replays.
+- **Determinism rules for simulation code** (see `docs/multiplayer-plan.md`):
+  - Use `vs_core::dmath` for `sin`/`cos`/`atan2`/`powf`/`exp` (the std versions differ between
+    the native server and WASM). The clippy `disallowed-methods` lint enforces this; only
+    presentation modules opt out with `#![allow(clippy::disallowed_methods)]`.
+  - Read `Time` (fixed tick) only. `FrameTime` is wall-clock time for presentation.
+  - Refer to units across the wire and in job claims by `NetId`, never `Entity`. Break ties
+    (nearest target, equal distances) by `NetId`.
+  - `cargo test -p vs-game --test determinism` replays a scripted command log and checks the
+    state-hash stream. `?mode=hashcheck` runs the same session in the browser; its printed
+    hashes must match the native test's `HASHES` line.
 - **Built for scale:** hundreds of workers, thousands of enemies, and a camera that sees many
   chunks at once. Rendering needs LOD and GPU-driven culling.
 

@@ -262,7 +262,8 @@ pub fn place(world: &mut World, kind: BuildingKind, column: IVec2) {
     crate::workers::post_construction(world, &placement.blocks);
     let building = Building { kind, origin: placement.origin, blocks: placement.blocks, complete: false };
     let pos = building.center();
-    world.spawn((building, Position(pos)));
+    let id = world.resource_mut::<vs_core::NetIds>().allocate();
+    world.spawn((building, id, Position(pos)));
 }
 
 pub struct BuildingsPlugin;

@@ -1,10 +1,12 @@
 //! Presentation: turns simulation state into render-queue draws. Placeholder art: everything is
 //! a tinted cube from one shared mesh, drawn instanced.
 
+#![allow(clippy::disallowed_methods)] // presentation only: not simulation state
+
 use bevy_ecs::prelude::*;
 use vs_combat::{Health, Projectile, Status, Turret};
 use vs_core::glam::{IVec3, Mat4, Quat, Vec3};
-use vs_core::{Aabb, App, Plugin, Position, Time};
+use vs_core::{Aabb, App, FrameTime, Plugin, Position};
 use vs_physics::CharacterBody;
 use vs_render::{Instance, MeshData, MeshId, RenderQueue};
 
@@ -208,7 +210,7 @@ pub fn ray_aabb(origin: Vec3, dir: Vec3, b: &Aabb) -> Option<f32> {
 /// Crops on farms, windmill sails, and an off marker on unpowered turrets.
 fn draw_buildings(
     mesh: Res<UnitMesh>,
-    time: Res<Time>,
+    time: Res<FrameTime>,
     mut rq: ResMut<RenderQueue>,
     farms: Query<(&Building, &Farm)>,
     mills: Query<&Building, With<Windmill>>,

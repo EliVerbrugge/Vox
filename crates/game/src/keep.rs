@@ -105,8 +105,10 @@ impl Plugin for KeepPlugin {
         }
         world.take_edits();
 
+        let id = app.world.resource_mut::<vs_core::NetIds>().allocate();
         app.world.spawn((
             KeepBuilding,
+            id,
             DropOff { accepts: u32::MAX, half_extent: keep.half as f32 + 0.5 },
             Position(keep.center()),
         ));

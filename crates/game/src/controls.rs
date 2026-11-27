@@ -5,9 +5,11 @@
 //! a drag creates a [`PendingOrder`] that the player confirms (Enter / ✓) or discards
 //! (Esc / ✕). Unit moves are immediate, as is usual for RTS games.
 
+#![allow(clippy::disallowed_methods)] // camera math only: not simulation state
+
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec2, IVec3, Mat4, Vec2, Vec3};
-use vs_core::{App, Input, Key, MouseButton, Plugin, Position, Time};
+use vs_core::{App, FrameTime, Input, Key, MouseButton, NetId, Plugin, Position};
 use vs_physics::CharacterBody;
 use vs_render::RenderQueue;
 use vs_voxel::{BlockRegistry, RayHit, VoxelWorld, raycast};
@@ -217,7 +219,7 @@ impl Plugin for ControlsPlugin {
     }
 }
 
-fn camera_control(input: Res<Input>, time: Res<Time>, nav: Res<Navigation>, mut cam: ResMut<RtsCamera>, mut rq: ResMut<RenderQueue>) {
+fn camera_control(input: Res<Input>, time: Res<FrameTime>, nav: Res<Navigation>, mut cam: ResMut<RtsCamera>, mut rq: ResMut<RenderQueue>) {
     let dt = time.frame_dt;
     let fwd = Vec3::new(-cam.yaw.sin(), 0.0, -cam.yaw.cos());
     let right = Vec3::new(-fwd.z, 0.0, fwd.x);
@@ -469,7 +471,7 @@ pub fn tool_input(
     mut queue: ResMut<CommandQueue>,
     waves: Res<Waves>,
     menu: Res<Menu>,
-    workers: Query<(Entity, &Position, &CharacterBody), With<crate::military::Selectable>>,
+    workers: Query<(Entity, &Position, &CharacterBody, &NetId), With<crate::military::Selectable>>,
     buildings_q: Query<&Building>,
     orders: Res<crate::workers::WorkerOrders>,
 ) {
@@ -570,15 +572,15 @@ pub fn tool_input(
                 let (origin, dir) = cursor_ray(&rq, &input);
                 let hit = workers
                     .iter()
-                    .filter_map(|(e, _, b)| crate::draw::ray_aabb(origin, dir, &b.aabb().inflate(0.2)).map(|t| (t, e)))
+                    .filter_map(|(e, _, b, _)| crate::draw::ray_aabb(origin, dir, &b.aabb().inflate(0.2)).map(|t| (t, e)))
                     .min_by(|a, b| a.0.total_cmp(&b.0));
                 c.selection = hit.map(|(_, e)| vec![e]).unwrap_or_default();
             } else {
                 let (lo, hi) = (start_px.min(input.cursor), start_px.max(input.cursor));
                 c.selection = workers
                     .iter()
-                    .filter(|(_, p, _)| world_to_screen(vp, &input, p.0).is_some_and(|s| s.cmpge(lo).all() && s.cmple(hi).all()))
-                    .map(|(e, _, _)| e)
+                    .filter(|(_, p, ..)| world_to_screen(vp, &input, p.0).is_some_and(|s| s.cmpge(lo).all() && s.cmple(hi).all()))
+                    .map(|(e, ..)| e)
                     .collect();
             }
         } else if let Some(b) = hover_col {
@@ -598,7 +600,8 @@ pub fn tool_input(
         } else if let (false, Some(col)) = (c.selection.is_empty(), hover_col)
             && nav.surface_at(col).is_some()
         {
-            queue.push(PlayerCommand::MoveUnits { units: c.selection.clone(), to: col });
+            let units = c.selection.iter().filter_map(|e| workers.get(*e).ok().map(|(.., id)| *id)).collect();
+            queue.push(PlayerCommand::MoveUnits { units, to: col });
         }
     }
 }

@@ -1,0 +1,15 @@
+# Simulation code must be bit-identical on the native server and in WASM clients (lockstep
+# multiplayer). The platform math library isn't, so these are banned; use `vs_core::dmath`.
+# Presentation-only modules (rendering, camera, UI) opt out with
+# `#![allow(clippy::disallowed_methods)]`.
+disallowed-methods = [
+    { path = "f32::sin", reason = "use vs_core::dmath::sin (deterministic across native and WASM)" },
+    { path = "f32::cos", reason = "use vs_core::dmath::cos (deterministic across native and WASM)" },
+    { path = "f32::tan", reason = "not deterministic across native and WASM" },
+    { path = "f32::sin_cos", reason = "use vs_core::dmath::{sin, cos}" },
+    { path = "f32::atan2", reason = "use vs_core::dmath::atan2" },
+    { path = "f32::powf", reason = "use vs_core::dmath::powf" },
+    { path = "f32::powi", reason = "multiply explicitly; powi isn't guaranteed identical across targets" },
+    { path = "f32::exp", reason = "use vs_core::dmath::exp" },
+    { path = "f32::ln", reason = "not deterministic across native and WASM" },
+]

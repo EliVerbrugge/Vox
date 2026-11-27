@@ -10,6 +10,8 @@
 //! transforms. Planned upgrades (packed quads with vertex pulling, compute culling, indirect
 //! draws) go behind the same `RenderQueue` interface.
 
+#![allow(clippy::disallowed_methods)] // rendering only: not simulation state
+
 pub mod gpu;
 pub mod scene;
 

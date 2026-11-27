@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // colour conversion for rendering only: not simulation state
 use vs_core::glam::{IVec3, UVec3};
 use vs_mesh::{Material, Quad, Volume};
 use vs_render::{MeshData, Vertex};

@@ -1,6 +1,6 @@
 use bevy_ecs::prelude::*;
 
-use crate::{Input, Time};
+use crate::{FrameTime, Input, Time};
 
 /// A module that installs its resources and systems into an [`App`].
 ///
@@ -40,8 +40,10 @@ impl App {
     pub fn new(fixed_hz: f32) -> Self {
         let mut world = World::new();
         world.insert_resource(Time::new(1.0 / fixed_hz));
+        world.insert_resource(FrameTime::default());
         world.insert_resource(Input::default());
         world.insert_resource(SimControl::default());
+        world.insert_resource(crate::NetIds::default());
         Self {
             world,
             startup: Schedule::default(),
@@ -57,33 +59,50 @@ impl App {
         self
     }
 
-    /// Advance by `frame_dt` seconds of real time.
-    pub fn update(&mut self, frame_dt: f32) {
+    fn ensure_started(&mut self) {
         if !self.started {
             self.startup.run(&mut self.world);
             self.started = true;
         }
+    }
 
+    /// Run exactly one simulation tick. The only way the simulation advances; whoever drives
+    /// the app (local clock, network turns, tests) decides when.
+    pub fn run_tick(&mut self) {
+        self.ensure_started();
+        self.fixed.run(&mut self.world);
+        self.world.resource_mut::<Time>().tick += 1;
+    }
+
+    /// Run the presentation schedule once (camera, drawing, HUD) after `frame_dt` real seconds.
+    /// `alpha` is how far into the next tick we are, for interpolation.
+    pub fn run_frame(&mut self, frame_dt: f32, alpha: f32) {
+        self.ensure_started();
+        {
+            let mut ft = self.world.resource_mut::<FrameTime>();
+            ft.frame_dt = frame_dt;
+            ft.alpha = alpha;
+            ft.elapsed += frame_dt as f64;
+        }
+        self.frame.run(&mut self.world);
+        self.world.resource_mut::<Input>().end_frame();
+    }
+
+    /// Single-player driver: advance by `frame_dt` seconds of real time, running as many ticks
+    /// as fit (none while paused), then one frame.
+    pub fn update(&mut self, frame_dt: f32) {
+        self.ensure_started();
         let fixed_dt = self.world.resource::<Time>().fixed_dt;
         if self.world.resource::<SimControl>().paused {
             self.accumulator = 0.0;
         } else {
             self.accumulator = (self.accumulator + frame_dt).min(fixed_dt * MAX_TICKS_PER_FRAME as f32);
         }
-
         while self.accumulator >= fixed_dt {
-            self.fixed.run(&mut self.world);
-            self.world.resource_mut::<Time>().tick += 1;
+            self.run_tick();
             self.accumulator -= fixed_dt;
         }
-
-        {
-            let mut time = self.world.resource_mut::<Time>();
-            time.frame_dt = frame_dt;
-            time.alpha = self.accumulator / fixed_dt;
-            time.elapsed += frame_dt as f64;
-        }
-        self.frame.run(&mut self.world);
-        self.world.resource_mut::<Input>().end_frame();
+        let alpha = self.accumulator / fixed_dt;
+        self.run_frame(frame_dt, alpha);
     }
 }

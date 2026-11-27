@@ -1,6 +1,8 @@
 //! Browser entry point. Owns the canvas, DOM input events, the frame loop, the renderer and the
 //! HTML HUD, and forwards everything to the platform-neutral game `App`.
 
+#![allow(clippy::disallowed_methods)] // UI only: not simulation state
+
 #![cfg(target_arch = "wasm32")]
 
 mod menus;
@@ -195,6 +197,14 @@ pub fn start() {
 async fn run() -> Result<(), String> {
     let window = web_sys::window().ok_or("no window")?;
     let document = window.document().ok_or("no document")?;
+    if menus::hashcheck_requested() {
+        // Same scripted session as the native `determinism` test; compare the printed hashes.
+        let hashes = vs_game::determinism::scripted_session(&vs_game::maps::GameConfig::default(), 1800, 300, 0);
+        let text = format!("HASHES {}", vs_game::determinism::format_hashes(&hashes));
+        log::info!("{text}");
+        show_overlay(&text);
+        return Ok(());
+    }
     let canvas: HtmlCanvasElement = document
         .get_element_by_id("game")
         .ok_or("missing <canvas id=game>")?

@@ -4,7 +4,7 @@
 use bevy_ecs::prelude::*;
 use vs_combat::Health;
 use vs_core::glam::{Vec2, Vec3};
-use vs_core::{Aabb, App, Plugin, Position, Time};
+use vs_core::{Aabb, App, Plugin, Position, Time, dmath};
 use vs_economy::Cost;
 use vs_physics::{CharacterBody, PhysicsConfig, move_and_slide};
 use vs_voxel::{BlockRegistry, VoxelWorld};
@@ -76,11 +76,13 @@ pub fn recruit(world: &mut World) {
     let keep = world.resource::<Keep>().clone();
     let tick = world.resource::<Time>().tick;
     let a = (tick % 360) as f32 * 0.53 + 1.0;
-    let near = keep.base.as_vec3() + Vec3::new(0.5 + a.cos() * 3.0, 0.0, 0.5 + a.sin() * 3.0);
+    let near = keep.base.as_vec3() + Vec3::new(0.5 + dmath::cos(a) * 3.0, 0.0, 0.5 + dmath::sin(a) * 3.0);
     let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
     let pos = Vec3::new(near.x, ground + 0.05, near.z);
+    let id = world.resource_mut::<vs_core::NetIds>().allocate();
     world.spawn((
         Soldier { last_hp: SOLDIER_HP, ..Default::default() },
+        id,
         Friendly,
         Selectable,
         CharacterBody::new(pos, SOLDIER_HALF),
@@ -99,7 +101,7 @@ fn soldier_ai(
     reg: Res<BlockRegistry>,
     blocks: Res<Blocks>,
     mut soldiers: Query<(&mut Soldier, &mut CharacterBody, &mut Position, &mut Health), Without<Enemy>>,
-    mut enemies: Query<(&Position, &mut Health), (With<Enemy>, Without<Soldier>)>,
+    mut enemies: Query<(&Position, &mut Health, &vs_core::NetId), (With<Enemy>, Without<Soldier>)>,
     mut scratch: Local<Vec<Aabb>>,
 ) {
     let dt = time.fixed_dt;
@@ -114,15 +116,15 @@ fn soldier_ai(
         let center = body.aabb().center();
         let target = enemies
             .iter_mut()
-            .filter(|(_, h)| !h.dead())
-            .map(|(p, h)| (p.0.distance(center), p.0, h))
+            .filter(|(_, h, _)| !h.dead())
+            .map(|(p, h, id)| (p.0.distance(center), p.0, h, *id))
             .filter(|(d, ..)| *d < AGGRO_RANGE)
-            .min_by(|a, b| a.0.total_cmp(&b.0));
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.3.cmp(&b.3)));
 
         let here = body.position;
         let mut wish = Vec2::ZERO;
         s.engaged = target.is_some();
-        if let Some((dist, at, mut h)) = target {
+        if let Some((dist, at, mut h, _)) = target {
             if dist < MELEE_RANGE {
                 if s.attack_cooldown <= 0.0 {
                     h.damage(DAMAGE);

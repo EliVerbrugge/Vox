@@ -8,3 +8,4 @@ license.workspace = true
 [dependencies]
 bevy_ecs.workspace = true
 glam.workspace = true
+libm.workspace = true

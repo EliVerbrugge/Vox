@@ -10,7 +10,7 @@
 
 use bevy_ecs::prelude::*;
 use vs_core::glam::Vec3;
-use vs_core::{App, Plugin, Position, Time};
+use vs_core::{App, NetId, Plugin, Position, Time};
 
 #[derive(Component, Debug, Clone, Copy)]
 pub struct Health {
@@ -147,7 +147,7 @@ fn turret_fire(
     mut commands: Commands,
     time: Res<Time>,
     mut turrets: Query<(&mut Turret, &Position)>,
-    hostiles: Query<(Entity, &Position, &Health), With<Hostile>>,
+    hostiles: Query<(Entity, &Position, &Health, Option<&NetId>), With<Hostile>>,
 ) {
     for (mut turret, tp) in &mut turrets {
         turret.cooldown -= time.fixed_dt;
@@ -157,16 +157,18 @@ fn turret_fire(
         let current = turret
             .target
             .and_then(|e| hostiles.get(e).ok())
-            .filter(|(_, p, h)| !h.dead() && p.0.distance_squared(tp.0) <= range2);
+            .filter(|(_, p, h, _)| !h.dead() && p.0.distance_squared(tp.0) <= range2);
+        // Nearest in range; equal distances go to the lowest NetId so every machine agrees.
+        let key = |id: Option<&NetId>| id.map_or(u32::MAX, |n| n.0);
         let target = current.or_else(|| {
             hostiles
                 .iter()
-                .filter(|(_, p, h)| !h.dead() && p.0.distance_squared(tp.0) <= range2)
-                .min_by(|a, b| a.1.0.distance_squared(tp.0).total_cmp(&b.1.0.distance_squared(tp.0)))
+                .filter(|(_, p, h, _)| !h.dead() && p.0.distance_squared(tp.0) <= range2)
+                .min_by(|a, b| a.1.0.distance_squared(tp.0).total_cmp(&b.1.0.distance_squared(tp.0)).then(key(a.3).cmp(&key(b.3))))
         });
 
         turret.target = target.map(|t| t.0);
-        let Some((entity, pos, _)) = target else { continue };
+        let Some((entity, pos, _, _)) = target else { continue };
         turret.aim = (pos.0 - tp.0).normalize_or(turret.aim);
         if turret.cooldown > 0.0 || !turret.enabled {
             continue;
