@@ -71,6 +71,30 @@ impl Tool {
         }
     }
 
+    /// Small pictogram for menus.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Tool::Select => "👆",
+            Tool::Dig => "⛏️",
+            Tool::Chop => "🪓",
+            Tool::Wall => "🧱",
+            Tool::Stairs => "🪜",
+            Tool::Deconstruct => "🔨",
+            Tool::Turret(TurretKind::Frost) => "❄️",
+            Tool::Turret(TurretKind::Blast) => "💥",
+        }
+    }
+
+    /// Menu category.
+    pub fn group(self) -> &'static str {
+        match self {
+            Tool::Select => "Command",
+            Tool::Dig | Tool::Chop | Tool::Deconstruct => "Work",
+            Tool::Wall | Tool::Stairs => "Build",
+            Tool::Turret(_) => "Defense",
+        }
+    }
+
     /// Does this tool select an area (vs. a line or a single spot)?
     fn is_area(self) -> bool {
         matches!(self, Tool::Dig | Tool::Chop | Tool::Deconstruct)

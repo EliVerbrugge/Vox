@@ -3,9 +3,12 @@
 
 #![cfg(target_arch = "wasm32")]
 
+mod radial;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use radial::Radial;
 use vs_core::{App, Input, Key, MouseButton, SimControl};
 use vs_game::hud::HudState;
 use vs_game::menu::MenuAction;
@@ -21,8 +24,36 @@ struct State {
     last_time: f64,
     fps: f32,
     hud_timer: f32,
-    tool_buttons: Vec<Element>,
     last_tool: Option<usize>,
+    radial: Radial,
+}
+
+impl State {
+    fn viewport(&self) -> (f32, f32) {
+        (self.canvas.client_width() as f32, self.canvas.client_height() as f32)
+    }
+
+    fn open_radial(&mut self, x: f32, y: f32) {
+        let Some(d) = doc() else { return };
+        let hud = self.app.world.resource::<HudState>();
+        let (tools, active) = (hud.tools.clone(), hud.tool);
+        let vp = self.viewport();
+        self.radial.open_at(&d, &tools, active, x, y, vp, now());
+    }
+
+    fn close_radial(&mut self) {
+        if let Some(d) = doc() {
+            self.radial.close(&d);
+        }
+    }
+
+    /// Pick the radial item under the pointer (if any) and close the menu.
+    fn choose_radial(&mut self) {
+        if let Some(k) = self.radial.hovered_key() {
+            self.app.world.resource_mut::<Input>().tap_key(Key::Digit(k));
+        }
+        self.close_radial();
+    }
 }
 
 #[wasm_bindgen(start)]
@@ -53,15 +84,6 @@ async fn run() -> Result<(), String> {
     let renderer = Renderer::new(wgpu::SurfaceTarget::Canvas(canvas.clone()), w, h).await?;
     let app = vs_game::build_app();
 
-    let mut tool_buttons = Vec::new();
-    if let Ok(list) = document.query_selector_all("#toolbar button") {
-        for i in 0..list.length() {
-            if let Some(el) = list.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
-                tool_buttons.push(el);
-            }
-        }
-    }
-
     let state = Rc::new(RefCell::new(State {
         app,
         renderer,
@@ -69,8 +91,8 @@ async fn run() -> Result<(), String> {
         last_time: now(),
         fps: 60.0,
         hud_timer: 0.0,
-        tool_buttons,
         last_tool: None,
+        radial: Radial::default(),
     }));
 
     install_input(&document, &canvas, state.clone())?;
@@ -121,9 +143,10 @@ fn frame(s: &mut State) {
         s.renderer.resize(w, h);
     }
     {
+        let (vw, vh) = s.viewport();
         let mut input = s.app.world.resource_mut::<Input>();
-        input.viewport.x = s.canvas.client_width() as f32;
-        input.viewport.y = s.canvas.client_height() as f32;
+        input.viewport.x = vw;
+        input.viewport.y = vh;
     }
 
     s.app.update(dt);
@@ -133,6 +156,7 @@ fn frame(s: &mut State) {
         s.app = vs_game::build_app();
         s.renderer.clear_meshes();
         s.last_tool = None;
+        s.close_radial();
         return;
     }
 
@@ -149,6 +173,9 @@ fn frame(s: &mut State) {
         };
         show("menu-main", !m.confirm_restart);
         show("menu-confirm", m.confirm_restart);
+        if s.radial.open {
+            s.close_radial();
+        }
     }
 
     // The selection box follows the mouse, so update it every frame.
@@ -212,11 +239,9 @@ fn frame(s: &mut State) {
         let tool = hud.tool;
         if s.last_tool != Some(tool) {
             s.last_tool = Some(tool);
-            for (i, b) in s.tool_buttons.iter().enumerate() {
-                let is_tool = b.get_attribute("data-key").is_some_and(|k| k.parse::<u8>().is_ok());
-                if is_tool {
-                    b.set_class_name(if i == tool { "active" } else { "" });
-                }
+            if let Some(t) = hud.tools.get(tool) {
+                set_text("current-icon", t.icon);
+                set_text("current-name", t.name);
             }
         }
     }
@@ -231,10 +256,10 @@ fn element(id: &str) -> Option<HtmlElement> {
 }
 
 fn set_text(id: &str, text: &str) {
-    if let Some(el) = element(id) {
-        if el.text_content().as_deref() != Some(text) {
-            el.set_text_content(Some(text));
-        }
+    if let Some(el) = element(id)
+        && el.text_content().as_deref() != Some(text)
+    {
+        el.set_text_content(Some(text));
     }
 }
 
@@ -270,7 +295,7 @@ fn map_key(code: &str) -> Option<Key> {
     })
 }
 
-/// Map a toolbar button's `data-key` to a key.
+/// Map a button's `data-key` to a key.
 fn map_data_key(k: &str) -> Option<Key> {
     match k {
         "Enter" => return Some(Key::Enter),
@@ -292,10 +317,14 @@ fn map_button(b: i16) -> Option<MouseButton> {
     }
 }
 
-fn with_input(state: &Rc<RefCell<State>>, f: impl FnOnce(&mut Input)) {
+fn with_state(state: &Rc<RefCell<State>>, f: impl FnOnce(&mut State)) {
     if let Ok(mut s) = state.try_borrow_mut() {
-        f(&mut s.app.world.resource_mut::<Input>());
+        f(&mut s);
     }
+}
+
+fn with_input(state: &Rc<RefCell<State>>, f: impl FnOnce(&mut Input)) {
+    with_state(state, |s| f(&mut s.app.world.resource_mut::<Input>()));
 }
 
 fn listen<E: JsCast + 'static>(target: &web_sys::EventTarget, name: &str, f: impl FnMut(E) + 'static) -> Result<(), String> {
@@ -318,29 +347,66 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
 
     let s = state.clone();
     listen(&window, "keydown", move |e: KeyboardEvent| {
-        if let Some(k) = map_key(&e.code()) {
-            if matches!(k, Key::Space) {
-                e.prevent_default();
+        let Some(k) = map_key(&e.code()) else { return };
+        if matches!(k, Key::Space) {
+            e.prevent_default();
+        }
+        with_state(&s, |st| {
+            // Space toggles the radial build menu; while it's open, Esc closes it.
+            if k == Key::Space {
+                if !e.repeat() {
+                    if st.radial.open {
+                        st.choose_radial();
+                    } else if st.app.world.resource::<HudState>().menu.is_none() {
+                        let c = st.app.world.resource::<Input>().cursor;
+                        st.open_radial(c.x, c.y);
+                    }
+                }
+                return;
+            }
+            if st.radial.open {
+                if k == Key::Escape {
+                    st.close_radial();
+                    return;
+                }
+                if matches!(k, Key::Digit(_)) {
+                    st.close_radial();
+                }
             }
             if !e.repeat() {
-                with_input(&s, |i| i.press_key(k));
+                st.app.world.resource_mut::<Input>().press_key(k);
             }
-        }
+        });
     })?;
     let s = state.clone();
     listen(&window, "keyup", move |e: KeyboardEvent| {
-        if let Some(k) = map_key(&e.code()) {
-            with_input(&s, |i| i.release_key(k));
-        }
+        let Some(k) = map_key(&e.code()) else { return };
+        with_state(&s, |st| {
+            if k == Key::Space {
+                // Hold-and-release picks whatever the pointer is on.
+                if st.radial.open && st.radial.held_long_enough(now()) && st.radial.hovered_key().is_some() {
+                    st.choose_radial();
+                }
+                return;
+            }
+            st.app.world.resource_mut::<Input>().release_key(k);
+        });
     })?;
     let s = state.clone();
     listen(&window, "blur", move |_: web_sys::Event| with_input(&s, |i| i.release_all()))?;
 
     let s = state.clone();
     listen(&window, "mousemove", move |e: MouseEvent| {
-        with_input(&s, |i| {
-            i.cursor.x = e.client_x() as f32;
-            i.cursor.y = e.client_y() as f32;
+        with_state(&s, |st| {
+            let (x, y) = (e.client_x() as f32, e.client_y() as f32);
+            if st.radial.open
+                && let Some(d) = doc()
+            {
+                st.radial.point(&d, x, y);
+            }
+            let mut i = st.app.world.resource_mut::<Input>();
+            i.cursor.x = x;
+            i.cursor.y = y;
             i.mouse_delta.x += e.movement_x() as f32;
             i.mouse_delta.y += e.movement_y() as f32;
         });
@@ -371,6 +437,37 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
     })?;
     listen(canvas_target, "contextmenu", |e: web_sys::Event| e.prevent_default())?;
 
+    // The radial menu covers the screen while open: a click picks the item under the pointer
+    // (or just closes the menu); right-click closes it.
+    if let Some(r) = document.get_element_by_id("radial") {
+        let target: &web_sys::EventTarget = r.as_ref();
+        let s = state.clone();
+        listen(target, "mousedown", move |e: MouseEvent| {
+            e.prevent_default();
+            with_state(&s, |st| {
+                if e.button() == 0
+                    && let Some(d) = doc()
+                {
+                    st.radial.point(&d, e.client_x() as f32, e.client_y() as f32);
+                    st.choose_radial();
+                } else {
+                    st.close_radial();
+                }
+            });
+        })?;
+        listen(target, "contextmenu", |e: web_sys::Event| e.prevent_default())?;
+    }
+
+    // The current-tool button opens the radial menu above itself.
+    if let Some(b) = document.get_element_by_id("current-tool") {
+        let target: &web_sys::EventTarget = b.as_ref();
+        let s = state.clone();
+        listen(target, "click", move |e: MouseEvent| {
+            let (x, y) = (e.client_x() as f32, e.client_y() as f32 - 160.0);
+            with_state(&s, |st| st.open_radial(x, y));
+        })?;
+    }
+
     // Pause-menu buttons.
     if let Ok(list) = document.query_selector_all("#menu button") {
         for idx in 0..list.length() {
@@ -380,15 +477,23 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             let s = state.clone();
             let target: &web_sys::EventTarget = node.as_ref();
             listen(target, "click", move |_: MouseEvent| {
-                if let Ok(mut st) = s.try_borrow_mut() {
-                    vs_game::menu::apply(&mut st.app.world, action);
-                }
+                with_state(&s, |st| vs_game::menu::apply(&mut st.app.world, action));
             })?;
         }
     }
 
-    // Toolbar buttons act like their hotkeys.
-    if let Ok(list) = document.query_selector_all("#toolbar button, #confirm button") {
+    // Buttons never take keyboard focus, so Space/Enter keep going to the game instead of
+    // re-clicking the last button pressed.
+    if let Ok(list) = document.query_selector_all("button") {
+        for idx in 0..list.length() {
+            let Some(node) = list.item(idx) else { continue };
+            let target: &web_sys::EventTarget = node.as_ref();
+            listen(target, "mousedown", |e: MouseEvent| e.prevent_default())?;
+        }
+    }
+
+    // Buttons with a data-key act like that key.
+    if let Ok(list) = document.query_selector_all("#bar button[data-key], #confirm button") {
         for idx in 0..list.length() {
             let Some(node) = list.item(idx) else { continue };
             let Some(el) = node.dyn_ref::<Element>() else { continue };

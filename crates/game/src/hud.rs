@@ -28,6 +28,21 @@ pub struct HudState {
     pub pending: Option<PendingView>,
     /// The pause menu, when open.
     pub menu: Option<Menu>,
+    /// Every tool, in hotkey order, for build menus.
+    pub tools: Vec<ToolView>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolView {
+    /// Number key that selects it.
+    pub key: u8,
+    pub icon: &'static str,
+    pub name: &'static str,
+    pub group: &'static str,
+    /// Cost or short description.
+    pub detail: String,
+    /// False if it can't be used right now (e.g. not enough resources).
+    pub available: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +106,26 @@ fn update_hud(
     }
     h.select_rect = controls.select_rect.map(|(a, b)| [a.x, a.y, b.x, b.y]);
     h.menu = menu.open.then_some(*menu);
+    let cost_text = |c: &vs_economy::Cost| {
+        c.0.iter().map(|(r, n)| format!("{n} {}", crate::resources::name(*r).to_lowercase())).collect::<Vec<_>>().join(", ")
+    };
+    let (wall_r, wall_n) = crate::workers::wall_cost();
+    let per_block = format!("{wall_n} {} per block", crate::resources::name(wall_r).to_lowercase());
+    h.tools = Tool::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &t)| {
+            let (detail, available) = match t {
+                Tool::Select => ("Select and move workers".to_string(), true),
+                Tool::Dig => ("Stone, iron and gold".into(), true),
+                Tool::Chop => ("Wood".into(), true),
+                Tool::Deconstruct => ("Refunds stone".into(), true),
+                Tool::Wall | Tool::Stairs => (per_block.clone(), stock.0.get(wall_r) >= wall_n),
+                Tool::Turret(k) => (cost_text(&k.cost()), stock.0.can_afford(&k.cost())),
+            };
+            ToolView { key: i as u8 + 1, icon: t.icon(), name: t.name(), group: t.group(), detail, available }
+        })
+        .collect();
     h.pending = controls.pending.as_ref().map(|o| PendingView {
         text: o.summary.clone(),
         allowed: o.allowed,

@@ -33,6 +33,7 @@ features = [
     "MouseEvent",
     "WheelEvent",
     "NodeList",
+    "DomTokenList",
     "Node",
     "Event",
     "EventTarget",

@@ -81,7 +81,7 @@ body {
   text-shadow: 0 1px 3px #000c;
 }
 
-#toolbar {
+#bar {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -93,7 +93,7 @@ body {
   pointer-events: auto;
 }
 
-#toolbar button {
+#bar button {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -106,17 +106,114 @@ body {
   cursor: pointer;
 }
 
-#toolbar button:hover {
+#bar button:hover {
   background: #ffffff22;
 }
 
-#toolbar button.active {
-  background: var(--active);
-  border-color: #ffffff55;
+#bar button.action {
+  color: var(--accent);
 }
 
-#toolbar button.action {
-  color: var(--accent);
+#current-tool {
+  background: var(--active) !important;
+  border-color: #ffffff55 !important;
+  font-weight: 600;
+}
+
+#current-icon {
+  font-size: 17px;
+  line-height: 1;
+}
+
+/* Radial build menu */
+#radial {
+  position: fixed;
+  inset: 0;
+  display: none;
+  background: radial-gradient(circle at center, #0b0d1240, #0b0d1290);
+  cursor: default;
+}
+
+#radial-center {
+  position: absolute;
+  width: 132px;
+  height: 132px;
+  margin: -66px 0 0 -66px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  box-sizing: border-box;
+  text-align: center;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 50%;
+  box-shadow: 0 8px 30px #0009;
+  pointer-events: none;
+}
+
+#radial-name {
+  font-weight: 700;
+}
+
+#radial-detail {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.radial-item {
+  position: absolute;
+  width: 74px;
+  height: 74px;
+  margin: -37px 0 0 -37px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  box-sizing: border-box;
+  background: var(--panel);
+  border: 2px solid var(--panel-border);
+  border-radius: 50%;
+  box-shadow: 0 4px 14px #0008;
+  transition: transform 80ms ease-out, background 80ms;
+  pointer-events: none;
+}
+
+.radial-item .icon {
+  font-size: 24px;
+  line-height: 1;
+}
+
+.radial-item .label {
+  font-size: 10.5px;
+  line-height: 1.15;
+  max-width: 66px;
+  text-align: center;
+}
+
+.radial-item kbd {
+  position: absolute;
+  top: -4px;
+  right: -2px;
+  padding: 0 4px;
+  font-size: 10px;
+}
+
+.radial-item.active {
+  border-color: var(--active);
+}
+
+.radial-item.hover {
+  background: var(--active);
+  border-color: #ffffffaa;
+  transform: scale(1.12);
+}
+
+.radial-item.unavailable {
+  opacity: 0.45;
 }
 
 kbd {

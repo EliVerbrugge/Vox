@@ -25,17 +25,19 @@
     <div id="hud-perf"></div>
     <div id="bottom">
       <div id="hud-hint"></div>
-      <div id="toolbar">
-        <button data-key="1"><kbd>1</kbd>Select</button>
-        <button data-key="2"><kbd>2</kbd>Dig</button>
-        <button data-key="3"><kbd>3</kbd>Chop</button>
-        <button data-key="4"><kbd>4</kbd>Wall</button>
-        <button data-key="5"><kbd>5</kbd>Stairs</button>
-        <button data-key="6"><kbd>6</kbd>Deconstruct</button>
-        <button data-key="7"><kbd>7</kbd>Frost turret</button>
-        <button data-key="8"><kbd>8</kbd>Blast turret</button>
+      <div id="bar">
+        <button id="current-tool" title="Build menu (Space)">
+          <span id="current-icon">👆</span><span id="current-name">Select</span><kbd>Space</kbd>
+        </button>
         <button data-key="T" class="action"><kbd>T</kbd>Train worker</button>
         <button data-key="N" class="action"><kbd>N</kbd>Call wave</button>
+      </div>
+    </div>
+    <div id="radial">
+      <div id="radial-ring"></div>
+      <div id="radial-center">
+        <div id="radial-name">Build</div>
+        <div id="radial-detail"></div>
       </div>
     </div>
     <div id="menu">
