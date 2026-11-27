@@ -264,7 +264,7 @@ fn spawn_blueprint(world: &mut World, kind: BuildingKind, placement: Placement) 
             }
         }
     }
-    crate::workers::post_construction(world, &placement.blocks);
+    crate::workers::post_construction(world, kind.name(), &placement.blocks);
     let building = Building { kind, origin: placement.origin, blocks: placement.blocks, complete: false };
     let pos = building.center();
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
@@ -288,7 +288,7 @@ pub fn destroy(world: &mut World, id: NetId) {
             let (vw, blocks) = (world.resource::<VoxelWorld>(), world.resource::<Blocks>());
             b.blocks.iter().map(|(p, _)| *p).filter(|p| blocks.is_player_built(vw.get(*p))).collect()
         };
-        crate::workers::dig_blocks(world, built);
+        crate::workers::dig_blocks(world, &format!("Take down {}", b.kind.name()), built);
     }
 }
 

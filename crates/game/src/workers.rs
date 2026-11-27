@@ -19,6 +19,7 @@ use vs_voxel_adapters::VoxelGeometry;
 use crate::SimSet;
 use crate::commands::DesignationKind;
 use crate::effects::Effects;
+use crate::orders::Orders;
 use crate::military::{Friendly, Selectable, Soldier};
 use crate::stats::GameStats;
 use crate::keep::{DropOff, Keep};
@@ -78,10 +79,11 @@ fn supported(world: &VoxelWorld, reg: &BlockRegistry, p: IVec3) -> bool {
 }
 
 /// Post construction jobs for a building blueprint.
-pub fn post_construction(world: &mut World, blocks: &[(IVec3, BlockId)]) {
+pub fn post_construction(world: &mut World, label: &str, blocks: &[(IVec3, BlockId)]) {
+    let group = world.resource_mut::<Orders>().create(label, blocks.len() as u32);
     world.resource_scope(|world, mut jobs: Mut<Jobs>| {
         for &(p, b) in blocks {
-            jobs.board.post(WorkJob::Construct(p, b), p.as_vec3() + Vec3::splat(0.5));
+            jobs.board.post_in(group, WorkJob::Construct(p, b), p.as_vec3() + Vec3::splat(0.5));
         }
         jobs.rebuild_reserved(world.resource::<Forest>());
     });
@@ -90,7 +92,7 @@ pub fn post_construction(world: &mut World, blocks: &[(IVec3, BlockId)]) {
 /// Post a harvest job for the farm at `origin`.
 pub fn post_harvest(jobs: &mut Jobs, origin: IVec3, site: Vec3) {
     if jobs.reserved.insert(origin) {
-        jobs.board.post(WorkJob::Harvest(origin), site);
+        jobs.board.post_in(crate::orders::HARVEST_ORDER, WorkJob::Harvest(origin), site);
     }
 }
 
@@ -500,9 +502,10 @@ impl Planner<'_> {
 }
 
 /// Plan with a read-only [`Planner`] (which sees the whole job board), then post the jobs it
-/// returned. `before` may drop jobs first (e.g. blueprints being replaced).
-fn plan_and_post(world: &mut World, before: impl FnOnce(&mut JobBoard<WorkJob>), plan: impl FnOnce(&Planner) -> Vec<WorkJob>) {
-    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
+/// returned as a new order called `label`. `before` may drop jobs first (e.g. blueprints being
+/// replaced).
+fn plan_and_post(world: &mut World, label: &str, before: impl FnOnce(&mut JobBoard<WorkJob>), plan: impl FnOnce(&Planner) -> Vec<WorkJob>) {
+    let group = world.resource_scope(|world, mut jobs: Mut<Jobs>| {
         before(&mut jobs.board);
         let forest = world.resource::<Forest>();
         let new_jobs = plan(&Planner {
@@ -514,27 +517,42 @@ fn plan_and_post(world: &mut World, before: impl FnOnce(&mut JobBoard<WorkJob>),
             keep: world.resource::<Keep>(),
             jobs: &jobs,
         });
+        let n = new_jobs.len() as u32;
+        let group = (n > 0).then(|| world.resource::<Orders>().peek_next());
         for j in new_jobs {
             let site = job_key(&j, forest).as_vec3() + Vec3::splat(0.5);
-            jobs.board.post(j, site);
+            jobs.board.post_in(group.unwrap_or(0), j, site);
         }
         jobs.rebuild_reserved(forest);
-    })
+        group.map(|_| n)
+    });
+    if let Some(n) = group {
+        world.resource_mut::<Orders>().create(label, n);
+    }
+}
+
+/// Command handler: remove every job of an order.
+pub fn cancel_group(world: &mut World, group: u32) {
+    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
+        jobs.board.retain_jobs(|j| j.group != group);
+        jobs.rebuild_reserved(world.resource::<Forest>());
+    });
 }
 
 /// Command handler: excavate the rectangle down to `floor` (with an access ramp).
 pub fn dig_area(world: &mut World, min: IVec2, max: IVec2, floor: i32) {
-    plan_and_post(world, |_| {}, |p| p.dig_plan(min, max, floor).blocks.into_iter().map(WorkJob::Dig).collect());
+    plan_and_post(world, "Dig", |_| {}, |p| p.dig_plan(min, max, floor).blocks.into_iter().map(WorkJob::Dig).collect());
 }
 
 pub fn designate(world: &mut World, kind: DesignationKind, min: IVec2, max: IVec2) {
     let (lo, hi) = clamp_rect(min, max);
     match kind {
         DesignationKind::Chop => {
-            plan_and_post(world, |_| {}, |p| p.chop_targets(min, max).into_iter().map(WorkJob::Chop).collect());
+            plan_and_post(world, "Chop trees", |_| {}, |p| p.chop_targets(min, max).into_iter().map(WorkJob::Chop).collect());
         }
         DesignationKind::Deconstruct => plan_and_post(
             world,
+            "Deconstruct",
             // Unbuilt blueprints in the area are simply dropped.
             |board| board.retain(|j| !matches!(j, WorkJob::Build(b, _) | WorkJob::Construct(b, _) if in_rect(IVec2::new(b.x, b.z), lo, hi))),
             |p| p.deconstruct_targets(min, max).into_iter().map(WorkJob::Dig).collect(),
@@ -555,12 +573,12 @@ pub fn cancel(world: &mut World, min: IVec2, max: IVec2) {
 
 pub fn build_stairs(world: &mut World, from: IVec2, to: IVec2) {
     let wall = world.resource::<Blocks>().wall;
-    plan_and_post(world, |_| {}, |p| p.stair_targets(from, to).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
+    plan_and_post(world, "Stairs", |_| {}, |p| p.stair_targets(from, to).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
 }
 
 /// Post dig jobs for specific blocks (e.g. taking a building down).
-pub fn dig_blocks(world: &mut World, cells: Vec<IVec3>) {
-    plan_and_post(world, |_| {}, |p| cells.into_iter().filter(|c| !p.jobs.is_reserved(*c)).map(WorkJob::Dig).collect());
+pub fn dig_blocks(world: &mut World, label: &str, cells: Vec<IVec3>) {
+    plan_and_post(world, label, |_| {}, |p| cells.into_iter().filter(|c| !p.jobs.is_reserved(*c)).map(WorkJob::Dig).collect());
 }
 
 /// Drop any build/construct/dig jobs on these cells.
@@ -568,6 +586,7 @@ pub fn cancel_blocks(world: &mut World, cells: &[IVec3]) {
     let set: std::collections::BTreeSet<(i32, i32, i32)> = cells.iter().map(|p| (p.x, p.y, p.z)).collect();
     plan_and_post(
         world,
+        "",
         |board| {
             board.retain(|j| match *j {
                 WorkJob::Build(p, _) | WorkJob::Construct(p, _) | WorkJob::Dig(p) => !set.contains(&(p.x, p.y, p.z)),
@@ -580,16 +599,17 @@ pub fn cancel_blocks(world: &mut World, cells: &[IVec3]) {
 
 pub fn build_bridge(world: &mut World, from: IVec2, to: IVec2) {
     let wall = world.resource::<Blocks>().wall;
-    plan_and_post(world, |_| {}, |p| p.bridge_targets(from, to).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
+    plan_and_post(world, "Bridge", |_| {}, |p| p.bridge_targets(from, to).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
 }
 
 pub fn build_door(world: &mut World, from: IVec2, to: IVec2) {
-    plan_and_post(world, |_| {}, |p| p.door_targets(from, to).into_iter().map(|(t, b)| WorkJob::Build(t, b)).collect());
+    plan_and_post(world, "Doorway", |_| {}, |p| p.door_targets(from, to).into_iter().map(|(t, b)| WorkJob::Build(t, b)).collect());
 }
 
 pub fn build_wall(world: &mut World, from: IVec2, to: IVec2, height: i32) {
     let wall = world.resource::<Blocks>().wall;
-    plan_and_post(world, |_| {}, |p| p.wall_targets(from, to, height).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
+    let label = if height == 1 { "Blocks" } else { "Wall" };
+    plan_and_post(world, label, |_| {}, |p| p.wall_targets(from, to, height).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
 }
 
 pub fn order_move(world: &mut World, units: &[NetId], to: IVec2) {
@@ -677,6 +697,14 @@ pub fn line(a: IVec2, b: IVec2) -> Vec<IVec2> {
 // Simulation
 // ---------------------------------------------------------------------------------------------
 
+/// Standing orders, job priorities and effects, as one system parameter.
+#[derive(bevy_ecs::system::SystemParam)]
+pub struct WorkerContext<'w> {
+    orders: Res<'w, WorkerOrders>,
+    priorities: Res<'w, Orders>,
+    fx: ResMut<'w, Effects>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn worker_ai(
     time: Res<Time>,
@@ -692,12 +720,19 @@ fn worker_ai(
     others: Query<&CharacterBody, Without<Worker>>,
     mut workers: Query<(&mut Worker, &mut CharacterBody, &mut Position, &mut Health, &NetId)>,
     mut farms: Query<(&Building, &mut Farm)>,
-    orders: Res<WorkerOrders>,
-    mut fx: ResMut<Effects>,
+    mut ctx: WorkerContext,
     mut scratch: Local<Vec<Aabb>>,
 ) {
     let dt = time.fixed_dt;
     let tick = time.tick;
+    let orders = *ctx.orders;
+    // Workers currently on each order, for the per-order caps.
+    let mut busy: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
+    for (_, j) in jobs.board.iter() {
+        if j.claimed_by.is_some() {
+            *busy.entry(j.group).or_default() += 1;
+        }
+    }
     let mut occupied: Vec<Aabb> = others.iter().map(|b| b.aabb()).collect();
     occupied.extend(workers.iter().filter(|(w, ..)| !w.sheltered).map(|(_, b, ..)| b.aabb()));
     let dig_tops = DigTops::from_board(&jobs.board);
@@ -728,7 +763,7 @@ fn worker_ai(
         } else if w.sheltered {
             w.sheltered = false;
             w.task = Task::Idle;
-            fx.poof(body.aabb().center(), [0.95, 0.92, 0.8, 1.0]);
+            ctx.fx.poof(body.aabb().center(), [0.95, 0.92, 0.8, 1.0]);
         }
 
         // --- Move along the current path. -------------------------------------------------
@@ -768,6 +803,18 @@ fn worker_ai(
             continue;
         }
 
+        // --- Over an order's worker cap (it was lowered): drop the job. --------------------
+        if let Task::Work(id) | Task::Fetch(id) = w.task
+            && let Some(group) = jobs.board.get(id).map(|j| j.group)
+            && let Some(cap) = ctx.priorities.get(group).and_then(|o| o.cap)
+            && busy.get(&group).copied().unwrap_or(0) > cap
+        {
+            jobs.board.release(id, 0);
+            *busy.entry(group).or_default() -= 1;
+            w.task = Task::Idle;
+            w.path.clear();
+        }
+
         // --- Act on the task. ---------------------------------------------------------------
         let job_alive = |id: JobId, jobs: &Jobs| jobs.board.get(id).is_some_and(|j| j.claimed_by == Some(agent));
         match w.task {
@@ -781,7 +828,21 @@ fn worker_ai(
                             && dig_tops.ready(*p))
                     }),
                     Some(_) => None,
-                    None => jobs.board.find_nearest(pos, tick, |j| job_ready(j, &world, &reg, &stock, &dig_tops)),
+                    // Highest-priority order first (nearest job within it), skipping orders at
+                    // their worker cap; jobs outside any order come last.
+                    None => ctx
+                        .priorities
+                        .list
+                        .iter()
+                        .filter(|o| o.cap.is_none_or(|cap| busy.get(&o.id).copied().unwrap_or(0) < cap))
+                        .find_map(|o| {
+                            jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, &world, &reg, &stock, &dig_tops))
+                        })
+                        .or_else(|| {
+                            jobs.board.find_nearest_where(pos, tick, |j| {
+                                !ctx.priorities.contains(j.group) && job_ready(&j.data, &world, &reg, &stock, &dig_tops)
+                            })
+                        }),
                 };
                 if let Some(id) = job {
                     let data = jobs.board.get(id).unwrap().data;
@@ -790,6 +851,7 @@ fn worker_ai(
                     match task_goal(task, carrying, &jobs, &forest, &dropoffs, pos).and_then(|g| nav.find_path(pos, g)) {
                         Some(path) => {
                             jobs.board.claim(id, agent);
+                            *busy.entry(jobs.board.get(id).map_or(0, |j| j.group)).or_default() += 1;
                             start(w, task, path);
                             w.work_left = work_time(&data, &world, &reg);
                         }
@@ -814,7 +876,7 @@ fn worker_ai(
                     }
                     w.sheltered = true;
                     body.velocity = Vec3::ZERO;
-                    fx.poof(body.aabb().center(), [0.95, 0.92, 0.8, 1.0]);
+                    ctx.fx.poof(body.aabb().center(), [0.95, 0.92, 0.8, 1.0]);
                 } else if w.path.is_empty() {
                     w.path = nav.find_path(pos, keep_goal).unwrap_or_default();
                 }

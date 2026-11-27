@@ -37,6 +37,19 @@ pub struct HudState {
     /// Workers are recalled to the keep.
     pub recalled: bool,
     pub building: Option<BuildingView>,
+    /// Work orders in priority order, for the job panel.
+    pub orders: Vec<OrderView>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderView {
+    pub id: u32,
+    pub label: String,
+    pub remaining: u32,
+    pub total: u32,
+    pub workers: u32,
+    pub cap: Option<u32>,
+    pub permanent: bool,
 }
 
 /// `Key::Ui` codes for menu actions that aren't tools (tools use their index).
@@ -114,6 +127,7 @@ fn update_hud(
     power: Res<vs_power::PowerStats>,
     orders: Res<crate::workers::WorkerOrders>,
     stats: Res<crate::stats::GameStats>,
+    priorities: Res<crate::orders::Orders>,
     buildings: Query<(
         &crate::buildings::Building,
         &vs_core::NetId,
@@ -171,6 +185,31 @@ fn update_hud(
     }
     h.select_rect = controls.select_rect.map(|(a, b)| [a.x, a.y, b.x, b.y]);
     h.menu = menu.open.then_some(*menu);
+    {
+        let mut remaining: std::collections::BTreeMap<u32, (u32, u32)> = std::collections::BTreeMap::new();
+        for (_, j) in jobs.board.iter() {
+            let e = remaining.entry(j.group).or_default();
+            e.0 += 1;
+            e.1 += j.claimed_by.is_some() as u32;
+        }
+        h.orders = priorities
+            .list
+            .iter()
+            .filter_map(|o| {
+                let (left, busy) = remaining.get(&o.id).copied().unwrap_or((0, 0));
+                // Standing orders only show while they have work.
+                (left > 0 || !o.permanent).then(|| OrderView {
+                    id: o.id,
+                    label: o.label.clone(),
+                    remaining: left,
+                    total: o.total.max(left),
+                    workers: busy,
+                    cap: o.cap,
+                    permanent: o.permanent,
+                })
+            })
+            .collect();
+    }
     h.building = controls.selected_building.and_then(|id| buildings.iter().find(|(_, n, ..)| **n == id)).map(|(b, id, turret, farm, powered)| {
         let detail = if !b.complete {
             "Under construction".to_string()

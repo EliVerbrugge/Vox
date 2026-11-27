@@ -32,6 +32,7 @@ struct State {
     /// Last HTML written to panels that are rebuilt wholesale (skip DOM work if unchanged).
     last_resources: String,
     last_gameover: String,
+    last_jobs: String,
     /// Settings of the current game (reused by Restart).
     config: vs_game::maps::GameConfig,
     screen: menus::Screen,
@@ -145,6 +146,19 @@ impl State {
                     self.show(menus::Screen::Survival);
                 }
             }
+            (Some("order"), Some(what), Some(id)) if !self.in_menu() => {
+                use vs_game::commands::{CommandQueue, PlayerCommand};
+                let order = id as u32;
+                let cmd = match what {
+                    "up" => PlayerCommand::ShiftOrder { order, delta: -1 },
+                    "down" => PlayerCommand::ShiftOrder { order, delta: 1 },
+                    "capdown" => PlayerCommand::CapOrder { order, delta: -1 },
+                    "capup" => PlayerCommand::CapOrder { order, delta: 1 },
+                    "cancel" => PlayerCommand::CancelOrder { order },
+                    _ => return,
+                };
+                self.app.world.resource_mut::<CommandQueue>().push(cmd);
+            }
             _ => log::warn!("unknown ui action {action}"),
         }
     }
@@ -236,6 +250,7 @@ async fn run() -> Result<(), String> {
         radial: Radial::default(),
         last_resources: String::new(),
         last_gameover: String::new(),
+        last_jobs: String::new(),
         config,
         screen: menus::Screen::None,
         editor: None,
@@ -415,6 +430,30 @@ fn frame(s: &mut State) {
 
     s.hud_timer -= dt;
     if s.hud_timer <= 0.0 {
+        let orders = s.app.world.resource::<HudState>().orders.clone();
+        let mut jobs_html = String::new();
+        if !orders.is_empty() {
+            jobs_html.push_str("<h3>Jobs · priority order</h3>");
+        }
+        for o in &orders {
+            let done = o.total.saturating_sub(o.remaining);
+            let pct = if o.total > 0 { done as f32 / o.total as f32 * 100.0 } else { 0.0 };
+            let cap = o.cap.map_or("all".to_string(), |c| c.to_string());
+            let cancel = if o.permanent { String::new() } else { format!(r#"<button class="x" data-ui="order:cancel:{}" title="Cancel">✕</button>"#, o.id) };
+            jobs_html.push_str(&format!(
+                r#"<div class="job"><div class="job-head"><b>{}</b><span class="job-count">{done}/{}</span></div><div class="job-bar"><div style="width:{pct:.0}%"></div></div><div class="job-ctrl"><span title="Workers on it / allowed">👷 {} / {cap}</span><button data-ui="order:capdown:{id}" title="Fewer workers">−</button><button data-ui="order:capup:{id}" title="More workers">+</button><span class="grow"></span><button data-ui="order:up:{id}" title="Higher priority">▲</button><button data-ui="order:down:{id}" title="Lower priority">▼</button>{cancel}</div></div>"#,
+                escape(&o.label),
+                o.total,
+                o.workers,
+                id = o.id,
+            ));
+        }
+        if jobs_html != s.last_jobs {
+            if let Some(panel) = element("jobs") {
+                panel.set_inner_html(&jobs_html);
+            }
+            s.last_jobs = jobs_html;
+        }
         s.hud_timer = 0.1;
         let hud = s.app.world.resource::<HudState>();
         let st = s.renderer.stats;
@@ -779,13 +818,16 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
 
     // Buttons never take keyboard focus, so Space/Enter keep going to the game instead of
     // re-clicking the last button pressed.
-    if let Ok(list) = document.query_selector_all("button") {
-        for idx in 0..list.length() {
-            let Some(node) = list.item(idx) else { continue };
-            let target: &web_sys::EventTarget = node.as_ref();
-            listen(target, "mousedown", |e: MouseEvent| e.prevent_default())?;
+    listen(&doc_target, "mousedown", |e: MouseEvent| {
+        let on_button = e
+            .target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+            .and_then(|t| t.closest("button").ok().flatten())
+            .is_some();
+        if on_button {
+            e.prevent_default();
         }
-    }
+    })?;
 
     // Buttons with a data-key act like that key.
     if let Ok(list) = document.query_selector_all("#bar button[data-key], #confirm button, #building-card button") {

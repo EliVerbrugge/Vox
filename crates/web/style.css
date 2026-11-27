@@ -115,13 +115,100 @@ kbd {
 
 /* ---- Resources (top right) ---------------------------------------------------------- */
 
-#resources {
+#right {
   position: fixed;
   top: 10px;
   right: 10px;
-  min-width: 150px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 220px;
+  max-height: calc(100vh - 150px);
+}
+
+#resources {
   padding: 6px 10px;
   pointer-events: auto;
+}
+
+#jobs {
+  padding: 6px 8px;
+  overflow-y: auto;
+  pointer-events: auto;
+}
+
+#jobs:empty {
+  display: none;
+}
+
+#jobs h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+}
+
+.job {
+  padding: 5px 0;
+  border-top: 1px solid #ffffff14;
+}
+
+.job-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.job-count {
+  color: var(--muted);
+  font: 12px ui-monospace, Consolas, monospace;
+}
+
+.job-bar {
+  height: 4px;
+  margin: 4px 0;
+  border-radius: 2px;
+  background: #00000070;
+  overflow: hidden;
+}
+
+.job-bar div {
+  height: 100%;
+  background: var(--accent);
+}
+
+.job-ctrl {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.job-ctrl .grow {
+  flex: 1;
+}
+
+.job-ctrl button {
+  min-width: 22px;
+  padding: 1px 5px;
+  font: inherit;
+  color: var(--text);
+  background: #ffffff16;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.job-ctrl button:hover {
+  background: #ffffff2c;
+}
+
+.job-ctrl button.x:hover {
+  background: var(--danger);
 }
 
 .res {
@@ -682,7 +769,7 @@ kbd {
 
 body.in-menu #top,
 body.in-menu #hud-banner,
-body.in-menu #resources,
+body.in-menu #right,
 body.in-menu #bottom,
 body.in-menu #hud-perf,
 body.in-menu #building-card {

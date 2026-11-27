@@ -145,6 +145,37 @@ fn soldiers_fight_off_enemies() {
 }
 
 #[test]
+fn job_orders_have_priorities_caps_and_cancel() {
+    use vs_game::orders::Orders;
+    use vs_game::workers::Jobs;
+    let mut app = vs_game::build_app();
+    run(&mut app, 0.5);
+    send(&mut app, PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: IVec2::new(-40, -40), max: IVec2::new(23, 23) });
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(9, -1), floor: 0 });
+    run(&mut app, 0.2);
+    let ids: Vec<u32> = app.world.resource::<Orders>().list.iter().filter(|o| !o.permanent).map(|o| o.id).collect();
+    assert_eq!(ids.len(), 2, "one order per command");
+    let (dig, chop) = (ids[0], ids[1]); // newest first
+
+    // Pause chopping entirely; digging (lower priority) still gets done.
+    send(&mut app, PlayerCommand::CapOrder { order: chop, delta: -100 });
+    send(&mut app, PlayerCommand::ShiftOrder { order: dig, delta: 10 });
+    // Wood already being carried may still arrive; after that, nothing more.
+    run(&mut app, 15.0);
+    let wood = app.world.resource::<Stockpile>().0.get(vs_game::resources::WOOD);
+    run(&mut app, 30.0);
+    assert_eq!(app.world.resource::<Orders>().list.last().map(|o| o.id), Some(dig), "dig moved to the bottom");
+    assert_eq!(app.world.resource::<Stockpile>().0.get(vs_game::resources::WOOD), wood, "paused order: no chopping");
+    let busy_on_chop = app.world.resource::<Jobs>().board.iter().filter(|(_, j)| j.group == chop && j.claimed_by.is_some()).count();
+    assert_eq!(busy_on_chop, 0);
+
+    send(&mut app, PlayerCommand::CancelOrder { order: chop });
+    run(&mut app, 0.2);
+    assert!(!app.world.resource::<Jobs>().board.iter().any(|(_, j)| j.group == chop), "cancelled order's jobs are gone");
+    assert!(app.world.resource::<Orders>().get(chop).is_none());
+}
+
+#[test]
 fn losing_the_keep_ends_the_game() {
     let mut app = vs_game::build_app();
     run(&mut app, 1.0);

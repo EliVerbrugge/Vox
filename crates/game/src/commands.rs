@@ -43,6 +43,12 @@ pub enum PlayerCommand {
     DestroyBuilding { id: NetId },
     /// Move a 1×1 building (turret) to another column.
     MoveBuilding { id: NetId, column: IVec2 },
+    /// Raise (negative) or lower (positive) an order's priority.
+    ShiftOrder { order: u32, delta: i32 },
+    /// Change how many workers may work on an order at once.
+    CapOrder { order: u32, delta: i32 },
+    /// Drop an order and its remaining jobs.
+    CancelOrder { order: u32 },
     TrainWorker,
     /// Recruit a soldier at the keep (iron + food).
     RecruitSoldier,
@@ -85,6 +91,12 @@ fn apply_commands(world: &mut World) {
             PlayerCommand::PlaceBuilding { kind, column } => crate::buildings::place(world, kind, column),
             PlayerCommand::DestroyBuilding { id } => crate::buildings::destroy(world, id),
             PlayerCommand::MoveBuilding { id, column } => crate::buildings::relocate(world, id, column),
+            PlayerCommand::ShiftOrder { order, delta } => world.resource_mut::<crate::orders::Orders>().shift(order, delta),
+            PlayerCommand::CapOrder { order, delta } => {
+                let workers = world.query_filtered::<(), With<crate::workers::Worker>>().iter(world).count() as u32;
+                world.resource_mut::<crate::orders::Orders>().adjust_cap(order, delta, workers);
+            }
+            PlayerCommand::CancelOrder { order } => crate::orders::cancel(world, order),
             PlayerCommand::TrainWorker => crate::workers::train(world),
             PlayerCommand::RecruitSoldier => crate::military::recruit(world),
             PlayerCommand::CallWave => world.resource_mut::<crate::enemy::Waves>().start_now(),

@@ -21,6 +21,8 @@ pub struct Job<T> {
     pub claimed_by: Option<AgentId>,
     /// Not offered again before this tick (set when a job is released as unreachable).
     pub retry_at: u64,
+    /// Which batch of work it belongs to (e.g. one player order); used for priorities.
+    pub group: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -37,9 +39,14 @@ impl<T> Default for JobBoard<T> {
 
 impl<T> JobBoard<T> {
     pub fn post(&mut self, data: T, site: Vec3) -> JobId {
+        self.post_in(0, data, site)
+    }
+
+    /// Post a job belonging to `group`.
+    pub fn post_in(&mut self, group: u32, data: T, site: Vec3) -> JobId {
         self.next += 1;
         let id = JobId(self.next);
-        self.jobs.insert(id, Job { data, site, claimed_by: None, retry_at: 0 });
+        self.jobs.insert(id, Job { data, site, claimed_by: None, retry_at: 0, group });
         id
     }
 
@@ -61,9 +68,14 @@ impl<T> JobBoard<T> {
 
     /// Nearest unclaimed job whose retry time has passed and which `accept` allows.
     pub fn find_nearest(&self, from: Vec3, now: u64, mut accept: impl FnMut(&T) -> bool) -> Option<JobId> {
+        self.find_nearest_where(from, now, |j| accept(&j.data))
+    }
+
+    /// Like [`JobBoard::find_nearest`], filtering on the whole job (e.g. its group).
+    pub fn find_nearest_where(&self, from: Vec3, now: u64, mut accept: impl FnMut(&Job<T>) -> bool) -> Option<JobId> {
         let mut best: Option<(f32, JobId)> = None;
         for (&id, job) in &self.jobs {
-            if job.claimed_by.is_some() || job.retry_at > now || !accept(&job.data) {
+            if job.claimed_by.is_some() || job.retry_at > now || !accept(job) {
                 continue;
             }
             let d = job.site.distance_squared(from);
@@ -109,6 +121,11 @@ impl<T> JobBoard<T> {
     /// Remove jobs that no longer make sense (e.g. their block was destroyed by other means).
     pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
         self.jobs.retain(|_, j| keep(&j.data));
+    }
+
+    /// Like [`JobBoard::retain`], deciding on the whole job (e.g. its group).
+    pub fn retain_jobs(&mut self, mut keep: impl FnMut(&Job<T>) -> bool) {
+        self.jobs.retain(|_, j| keep(j));
     }
 
     pub fn contains_where(&self, mut pred: impl FnMut(&T) -> bool) -> bool {
