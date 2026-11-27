@@ -63,6 +63,39 @@ fn workers_gather_and_build() {
 }
 
 #[test]
+fn digging_levels_an_area_and_leaves_a_ramp() {
+    use vs_game::nav::{Goal, Navigation};
+    let mut app = vs_game::build_app();
+    run(&mut app, 0.5);
+    let (lo, hi) = (IVec2::new(7, -3), IVec2::new(12, 3));
+    let ground = app.world.resource::<Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
+    let floor = ground - 3;
+    send(&mut app, PlayerCommand::DigArea { min: lo, max: hi, floor });
+    run(&mut app, 240.0);
+
+    let nav = app.world.resource::<Navigation>();
+    let mut level = 0;
+    let mut ramp = 0;
+    for z in lo.y..=hi.y {
+        for x in lo.x..=hi.x {
+            let h = nav.surface_at(IVec2::new(x, z)).unwrap().y;
+            assert!(h >= floor, "never deeper than asked ({x},{z}) = {h}");
+            if h == floor {
+                level += 1;
+            } else {
+                ramp += 1;
+            }
+        }
+    }
+    assert!(level >= 30, "most of the pit is level at the floor: {level} columns");
+    assert!(ramp > 0 && ramp <= 7, "one edge keeps ramp steps: {ramp} columns");
+
+    let pit = vs_core::glam::Vec3::new(11.5, floor as f32, 2.5);
+    let out = nav.find_path(pit, Goal::Near { column: IVec2::new(16, 0), radius: 0, level: None });
+    assert!(out.is_some(), "a worker can walk out of the pit");
+}
+
+#[test]
 fn stairs_let_workers_walk_on_walls() {
     let mut app = vs_game::build_app();
     app.world.resource_mut::<Stockpile>().0.add(STONE, 60);

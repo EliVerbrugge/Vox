@@ -189,6 +189,19 @@ fn in_rect(c: IVec2, lo: IVec2, hi: IVec2) -> bool {
     c.cmpge(lo).all() && c.cmple(hi).all()
 }
 
+/// Most blocks one dig order may designate.
+pub const MAX_DIG_BLOCKS: usize = 6000;
+
+/// The result of planning an excavation.
+#[derive(Debug, Clone)]
+pub struct DigPlan {
+    /// Blocks to remove.
+    pub blocks: Vec<IVec3>,
+    /// Per column, the height the ground will end up at (the ramp's steps differ from `floor`).
+    pub floors: Vec<(IVec2, i32)>,
+    pub floor: i32,
+}
+
 /// Read-only view of what designations need. Shared by the command handlers (which post the
 /// jobs) and the controls (which preview and summarise an order before it is confirmed), so the
 /// two can never disagree.
@@ -203,22 +216,70 @@ pub struct Planner<'a> {
 }
 
 impl Planner<'_> {
-    /// Top blocks of the columns in the rectangle that can be dug.
-    pub fn dig_targets(&self, min: IVec2, max: IVec2) -> Vec<IVec3> {
+    /// Excavate the rectangle down to `floor`: every diggable block at or above that height
+    /// goes, so the whole area ends up level (lower parts of the area are dug too).
+    ///
+    /// Pits deeper than one block keep an earth staircase along the edge nearest the keep
+    /// (one block lower per column), so units can walk in and out.
+    pub fn dig_plan(&self, min: IVec2, max: IVec2, floor: i32) -> DigPlan {
         let (lo, hi) = clamp_rect(min, max);
-        let mut out = Vec::new();
+        let mut floors: Vec<(IVec2, i32)> = Vec::new();
         for z in lo.y..=hi.y {
             for x in lo.x..=hi.x {
-                let Some(top) = self.nav.surface_at(IVec2::new(x, z)) else { continue };
-                let p = top - IVec3::Y;
-                let b = self.world.get(p);
-                let def = self.reg.get(b);
-                if def.solid && def.hardness > 0 && b != self.blocks.log && !self.jobs.reserved.contains(&p) {
-                    out.push(p);
+                floors.push((IVec2::new(x, z), floor));
+            }
+        }
+
+        // Ramp along the edge closest to the keep, descending from one end.
+        let keep = IVec2::new(self.keep.base.x, self.keep.base.z).as_vec2();
+        let edges = [
+            (IVec2::new(lo.x, lo.y), IVec2::X, -IVec2::Y),         // north edge, walks +x, outside is -z
+            (IVec2::new(lo.x, hi.y), IVec2::X, IVec2::Y),          // south
+            (IVec2::new(lo.x, lo.y), IVec2::Y, -IVec2::X),         // west
+            (IVec2::new(hi.x, lo.y), IVec2::Y, IVec2::X),          // east
+        ];
+        let size = hi - lo + IVec2::ONE;
+        let (start, along, outward) = *edges
+            .iter()
+            .min_by(|a, b| {
+                let mid = |e: &(IVec2, IVec2, IVec2)| {
+                    let len = if e.1.x != 0 { size.x } else { size.y };
+                    (e.0.as_vec2() + e.1.as_vec2() * (len as f32 - 1.0) * 0.5).distance_squared(keep)
+                };
+                mid(a).total_cmp(&mid(b))
+            })
+            .unwrap();
+        let len = if along.x != 0 { size.x } else { size.y };
+        if let Some(outside) = self.nav.surface_at(start + outward).map(|s| s.y)
+            && outside - floor > 1
+        {
+            for i in 0..len {
+                let c = start + along * i;
+                let step = (outside - 1 - i).max(floor);
+                if let Some(f) = floors.iter_mut().find(|(col, _)| *col == c) {
+                    f.1 = step;
                 }
             }
         }
-        out
+
+        let mut blocks = Vec::new();
+        for &(c, f) in &floors {
+            let Some(top) = self.nav.surface_at(c) else { continue };
+            for y in f..top.y {
+                let p = IVec3::new(c.x, y, c.y);
+                let b = self.world.get(p);
+                let def = self.reg.get(b);
+                let diggable = def.solid && def.hardness > 0 && b != self.blocks.log && !self.blocks.is_player_built(b);
+                if diggable && !self.jobs.reserved.contains(&p) {
+                    blocks.push(p);
+                }
+            }
+            if blocks.len() >= MAX_DIG_BLOCKS {
+                blocks.truncate(MAX_DIG_BLOCKS);
+                break;
+            }
+        }
+        DigPlan { blocks, floors, floor }
     }
 
     /// Standing trees whose trunk is in the rectangle.
@@ -340,12 +401,14 @@ fn plan_and_post(world: &mut World, before: impl FnOnce(&mut JobBoard<WorkJob>),
     })
 }
 
+/// Command handler: excavate the rectangle down to `floor` (with an access ramp).
+pub fn dig_area(world: &mut World, min: IVec2, max: IVec2, floor: i32) {
+    plan_and_post(world, |_| {}, |p| p.dig_plan(min, max, floor).blocks.into_iter().map(WorkJob::Dig).collect());
+}
+
 pub fn designate(world: &mut World, kind: DesignationKind, min: IVec2, max: IVec2) {
     let (lo, hi) = clamp_rect(min, max);
     match kind {
-        DesignationKind::Dig => {
-            plan_and_post(world, |_| {}, |p| p.dig_targets(min, max).into_iter().map(WorkJob::Dig).collect());
-        }
         DesignationKind::Chop => {
             plan_and_post(world, |_| {}, |p| p.chop_targets(min, max).into_iter().map(WorkJob::Chop).collect());
         }

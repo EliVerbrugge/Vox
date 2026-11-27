@@ -14,6 +14,8 @@ pub enum Key {
     Ctrl,
     Escape,
     Enter,
+    Up,
+    Down,
     /// A UI-generated action without a physical key (e.g. "pick tool #n" from a menu).
     Ui(u8),
 }

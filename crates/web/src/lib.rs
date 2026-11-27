@@ -207,7 +207,14 @@ fn frame(s: &mut State) {
                 let _ = style.set_property("display", "block");
                 let _ = style.set_property("left", &format!("{x}px"));
                 let _ = style.set_property("top", &format!("{}px", y.max(90.0)));
-                el.set_class_name(if p.allowed { "" } else { "blocked" });
+                let mut class = String::new();
+                if !p.allowed {
+                    class.push_str("blocked ");
+                }
+                if p.adjustable {
+                    class.push_str("adjustable");
+                }
+                el.set_class_name(class.trim());
                 set_text("confirm-text", &p.text);
             }
             None => {
@@ -283,6 +290,8 @@ fn map_key(code: &str) -> Option<Key> {
         "ControlLeft" | "ControlRight" => Key::Ctrl,
         "Escape" => Key::Escape,
         "Enter" | "NumpadEnter" => Key::Enter,
+        "ArrowUp" | "PageUp" => Key::Up,
+        "ArrowDown" | "PageDown" => Key::Down,
         _ => {
             if let Some(d) = code.strip_prefix("Digit") {
                 Key::Digit(d.parse().ok()?)
@@ -300,6 +309,8 @@ fn map_data_key(k: &str) -> Option<Key> {
     match k {
         "Enter" => return Some(Key::Enter),
         "Escape" => return Some(Key::Escape),
+        "Up" => return Some(Key::Up),
+        "Down" => return Some(Key::Down),
         _ => {}
     }
     match k.parse::<u8>() {

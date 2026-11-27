@@ -51,6 +51,8 @@ pub struct ToolView {
 pub struct PendingView {
     pub text: String,
     pub allowed: bool,
+    /// Offer deeper/shallower buttons (dig orders).
+    pub adjustable: bool,
     pub at: Option<[f32; 2]>,
 }
 
@@ -133,6 +135,7 @@ fn update_hud(
     h.pending = controls.pending.as_ref().map(|o| PendingView {
         text: o.summary.clone(),
         allowed: o.allowed,
+        adjustable: o.dig.is_some(),
         at: controls.pending_screen.map(|p| [p.x, p.y]),
     });
 }

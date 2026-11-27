@@ -13,8 +13,6 @@ use crate::buildings::BuildingKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DesignationKind {
-    /// Remove the top block of each column.
-    Dig,
     /// Fell trees.
     Chop,
     /// Take down player-built blocks (walls, turret mounts), refunding stone.
@@ -27,6 +25,8 @@ pub enum PlayerCommand {
     MoveUnits { units: Vec<Entity>, to: IVec2 },
     /// Mark work in the world-space column rectangle `min..=max` (x, z).
     Designate { kind: DesignationKind, min: IVec2, max: IVec2 },
+    /// Excavate the rectangle down to height `floor`, leaving an access ramp for deep pits.
+    DigArea { min: IVec2, max: IVec2, floor: i32 },
     /// Remove designations and blueprints in the rectangle.
     Cancel { min: IVec2, max: IVec2 },
     /// Blueprint a wall `height` blocks tall along the line `from -> to`.
@@ -64,6 +64,7 @@ fn apply_commands(world: &mut World) {
         match cmd {
             PlayerCommand::MoveUnits { units, to } => crate::workers::order_move(world, &units, to),
             PlayerCommand::Designate { kind, min, max } => crate::workers::designate(world, kind, min, max),
+            PlayerCommand::DigArea { min, max, floor } => crate::workers::dig_area(world, min, max, floor),
             PlayerCommand::Cancel { min, max } => crate::workers::cancel(world, min, max),
             PlayerCommand::BuildWall { from, to, height } => crate::workers::build_wall(world, from, to, height),
             PlayerCommand::BuildStairs { from, to } => crate::workers::build_stairs(world, from, to),

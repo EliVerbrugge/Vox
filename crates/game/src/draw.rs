@@ -142,6 +142,16 @@ fn draw_cursor(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation
         Tool::Building(_) => [1.0, 0.86, 0.55, 1.0],
     };
     let tint = tint_for(controls.preview_tool);
+    // Dig previews show the level the ground will end up at; ramp steps are lighter.
+    if !controls.preview_floors.is_empty() {
+        let floor = controls.preview_floors.iter().map(|&(_, f)| f).min().unwrap_or(0);
+        for &(c, f) in &controls.preview_floors {
+            let t = if f == floor { tint } else { [1.0, 0.85, 0.5, 1.0] };
+            let center = Vec3::new(c.x as f32 + 0.5, f as f32 + 0.04, c.y as f32 + 0.5);
+            cube(&mut rq, m, center, Vec3::new(0.92, 0.06, 0.92), Quat::IDENTITY, t);
+        }
+        return;
+    }
     for &col in &controls.preview {
         let Some(s) = nav.surface_at(col) else { continue };
         match controls.preview_tool {

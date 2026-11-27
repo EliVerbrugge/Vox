@@ -76,7 +76,7 @@ impl Tool {
     pub fn hint(self) -> &'static str {
         match self {
             Tool::Select => "Click or drag to select workers · Right-click to move them",
-            Tool::Dig => "Drag to dig the top layer (stone, ore) · Ctrl+drag cancels orders",
+            Tool::Dig => "Drag an area to dig it level · ↑/↓ change depth before confirming · Ctrl+drag cancels",
             Tool::Chop => "Drag over trees to fell them for wood · Ctrl+drag cancels orders",
             Tool::Wall => "Drag a line to blueprint a 3-high stone wall (1 stone per block)",
             Tool::Stairs => "Drag from the ground toward a wall to build stairs up onto it",
@@ -143,7 +143,23 @@ pub struct PendingOrder {
     pub anchor: Vec3,
     /// False when the order can't be carried out (e.g. too expensive); only "discard" is offered.
     pub allowed: bool,
+    /// For dig orders: the parameters, so the depth can still be changed before confirming.
+    pub dig: Option<DigOrder>,
+    /// For dig orders: the height each column will end up at.
+    pub floors: Vec<(IVec2, i32)>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DigOrder {
+    pub a: IVec2,
+    pub b: IVec2,
+    /// Height of the block the drag started on.
+    pub start_y: i32,
+    /// Layers to remove, counting the one the drag started on.
+    pub depth: i32,
+}
+
+pub const MAX_DIG_DEPTH: i32 = 16;
 
 /// UI state (not simulation state).
 #[derive(Resource, Debug)]
@@ -160,6 +176,8 @@ pub struct Controls {
     pub preview: Vec<IVec2>,
     /// Tool whose colour the preview should use.
     pub preview_tool: Tool,
+    /// For dig previews: final ground height per column.
+    pub preview_floors: Vec<(IVec2, i32)>,
     pub pending: Option<PendingOrder>,
     /// Screen position of the pending order's bubble (None if off-screen or no order).
     pub pending_screen: Option<Vec2>,
@@ -186,6 +204,7 @@ impl Plugin for ControlsPlugin {
             select_rect: None,
             preview: Vec::new(),
             preview_tool: Tool::Select,
+            preview_floors: Vec::new(),
             pending: None,
             pending_screen: None,
         });
@@ -291,7 +310,11 @@ fn make_order(
     planner: &Planner,
     stock: &Stockpile,
     taken: &[(IVec2, IVec2)],
+    start_y: i32,
 ) -> Option<PendingOrder> {
+    if tool == Tool::Dig && !cancel {
+        return dig_order(DigOrder { a, b, start_y, depth: 1 }, planner);
+    }
     let mut preview = drag_columns(tool, a, b);
     let (command, summary, allowed) = if cancel && tool != Tool::Select {
         let n = planner.jobs_in(a, b);
@@ -302,14 +325,7 @@ fn make_order(
     } else {
         match tool {
             Tool::Select => return None,
-            Tool::Dig => {
-                let n = planner.dig_targets(a, b).len();
-                if n == 0 {
-                    return None;
-                }
-                let cmd = PlayerCommand::Designate { kind: DesignationKind::Dig, min: a, max: b };
-                (cmd, format!("Dig {}?", plural(n, "block", "blocks")), true)
-            }
+            Tool::Dig => unreachable!("handled by dig_order"),
             Tool::Chop => {
                 let n = planner.chop_targets(a, b).len();
                 if n == 0 {
@@ -367,7 +383,40 @@ fn make_order(
     };
     let last = *preview.last()?;
     let anchor = planner.nav.surface_at(last).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 1.5, 0.5));
-    Some(PendingOrder { command, summary, tool, preview, anchor, allowed })
+    Some(PendingOrder { command, summary, tool, preview, anchor, allowed, dig: None, floors: Vec::new() })
+}
+
+/// A dig order at a given depth. Kept even when there's nothing to dig at this depth, so the
+/// player can make it deeper.
+fn dig_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
+    let floor = d.start_y - d.depth + 1;
+    let plan = planner.dig_plan(d.a, d.b, floor);
+    let n = plan.blocks.len();
+    let ramp = plan.floors.iter().any(|&(_, f)| f != floor);
+    let mut summary = if n == 0 {
+        format!("Nothing to dig at depth {}", d.depth)
+    } else {
+        format!("Dig {} · {} deep", plural(n, "block", "blocks"), d.depth)
+    };
+    if ramp {
+        summary.push_str(" · with ramp");
+    }
+    if n >= crate::workers::MAX_DIG_BLOCKS {
+        summary.push_str(" (capped)");
+    }
+    let preview: Vec<IVec2> = plan.floors.iter().map(|&(c, _)| c).collect();
+    let center = (d.a + d.b) / 2;
+    let anchor = planner.nav.surface_at(center).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 1.5, 0.5));
+    Some(PendingOrder {
+        command: PlayerCommand::DigArea { min: d.a, max: d.b, floor },
+        summary,
+        tool: Tool::Dig,
+        preview,
+        anchor,
+        allowed: n > 0,
+        dig: Some(d),
+        floors: plan.floors,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -406,6 +455,13 @@ pub fn tool_input(
     };
 
     // --- Pending order: confirm or discard. -----------------------------------------------
+    if let Some(d) = c.pending.as_ref().and_then(|o| o.dig) {
+        let delta = input.key_pressed(Key::Down) as i32 - input.key_pressed(Key::Up) as i32;
+        if delta != 0 {
+            let depth = (d.depth + delta).clamp(1, MAX_DIG_DEPTH);
+            c.pending = dig_order(DigOrder { depth, ..d }, &planner);
+        }
+    }
     if c.pending.is_some() {
         if input.key_pressed(Key::Enter) {
             let order = c.pending.take().unwrap();
@@ -449,9 +505,11 @@ pub fn tool_input(
     // --- Previews. -------------------------------------------------------------------------
     c.select_rect = None;
     c.preview.clear();
+    c.preview_floors.clear();
     c.preview_tool = c.tool;
     if let Some(order) = &c.pending {
         c.preview.clone_from(&order.preview);
+        c.preview_floors.clone_from(&order.floors);
         c.preview_tool = order.tool;
     } else if let Some((start_px, start_voxel)) = c.drag {
         if c.tool == Tool::Select {
@@ -492,7 +550,8 @@ pub fn tool_input(
         } else if let Some(b) = hover_col {
             let a = start_voxel.map_or(b, |v| IVec2::new(v.x, v.z));
             let a = if matches!(c.tool, Tool::Building(_)) { b } else { a };
-            c.pending = make_order(c.tool, a, b, input.key_down(Key::Ctrl), &planner, &stock, &taken);
+            let start_y = start_voxel.or(c.hover.map(|h| h.voxel)).map_or(0, |v| v.y);
+            c.pending = make_order(c.tool, a, b, input.key_down(Key::Ctrl), &planner, &stock, &taken, start_y);
         }
     }
 

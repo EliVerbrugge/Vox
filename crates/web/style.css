@@ -284,6 +284,14 @@ kbd {
   display: none;
 }
 
+#confirm .adjust {
+  display: none;
+}
+
+#confirm.adjustable .adjust {
+  display: inline-block;
+}
+
 #menu {
   position: fixed;
   inset: 0;
