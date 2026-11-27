@@ -1,0 +1,224 @@
+//! Front-end screens: main menu, survival map picker, and the map maker (paint biomes on a
+//! grid; the game generates terrain from it). Custom maps live in `localStorage`.
+
+use vs_game::maps::{self, MAP_CELLS};
+use vs_voxel::biomes::{Biome, BiomeMap};
+use wasm_bindgen::JsCast;
+use web_sys::{CanvasRenderingContext2d, Document, HtmlCanvasElement, HtmlElement, HtmlInputElement};
+
+const STORAGE_KEY: &str = "voxel-siege.maps";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    /// In game.
+    None,
+    Main,
+    Survival,
+    Editor,
+}
+
+pub struct Editor {
+    pub map: BiomeMap,
+    pub brush: Biome,
+    pub painting: bool,
+    /// Last painted cell in the current stroke, so fast strokes leave no gaps.
+    pub last_cell: Option<(i32, i32)>,
+    /// Index into the saved maps when editing an existing one.
+    pub editing: Option<usize>,
+}
+
+impl Editor {
+    pub fn new(map: BiomeMap, editing: Option<usize>) -> Self {
+        Self { map, brush: Biome::Forest, painting: false, last_cell: None, editing }
+    }
+}
+
+/// A map the player drew: (name, digits).
+pub type SavedMap = (String, String);
+
+fn el(doc: &Document, id: &str) -> Option<HtmlElement> {
+    doc.get_element_by_id(id)?.dyn_into::<HtmlElement>().ok()
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+pub fn show(doc: &Document, screen: Screen) {
+    for (id, s) in [("main-menu", Screen::Main), ("survival-menu", Screen::Survival), ("editor", Screen::Editor)] {
+        if let Some(e) = el(doc, id) {
+            let _ = e.style().set_property("display", if screen == s { "flex" } else { "none" });
+        }
+    }
+}
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
+}
+
+/// Saved maps, one per line: `name<TAB>digits`.
+pub fn load_saved() -> Vec<SavedMap> {
+    let Some(raw) = storage().and_then(|s| s.get_item(STORAGE_KEY).ok().flatten()) else { return Vec::new() };
+    raw.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(_, d)| maps::painted_from_digits(d).is_some())
+        .map(|(n, d)| (n.to_string(), d.to_string()))
+        .collect()
+}
+
+pub fn store_saved(saved: &[SavedMap]) {
+    let raw: String = saved.iter().map(|(n, d)| format!("{}\t{d}\n", n.replace(['\t', '\n'], " "))).collect();
+    if let Some(s) = storage() {
+        let _ = s.set_item(STORAGE_KEY, &raw);
+    }
+}
+
+/// Draw a biome map onto a canvas, scaled to fill it, with the keep site marked.
+pub fn draw_map(canvas: &HtmlCanvasElement, map: &BiomeMap) {
+    let Ok(Some(ctx)) = canvas.get_context("2d") else { return };
+    let Ok(ctx) = ctx.dyn_into::<CanvasRenderingContext2d>() else { return };
+    let (w, h) = (canvas.width() as f64, canvas.height() as f64);
+    let (cw, ch) = (w / map.width as f64, h / map.height as f64);
+    for z in 0..map.height as i32 {
+        for x in 0..map.width as i32 {
+            let [r, g, b] = map.get(x, z).color();
+            ctx.set_fill_style_str(&format!("rgb({r},{g},{b})"));
+            ctx.fill_rect(x as f64 * cw, z as f64 * ch, cw.ceil(), ch.ceil());
+        }
+    }
+    // Keep site (always the map centre).
+    let s = (w / map.width as f64 * 3.0).max(4.0);
+    ctx.set_fill_style_str("#f4f1ff");
+    ctx.fill_rect(w / 2.0 - s / 2.0, h / 2.0 - s / 2.0, s, s);
+    ctx.set_stroke_style_str("#1a1a24");
+    ctx.set_line_width(1.5);
+    ctx.stroke_rect(w / 2.0 - s / 2.0, h / 2.0 - s / 2.0, s, s);
+}
+
+/// Thumbnail for the procedural map (no painted cells): a stylised river valley.
+fn river_valley_preview() -> BiomeMap {
+    let mut m = maps::blank_map();
+    for z in 0..MAP_CELLS as i32 {
+        let x = 42 + ((z as f32 / 10.0).sin() * 4.0) as i32;
+        m.paint(x, z, 1, Biome::Water);
+    }
+    for (x, z) in [(12, 14), (20, 50), (50, 10)] {
+        m.paint(x, z, 5, Biome::Forest);
+    }
+    m.paint(14, 32, 5, Biome::Mountains);
+    m
+}
+
+/// Fill the survival screen: presets, then saved maps.
+pub fn render_survival(doc: &Document, saved: &[SavedMap]) {
+    let mut html = String::new();
+    for (i, p) in maps::presets().iter().enumerate() {
+        html.push_str(&format!(
+            r#"<div class="map-card"><canvas width="128" height="128" data-thumb="preset:{i}"></canvas><div class="map-info"><b>{}</b><span>{}</span></div><div class="map-actions"><button class="primary" data-ui="play:preset:{i}">Play</button></div></div>"#,
+            escape(p.name),
+            escape(p.description)
+        ));
+    }
+    if saved.is_empty() {
+        html.push_str(r#"<p class="hint">Maps you draw in the map maker show up here.</p>"#);
+    }
+    for (i, (name, _)) in saved.iter().enumerate() {
+        html.push_str(&format!(
+            r#"<div class="map-card"><canvas width="128" height="128" data-thumb="saved:{i}"></canvas><div class="map-info"><b>{}</b><span>Your map</span></div><div class="map-actions"><button class="primary" data-ui="play:saved:{i}">Play</button><button data-ui="edit:saved:{i}">Edit</button><button class="danger" data-ui="delete:saved:{i}">Delete</button></div></div>"#,
+            escape(name)
+        ));
+    }
+    if let Some(list) = el(doc, "survival-list") {
+        list.set_inner_html(&html);
+    }
+    // Thumbnails.
+    let presets = maps::presets();
+    if let Ok(canvases) = doc.query_selector_all("#survival-list canvas[data-thumb]") {
+        for i in 0..canvases.length() {
+            let Some(c) = canvases.item(i).and_then(|n| n.dyn_into::<HtmlCanvasElement>().ok()) else { continue };
+            let Some(tag) = c.get_attribute("data-thumb") else { continue };
+            let map = match tag.split_once(':') {
+                Some(("preset", n)) => n.parse::<usize>().ok().and_then(|n| presets.get(n)).map(|p| match &p.map {
+                    maps::MapChoice::RiverValley => river_valley_preview(),
+                    maps::MapChoice::Painted(m) => m.clone(),
+                }),
+                Some(("saved", n)) => n.parse::<usize>().ok().and_then(|n| saved.get(n)).and_then(|(_, d)| maps::painted_from_digits(d)),
+                _ => None,
+            };
+            if let Some(m) = map {
+                draw_map(&c, &m);
+            }
+        }
+    }
+}
+
+/// Fill the map maker: brush buttons and the canvas.
+pub fn render_editor(doc: &Document, ed: &Editor) {
+    let mut html = String::new();
+    for b in Biome::ALL {
+        let [r, g, bl] = b.color();
+        let active = if b == ed.brush { " active" } else { "" };
+        html.push_str(&format!(
+            r#"<button class="brush{active}" data-ui="brush:{}"><span class="swatch" style="background:rgb({r},{g},{bl})"></span>{}</button>"#,
+            b as u8,
+            b.name()
+        ));
+    }
+    if let Some(b) = el(doc, "brushes") {
+        b.set_inner_html(&html);
+    }
+    redraw_editor(doc, ed);
+}
+
+pub fn redraw_editor(doc: &Document, ed: &Editor) {
+    if let Some(c) = doc.get_element_by_id("editor-canvas").and_then(|e| e.dyn_into::<HtmlCanvasElement>().ok()) {
+        draw_map(&c, &ed.map);
+    }
+}
+
+/// Paint at a pointer position over the editor canvas (offset in CSS pixels).
+pub fn paint_at(doc: &Document, ed: &mut Editor, offset_x: f64, offset_y: f64) {
+    let Some(c) = doc.get_element_by_id("editor-canvas").and_then(|e| e.dyn_into::<HtmlElement>().ok()) else { return };
+    let (cw, ch) = (c.client_width().max(1) as f64, c.client_height().max(1) as f64);
+    let cx = (offset_x / cw * MAP_CELLS as f64).floor() as i32;
+    let cz = (offset_y / ch * MAP_CELLS as f64).floor() as i32;
+    let r = brush_radius(doc);
+    let (fx, fz) = ed.last_cell.unwrap_or((cx, cz));
+    let steps = (cx - fx).abs().max((cz - fz).abs()).max(1);
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let x = fx + ((cx - fx) as f32 * t).round() as i32;
+        let z = fz + ((cz - fz) as f32 * t).round() as i32;
+        ed.map.paint(x, z, r, ed.brush);
+    }
+    ed.last_cell = Some((cx, cz));
+    redraw_editor(doc, ed);
+}
+
+fn brush_radius(doc: &Document) -> i32 {
+    doc.get_element_by_id("brush-size")
+        .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+        .and_then(|i| i.value().parse().ok())
+        .unwrap_or(2)
+}
+
+pub fn map_name(doc: &Document) -> String {
+    doc.get_element_by_id("map-name")
+        .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+        .map(|i| i.value().trim().to_string())
+        .unwrap_or_default()
+}
+
+pub fn set_map_name(doc: &Document, name: &str) {
+    if let Some(i) = doc.get_element_by_id("map-name").and_then(|e| e.dyn_into::<HtmlInputElement>().ok()) {
+        i.set_value(name);
+    }
+}
+
+/// `?mode=survival` (optionally `&map=<preset index>`) skips the menus.
+pub fn url_shortcut() -> Option<usize> {
+    let search = web_sys::window()?.location().search().ok()?;
+    let params = web_sys::UrlSearchParams::new_with_str(&search).ok()?;
+    (params.get("mode").as_deref() == Some("survival")).then(|| params.get("map").and_then(|m| m.parse().ok()).unwrap_or(0))
+}
+

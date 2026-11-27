@@ -56,6 +56,7 @@ fn draw_units(
     controls: Res<Controls>,
     mut rq: ResMut<RenderQueue>,
     workers: Query<(Entity, &Worker, &CharacterBody, &Health)>,
+    soldiers: Query<(Entity, &crate::military::Soldier, &CharacterBody, &Health)>,
     enemies: Query<(&CharacterBody, &Health, &Status), With<Enemy>>,
 ) {
     let m = mesh.0;
@@ -70,6 +71,20 @@ fn draw_units(
         if controls.selection.contains(&e) {
             let ring = c - Vec3::Y * (body.half_extents.y - 0.03);
             cube(&mut rq, m, ring, Vec3::new(1.1, 0.06, 1.1), Quat::IDENTITY, [0.4, 1.0, 0.4, 1.0]);
+        }
+    }
+    for (e, s, body, h) in &soldiers {
+        let c = body.aabb().center();
+        let hurt = (h.hp / h.max).clamp(0.0, 1.0);
+        let tint = [0.30 + 0.5 * (1.0 - hurt), 0.42 * hurt + 0.1, 0.85 * hurt + 0.1, 1.0];
+        cube(&mut rq, m, c, body.half_extents * 2.0, Quat::IDENTITY, tint);
+        let helmet = c + Vec3::Y * (body.half_extents.y + 0.12);
+        cube(&mut rq, m, helmet, Vec3::new(0.62, 0.25, 0.62), Quat::IDENTITY, [0.75, 0.78, 0.85, 1.0]);
+        let blade_len = if s.engaged { 1.1 } else { 0.8 };
+        cube(&mut rq, m, c + Vec3::new(0.45, 0.1, 0.0), Vec3::new(0.08, blade_len, 0.08), Quat::IDENTITY, [0.9, 0.9, 0.95, 1.0]);
+        if controls.selection.contains(&e) {
+            let ring = c - Vec3::Y * (body.half_extents.y - 0.03);
+            cube(&mut rq, m, ring, Vec3::new(1.2, 0.06, 1.2), Quat::IDENTITY, [0.4, 1.0, 0.4, 1.0]);
         }
     }
     for (body, h, s) in &enemies {

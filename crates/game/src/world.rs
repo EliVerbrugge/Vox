@@ -92,6 +92,18 @@ pub struct WorldPlugin {
     pub terrain: TerrainGen,
 }
 
+impl WorldPlugin {
+    /// The world for a given map choice.
+    pub fn for_map(map: &crate::maps::MapChoice) -> Self {
+        let mut p = Self::default();
+        if let crate::maps::MapChoice::Painted(m) = map {
+            p.terrain.biomes = Some(std::sync::Arc::new(m.clone()));
+            p.terrain.river = None;
+        }
+        p
+    }
+}
+
 impl Default for WorldPlugin {
     fn default() -> Self {
         Self {
@@ -104,6 +116,7 @@ impl Default for WorldPlugin {
                 mountain_amplitude: 34.0,
                 river: Some(RiverParams { x_offset: 42.0, amplitude: 16.0, wavelength: 170.0, half_width: 4.5 }),
                 flat_area: Some((0.0, 0.0, 12.0)),
+                biomes: None,
             },
         }
     }

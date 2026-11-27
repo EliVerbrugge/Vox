@@ -105,6 +105,46 @@ fn deep_digs_go_layer_by_layer() {
 }
 
 #[test]
+fn every_preset_map_is_playable() {
+    use vs_game::maps::{GameConfig, MapChoice, presets};
+    for p in presets() {
+        let painted = matches!(p.map, MapChoice::Painted(_));
+        let mut app = vs_game::build_app_with(&GameConfig { map: p.map });
+        run(&mut app, 2.0);
+        assert_eq!(workers(&mut app).len(), 6, "{}: workers spawned", p.name);
+        let nav = app.world.resource::<Navigation>();
+        let keep = app.world.resource::<Keep>().base;
+        let home = Goal::Near { column: IVec2::new(keep.x, keep.z), radius: 3, level: None };
+        assert!(nav.find_path(Vec3::new(8.5, nav.ground(8.5, 8.5).unwrap() as f32, 8.5), home).is_some(), "{}: keep reachable", p.name);
+        if painted && p.name == "Lake Basin" {
+            // The painted lake at cell (48, 14) is world (64, -72): it should really be water.
+            assert!(nav.is_water(IVec2::new(66, -70)), "painted water becomes water");
+        }
+    }
+}
+
+#[test]
+fn soldiers_fight_off_enemies() {
+    use vs_game::resources::{FOOD, IRON};
+    let mut app = vs_game::build_app();
+    {
+        let mut s = app.world.resource_mut::<Stockpile>();
+        s.0.add(IRON, 20);
+        s.0.add(FOOD, 100);
+    }
+    run(&mut app, 0.5);
+    for _ in 0..4 {
+        send(&mut app, PlayerCommand::RecruitSoldier);
+    }
+    run(&mut app, 0.5);
+    let mut q = app.world.query_filtered::<(), With<vs_game::military::Soldier>>();
+    assert_eq!(q.iter(&app.world).count(), 4, "recruited");
+    send(&mut app, PlayerCommand::CallWave);
+    run(&mut app, 90.0);
+    assert!(app.world.resource::<GameStats>().enemies_killed >= 3, "soldiers killed enemies: {}", app.world.resource::<GameStats>().enemies_killed);
+}
+
+#[test]
 fn losing_the_keep_ends_the_game() {
     let mut app = vs_game::build_app();
     run(&mut app, 1.0);

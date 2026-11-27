@@ -14,6 +14,8 @@ pub struct GameStats {
     pub workers_lost: u32,
     pub enemies_killed: u32,
     pub buildings_built: u32,
+    pub soldiers_recruited: u32,
+    pub soldiers_lost: u32,
     /// Set once the keep has fallen; the simulation is paused from then on.
     pub over: bool,
     /// Simulated seconds survived (frozen at game over).
@@ -53,6 +55,8 @@ pub fn summary(stats: &GameStats, waves: &Waves, stock: &Stockpile, workers_aliv
         ("Workers lost".to_string(), stats.workers_lost.to_string()),
         ("Workers remaining".to_string(), workers_alive.to_string()),
         ("Buildings built".to_string(), stats.buildings_built.to_string()),
+        ("Soldiers recruited".to_string(), stats.soldiers_recruited.to_string()),
+        ("Soldiers lost".to_string(), stats.soldiers_lost.to_string()),
     ];
     for (r, name) in ALL {
         rows.push((format!("{name} gathered"), stock.1.get(r).to_string()));

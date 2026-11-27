@@ -146,7 +146,7 @@ fn enemy_ai(
     mut keep: ResMut<Keep>,
     mut damage: ResMut<BlockDamage>,
     mut q: Query<(&mut Enemy, &mut CharacterBody, &mut Position, &Status), Without<Worker>>,
-    mut workers: Query<(&Position, &mut Health, &Worker), Without<Enemy>>,
+    mut workers: Query<(&Position, &mut Health, Option<&Worker>), (With<crate::military::Friendly>, Without<Enemy>)>,
     mut scratch: Local<Vec<Aabb>>,
     mut buckets: Local<HashMap<IVec2, Vec<Vec2>>>,
 ) {
@@ -174,7 +174,9 @@ fn enemy_ai(
         } else {
             // Hit a worker in reach, otherwise march.
             let center = body.aabb().center();
-            let victim = workers.iter_mut().find(|(p, h, w)| !w.sheltered && !h.dead() && p.0.distance_squared(center) < 1.6 * 1.6);
+            let victim = workers
+                .iter_mut()
+                .find(|(p, h, w)| !w.is_some_and(|w| w.sheltered) && !h.dead() && p.0.distance_squared(center) < 1.6 * 1.6);
             if let Some((_, mut h, _)) = victim {
                 if enemy.attack_cooldown <= 0.0 {
                     h.damage(WORKER_DAMAGE);

@@ -392,6 +392,11 @@ kbd {
   transform: scale(1.12);
 }
 
+.radial-item.group {
+  border-style: dashed;
+  border-color: #ffd27a99;
+}
+
 .radial-item.unavailable {
   opacity: 0.45;
 }
@@ -485,6 +490,154 @@ kbd {
 #gameover-stats td:last-child {
   text-align: right;
   font: 600 15px ui-monospace, Consolas, monospace;
+}
+
+/* ---- Front-end screens (main menu, map picker, map maker) --------------------------- */
+
+.screen.front {
+  background: radial-gradient(ellipse at center, #0b0d1260, #0b0d12d8);
+}
+
+.screen-panel h1 {
+  margin: 0 0 4px;
+  font-size: 34px;
+  letter-spacing: 0.5px;
+}
+
+.tagline,
+.hint {
+  margin: 0 0 16px;
+  color: var(--muted);
+}
+
+.screen button.big {
+  padding: 13px 14px;
+  font-size: 17px;
+}
+
+#survival-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+  text-align: left;
+}
+
+.map-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px;
+  border-radius: 10px;
+  background: #ffffff0d;
+}
+
+.map-card canvas {
+  width: 64px;
+  height: 64px;
+  border-radius: 6px;
+  image-rendering: pixelated;
+  flex: none;
+}
+
+.map-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.map-info span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.map-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.map-actions button {
+  padding: 6px 10px;
+}
+
+.editor-layout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 16px;
+  max-height: calc(100vh - 32px);
+  max-width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.editor-side {
+  width: 250px;
+  text-align: left;
+}
+
+#brushes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.screen button.brush {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+}
+
+.screen button.brush.active {
+  outline: 2px solid var(--accent);
+}
+
+.swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  flex: none;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+  color: var(--muted);
+}
+
+.field input[type="text"] {
+  padding: 7px 9px;
+  font: inherit;
+  color: var(--text);
+  background: #00000055;
+  border: 1px solid var(--panel-border);
+  border-radius: 7px;
+}
+
+#editor-canvas {
+  width: min(512px, calc(100vw - 56px), calc(100vh - 32px));
+  aspect-ratio: 1;
+  border-radius: 10px;
+  border: 1px solid var(--panel-border);
+  image-rendering: pixelated;
+  cursor: crosshair;
+  box-shadow: var(--shadow);
+}
+
+body.in-menu #top,
+body.in-menu #hud-banner,
+body.in-menu #resources,
+body.in-menu #bottom,
+body.in-menu #hud-perf {
+  display: none !important;
 }
 
 /* Narrow screens: status and banner stack on the left, clear of the resource panel. */

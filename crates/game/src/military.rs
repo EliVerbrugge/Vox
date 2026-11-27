@@ -1,0 +1,165 @@
+//! Military units: recruited at the keep with iron + food; they chase and fight enemies in
+//! range, and otherwise go where they're ordered.
+
+use bevy_ecs::prelude::*;
+use vs_combat::Health;
+use vs_core::glam::{Vec2, Vec3};
+use vs_core::{Aabb, App, Plugin, Position, Time};
+use vs_economy::Cost;
+use vs_physics::{CharacterBody, PhysicsConfig, move_and_slide};
+use vs_voxel::{BlockRegistry, VoxelWorld};
+use vs_voxel_adapters::VoxelGeometry;
+
+use crate::SimSet;
+use crate::effects::Effects;
+use crate::enemy::Enemy;
+use crate::keep::Keep;
+use crate::nav::Navigation;
+use crate::resources::{FOOD, IRON, Stockpile};
+use crate::stats::GameStats;
+use crate::world::Blocks;
+
+/// Enemies attack anything with this marker.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct Friendly;
+
+/// Units the player can select and order around.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct Selectable;
+
+#[derive(Component, Debug, Default)]
+pub struct Soldier {
+    path: Vec<Vec3>,
+    attack_cooldown: f32,
+    calm: f32,
+    last_hp: f32,
+    /// Enemy being fought, if any (for presentation).
+    pub engaged: bool,
+}
+
+impl Soldier {
+    /// Walk this path (from a move order); fighting still takes priority when enemies are near.
+    pub fn set_path(&mut self, path: Vec<Vec3>) {
+        self.path = path;
+    }
+}
+
+pub const SOLDIER_HP: f32 = 25.0;
+pub const SOLDIER_HALF: Vec3 = Vec3::new(0.35, 0.8, 0.35);
+const SPEED: f32 = 4.6;
+const JUMP_SPEED: f32 = 8.5;
+const DAMAGE: f32 = 2.5;
+const ATTACK_INTERVAL: f32 = 0.7;
+const MELEE_RANGE: f32 = 1.7;
+const AGGRO_RANGE: f32 = 10.0;
+const HEAL_DELAY: f32 = 8.0;
+const HEAL_RATE: f32 = 0.5;
+
+pub fn recruit_cost() -> Cost {
+    Cost::of(&[(IRON, 3), (FOOD, 15)])
+}
+
+pub struct MilitaryPlugin;
+
+impl Plugin for MilitaryPlugin {
+    fn build(&self, app: &mut App) {
+        app.fixed.add_systems(soldier_ai.in_set(SimSet::Act));
+        app.fixed.add_systems(soldier_deaths.in_set(SimSet::Cleanup));
+    }
+}
+
+/// Command handler: recruit a soldier at the keep if affordable.
+pub fn recruit(world: &mut World) {
+    if !world.resource_mut::<Stockpile>().0.spend(&recruit_cost()) {
+        return;
+    }
+    let keep = world.resource::<Keep>().clone();
+    let tick = world.resource::<Time>().tick;
+    let a = (tick % 360) as f32 * 0.53 + 1.0;
+    let near = keep.base.as_vec3() + Vec3::new(0.5 + a.cos() * 3.0, 0.0, 0.5 + a.sin() * 3.0);
+    let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
+    let pos = Vec3::new(near.x, ground + 0.05, near.z);
+    world.spawn((
+        Soldier { last_hp: SOLDIER_HP, ..Default::default() },
+        Friendly,
+        Selectable,
+        CharacterBody::new(pos, SOLDIER_HALF),
+        Position(pos),
+        Health::new(SOLDIER_HP),
+    ));
+    world.resource_mut::<Effects>().poof(pos + Vec3::Y * 0.8, [0.75, 0.8, 0.95, 1.0]);
+    world.resource_mut::<GameStats>().soldiers_recruited += 1;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn soldier_ai(
+    time: Res<Time>,
+    physics: Res<PhysicsConfig>,
+    world: Res<VoxelWorld>,
+    reg: Res<BlockRegistry>,
+    blocks: Res<Blocks>,
+    mut soldiers: Query<(&mut Soldier, &mut CharacterBody, &mut Position, &mut Health), Without<Enemy>>,
+    mut enemies: Query<(&Position, &mut Health), (With<Enemy>, Without<Soldier>)>,
+    mut scratch: Local<Vec<Aabb>>,
+) {
+    let dt = time.fixed_dt;
+    for (mut s, mut body, mut position, mut health) in &mut soldiers {
+        s.calm = if health.hp < s.last_hp { 0.0 } else { s.calm + dt };
+        if s.calm > HEAL_DELAY {
+            health.hp = (health.hp + HEAL_RATE * dt).min(health.max);
+        }
+        s.last_hp = health.hp;
+        s.attack_cooldown -= dt;
+
+        let center = body.aabb().center();
+        let target = enemies
+            .iter_mut()
+            .filter(|(_, h)| !h.dead())
+            .map(|(p, h)| (p.0.distance(center), p.0, h))
+            .filter(|(d, ..)| *d < AGGRO_RANGE)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+
+        let here = body.position;
+        let mut wish = Vec2::ZERO;
+        s.engaged = target.is_some();
+        if let Some((dist, at, mut h)) = target {
+            if dist < MELEE_RANGE {
+                if s.attack_cooldown <= 0.0 {
+                    h.damage(DAMAGE);
+                    s.attack_cooldown = ATTACK_INTERVAL;
+                }
+            } else {
+                wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * SPEED;
+            }
+        } else {
+            while let Some(&wp) = s.path.first() {
+                let d = Vec2::new(wp.x - here.x, wp.z - here.z);
+                if d.length() < 0.3 || (s.path.len() > 1 && d.length() < 0.6) {
+                    s.path.remove(0);
+                    continue;
+                }
+                wish = d.normalize() * SPEED;
+                break;
+            }
+        }
+
+        body.velocity.x = wish.x;
+        body.velocity.z = wish.y;
+        body.velocity += physics.gravity * dt;
+        let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
+        let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
+        if (res.blocked[0] || res.blocked[2]) && body.grounded && wish != Vec2::ZERO {
+            body.velocity.y = JUMP_SPEED;
+        }
+        position.0 = body.aabb().center();
+    }
+}
+
+fn soldier_deaths(mut commands: Commands, mut stats: ResMut<GameStats>, q: Query<(Entity, &Health, &CharacterBody), With<Soldier>>) {
+    for (e, h, body) in &q {
+        if h.dead() || body.position.y < -20.0 {
+            stats.soldiers_lost += 1;
+            commands.entity(e).despawn();
+        }
+    }
+}

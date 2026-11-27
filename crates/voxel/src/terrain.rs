@@ -2,7 +2,11 @@
 //! Deterministic for a given seed and dependency-free. Trees are placed separately
 //! ([`crate::features`]) because they cross chunk borders.
 
+use std::sync::Arc;
+
 use vs_core::glam::IVec3;
+
+use crate::biomes::{Biome, BiomeMap};
 
 use crate::BlockId;
 use crate::chunk::{CHUNK_SIZE, Chunk, ChunkPos, chunk_origin};
@@ -28,7 +32,7 @@ pub struct RiverParams {
     pub half_width: f32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct TerrainGen {
     pub seed: u32,
     pub water_level: i32,
@@ -38,6 +42,9 @@ pub struct TerrainGen {
     pub river: Option<RiverParams>,
     /// Area flattened to `base_height` (e.g. the starting keep site): centre x, z and radius.
     pub flat_area: Option<(f32, f32, f32)>,
+    /// A painted biome map. When set it decides hills, mountains, water and forests (and the
+    /// procedural river/mountain mask are not used).
+    pub biomes: Option<Arc<BiomeMap>>,
 }
 
 /// What occupies one (x, z) column.
@@ -49,10 +56,15 @@ pub struct Column {
     pub river: bool,
     /// Distance to the river centre line, in blocks.
     pub river_distance: f32,
+    /// Sandy shore (or sand biome): the top block is sand.
+    pub beach: bool,
 }
 
 impl TerrainGen {
     pub fn column(&self, x: i32, z: i32) -> Column {
+        if let Some(map) = &self.biomes {
+            return self.painted_column(map, x, z);
+        }
         let (fx, fz) = (x as f32, z as f32);
         let s = self.seed;
         let mut h = self.base_height + fbm(fx / 70.0, fz / 70.0, s, 4) * self.hill_amplitude;
@@ -88,7 +100,47 @@ impl TerrainGen {
         }
 
         let height = if river { h as i32 } else { (h.round() as i32).max(self.water_level) };
-        Column { height, river, river_distance }
+        let beach = river || river_distance < self.river.map_or(0.0, |r| r.half_width + 2.0);
+        Column { height, river, river_distance, beach }
+    }
+
+    fn painted_column(&self, map: &BiomeMap, x: i32, z: i32) -> Column {
+        let (fx, fz) = (x as f32, z as f32);
+        let s = self.seed;
+        let w = map.weights(fx, fz);
+        let n = fbm(fx / 50.0, fz / 50.0, s, 4);
+        let ridge = 1.0 - fbm(fx / 40.0, fz / 40.0, s ^ 0x5A5A, 4).abs();
+        let base = self.base_height;
+        let wl = self.water_level as f32;
+        let heights = [
+            base + n * self.hill_amplitude * 0.35,                       // plains
+            base + n * self.hill_amplitude * 0.35,                       // forest
+            base + 4.0 + (n * 0.5 + 0.5) * self.hill_amplitude * 1.8,    // hills
+            base + 8.0 + ridge * ridge * self.mountain_amplitude,        // mountains
+            wl - 2.5,                                                    // water
+            wl + 1.0,                                                    // sand
+        ];
+        let mut h: f32 = heights.iter().zip(w.iter()).map(|(h, w)| h * w).sum();
+        if let Some((cx, cz, r)) = self.flat_area {
+            let d = ((fx - cx).powi(2) + (fz - cz).powi(2)).sqrt();
+            let t = smoothstep(r, r * 2.0, d);
+            h = base + (h - base) * t;
+        }
+        let water = w[Biome::Water as usize];
+        let river = water > 0.5 && h < wl;
+        let beach = river || water > 0.15 || w[Biome::Sand as usize] > 0.5;
+        let height = if river { (h as i32).min(self.water_level - 1) } else { (h.round() as i32).max(self.water_level) };
+        Column { height, river, river_distance: if river { 0.0 } else { f32::INFINITY }, beach }
+    }
+
+    /// Chance (0..1) that a tree grows at this spot.
+    pub fn tree_chance(&self, x: i32, z: i32) -> f32 {
+        if let Some(map) = &self.biomes {
+            let w = map.weights(x as f32, z as f32);
+            return w[Biome::Forest as usize] * 0.85 + w[Biome::Plains as usize] * 0.03 + w[Biome::Hills as usize] * 0.1 + w[Biome::Mountains as usize] * 0.04;
+        }
+        let forest = fbm(x as f32 / 90.0, z as f32 / 90.0, self.seed ^ 0x7ee5, 3);
+        if forest > 0.15 { 0.75 } else if forest > 0.0 { 0.12 } else { 0.015 }
     }
 
     pub fn generate_chunk(&self, cp: ChunkPos, pal: &TerrainPalette) -> Chunk {
@@ -109,7 +161,7 @@ impl TerrainGen {
                     let block = if y > h {
                         pal.water
                     } else if y == h {
-                        if col.river || col.river_distance < self.river.map_or(0.0, |r| r.half_width + 2.0) {
+                        if col.beach {
                             pal.sand
                         } else if h >= rocky {
                             pal.stone

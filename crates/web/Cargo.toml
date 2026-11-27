@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 vs-core.workspace = true
 vs-game.workspace = true
 vs-render.workspace = true
+vs-voxel.workspace = true
 log.workspace = true
 wgpu.workspace = true
 wasm-bindgen.workspace = true
@@ -34,6 +35,12 @@ features = [
     "WheelEvent",
     "NodeList",
     "DomTokenList",
+    "Storage",
+    "Location",
+    "UrlSearchParams",
+    "HtmlInputElement",
+    "CanvasRenderingContext2d",
+    "console",
     "Node",
     "Event",
     "EventTarget",

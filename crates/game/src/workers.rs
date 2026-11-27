@@ -19,6 +19,7 @@ use vs_voxel_adapters::VoxelGeometry;
 use crate::SimSet;
 use crate::commands::DesignationKind;
 use crate::effects::Effects;
+use crate::military::{Friendly, Selectable, Soldier};
 use crate::stats::GameStats;
 use crate::keep::{DropOff, Keep};
 use crate::nav::{Goal, Navigation};
@@ -211,7 +212,14 @@ impl Plugin for WorkersPlugin {
 fn spawn_worker(world: &mut World, near: Vec3) {
     let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
     let pos = Vec3::new(near.x, ground + 0.05, near.z);
-    world.spawn((Worker::new(), CharacterBody::new(pos, WORKER_HALF), Position(pos), Health::new(WORKER_HP)));
+    world.spawn((
+        Worker::new(),
+        Friendly,
+        Selectable,
+        CharacterBody::new(pos, WORKER_HALF),
+        Position(pos),
+        Health::new(WORKER_HP),
+    ));
     if let Some(mut fx) = world.get_resource_mut::<Effects>() {
         fx.poof(pos + Vec3::Y * 0.6, [0.95, 0.92, 0.8, 1.0]);
     }
@@ -525,6 +533,12 @@ pub fn order_move(world: &mut World, units: &[Entity], to: IVec2) {
             for (i, &e) in units.iter().enumerate() {
                 let Some(mut ent) = world.get_entity_mut(e).ok() else { continue };
                 let Some(pos) = ent.get::<CharacterBody>().map(|b| b.position) else { continue };
+                let target = to + OFFSETS[i % OFFSETS.len()] * (1 + i as i32 / 9);
+                let level = nav.surface_at(to).map(|s| s.y);
+                if let Some(mut soldier) = ent.get_mut::<Soldier>() {
+                    soldier.set_path(nav.find_path(pos, Goal::Near { column: target, radius: 1, level }).unwrap_or_default());
+                    continue;
+                }
                 let Some(mut w) = ent.get_mut::<Worker>() else { continue };
                 if let Task::Work(id) | Task::Fetch(id) = w.task {
                     jobs.board.release(id, 0);

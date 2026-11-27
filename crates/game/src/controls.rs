@@ -21,7 +21,7 @@ use crate::nav::Navigation;
 use crate::resources::{self, Stockpile};
 use crate::buildings::{self, Building, BuildingKind};
 use crate::turrets::TurretKind;
-use crate::workers::{Jobs, MAX_AREA, Planner, Worker, clamp_rect, line as grid_line, wall_cost};
+use crate::workers::{Jobs, MAX_AREA, Planner, clamp_rect, line as grid_line, wall_cost};
 use crate::world::{Blocks, Forest};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +78,7 @@ impl Tool {
 
     pub fn hint(self) -> &'static str {
         match self {
-            Tool::Select => "Click or drag to select workers · Right-click to move them",
+            Tool::Select => "Click or drag to select workers and soldiers · Right-click to move them",
             Tool::Dig => "Drag an area to dig it level · ↑/↓ change depth before confirming · Ctrl+drag cancels",
             Tool::Chop => "Drag over trees to fell them for wood · Ctrl+drag cancels orders",
             Tool::Wall => "Drag a line to blueprint a 3-high stone wall (1 stone per block)",
@@ -108,7 +108,7 @@ impl Tool {
         match self {
             Tool::Select => "Command",
             Tool::Dig | Tool::Chop | Tool::Deconstruct => "Work",
-            Tool::Wall | Tool::Stairs | Tool::Door => "Build",
+            Tool::Wall | Tool::Stairs | Tool::Door => "Construction",
             Tool::Building(BuildingKind::Turret(_)) => "Defense",
             Tool::Building(_) => "Economy",
         }
@@ -469,7 +469,7 @@ pub fn tool_input(
     mut queue: ResMut<CommandQueue>,
     waves: Res<Waves>,
     menu: Res<Menu>,
-    workers: Query<(Entity, &Position, &CharacterBody), With<Worker>>,
+    workers: Query<(Entity, &Position, &CharacterBody), With<crate::military::Selectable>>,
     buildings_q: Query<&Building>,
     orders: Res<crate::workers::WorkerOrders>,
 ) {
@@ -514,8 +514,11 @@ pub fn tool_input(
             c.pending = None;
         }
     }
-    if input.key_pressed(Key::Char('T')) {
+    if input.key_pressed(Key::Char('T')) || input.key_pressed(Key::Ui(crate::hud::UI_TRAIN_WORKER)) {
         queue.push(PlayerCommand::TrainWorker);
+    }
+    if input.key_pressed(Key::Char('Y')) || input.key_pressed(Key::Ui(crate::hud::UI_RECRUIT_SOLDIER)) {
+        queue.push(PlayerCommand::RecruitSoldier);
     }
     if input.key_pressed(Key::Char('R')) {
         queue.push(PlayerCommand::SetRecall(!orders.recall));

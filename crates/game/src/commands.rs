@@ -38,6 +38,8 @@ pub enum PlayerCommand {
     /// Blueprint a building (camp, farm, windmill, turret) centred on column. Paid up front.
     PlaceBuilding { kind: BuildingKind, column: IVec2 },
     TrainWorker,
+    /// Recruit a soldier at the keep (iron + food).
+    RecruitSoldier,
     /// Skip the rest of the build phase and start the next wave.
     CallWave,
     /// Send every worker into the keep to shelter (true), or back out to work (false).
@@ -75,6 +77,7 @@ fn apply_commands(world: &mut World) {
             PlayerCommand::BuildDoor { from, to } => crate::workers::build_door(world, from, to),
             PlayerCommand::PlaceBuilding { kind, column } => crate::buildings::place(world, kind, column),
             PlayerCommand::TrainWorker => crate::workers::train(world),
+            PlayerCommand::RecruitSoldier => crate::military::recruit(world),
             PlayerCommand::CallWave => world.resource_mut::<crate::enemy::Waves>().start_now(),
             PlayerCommand::SetRecall(on) => world.resource_mut::<crate::workers::WorkerOrders>().recall = on,
         }

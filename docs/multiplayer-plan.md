@@ -1,0 +1,101 @@
+# Multiplayer plan
+
+Target: a dedicated Rust server on a VPS. Players load the static client from it and play on one
+shared map. Each player has a keep and their own enemy waves, and players interact through
+soldiers and trading. Single player keeps working and stays deterministic.
+
+## 1. Networking model: deterministic lockstep, server-paced, with a shadow sim
+
+- **Clients send only `PlayerCommand`s.** The server groups them into turns and broadcasts them, and every client runs the full simulation.
+- **The server also runs a headless copy of the sim (the "shadow sim").** It is the reference for checksums and supplies snapshots when someone joins or rejoins.
+- **Why lockstep:**
+  - The command seam already exists: `apply_commands` is the only way intent enters the sim.
+  - `JobBoard` and A* tie-breaking are already deterministic.
+  - Streaming state for thousands of enemies plus voxel edits would cost about 0.5 MB/s per client; commands cost bytes.
+- **Main risk:** the native server and WASM clients must compute bit-identical floats. Basic IEEE operations and `sqrt` match; transcendentals (`sin`, `cos`, `powf`) don't.
+  - **Fallback:** run the server's sim as wasm32 inside `wasmtime`.
+- **Deadline lockstep:** the server emits a turn every 66 ms no matter what, and late commands slip to the next turn. A slow client only lags itself.
+
+## 2. Determinism work needed first
+
+- **Transcendentals in sim code** (enemy spawn ring, worker spawn positions, terrain `sin`/`powi`).
+  - Add `vs_core::dmath` built on the pure-Rust `libm` crate.
+  - Add a clippy `disallowed-methods` lint for `f32::sin`/`cos`/`powf`/`powi`/`exp` in sim crates.
+- **Entities on the wire:** `MoveUnits { units: Vec<Entity> }` and `AgentId = entity bits` break after a snapshot restore.
+  - Add a `NetId(u32)` component from a sim-owned counter, and use it in commands and job claims.
+- **Query-order-dependent results:** the turret target tie, the enemy victim `find`, and the separation sum order.
+  - Break ties by `NetId`, or restore snapshots in `NetId` order.
+- **Local pause and tick count:** the menu pauses locally, and `App::update` derives ticks from wall time.
+  - Add `App::run_tick()` plus a `TickSource` (a local accumulator in single player, network turns in multiplayer). Pause becomes a command in multiplayer.
+- **Wall clock in the sim:** move `Time.elapsed`, `frame_dt` and `alpha` into a separate `FrameTime` resource.
+- **Lookup-only `HashMap`s are safe for now.**
+  - Make `BlockDamage` a `BTreeMap`, because snapshots iterate it.
+  - Sort keys whenever hashing or snapshotting.
+- **No glam SIMD types in sim code.** Chain the system sets explicitly and run the fixed schedule single-threaded.
+- **RNG:** give each player's wave director its own RNG stream.
+
+## 3. Transport
+
+- **WebSocket, not WebTransport.** Lockstep needs reliable, ordered delivery anyway, so QUIC datagrams buy little.
+- **Server:** `tokio` + `axum` (ws) + `tower-http::ServeDir`. One task per room; shadow sims on blocking threads.
+- **Client:** `web-sys::WebSocket` (binary frames). A native `tokio-tungstenite` client for bots and tests.
+- **Serialization:** `serde` + `postcard`, with protocol version and build hash in `Hello`. Snapshots: `postcard` + `lz4_flex`.
+- **Timing:**
+  - Sim at 30 Hz; one turn = 2 ticks (66 ms).
+  - Input delay 3 turns (~200 ms), adapted per client from RTT, capped at 6.
+- **Lagging clients:** catch up without rendering (up to about 4×). More than 10 s behind, they get a snapshot.
+- **Join and rejoin:** a snapshot at turn T (match seed plus voxel edit delta, not raw chunks) plus the command log from T onward.
+- **Desync detection:** every 30 ticks, an `xxh3` hash of tick, RNG, per-player stock, keep and waves, `NetId`-sorted entities, the job board and a rolling hash of voxel edits. The server's hash wins: the client resyncs from a snapshot, and both sides dump debug state.
+
+## 4. Crate layout
+
+| Crate | Change |
+|---|---|
+| `core` | `PlayerId`, `NetId`, `dmath`, `App::run_tick()`, `FrameTime` |
+| `game-sim` (new, split from `game`) | Deterministic plugins only. No renderer dependency, so the server builds without `wgpu` |
+| `game` | Presentation: controls, draw, hud, menus, effects, meshing |
+| `net-protocol` (new) | `ClientMsg`, `ServerMsg`, `Turn { n, cmds: Vec<(PlayerId, PlayerCommand)> }`, `Snapshot` |
+| `net` (new) | `NetSession` (WebSocket on wasm, tungstenite on native), implementing `TickSource` |
+| `server` (new binary) | Lobby, rooms, relay, shadow sim, static files |
+| `web` | Chooses the local tick source or `NetSession` |
+
+## 5. Game-model changes
+
+- **Commands:** `CommandQueue(Vec<(PlayerId, PlayerCommand)>)`, with ownership checked in `apply_commands`.
+- **Per-player state:** `Players(Vec<PlayerState>)` replaces the singleton `Keep`, `Waves`, `Stockpile`, `WorkerOrders` and RNG.
+  - Sim entities get `Owner(PlayerId)`.
+  - One flow field per keep.
+- **Waves:** waves loop over players, and mobs carry `WaveOf(PlayerId)`. When a player is eliminated, their mobs retarget the nearest keep.
+- **Combat:** a generic `Faction` replaces `Hostile`.
+  - Wave mobs are hostile to everyone; soldiers and turrets are hostile to other players.
+  - A generic `MeleeAttacker`.
+  - Soldiers reuse the dig logic to break other players' blocks.
+- **Trading:** escrowed `OfferTrade`, `AcceptTrade` and `CancelTrade`, swapped atomically, with expiry.
+- **Win/lose:** a player is eliminated when their keep falls; the last keep standing wins. Optional co-op: survive N waves.
+- **Spawn placement:**
+  - Keeps sit at symmetric positions; `flat_area` becomes a list.
+  - Each player's waves come from the outward arc of their quadrant.
+- **Fog of war:** none in v1. Lockstep clients have full state anyway.
+
+## 6. Map and performance
+
+- **Map size:** 4 players at `half_chunks: 8` gives 512×512 (768 chunks). Every client holds all sim chunks; streaming applies only to meshing and LOD.
+- **Flow fields:** 4 fields over 262k columns are the bottleneck. Limit each to its owner's quadrant plus a margin.
+- **Enemies:** wave 20 means 4 × 84 = 336 mobs. Budget ≤ 8 ms per tick in WASM, with a benchmark test.
+
+## 7. Roadmap
+
+0. **Determinism hardening, no networking.** Done when a scripted 10-minute command log gives identical hash streams natively, in wasm (node/wasmtime), and in Chrome and Firefox (in CI).
+1. **Two browser tabs in lockstep on a local server,** sharing one colony. Done when 30 minutes run without desync and a throttled tab doesn't stall the other.
+2. **Per-player state.** Players, keeps, waves and flow fields, ownership checks, multi-keep worldgen. Done when 4 bot clients survive independent waves.
+3. **Robustness.** Snapshot and rejoin, catch-up, desync resync. Done when snapshot → restore → continue gives identical hashes, and reconnecting mid-match works.
+4. **Soldiers and PvP.** Factions, melee, breaking blocks.
+5. **Trading.** UI plus a property test that total resources are conserved.
+6. **Deploy.** Lobby and room codes, VPS, TLS, metrics.
+
+## 8. Hosting
+
+- **Box:** one VPS (2 vCPU / 4 GB).
+- **TLS and static files:** Caddy handles TLS and proxies `/ws`. Static `dist/` is served with the COOP/COEP headers and cache-busting file names.
+- **Supervision:** systemd (`Restart=always`), JSON logs, a `/health` endpoint.
+- **Capacity (estimates, to be measured):** the relay is negligible. Shadow sims at an assumed 2–5 ms per tick allow roughly 10–20 concurrent matches; at about 100–200 MB per match, RAM caps it near 15.

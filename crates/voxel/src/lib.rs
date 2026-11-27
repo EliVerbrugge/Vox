@@ -3,6 +3,7 @@
 //! This crate knows nothing about rendering, physics or navigation. Those subsystems get voxel
 //! data through the trait implementations in `vs-voxel-adapters`.
 
+pub mod biomes;
 pub mod block;
 pub mod chunk;
 pub mod features;

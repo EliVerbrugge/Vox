@@ -57,6 +57,7 @@
         <div id="menu-main" class="stack">
           <button data-menu="resume">Resume</button>
           <button data-menu="restart">Restart game</button>
+          <button data-ui="main-menu">Main menu</button>
         </div>
         <div id="menu-confirm" class="stack">
           <p>Restart? All progress in this game will be lost.</p>
@@ -73,7 +74,45 @@
         <table id="gameover-stats"></table>
         <div class="stack">
           <button data-menu="restart-yes" class="primary">Play again</button>
+          <button data-ui="main-menu">Main menu</button>
         </div>
+      </div>
+    </div>
+
+    <div id="main-menu" class="screen front">
+      <div class="screen-panel">
+        <h1>Voxel Siege</h1>
+        <p class="tagline">Build, gather, and hold the keep.</p>
+        <div class="stack">
+          <button class="primary big" data-ui="survival">⚔️ Survival</button>
+          <button class="big" data-ui="editor">🖌️ Map maker</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="survival-menu" class="screen front">
+      <div class="screen-panel wide">
+        <h2>Choose a map</h2>
+        <div id="survival-list"></div>
+        <div class="stack"><button data-ui="main-menu">Back</button></div>
+      </div>
+    </div>
+
+    <div id="editor" class="screen front">
+      <div class="editor-layout">
+        <div class="editor-side screen-panel">
+          <h2>Map maker</h2>
+          <p class="hint">Paint biomes; the keep always starts in the centre (white square).</p>
+          <div id="brushes"></div>
+          <label class="field">Brush size <input id="brush-size" type="range" min="0" max="6" value="2" /></label>
+          <label class="field">Name <input id="map-name" type="text" maxlength="40" /></label>
+          <div class="stack">
+            <button class="primary" data-ui="save-map">Save map</button>
+            <button data-ui="clear-map">Clear</button>
+            <button data-ui="main-menu">Back</button>
+          </div>
+        </div>
+        <canvas id="editor-canvas" width="512" height="512"></canvas>
       </div>
     </div>
 

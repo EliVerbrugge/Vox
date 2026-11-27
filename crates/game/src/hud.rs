@@ -38,9 +38,14 @@ pub struct HudState {
     pub recalled: bool,
 }
 
+/// `Key::Ui` codes for menu actions that aren't tools (tools use their index).
+pub const UI_TRAIN_WORKER: u8 = 200;
+pub const UI_RECRUIT_SOLDIER: u8 = 201;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolView {
-    /// Position in the tool list; the UI selects it by tapping `Key::Ui(index)`.
+    /// The UI picks it by tapping `Key::Ui(index)`: a tool's position in the list, or one of
+    /// the `UI_*` action codes.
     pub index: u8,
     /// Number key shortcut, if any.
     pub hotkey: Option<u8>,
@@ -93,16 +98,18 @@ fn update_hud(
     orders: Res<crate::workers::WorkerOrders>,
     stats: Res<crate::stats::GameStats>,
     workers: Query<(), With<Worker>>,
+    soldiers: Query<(), With<crate::military::Soldier>>,
     enemies: Query<(), With<Enemy>>,
 ) {
     let h = &mut *hud;
     h.status.clear();
     let _ = write!(
         h.status,
-        "Wave {} · Enemies {} · Workers {} · Jobs {}",
+        "Wave {} · Enemies {} · Workers {} · Soldiers {} · Jobs {}",
         waves.wave,
         enemies.iter().count(),
         workers.iter().count(),
+        soldiers.iter().count(),
         jobs.board.len()
     );
     h.keep_hp = (keep.hp, keep.max_hp);
@@ -155,6 +162,25 @@ fn update_hud(
             ToolView { index: i as u8, hotkey: Tool::hotkey(i), icon: t.icon(), name: t.name(), group: t.group(), detail, available }
         })
         .collect();
+    let (tc, rc) = (train_cost(), crate::military::recruit_cost());
+    h.tools.push(ToolView {
+        index: UI_TRAIN_WORKER,
+        hotkey: None,
+        icon: "👷",
+        name: "Train worker",
+        group: "Units",
+        detail: format!("{} · T", cost_text(&tc)),
+        available: stock.0.can_afford(&tc),
+    });
+    h.tools.push(ToolView {
+        index: UI_RECRUIT_SOLDIER,
+        hotkey: None,
+        icon: "🗡️",
+        name: "Recruit soldier",
+        group: "Units",
+        detail: format!("{} · Y", cost_text(&rc)),
+        available: stock.0.can_afford(&rc),
+    });
     h.pending = controls.pending.as_ref().map(|o| PendingView {
         text: o.summary.clone(),
         allowed: o.allowed,

@@ -3,6 +3,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
+mod menus;
 mod radial;
 
 use std::cell::RefCell;
@@ -29,9 +30,122 @@ struct State {
     /// Last HTML written to panels that are rebuilt wholesale (skip DOM work if unchanged).
     last_resources: String,
     last_gameover: String,
+    /// Settings of the current game (reused by Restart).
+    config: vs_game::maps::GameConfig,
+    screen: menus::Screen,
+    editor: Option<menus::Editor>,
+    saved: Vec<menus::SavedMap>,
 }
 
 impl State {
+    fn in_menu(&self) -> bool {
+        self.screen != menus::Screen::None
+    }
+
+    fn show(&mut self, screen: menus::Screen) {
+        self.screen = screen;
+        if let Some(d) = doc() {
+            menus::show(&d, screen);
+            // The in-game HUD hides behind front-end screens.
+            if let Some(body) = d.body() {
+                body.set_class_name(if screen == menus::Screen::None { "" } else { "in-menu" });
+            }
+        }
+        // The world behind the menus doesn't run.
+        if screen != menus::Screen::None {
+            *self.app.world.resource_mut::<vs_game::menu::Menu>() = Default::default();
+            self.app.world.resource_mut::<SimControl>().paused = true;
+            self.close_radial();
+        }
+    }
+
+    fn start_game(&mut self, config: vs_game::maps::GameConfig) {
+        self.app = vs_game::build_app_with(&config);
+        self.config = config;
+        self.renderer.clear_meshes();
+        self.last_tool = None;
+        self.last_resources.clear();
+        self.last_gameover.clear();
+        self.show(menus::Screen::None);
+    }
+
+    /// Clicks on menu elements carrying `data-ui="…"`.
+    fn handle_ui(&mut self, action: &str) {
+        let Some(d) = doc() else { return };
+        let mut parts = action.split(':');
+        match (parts.next(), parts.next(), parts.next().and_then(|n| n.parse::<usize>().ok())) {
+            (Some("main-menu"), ..) => self.show(menus::Screen::Main),
+            (Some("survival"), ..) => {
+                self.saved = menus::load_saved();
+                menus::render_survival(&d, &self.saved);
+                self.show(menus::Screen::Survival);
+            }
+            (Some("editor"), ..) => {
+                let ed = menus::Editor::new(vs_game::maps::blank_map(), None);
+                menus::set_map_name(&d, &format!("My map {}", self.saved.len() + 1));
+                self.show(menus::Screen::Editor);
+                menus::render_editor(&d, &ed);
+                self.editor = Some(ed);
+            }
+            (Some("play"), Some("preset"), Some(i)) => {
+                if let Some(p) = vs_game::maps::presets().into_iter().nth(i) {
+                    self.start_game(vs_game::maps::GameConfig { map: p.map });
+                }
+            }
+            (Some("play"), Some("saved"), Some(i)) => {
+                if let Some(m) = self.saved.get(i).and_then(|(_, d)| vs_game::maps::painted_from_digits(d)) {
+                    self.start_game(vs_game::maps::GameConfig { map: vs_game::maps::MapChoice::Painted(m) });
+                }
+            }
+            (Some("edit"), Some("saved"), Some(i)) => {
+                if let Some((name, digits)) = self.saved.get(i).cloned()
+                    && let Some(m) = vs_game::maps::painted_from_digits(&digits)
+                {
+                    let ed = menus::Editor::new(m, Some(i));
+                    menus::set_map_name(&d, &name);
+                    self.show(menus::Screen::Editor);
+                    menus::render_editor(&d, &ed);
+                    self.editor = Some(ed);
+                }
+            }
+            (Some("delete"), Some("saved"), Some(i)) => {
+                if i < self.saved.len() {
+                    self.saved.remove(i);
+                    menus::store_saved(&self.saved);
+                    menus::render_survival(&d, &self.saved);
+                }
+            }
+            (Some("brush"), Some(b), _) => {
+                if let (Some(ed), Some(biome)) = (self.editor.as_mut(), b.parse::<u8>().ok().and_then(vs_voxel::biomes::Biome::from_u8)) {
+                    ed.brush = biome;
+                    menus::render_editor(&d, ed);
+                }
+            }
+            (Some("clear-map"), ..) => {
+                if let Some(ed) = self.editor.as_mut() {
+                    ed.map = vs_game::maps::blank_map();
+                    menus::redraw_editor(&d, ed);
+                }
+            }
+            (Some("save-map"), ..) => {
+                if let Some(ed) = self.editor.take() {
+                    let mut name = menus::map_name(&d);
+                    if name.is_empty() {
+                        name = format!("My map {}", self.saved.len() + 1);
+                    }
+                    let entry = (name, ed.map.to_digits());
+                    match ed.editing {
+                        Some(i) if i < self.saved.len() => self.saved[i] = entry,
+                        _ => self.saved.push(entry),
+                    }
+                    menus::store_saved(&self.saved);
+                    menus::render_survival(&d, &self.saved);
+                    self.show(menus::Screen::Survival);
+                }
+            }
+            _ => log::warn!("unknown ui action {action}"),
+        }
+    }
     fn viewport(&self) -> (f32, f32) {
         (self.canvas.client_width() as f32, self.canvas.client_height() as f32)
     }
@@ -50,12 +164,19 @@ impl State {
         }
     }
 
-    /// Pick the radial item under the pointer (if any) and close the menu.
+    /// Act on the radial entry under the pointer: pick a tool (and close), or open/leave a
+    /// group (and stay open). Nothing under the pointer just closes the menu.
     fn choose_radial(&mut self) {
-        if let Some(i) = self.radial.hovered_tool() {
-            self.app.world.resource_mut::<Input>().tap_key(Key::Ui(i));
+        let Some(d) = doc() else { return };
+        match self.radial.hovered_action() {
+            Some(radial::Action::Pick(i)) => {
+                self.app.world.resource_mut::<Input>().tap_key(Key::Ui(i));
+                self.close_radial();
+            }
+            Some(radial::Action::Open(g)) => self.radial.show_group(&d, Some(g)),
+            Some(radial::Action::Back) => self.radial.show_group(&d, None),
+            None => self.close_radial(),
         }
-        self.close_radial();
     }
 }
 
@@ -85,7 +206,14 @@ async fn run() -> Result<(), String> {
     canvas.set_height(h);
 
     let renderer = Renderer::new(wgpu::SurfaceTarget::Canvas(canvas.clone()), w, h).await?;
-    let app = vs_game::build_app();
+    // `?mode=survival[&map=N]` jumps straight into a game; otherwise the menu shows over a
+    // paused world.
+    let shortcut = menus::url_shortcut();
+    let config = shortcut
+        .and_then(|i| vs_game::maps::presets().into_iter().nth(i))
+        .map(|p| vs_game::maps::GameConfig { map: p.map })
+        .unwrap_or_default();
+    let app = vs_game::build_app_with(&config);
 
     let state = Rc::new(RefCell::new(State {
         app,
@@ -98,7 +226,14 @@ async fn run() -> Result<(), String> {
         radial: Radial::default(),
         last_resources: String::new(),
         last_gameover: String::new(),
+        config,
+        screen: menus::Screen::None,
+        editor: None,
+        saved: menus::load_saved(),
     }));
+    if shortcut.is_none() {
+        state.borrow_mut().show(menus::Screen::Main);
+    }
 
     install_input(&document, &canvas, state.clone())?;
     hide_overlay();
@@ -158,7 +293,7 @@ fn frame(s: &mut State) {
     s.renderer.render(&mut s.app.world.resource_mut::<RenderQueue>());
 
     if s.app.world.resource::<SimControl>().restart_requested {
-        s.app = vs_game::build_app();
+        s.app = vs_game::build_app_with(&s.config);
         s.renderer.clear_meshes();
         s.last_tool = None;
         s.last_resources.clear();
@@ -170,7 +305,7 @@ fn frame(s: &mut State) {
     // Game over screen.
     let game_over = s.app.world.resource::<HudState>().game_over.clone();
     if let Some(el) = element("gameover") {
-        let _ = el.style().set_property("display", if game_over.is_some() { "flex" } else { "none" });
+        let _ = el.style().set_property("display", if game_over.is_some() && !s.in_menu() { "flex" } else { "none" });
     }
     if let Some(rows) = game_over {
         let html: String = rows.iter().map(|(k, v)| format!("<tr><td>{}</td><td>{}</td></tr>", escape(k), escape(v))).collect();
@@ -391,7 +526,11 @@ fn with_state(state: &Rc<RefCell<State>>, f: impl FnOnce(&mut State)) {
 }
 
 fn with_input(state: &Rc<RefCell<State>>, f: impl FnOnce(&mut Input)) {
-    with_state(state, |s| f(&mut s.app.world.resource_mut::<Input>()));
+    with_state(state, |s| {
+        if !s.in_menu() {
+            f(&mut s.app.world.resource_mut::<Input>());
+        }
+    });
 }
 
 fn listen<E: JsCast + 'static>(target: &web_sys::EventTarget, name: &str, f: impl FnMut(E) + 'static) -> Result<(), String> {
@@ -415,10 +554,13 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
     let s = state.clone();
     listen(&window, "keydown", move |e: KeyboardEvent| {
         let Some(k) = map_key(&e.code()) else { return };
-        if matches!(k, Key::Space) {
-            e.prevent_default();
-        }
         with_state(&s, |st| {
+            if st.in_menu() {
+                return; // menus (and text fields) get keys normally
+            }
+            if matches!(k, Key::Space) {
+                e.prevent_default();
+            }
             // Space toggles the radial build menu; while it's open, Esc closes it.
             if k == Key::Space {
                 if !e.repeat() {
@@ -451,7 +593,7 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         with_state(&s, |st| {
             if k == Key::Space {
                 // Hold-and-release picks whatever the pointer is on.
-                if st.radial.open && st.radial.held_long_enough(now()) && st.radial.hovered_tool().is_some() {
+                if st.radial.open && st.radial.held_long_enough(now()) && st.radial.hovered_action().is_some() {
                     st.choose_radial();
                 }
                 return;
@@ -532,6 +674,56 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         listen(target, "click", move |e: MouseEvent| {
             let (x, y) = (e.client_x() as f32, e.client_y() as f32 - 160.0);
             with_state(&s, |st| st.open_radial(x, y));
+        })?;
+    }
+
+    // Front-end screens: any click on an element with data-ui="…" (delegated, since lists are
+    // rebuilt).
+    let doc_target: web_sys::EventTarget = document.clone().into();
+    let s = state.clone();
+    listen(&doc_target, "click", move |e: MouseEvent| {
+        let action = e
+            .target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+            .and_then(|t| t.closest("[data-ui]").ok().flatten())
+            .and_then(|t| t.get_attribute("data-ui"));
+        if let Some(a) = action {
+            with_state(&s, |st| st.handle_ui(&a));
+        }
+    })?;
+
+    // Map maker painting.
+    if let Some(c) = document.get_element_by_id("editor-canvas") {
+        let target: &web_sys::EventTarget = c.as_ref();
+        let s = state.clone();
+        listen(target, "mousedown", move |e: MouseEvent| {
+            e.prevent_default();
+            with_state(&s, |st| {
+                if let (Some(ed), Some(d)) = (st.editor.as_mut(), doc()) {
+                    ed.painting = true;
+                    ed.last_cell = None;
+                    menus::paint_at(&d, ed, e.offset_x() as f64, e.offset_y() as f64);
+                }
+            });
+        })?;
+        let s = state.clone();
+        listen(target, "mousemove", move |e: MouseEvent| {
+            with_state(&s, |st| {
+                if let (Some(ed), Some(d)) = (st.editor.as_mut(), doc())
+                    && ed.painting
+                {
+                    menus::paint_at(&d, ed, e.offset_x() as f64, e.offset_y() as f64);
+                }
+            });
+        })?;
+        let s = state.clone();
+        listen(&window, "mouseup", move |_: MouseEvent| {
+            with_state(&s, |st| {
+                if let Some(ed) = st.editor.as_mut() {
+                    ed.painting = false;
+                    ed.last_cell = None;
+                }
+            });
         })?;
     }
 

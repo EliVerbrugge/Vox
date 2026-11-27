@@ -12,7 +12,9 @@ pub mod effects;
 pub mod enemy;
 pub mod hud;
 pub mod keep;
+pub mod maps;
 pub mod menu;
+pub mod military;
 pub mod nav;
 pub mod resources;
 pub mod rng;
@@ -48,13 +50,18 @@ pub enum FrameSet {
 /// The standard game: every module installed. Order matters only where a plugin reads
 /// resources another inserts at build time (world, then keep, then nav).
 pub fn build_app() -> App {
+    build_app_with(&maps::GameConfig::default())
+}
+
+/// A game with the given settings (map choice, …).
+pub fn build_app_with(config: &maps::GameConfig) -> App {
     let mut app = App::new(FIXED_HZ);
     app.fixed.configure_sets((SimSet::Commands, SimSet::Act, CombatSet, SimSet::Cleanup).chain());
     app.frame.configure_sets((FrameSet::Controls, FrameSet::Draw).chain());
 
     app.add_plugin(rng::RngPlugin { seed: 0x5eed_1234 })
         .add_plugin(resources::ResourcesPlugin)
-        .add_plugin(world::WorldPlugin::default())
+        .add_plugin(world::WorldPlugin::for_map(&config.map))
         .add_plugin(keep::KeepPlugin)
         .add_plugin(nav::NavPlugin)
         .add_plugin(CombatPlugin)
@@ -62,6 +69,7 @@ pub fn build_app() -> App {
         .add_plugin(turrets::TurretsPlugin)
         .add_plugin(buildings::BuildingsPlugin)
         .add_plugin(enemy::EnemyPlugin)
+        .add_plugin(military::MilitaryPlugin)
         .add_plugin(stats::StatsPlugin)
         .add_plugin(commands::CommandsPlugin)
         .add_plugin(controls::ControlsPlugin)

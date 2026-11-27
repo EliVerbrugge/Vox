@@ -1,16 +1,39 @@
-//! Radial build menu (HTML). Opens around the cursor with Space; pick a tool by clicking it,
-//! or hold Space, point at a tool and release. Choosing a tool taps its number key, so the
-//! game sees exactly what a keyboard user would do.
+//! Radial build menu (HTML). Opens around the cursor with Space; pick an entry by clicking it,
+//! or hold Space, point and release. The top level holds everyday tools plus groups
+//! (Construction, Economy, Defense, Units) that open a sub-ring. Choosing a tool taps its
+//! `Key::Ui` code, so the game sees the same input as a keyboard user.
 
 use vs_game::hud::ToolView;
 use wasm_bindgen::JsCast;
 use web_sys::{Document, HtmlElement};
 
-const RADIUS: f32 = 150.0;
+const RADIUS: f32 = 140.0;
 /// Pointer this close to the centre selects nothing.
 const DEAD_ZONE: f32 = 36.0;
-/// Releasing Space after holding at least this long picks the pointed-at tool.
+/// Releasing Space after holding at least this long picks the pointed-at entry.
 const HOLD_MS: f64 = 220.0;
+
+/// Groups that get their own sub-ring, with their icon. Other groups sit on the top level.
+const GROUPS: [(&str, &str); 4] = [("Construction", "🧱"), ("Economy", "🌾"), ("Defense", "🛡️"), ("Units", "⚔️")];
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    /// Tap `Key::Ui(code)`.
+    Pick(u8),
+    Open(&'static str),
+    Back,
+}
+
+#[derive(Debug, Clone)]
+struct Item {
+    icon: String,
+    name: String,
+    detail: String,
+    hotkey: Option<u8>,
+    available: bool,
+    active: bool,
+    action: Action,
+}
 
 #[derive(Default)]
 pub struct Radial {
@@ -18,7 +41,10 @@ pub struct Radial {
     center: (f32, f32),
     opened_at: f64,
     hovered: Option<usize>,
+    items: Vec<Item>,
     tools: Vec<ToolView>,
+    active: usize,
+    group: Option<&'static str>,
 }
 
 fn el(doc: &Document, id: &str) -> Option<HtmlElement> {
@@ -37,26 +63,87 @@ impl Radial {
         self.open = true;
         self.center = (cx, cy);
         self.opened_at = now;
-        self.hovered = None;
         self.tools = tools.to_vec();
+        self.active = active;
+        self.show_group(doc, None);
+        if let Some(r) = el(doc, "radial") {
+            let _ = r.style().set_property("display", "block");
+        }
+    }
 
-        let n = tools.len().max(1) as f32;
+    /// Switch the ring to the top level (`None`) or a group's entries.
+    pub fn show_group(&mut self, doc: &Document, group: Option<&'static str>) {
+        self.group = group;
+        self.hovered = None;
+        let tool_item = |t: &ToolView| Item {
+            icon: t.icon.to_string(),
+            name: t.name.to_string(),
+            detail: if t.available { t.detail.clone() } else { format!("{} (can't afford)", t.detail) },
+            hotkey: t.hotkey,
+            available: t.available,
+            active: t.index as usize == self.active,
+            action: Action::Pick(t.index),
+        };
+        self.items = match group {
+            None => {
+                let mut items: Vec<Item> =
+                    self.tools.iter().filter(|t| !GROUPS.iter().any(|(g, _)| *g == t.group)).map(tool_item).collect();
+                for (g, icon) in GROUPS {
+                    let members: Vec<&ToolView> = self.tools.iter().filter(|t| t.group == g).collect();
+                    if members.is_empty() {
+                        continue;
+                    }
+                    items.push(Item {
+                        icon: icon.to_string(),
+                        name: format!("{g} ▸"),
+                        detail: members.iter().map(|t| t.name).collect::<Vec<_>>().join(", "),
+                        hotkey: None,
+                        available: true,
+                        active: members.iter().any(|t| t.index as usize == self.active),
+                        action: Action::Open(g),
+                    });
+                }
+                items
+            }
+            Some(g) => {
+                let mut items = vec![Item {
+                    icon: "↩".into(),
+                    name: "Back".into(),
+                    detail: "All tools".into(),
+                    hotkey: None,
+                    available: true,
+                    active: false,
+                    action: Action::Back,
+                }];
+                items.extend(self.tools.iter().filter(|t| t.group == g).map(tool_item));
+                items
+            }
+        };
+        self.render(doc);
+    }
+
+    fn render(&self, doc: &Document) {
+        let (cx, cy) = self.center;
+        let n = self.items.len().max(1) as f32;
         let mut html = String::new();
-        for (i, t) in tools.iter().enumerate() {
+        for (i, it) in self.items.iter().enumerate() {
             let a = (-90.0 + i as f32 * 360.0 / n).to_radians();
             let (px, py) = (cx + a.cos() * RADIUS, cy + a.sin() * RADIUS);
             let mut class = String::from("radial-item");
-            if !t.available {
+            if !it.available {
                 class.push_str(" unavailable");
             }
-            if i == active {
+            if it.active {
                 class.push_str(" active");
             }
-            let key = t.hotkey.map_or(String::new(), |k| format!("<kbd>{k}</kbd>"));
+            if matches!(it.action, Action::Open(_) | Action::Back) {
+                class.push_str(" group");
+            }
+            let key = it.hotkey.map_or(String::new(), |k| format!("<kbd>{k}</kbd>"));
             html.push_str(&format!(
-                r#"<div class="{class}" data-index="{i}" style="left:{px}px;top:{py}px"><span class="icon">{}</span><span class="label">{}</span>{key}</div>"#,
-                t.icon,
-                escape(t.name),
+                r#"<div class="{class}" style="left:{px}px;top:{py}px"><span class="icon">{}</span><span class="label">{}</span>{key}</div>"#,
+                it.icon,
+                escape(&it.name),
             ));
         }
         if let Some(ring) = el(doc, "radial-ring") {
@@ -67,22 +154,20 @@ impl Radial {
             let _ = c.style().set_property("top", &format!("{cy}px"));
         }
         self.show_info(doc, None);
-        if let Some(r) = el(doc, "radial") {
-            let _ = r.style().set_property("display", "block");
-        }
     }
 
     pub fn close(&mut self, doc: &Document) {
         self.open = false;
         self.hovered = None;
+        self.group = None;
         if let Some(r) = el(doc, "radial") {
             let _ = r.style().set_property("display", "none");
         }
     }
 
-    /// Update which item the pointer at (x, y) points at.
+    /// Update which entry the pointer at (x, y) points at.
     pub fn point(&mut self, doc: &Document, x: f32, y: f32) {
-        if !self.open || self.tools.is_empty() {
+        if !self.open || self.items.is_empty() {
             return;
         }
         let (dx, dy) = (x - self.center.0, y - self.center.1);
@@ -91,7 +176,7 @@ impl Radial {
             // Centre, or well outside the ring: points at nothing (a click just closes).
             None
         } else {
-            let n = self.tools.len() as f32;
+            let n = self.items.len() as f32;
             let step = 360.0 / n;
             let deg = dy.atan2(dx).to_degrees() + 90.0;
             Some(((deg / step).round().rem_euclid(n)) as usize)
@@ -111,9 +196,9 @@ impl Radial {
     }
 
     fn show_info(&self, doc: &Document, i: Option<usize>) {
-        let (name, detail) = match i.and_then(|i| self.tools.get(i)) {
-            Some(t) => (t.name.to_string(), if t.available { t.detail.clone() } else { format!("{} (can't afford)", t.detail) }),
-            None => ("Build".to_string(), "Point at a tool".to_string()),
+        let (name, detail) = match i.and_then(|i| self.items.get(i)) {
+            Some(it) => (it.name.trim_end_matches(" ▸").to_string(), it.detail.clone()),
+            None => (self.group.unwrap_or("Build").to_string(), "Point at an entry".to_string()),
         };
         if let Some(e) = el(doc, "radial-name") {
             e.set_text_content(Some(&name));
@@ -123,12 +208,12 @@ impl Radial {
         }
     }
 
-    /// Tool index of the item under the pointer.
-    pub fn hovered_tool(&self) -> Option<u8> {
-        self.hovered.and_then(|i| self.tools.get(i)).map(|t| t.index)
+    /// What the entry under the pointer does.
+    pub fn hovered_action(&self) -> Option<Action> {
+        self.hovered.and_then(|i| self.items.get(i)).map(|it| it.action.clone())
     }
 
-    /// Releasing the open key after a hold picks the pointed-at item.
+    /// Releasing the open key after a hold picks the pointed-at entry.
     pub fn held_long_enough(&self, now: f64) -> bool {
         now - self.opened_at >= HOLD_MS
     }

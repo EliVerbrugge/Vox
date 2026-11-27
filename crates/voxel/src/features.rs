@@ -2,7 +2,7 @@
 
 use vs_core::glam::IVec3;
 
-use crate::terrain::{TerrainGen, fbm, hash2};
+use crate::terrain::{TerrainGen, hash2};
 use crate::{BlockId, VoxelWorld};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,8 +77,7 @@ pub fn place_trees(world: &mut VoxelWorld, terrain: &TerrainGen, p: &TreeParams,
                 && (x - ax).pow(2) + (z - az).pow(2) < r * r {
                     continue;
                 }
-            let forest = fbm(x as f32 / 90.0, z as f32 / 90.0, seed, 3);
-            let chance = if forest > 0.15 { 0.75 } else if forest > 0.0 { 0.12 } else { 0.015 };
+            let chance = terrain.tree_chance(x, z);
             if hash2(x, z, seed ^ 7) > chance {
                 continue;
             }
