@@ -218,6 +218,10 @@ fn camera_control(input: Res<Input>, time: Res<Time>, nav: Res<Navigation>, mut 
     rq.camera.position = cam.focus + cam.offset();
     rq.camera.forward = -cam.offset().normalize();
     rq.camera.fov_y_radians = 45f32.to_radians();
+    // Shadows cover what's on screen around the focus point.
+    rq.shadow_focus = cam.focus;
+    rq.shadow_radius = cam.distance * 1.1 + 24.0;
+    rq.time = time.elapsed as f32;
 }
 
 fn view_proj(rq: &RenderQueue, input: &Input) -> Mat4 {

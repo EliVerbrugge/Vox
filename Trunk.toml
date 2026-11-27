@@ -2,6 +2,10 @@
 target = "crates/web/index.html"
 dist = "dist"
 
+# Rebuild when any crate changes, not just the web shell.
+[watch]
+watch = ["crates", "Cargo.toml"]
+
 [serve]
 addresses = ["127.0.0.1"]
 port = 8080

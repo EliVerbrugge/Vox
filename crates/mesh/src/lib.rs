@@ -62,11 +62,11 @@ impl Face {
     }
 }
 
-/// An axis-aligned rectangle of faces sharing one material.
+/// An axis-aligned rectangle of faces sharing one material and one ambient-occlusion pattern.
 ///
 /// `origin` is the minimum cell covered. The quad lies on the `face` side of those cells and
-/// spans `width` cells along axis `(face.axis() + 1) % 3` and `height` cells along
-/// `(face.axis() + 2) % 3`.
+/// spans `width` cells along axis `(face.axis() + 1) % 3` (u) and `height` cells along
+/// `(face.axis() + 2) % 3` (v).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Quad {
     pub origin: IVec3,
@@ -74,11 +74,14 @@ pub struct Quad {
     pub height: u32,
     pub face: Face,
     pub material: Material,
+    /// Corner occlusion, 0 (darkest) ..= 3 (open), in (u-,v-), (u+,v-), (u+,v+), (u-,v+) order.
+    pub ao: [u8; 4],
 }
 
 impl Quad {
-    /// The four corner positions in cell units, wound counter-clockwise seen from outside.
-    pub fn corners(&self) -> [IVec3; 4] {
+    /// The four corners (cell units) with their occlusion, wound counter-clockwise seen from
+    /// outside.
+    pub fn vertices(&self) -> [(IVec3, u8); 4] {
         let a = self.face.axis();
         let (u, v) = ((a + 1) % 3, (a + 2) % 3);
         let mut base = self.origin;
@@ -89,12 +92,17 @@ impl Quad {
         du[u] = self.width as i32;
         let mut dv = IVec3::ZERO;
         dv[v] = self.height as i32;
+        let [a00, a10, a11, a01] = self.ao;
         // (u, v) is right-handed with the positive axis, so u -> v is CCW seen from +axis.
         if self.face.positive() {
-            [base, base + du, base + du + dv, base + dv]
+            [(base, a00), (base + du, a10), (base + du + dv, a11), (base + dv, a01)]
         } else {
-            [base, base + dv, base + du + dv, base + du]
+            [(base, a00), (base + dv, a01), (base + du + dv, a11), (base + du, a10)]
         }
+    }
+
+    pub fn corners(&self) -> [IVec3; 4] {
+        self.vertices().map(|(p, _)| p)
     }
 }
 
@@ -103,10 +111,43 @@ pub trait Mesher {
     fn mesh(&self, vol: &dyn Volume, out: &mut Vec<Quad>);
 }
 
-/// Shared visibility rule: a face is visible if its cell is filled and the neighbour is empty.
-fn face_material(vol: &dyn Volume, p: IVec3, face: Face) -> Material {
+/// Everything that decides whether two neighbouring faces may merge: material plus the AO
+/// pattern. 0 = no visible face.
+type FaceKey = u32;
+
+/// A face is visible if its cell is filled and the neighbour is empty. The key packs the
+/// material with the four corner occlusion levels.
+fn face_key(vol: &dyn Volume, p: IVec3, face: Face) -> FaceKey {
     let m = vol.get(p);
-    if m != 0 && vol.get(p + face.normal()) == 0 { m } else { 0 }
+    let n = face.normal();
+    if m == 0 || vol.get(p + n) != 0 {
+        return 0;
+    }
+    let ao = corner_ao(vol, p + n, face);
+    m as u32 | (ao[0] as u32) << 16 | (ao[1] as u32) << 18 | (ao[2] as u32) << 20 | (ao[3] as u32) << 22
+}
+
+fn unpack_key(k: FaceKey) -> (Material, [u8; 4]) {
+    let ao = |s: u32| ((k >> s) & 3) as u8;
+    ((k & 0xffff) as Material, [ao(16), ao(18), ao(20), ao(22)])
+}
+
+/// Classic voxel AO: for each corner of the face, look at the two edge neighbours and the
+/// diagonal in the layer in front of the face. `front` is the empty cell the face looks into.
+fn corner_ao(vol: &dyn Volume, front: IVec3, face: Face) -> [u8; 4] {
+    let a = face.axis();
+    let (u, v) = ((a + 1) % 3, (a + 2) % 3);
+    let solid = |du: i32, dv: i32| {
+        let mut q = front;
+        q[u] += du;
+        q[v] += dv;
+        vol.get(q) != 0
+    };
+    let level = |su: i32, sv: i32| {
+        let (s1, s2, c) = (solid(su, 0), solid(0, sv), solid(su, sv));
+        if s1 && s2 { 0 } else { 3 - (s1 as u8 + s2 as u8 + c as u8) }
+    };
+    [level(-1, -1), level(1, -1), level(1, 1), level(-1, 1)]
 }
 
 #[cfg(test)]
@@ -122,6 +163,35 @@ mod tests {
             let s = self.0.as_ivec3();
             if p.cmpge(IVec3::ZERO).all() && p.cmplt(s).all() { 1 } else { 0 }
         }
+    }
+
+    /// 3x3 floor with one block standing on its middle-left cell.
+    struct FloorAndBlock;
+    impl Volume for FloorAndBlock {
+        fn size(&self) -> UVec3 {
+            UVec3::new(3, 2, 3)
+        }
+        fn get(&self, p: IVec3) -> Material {
+            let inside = p.cmpge(IVec3::ZERO).all() && p.cmplt(IVec3::new(3, 2, 3)).all();
+            (inside && (p.y == 0 || p == IVec3::new(0, 1, 1))) as Material
+        }
+    }
+
+    #[test]
+    fn ambient_occlusion_darkens_corners_and_splits_merges() {
+        let mut culled = Vec::new();
+        CulledMesher.mesh(&FloorAndBlock, &mut culled);
+        // The floor top right next to the block is occluded on the block's side.
+        let next_to_block = culled.iter().find(|q| q.face == Face::PosY && q.origin == IVec3::new(1, 0, 1)).unwrap();
+        assert!(next_to_block.ao.iter().any(|&a| a < 3));
+        let far_corner = culled.iter().find(|q| q.face == Face::PosY && q.origin == IVec3::new(2, 0, 2)).unwrap();
+        assert_eq!(far_corner.ao, [3; 4]);
+
+        let mut greedy = Vec::new();
+        GreedyMesher.mesh(&FloorAndBlock, &mut greedy);
+        assert_eq!(area(&greedy), area(&culled), "same surface either way");
+        let floor_tops = greedy.iter().filter(|q| q.face == Face::PosY && q.origin.y == 0).count();
+        assert!(floor_tops > 1, "differently-shaded floor cells must not merge into one quad");
     }
 
     fn area(quads: &[Quad]) -> u32 {

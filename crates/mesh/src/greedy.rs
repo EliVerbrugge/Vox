@@ -1,9 +1,9 @@
 use vs_core::glam::IVec3;
 
-use crate::{Face, Material, Mesher, Quad, Volume, face_material};
+use crate::{Face, FaceKey, Mesher, Quad, Volume, face_key, unpack_key};
 
-/// Classic greedy meshing: for each face direction and slice, merge visible faces of the same
-/// material into maximal rectangles.
+/// Classic greedy meshing: for each face direction and slice, merge visible faces with the same
+/// material and occlusion pattern into maximal rectangles.
 ///
 /// Next upgrade: binary greedy meshing (bitmask rows per slice) for a large constant-factor win.
 pub struct GreedyMesher;
@@ -11,7 +11,7 @@ pub struct GreedyMesher;
 impl Mesher for GreedyMesher {
     fn mesh(&self, vol: &dyn Volume, out: &mut Vec<Quad>) {
         let size = vol.size().as_ivec3();
-        let mut mask: Vec<Material> = Vec::new();
+        let mut mask: Vec<FaceKey> = Vec::new();
 
         for face in Face::ALL {
             let a = face.axis();
@@ -28,7 +28,7 @@ impl Mesher for GreedyMesher {
                         p[a] = slice;
                         p[u] = i as i32;
                         p[v] = j as i32;
-                        mask[i + j * nu] = face_material(vol, p, face);
+                        mask[i + j * nu] = face_key(vol, p, face);
                     }
                 }
 
@@ -63,7 +63,8 @@ impl Mesher for GreedyMesher {
                         origin[a] = slice;
                         origin[u] = i as i32;
                         origin[v] = j as i32;
-                        out.push(Quad { origin, width: w as u32, height: h as u32, face, material: m });
+                        let (material, ao) = unpack_key(m);
+                        out.push(Quad { origin, width: w as u32, height: h as u32, face, material, ao });
                         i += w;
                     }
                 }

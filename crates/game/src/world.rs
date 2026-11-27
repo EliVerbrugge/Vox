@@ -102,25 +102,24 @@ impl Default for WorldPlugin {
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         let mut reg = BlockRegistry::new();
-        let mut solid = |name, color, hardness| reg.register(BlockDef::solid(name, color, hardness));
-        let mut blocks = Blocks {
-            grass: solid("grass", [0.33, 0.62, 0.22], 2),
-            dirt: solid("dirt", [0.45, 0.31, 0.19], 2),
-            stone: solid("stone", [0.50, 0.50, 0.52], 4),
-            sand: solid("sand", [0.84, 0.77, 0.54], 1),
-            iron_ore: solid("iron ore", [0.62, 0.45, 0.38], 6),
-            gold_ore: solid("gold ore", [0.90, 0.75, 0.25], 6),
-            log: solid("log", [0.42, 0.29, 0.16], 3),
-            leaves: BlockId::AIR, // registered below
-            wall: solid("stone wall", [0.70, 0.68, 0.62], 10),
-            keep: solid("keep", [0.55, 0.52, 0.60], 0),
-            turret_base: solid("turret base", [0.38, 0.36, 0.42], 8),
-            water: BlockId::AIR, // registered below
+        // Colours are sRGB, as picked in a colour picker.
+        const DIRT: [f32; 3] = [0.55, 0.40, 0.25];
+        let mut def = |d: BlockDef| reg.register(d);
+        let blocks = Blocks {
+            grass: def(BlockDef::solid("grass", [0.44, 0.64, 0.29], 2).with_sides(DIRT)),
+            dirt: def(BlockDef::solid("dirt", DIRT, 2)),
+            stone: def(BlockDef::solid("stone", [0.56, 0.56, 0.58], 4)),
+            sand: def(BlockDef::solid("sand", [0.89, 0.82, 0.58], 1)),
+            iron_ore: def(BlockDef::solid("iron ore", [0.68, 0.50, 0.42], 6)),
+            gold_ore: def(BlockDef::solid("gold ore", [0.95, 0.78, 0.30], 6)),
+            log: def(BlockDef::solid("log", [0.45, 0.32, 0.19], 3)),
+            wall: def(BlockDef::solid("stone wall", [0.80, 0.77, 0.70], 10)),
+            keep: def(BlockDef::solid("keep", [0.72, 0.70, 0.78], 0)),
+            turret_base: def(BlockDef::solid("turret base", [0.45, 0.43, 0.50], 8)),
+            water: def(BlockDef::liquid("water", [0.22, 0.52, 0.82])),
+            // Foliage is drawn but not solid: units walk under canopies (keeps forests navigable).
+            leaves: def(BlockDef { solid: false, ..BlockDef::solid("leaves", [0.28, 0.58, 0.23], 1) }),
         };
-        blocks.water = reg.register(BlockDef::liquid("water", [0.16, 0.42, 0.70]));
-        // Foliage is drawn but not solid: units walk under canopies (keeps forests navigable).
-        blocks.leaves = reg.register(BlockDef { solid: false, ..BlockDef::solid("leaves", [0.18, 0.45, 0.16], 1) });
-
         let palette = TerrainPalette {
             stone: blocks.stone,
             dirt: blocks.dirt,
@@ -161,7 +160,7 @@ impl Plugin for WorldPlugin {
         app.world.init_resource::<RenderQueue>();
         {
             let mut rq = app.world.resource_mut::<RenderQueue>();
-            rq.sky_color = [0.58, 0.76, 0.95];
+            rq.sky_color = [0.62, 0.80, 0.98];
             rq.camera.far = 900.0;
         }
 

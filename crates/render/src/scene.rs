@@ -55,7 +55,8 @@ impl MeshData {
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct Instance {
     pub model: [[f32; 4]; 4],
-    /// Multiplied with the vertex colour.
+    /// rgb: sRGB colour multiplied with the vertex colour. a: strength of the per-block colour
+    /// variation (1 for terrain, 0 for smooth objects like units).
     pub tint: [f32; 4],
 }
 
@@ -103,7 +104,34 @@ pub enum MeshOp {
     Remove(MeshId),
 }
 
+/// Sun and ambient light. Colours are linear-light intensities (can exceed 1).
+#[derive(Debug, Clone, Copy)]
+pub struct Lighting {
+    /// Direction the sunlight travels (from the sun toward the ground).
+    pub sun_dir: Vec3,
+    pub sun_color: [f32; 3],
+    /// Ambient light from above and from the ground; normals blend between them.
+    pub sky_ambient: [f32; 3],
+    pub ground_ambient: [f32; 3],
+    pub shadows: bool,
+}
+
+impl Default for Lighting {
+    fn default() -> Self {
+        Self {
+            sun_dir: Vec3::new(-0.5, -0.8, -0.35).normalize(),
+            sun_color: [1.38, 1.30, 1.14],
+            sky_ambient: [0.46, 0.53, 0.68],
+            ground_ambient: [0.30, 0.27, 0.22],
+            shadows: true,
+        }
+    }
+}
+
 /// The only thing gameplay code touches. Filled during the frame, drained by the renderer.
+///
+/// Colours given here (sky, instance tints, vertex colours from `MeshData::cube`) are sRGB
+/// as picked in a colour picker, except where noted.
 #[derive(Resource, Default)]
 pub struct RenderQueue {
     next_id: u32,
@@ -111,6 +139,12 @@ pub struct RenderQueue {
     pub(crate) draws: Vec<(MeshId, Instance)>,
     pub camera: Camera,
     pub sky_color: [f32; 3],
+    pub lighting: Lighting,
+    /// Centre and radius of the area that gets sun shadows (usually around the camera focus).
+    pub shadow_focus: Vec3,
+    pub shadow_radius: f32,
+    /// Seconds, for shader animation (water).
+    pub time: f32,
 }
 
 impl RenderQueue {

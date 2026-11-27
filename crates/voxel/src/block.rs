@@ -21,19 +21,27 @@ pub struct BlockDef {
     pub opaque: bool,
     /// Water-like: not solid, but slows/blocks walkers.
     pub liquid: bool,
-    /// Linear RGB, used by the render adapter until we have textures.
+    /// sRGB colour (as picked in a colour picker), used by the render adapter until we have
+    /// textures.
     pub color: [f32; 3],
+    /// Colour of the vertical faces, if different (e.g. grass blocks show dirt on their sides).
+    pub side_color: Option<[f32; 3]>,
     /// How many hits it takes to break; 0 = unbreakable.
     pub hardness: u8,
 }
 
 impl BlockDef {
     pub const fn solid(name: &'static str, color: [f32; 3], hardness: u8) -> Self {
-        Self { name, solid: true, opaque: true, liquid: false, color, hardness }
+        Self { name, solid: true, opaque: true, liquid: false, color, side_color: None, hardness }
     }
 
     pub const fn liquid(name: &'static str, color: [f32; 3]) -> Self {
-        Self { name, solid: false, opaque: true, liquid: true, color, hardness: 0 }
+        Self { name, solid: false, opaque: true, liquid: true, color, side_color: None, hardness: 0 }
+    }
+
+    pub const fn with_sides(mut self, side_color: [f32; 3]) -> Self {
+        self.side_color = Some(side_color);
+        self
     }
 }
 
@@ -45,7 +53,15 @@ pub struct BlockRegistry {
 impl BlockRegistry {
     pub fn new() -> Self {
         Self {
-            defs: vec![BlockDef { name: "air", solid: false, opaque: false, liquid: false, color: [0.0; 3], hardness: 0 }],
+            defs: vec![BlockDef {
+                name: "air",
+                solid: false,
+                opaque: false,
+                liquid: false,
+                color: [0.0; 3],
+                side_color: None,
+                hardness: 0,
+            }],
         }
     }
 

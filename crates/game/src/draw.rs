@@ -33,6 +33,8 @@ impl Plugin for DrawPlugin {
 }
 
 fn cube(rq: &mut RenderQueue, mesh: MeshId, center: Vec3, size: Vec3, rot: Quat, tint: [f32; 4]) {
+    // Alpha is the per-block colour variation; units and markers are smooth.
+    let tint = [tint[0], tint[1], tint[2], 0.0];
     rq.draw(mesh, Instance::new(Mat4::from_scale_rotation_translation(size, rot, center), tint));
 }
 

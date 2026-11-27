@@ -76,6 +76,16 @@ impl Volume for PaddedChunk {
     }
 }
 
+/// Vertex colour alpha that marks water for the shader (everything else is 255).
+pub const WATER_ALPHA: u8 = 200;
+
+/// Occlusion level (0..=3) to the AO factor stored in the vertex (0..=127).
+const AO_CURVE: [i8; 4] = [52, 82, 106, 127];
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
 /// Turn quads into a coloured triangle mesh, in chunk-local coordinates.
 pub fn quads_to_mesh(quads: &[Quad], registry: &BlockRegistry) -> MeshData {
     let mut mesh = MeshData::default();
@@ -83,20 +93,24 @@ pub fn quads_to_mesh(quads: &[Quad], registry: &BlockRegistry) -> MeshData {
     mesh.indices.reserve(quads.len() * 6);
     for q in quads {
         let def = registry.get(BlockId(q.material));
-        // Slight per-face shading variation helps read the shape before we have real AO.
-        let shade = match q.face.axis() {
-            1 => 1.0,
-            0 => 0.86,
-            _ => 0.92,
-        };
-        let c = def.color.map(|v| ((v * shade).clamp(0.0, 1.0) * 255.0) as u8);
+        let srgb = if q.face.axis() == 1 { def.color } else { def.side_color.unwrap_or(def.color) };
+        let c = srgb.map(|v| (srgb_to_linear(v).clamp(0.0, 1.0) * 255.0).round() as u8);
+        let alpha = if def.liquid { WATER_ALPHA } else { 255 };
         let n = q.face.normal();
-        let normal_ao = [(n.x * 127) as i8, (n.y * 127) as i8, (n.z * 127) as i8, 127];
         let base = mesh.vertices.len() as u32;
-        for corner in q.corners() {
-            mesh.vertices.push(Vertex { position: corner.as_vec3().into(), normal_ao, color: [c[0], c[1], c[2], 255] });
+        let verts = q.vertices();
+        for (corner, ao) in verts {
+            let normal_ao = [(n.x * 127) as i8, (n.y * 127) as i8, (n.z * 127) as i8, AO_CURVE[ao as usize]];
+            mesh.vertices.push(Vertex { position: corner.as_vec3().into(), normal_ao, color: [c[0], c[1], c[2], alpha] });
         }
-        mesh.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        // Split the quad along the diagonal whose corners are more alike, so the AO gradient
+        // doesn't show a crease along the wrong diagonal.
+        let ao = verts.map(|(_, a)| a as u32);
+        if ao[0] + ao[2] >= ao[1] + ao[3] {
+            mesh.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        } else {
+            mesh.indices.extend([base + 1, base + 2, base + 3, base + 1, base + 3, base]);
+        }
     }
     mesh
 }
