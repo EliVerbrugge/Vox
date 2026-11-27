@@ -24,6 +24,11 @@ impl Aabb {
         Self { min: self.min + d, max: self.max + d }
     }
 
+    /// Grow the box by `r` on every side.
+    pub fn inflate(&self, r: f32) -> Self {
+        Self { min: self.min - Vec3::splat(r), max: self.max + Vec3::splat(r) }
+    }
+
     /// Grow the box to cover its sweep along `d`.
     pub fn swept(&self, d: Vec3) -> Self {
         Self { min: self.min.min(self.min + d), max: self.max.max(self.max + d) }

@@ -7,6 +7,9 @@ members = [
     "crates/render",
     "crates/physics",
     "crates/nav",
+    "crates/jobs",
+    "crates/economy",
+    "crates/combat",
     "crates/voxel-adapters",
     "crates/game",
     "crates/web",
@@ -25,6 +28,9 @@ vs-mesh = { path = "crates/mesh" }
 vs-render = { path = "crates/render" }
 vs-physics = { path = "crates/physics" }
 vs-nav = { path = "crates/nav" }
+vs-jobs = { path = "crates/jobs" }
+vs-economy = { path = "crates/economy" }
+vs-combat = { path = "crates/combat" }
 vs-voxel-adapters = { path = "crates/voxel-adapters" }
 vs-game = { path = "crates/game" }
 

@@ -118,6 +118,83 @@ impl FlowField {
     }
 }
 
+/// A* from `start` to any cell within Chebyshev distance `radius` of `target` (radius 0 = the
+/// target itself). Returns the cell path including `start`, or `None` if no path was found
+/// within `max_expanded` node expansions.
+pub fn astar(grid: &dyn CostGrid, start: IVec2, target: IVec2, radius: i32, max_expanded: usize) -> Option<Vec<IVec2>> {
+    astar_where(grid, start, target, radius, &|p| (p - target).abs().max_element() <= radius, max_expanded)
+}
+
+/// A* to any cell accepted by `is_goal`. `target`/`radius` describe the goal region for the
+/// heuristic: every goal cell must lie within Chebyshev `radius` of `target`.
+pub fn astar_where(
+    grid: &dyn CostGrid,
+    start: IVec2,
+    target: IVec2,
+    radius: i32,
+    is_goal: &dyn Fn(IVec2) -> bool,
+    max_expanded: usize,
+) -> Option<Vec<IVec2>> {
+    let size = grid.size();
+    let inside = |p: IVec2| p.x >= 0 && p.y >= 0 && (p.x as u32) < size.x && (p.y as u32) < size.y;
+    if !inside(start) {
+        return None;
+    }
+    // Octile distance to the goal region; admissible because every step costs >= 1.
+    let h = |p: IVec2| {
+        let d = ((p - target).abs() - IVec2::splat(radius)).max(IVec2::ZERO);
+        let (a, b) = (d.x.max(d.y) as f32, d.x.min(d.y) as f32);
+        a + (std::f32::consts::SQRT_2 - 1.0) * b
+    };
+
+    let mut g: std::collections::HashMap<IVec2, (f32, IVec2)> = std::collections::HashMap::new();
+    let mut open = BinaryHeap::new();
+    g.insert(start, (0.0, start));
+    open.push(Node { cost: h(start), pos: start });
+    let mut expanded = 0;
+
+    while let Some(Node { cost, pos }) = open.pop() {
+        let gp = g[&pos].0;
+        if cost > gp + h(pos) + 1e-4 {
+            continue; // stale entry
+        }
+        if is_goal(pos) {
+            let mut path = vec![pos];
+            let mut p = pos;
+            while p != start {
+                p = g[&p].1;
+                path.push(p);
+            }
+            path.reverse();
+            return Some(path);
+        }
+        expanded += 1;
+        if expanded > max_expanded {
+            return None;
+        }
+        for d in NEIGHBOURS {
+            let nb = pos + d;
+            if !inside(nb) {
+                continue;
+            }
+            let diagonal = d.x != 0 && d.y != 0;
+            if diagonal
+                && (grid.step_cost(pos, pos + IVec2::new(d.x, 0)).is_none()
+                    || grid.step_cost(pos, pos + IVec2::new(0, d.y)).is_none())
+            {
+                continue;
+            }
+            let Some(step) = grid.step_cost(pos, nb) else { continue };
+            let ng = gp + step * if diagonal { std::f32::consts::SQRT_2 } else { 1.0 };
+            if g.get(&nb).is_none_or(|&(old, _)| ng < old) {
+                g.insert(nb, (ng, pos));
+                open.push(Node { cost: ng + h(nb), pos: nb });
+            }
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Node {
     cost: f32,
@@ -163,5 +240,15 @@ mod tests {
         assert!(f.distance_at(IVec2::new(0, 0)).is_finite());
         assert!(f.distance_at(IVec2::new(0, 0)) > 18.0, "must detour through the gap");
         assert!(f.direction_at(IVec2::new(4, 0)).y > 0.0, "next to the wall, head toward the gap");
+    }
+
+    #[test]
+    fn astar_detours_and_stops_near_target() {
+        let path = astar(&Walls, IVec2::new(0, 0), IVec2::new(9, 0), 0, 10_000).unwrap();
+        assert_eq!(*path.last().unwrap(), IVec2::new(9, 0));
+        assert!(path.iter().any(|p| *p == IVec2::new(5, 9)), "goes through the gap");
+
+        let near = astar(&Walls, IVec2::new(0, 0), IVec2::new(4, 4), 1, 10_000).unwrap();
+        assert_eq!((*near.last().unwrap() - IVec2::new(4, 4)).abs().max_element(), 1);
     }
 }

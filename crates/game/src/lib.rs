@@ -1,27 +1,65 @@
-//! Gameplay. Each feature is a [`Plugin`]; [`build_app`] decides which ones are installed.
+//! Gameplay for the top-down colony-defense RTS. Each feature is a [`Plugin`]; [`build_app`]
+//! decides which are installed.
+//!
+//! Simulation (fixed schedule) is deterministic and driven only by [`commands::PlayerCommand`]s.
+//! Controls (frame schedule) turn input into commands and never touch simulation state.
 
-pub mod base;
+pub mod commands;
+pub mod controls;
+pub mod draw;
 pub mod enemy;
 pub mod hud;
+pub mod keep;
 pub mod nav;
-pub mod player;
+pub mod resources;
 pub mod rng;
+pub mod turrets;
+pub mod workers;
 pub mod world;
 
+use bevy_ecs::prelude::*;
+use vs_combat::{CombatPlugin, CombatSet};
 use vs_core::App;
 
-pub const FIXED_HZ: f32 = 60.0;
+pub const FIXED_HZ: f32 = 30.0;
+
+/// Ordering of the fixed (simulation) schedule.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SimSet {
+    /// Apply queued player commands.
+    Commands,
+    /// Units think and move.
+    Act,
+    /// Removals, nav updates, bookkeeping. (Combat runs between Act and Cleanup.)
+    Cleanup,
+}
+
+/// Ordering of the frame (presentation) schedule.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FrameSet {
+    Controls,
+    Draw,
+}
 
 /// The standard game: every module installed. Order matters only where a plugin reads
-/// resources another inserts at build time (world first).
+/// resources another inserts at build time (world, then keep, then nav).
 pub fn build_app() -> App {
     let mut app = App::new(FIXED_HZ);
+    app.fixed.configure_sets((SimSet::Commands, SimSet::Act, CombatSet, SimSet::Cleanup).chain());
+    app.frame.configure_sets((FrameSet::Controls, FrameSet::Draw).chain());
+
     app.add_plugin(rng::RngPlugin { seed: 0x5eed_1234 })
+        .add_plugin(resources::ResourcesPlugin)
         .add_plugin(world::WorldPlugin::default())
-        .add_plugin(base::BasePlugin)
+        .add_plugin(keep::KeepPlugin)
         .add_plugin(nav::NavPlugin)
-        .add_plugin(player::PlayerPlugin)
+        .add_plugin(CombatPlugin)
+        .add_plugin(workers::WorkersPlugin)
+        .add_plugin(turrets::TurretsPlugin)
         .add_plugin(enemy::EnemyPlugin)
+        .add_plugin(commands::CommandsPlugin)
+        .add_plugin(controls::ControlsPlugin)
+        .add_plugin(draw::DrawPlugin)
         .add_plugin(hud::HudPlugin);
     app
 }

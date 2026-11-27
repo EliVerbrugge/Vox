@@ -7,7 +7,7 @@ use vs_voxel::{BlockId, BlockRegistry, CHUNK_SIZE, ChunkPos, VoxelWorld};
 const P: i32 = CHUNK_SIZE + 2;
 
 /// A chunk copied into a flat array with a one-voxel border from its neighbours, so the mesher
-/// never has to do a hash lookup per cell. Materials are block ids; non-solid blocks are 0.
+/// never has to do a hash lookup per cell. Materials are block ids; non-opaque blocks are 0.
 pub struct PaddedChunk {
     cells: Vec<Material>,
 }
@@ -16,7 +16,7 @@ impl PaddedChunk {
     pub fn new(world: &VoxelWorld, registry: &BlockRegistry, cp: ChunkPos) -> Self {
         let mut cells = vec![0; (P * P * P) as usize];
         let origin = chunk_origin(cp);
-        let to_mat = |b: BlockId| if registry.is_solid(b) { b.0 } else { 0 };
+        let to_mat = |b: BlockId| if registry.is_opaque(b) { b.0 } else { 0 };
 
         if let Some(chunk) = world.chunk(cp) {
             match chunk.is_uniform() {

@@ -1,0 +1,137 @@
+//! A deterministic job board.
+//!
+//! Gameplay posts jobs (`T` is whatever describes the work) at a world-space site. Agents ask for
+//! the nearest available job, claim it, and later complete or release it. Iteration order is
+//! by [`JobId`], so results are identical across machines (required for lockstep multiplayer).
+
+use std::collections::BTreeMap;
+
+use vs_core::glam::Vec3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct JobId(pub u32);
+
+/// Opaque id of the agent holding a job (e.g. an entity's bits).
+pub type AgentId = u64;
+
+#[derive(Debug, Clone)]
+pub struct Job<T> {
+    pub data: T,
+    pub site: Vec3,
+    pub claimed_by: Option<AgentId>,
+    /// Not offered again before this tick (set when a job is released as unreachable).
+    pub retry_at: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct JobBoard<T> {
+    jobs: BTreeMap<JobId, Job<T>>,
+    next: u32,
+}
+
+impl<T> Default for JobBoard<T> {
+    fn default() -> Self {
+        Self { jobs: BTreeMap::new(), next: 0 }
+    }
+}
+
+impl<T> JobBoard<T> {
+    pub fn post(&mut self, data: T, site: Vec3) -> JobId {
+        self.next += 1;
+        let id = JobId(self.next);
+        self.jobs.insert(id, Job { data, site, claimed_by: None, retry_at: 0 });
+        id
+    }
+
+    pub fn get(&self, id: JobId) -> Option<&Job<T>> {
+        self.jobs.get(&id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.jobs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.jobs.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (JobId, &Job<T>)> {
+        self.jobs.iter().map(|(&id, j)| (id, j))
+    }
+
+    /// Nearest unclaimed job whose retry time has passed and which `accept` allows.
+    pub fn find_nearest(&self, from: Vec3, now: u64, mut accept: impl FnMut(&T) -> bool) -> Option<JobId> {
+        let mut best: Option<(f32, JobId)> = None;
+        for (&id, job) in &self.jobs {
+            if job.claimed_by.is_some() || job.retry_at > now || !accept(&job.data) {
+                continue;
+            }
+            let d = job.site.distance_squared(from);
+            if best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    /// Returns false if the job is gone or already held by someone else.
+    pub fn claim(&mut self, id: JobId, agent: AgentId) -> bool {
+        match self.jobs.get_mut(&id) {
+            Some(j) if j.claimed_by.is_none() || j.claimed_by == Some(agent) => {
+                j.claimed_by = Some(agent);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Give a job back. `retry_at` delays re-offering it (e.g. it was unreachable).
+    pub fn release(&mut self, id: JobId, retry_at: u64) {
+        if let Some(j) = self.jobs.get_mut(&id) {
+            j.claimed_by = None;
+            j.retry_at = retry_at;
+        }
+    }
+
+    /// Release every job held by `agent` (e.g. it died).
+    pub fn release_all(&mut self, agent: AgentId) {
+        for j in self.jobs.values_mut() {
+            if j.claimed_by == Some(agent) {
+                j.claimed_by = None;
+            }
+        }
+    }
+
+    pub fn complete(&mut self, id: JobId) -> Option<Job<T>> {
+        self.jobs.remove(&id)
+    }
+
+    /// Remove jobs that no longer make sense (e.g. their block was destroyed by other means).
+    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        self.jobs.retain(|_, j| keep(&j.data));
+    }
+
+    pub fn contains_where(&self, mut pred: impl FnMut(&T) -> bool) -> bool {
+        self.jobs.values().any(|j| pred(&j.data))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearest_claim_release() {
+        let mut b = JobBoard::default();
+        let far = b.post("far", Vec3::new(10.0, 0.0, 0.0));
+        let near = b.post("near", Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(b.find_nearest(Vec3::ZERO, 0, |_| true), Some(near));
+        assert!(b.claim(near, 1));
+        assert!(!b.claim(near, 2));
+        assert_eq!(b.find_nearest(Vec3::ZERO, 0, |_| true), Some(far));
+        b.release(near, 100);
+        assert_eq!(b.find_nearest(Vec3::ZERO, 50, |_| true), Some(far), "not offered before retry_at");
+        assert_eq!(b.find_nearest(Vec3::ZERO, 100, |_| true), Some(near));
+        assert_eq!(b.complete(near).map(|j| j.data), Some("near"));
+    }
+}

@@ -3,12 +3,17 @@ use std::collections::HashMap;
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec3, Mat4};
 use vs_core::{App, Plugin};
+use vs_economy::ResourceId;
 use vs_mesh::{GreedyMesher, Mesher, Quad};
 use vs_render::{Instance, MeshId, RenderQueue};
 use vs_voxel::chunk::chunk_origin;
-use vs_voxel::terrain::{TerrainGen, TerrainPalette};
+use vs_voxel::features::{Tree, TreeParams, place_trees};
+use vs_voxel::terrain::{RiverParams, TerrainGen, TerrainPalette};
 use vs_voxel::{BlockDef, BlockId, BlockRegistry, ChunkPos, VoxelWorld};
 use vs_voxel_adapters::{PaddedChunk, quads_to_mesh};
+
+use crate::FrameSet;
+use crate::resources::{GOLD, IRON, STONE, WOOD};
 
 /// Ids of the blocks gameplay refers to by name.
 #[derive(Resource, Debug, Clone, Copy)]
@@ -17,9 +22,27 @@ pub struct Blocks {
     pub dirt: BlockId,
     pub stone: BlockId,
     pub sand: BlockId,
-    pub planks: BlockId,
-    pub brick: BlockId,
-    pub core: BlockId,
+    pub water: BlockId,
+    pub iron_ore: BlockId,
+    pub gold_ore: BlockId,
+    pub log: BlockId,
+    pub leaves: BlockId,
+    pub wall: BlockId,
+    pub keep: BlockId,
+    pub turret_base: BlockId,
+}
+
+impl Blocks {
+    /// What a worker gets for digging out `b`.
+    pub fn dig_yield(&self, b: BlockId) -> Option<(ResourceId, u32)> {
+        match b {
+            b if b == self.stone || b == self.wall => Some((STONE, 1)),
+            b if b == self.iron_ore => Some((IRON, 1)),
+            b if b == self.gold_ore => Some((GOLD, 1)),
+            b if b == self.log => Some((WOOD, 1)),
+            _ => None,
+        }
+    }
 }
 
 /// Extent of the generated world, in chunks: x and z in `-half..half`, y in `0..height`.
@@ -38,6 +61,12 @@ impl WorldBounds {
     }
 }
 
+/// All trees, indexed by position in the list (the index is the tree's id).
+#[derive(Resource, Debug, Default)]
+pub struct Forest {
+    pub trees: Vec<Tree>,
+}
+
 /// The meshing algorithm in use. Swap it at runtime to compare implementations.
 #[derive(Resource)]
 pub struct ActiveMesher(pub Box<dyn Mesher + Send + Sync>);
@@ -46,7 +75,7 @@ pub struct ActiveMesher(pub Box<dyn Mesher + Send + Sync>);
 struct ChunkMeshes(HashMap<ChunkPos, MeshId>);
 
 /// Max chunks re-meshed per frame; spreads big edits/initial load over several frames.
-const REMESH_BUDGET: usize = 12;
+const REMESH_BUDGET: usize = 16;
 
 pub struct WorldPlugin {
     pub bounds: WorldBounds,
@@ -56,8 +85,16 @@ pub struct WorldPlugin {
 impl Default for WorldPlugin {
     fn default() -> Self {
         Self {
-            bounds: WorldBounds { half_chunks: 4, height_chunks: 2 },
-            terrain: TerrainGen { seed: 1337, base_height: 20.0, amplitude: 14.0 },
+            bounds: WorldBounds { half_chunks: 4, height_chunks: 3 },
+            terrain: TerrainGen {
+                seed: 1337,
+                water_level: 22,
+                base_height: 26.0,
+                hill_amplitude: 7.0,
+                mountain_amplitude: 34.0,
+                river: Some(RiverParams { x_offset: 42.0, amplitude: 16.0, wavelength: 170.0, half_width: 4.5 }),
+                flat_area: Some((0.0, 0.0, 12.0)),
+            },
         }
     }
 }
@@ -65,18 +102,34 @@ impl Default for WorldPlugin {
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         let mut reg = BlockRegistry::new();
-        let mut block = |name, color, hardness| reg.register(BlockDef { name, solid: true, color, hardness });
-        let blocks = Blocks {
-            grass: block("grass", [0.30, 0.55, 0.20], 2),
-            dirt: block("dirt", [0.42, 0.29, 0.18], 2),
-            stone: block("stone", [0.48, 0.48, 0.50], 5),
-            sand: block("sand", [0.82, 0.75, 0.52], 1),
-            planks: block("planks", [0.66, 0.48, 0.28], 4),
-            brick: block("brick", [0.62, 0.24, 0.20], 10),
-            core: block("core", [0.25, 0.70, 0.95], 0),
+        let mut solid = |name, color, hardness| reg.register(BlockDef::solid(name, color, hardness));
+        let mut blocks = Blocks {
+            grass: solid("grass", [0.33, 0.62, 0.22], 2),
+            dirt: solid("dirt", [0.45, 0.31, 0.19], 2),
+            stone: solid("stone", [0.50, 0.50, 0.52], 4),
+            sand: solid("sand", [0.84, 0.77, 0.54], 1),
+            iron_ore: solid("iron ore", [0.62, 0.45, 0.38], 6),
+            gold_ore: solid("gold ore", [0.90, 0.75, 0.25], 6),
+            log: solid("log", [0.42, 0.29, 0.16], 3),
+            leaves: BlockId::AIR, // registered below
+            wall: solid("stone wall", [0.70, 0.68, 0.62], 10),
+            keep: solid("keep", [0.55, 0.52, 0.60], 0),
+            turret_base: solid("turret base", [0.38, 0.36, 0.42], 8),
+            water: BlockId::AIR, // registered below
         };
+        blocks.water = reg.register(BlockDef::liquid("water", [0.16, 0.42, 0.70]));
+        // Foliage is drawn but not solid: units walk under canopies (keeps forests navigable).
+        blocks.leaves = reg.register(BlockDef { solid: false, ..BlockDef::solid("leaves", [0.18, 0.45, 0.16], 1) });
 
-        let palette = TerrainPalette { stone: blocks.stone, dirt: blocks.dirt, grass: blocks.grass, sand: blocks.sand };
+        let palette = TerrainPalette {
+            stone: blocks.stone,
+            dirt: blocks.dirt,
+            grass: blocks.grass,
+            sand: blocks.sand,
+            water: blocks.water,
+            iron_ore: blocks.iron_ore,
+            gold_ore: blocks.gold_ore,
+        };
         let mut world = VoxelWorld::new();
         let b = self.bounds;
         for cy in 0..b.height_chunks {
@@ -87,17 +140,32 @@ impl Plugin for WorldPlugin {
                 }
             }
         }
+        let trees = place_trees(
+            &mut world,
+            &self.terrain,
+            &TreeParams { log: blocks.log, leaves: blocks.leaves, soil: blocks.grass, clear_area: Some((0, 0, 16)) },
+            b.min_block(),
+            b.max_block(),
+        );
+        // Generation edits are not gameplay edits.
+        world.take_edits();
+        log::info!("Generated {} chunks, {} trees", b.half_chunks * b.half_chunks * 4 * b.height_chunks, trees.len());
 
         app.world.insert_resource(reg);
         app.world.insert_resource(blocks);
         app.world.insert_resource(b);
         app.world.insert_resource(world);
+        app.world.insert_resource(Forest { trees });
         app.world.insert_resource(ActiveMesher(Box::new(GreedyMesher)));
         app.world.insert_resource(ChunkMeshes::default());
         app.world.init_resource::<RenderQueue>();
-        app.world.resource_mut::<RenderQueue>().sky_color = [0.55, 0.72, 0.92];
+        {
+            let mut rq = app.world.resource_mut::<RenderQueue>();
+            rq.sky_color = [0.58, 0.76, 0.95];
+            rq.camera.far = 900.0;
+        }
 
-        app.frame.add_systems((remesh_dirty_chunks, draw_chunks).chain());
+        app.frame.add_systems((remesh_dirty_chunks, draw_chunks).chain().in_set(FrameSet::Draw));
     }
 }
 

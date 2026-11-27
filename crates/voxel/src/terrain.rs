@@ -1,10 +1,11 @@
-//! Simple heightmap terrain generation (value noise, a few octaves). Placeholder for a real
-//! generator; kept dependency-free on purpose.
+//! Terrain generation: rolling grassland, a mountain region, a winding river, ore veins.
+//! Deterministic for a given seed and dependency-free. Trees are placed separately
+//! ([`crate::features`]) because they cross chunk borders.
 
 use vs_core::glam::IVec3;
 
-use crate::chunk::{CHUNK_SIZE, Chunk, ChunkPos, chunk_origin};
 use crate::BlockId;
+use crate::chunk::{CHUNK_SIZE, Chunk, ChunkPos, chunk_origin};
 
 #[derive(Debug, Clone, Copy)]
 pub struct TerrainPalette {
@@ -12,48 +13,121 @@ pub struct TerrainPalette {
     pub dirt: BlockId,
     pub grass: BlockId,
     pub sand: BlockId,
+    pub water: BlockId,
+    pub iron_ore: BlockId,
+    pub gold_ore: BlockId,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RiverParams {
+    /// X of the river centre line at z = 0.
+    pub x_offset: f32,
+    /// Sideways meander amplitude and wavelength (blocks).
+    pub amplitude: f32,
+    pub wavelength: f32,
+    pub half_width: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct TerrainGen {
     pub seed: u32,
+    pub water_level: i32,
     pub base_height: f32,
-    pub amplitude: f32,
+    pub hill_amplitude: f32,
+    pub mountain_amplitude: f32,
+    pub river: Option<RiverParams>,
+    /// Area flattened to `base_height` (e.g. the starting keep site): centre x, z and radius.
+    pub flat_area: Option<(f32, f32, f32)>,
+}
+
+/// What occupies one (x, z) column.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Column {
+    /// Topmost solid block's y.
+    pub height: i32,
+    /// True if the column is part of the river channel (filled with water up to the water level).
+    pub river: bool,
+    /// Distance to the river centre line, in blocks.
+    pub river_distance: f32,
 }
 
 impl TerrainGen {
-    pub fn height(&self, x: i32, z: i32) -> i32 {
-        let (x, z) = (x as f32, z as f32);
-        let mut h = 0.0;
-        let mut amp = 1.0;
-        let mut freq = 1.0 / 48.0;
-        let mut norm = 0.0;
-        for octave in 0..4 {
-            h += value_noise(x * freq, z * freq, self.seed.wrapping_add(octave * 1013)) * amp;
-            norm += amp;
-            amp *= 0.5;
-            freq *= 2.0;
+    pub fn column(&self, x: i32, z: i32) -> Column {
+        let (fx, fz) = (x as f32, z as f32);
+        let s = self.seed;
+        let mut h = self.base_height + fbm(fx / 70.0, fz / 70.0, s, 4) * self.hill_amplitude;
+
+        // Mountains: a low-frequency mask selects where ridged peaks rise.
+        let mask = smoothstep(0.25, 0.65, fbm(fx / 260.0, fz / 260.0, s ^ 0xA5A5, 2));
+        let ridge = 1.0 - fbm(fx / 55.0, fz / 55.0, s ^ 0x5A5A, 4).abs();
+        h += mask * ridge * ridge * self.mountain_amplitude;
+
+        if let Some((cx, cz, r)) = self.flat_area {
+            let d = ((fx - cx).powi(2) + (fz - cz).powi(2)).sqrt();
+            let t = smoothstep(r, r * 2.0, d);
+            h = self.base_height + (h - self.base_height) * t;
         }
-        (self.base_height + (h / norm) * self.amplitude).round() as i32
+
+        let mut river = false;
+        let mut river_distance = f32::INFINITY;
+        if let Some(rp) = self.river {
+            let wobble = fbm(fz / 40.0, 0.5, s ^ 0x1234, 2) * rp.amplitude * 0.3;
+            let center = rp.x_offset + (fz / rp.wavelength * std::f32::consts::TAU).sin() * rp.amplitude + wobble;
+            river_distance = (fx - center).abs();
+            let bank = rp.half_width + 7.0;
+            if river_distance < rp.half_width {
+                river = true;
+                let deep = river_distance < rp.half_width * 0.5;
+                h = (self.water_level - if deep { 2 } else { 1 }) as f32;
+            } else if river_distance < bank {
+                // Banks slope down toward the water.
+                let t = smoothstep(rp.half_width, bank, river_distance);
+                let shore = (self.water_level + 1) as f32;
+                h = shore + (h.max(shore) - shore) * t;
+            }
+        }
+
+        let height = if river { h as i32 } else { (h.round() as i32).max(self.water_level) };
+        Column { height, river, river_distance }
     }
 
     pub fn generate_chunk(&self, cp: ChunkPos, pal: &TerrainPalette) -> Chunk {
         let origin = chunk_origin(cp);
         let mut chunk = Chunk::new(BlockId::AIR);
+        let rocky = self.base_height as i32 + (self.mountain_amplitude * 0.45) as i32;
         for lz in 0..CHUNK_SIZE {
             for lx in 0..CHUNK_SIZE {
-                let h = self.height(origin.x + lx, origin.z + lz);
+                let (x, z) = (origin.x + lx, origin.z + lz);
+                let col = self.column(x, z);
+                let h = col.height;
+                let top_y = if col.river { self.water_level } else { h };
                 for ly in 0..CHUNK_SIZE {
                     let y = origin.y + ly;
-                    if y > h {
+                    if y > top_y {
                         break;
                     }
-                    let block = if y == h {
-                        if h <= self.base_height as i32 - 2 { pal.sand } else { pal.grass }
-                    } else if y >= h - 3 {
+                    let block = if y > h {
+                        pal.water
+                    } else if y == h {
+                        if col.river || col.river_distance < self.river.map_or(0.0, |r| r.half_width + 2.0) {
+                            pal.sand
+                        } else if h >= rocky {
+                            pal.stone
+                        } else {
+                            pal.grass
+                        }
+                    } else if y >= h - 3 && h < rocky {
                         pal.dirt
                     } else {
-                        pal.stone
+                        let r = hash3(x, y, z, self.seed);
+                        let mountain = h >= rocky - 6;
+                        if r < if mountain { 0.035 } else { 0.012 } {
+                            pal.iron_ore
+                        } else if r > 0.996 && y < h - 6 {
+                            pal.gold_ore
+                        } else {
+                            pal.stone
+                        }
                     };
                     chunk.set(IVec3::new(lx, ly, lz), block);
                 }
@@ -63,23 +137,47 @@ impl TerrainGen {
     }
 }
 
-/// Smooth value noise in roughly [-1, 1].
+pub(crate) fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Fractal value noise in roughly [-1, 1].
+pub(crate) fn fbm(x: f32, z: f32, seed: u32, octaves: u32) -> f32 {
+    let (mut sum, mut amp, mut freq, mut norm) = (0.0, 1.0, 1.0, 0.0);
+    for o in 0..octaves {
+        sum += value_noise(x * freq, z * freq, seed.wrapping_add(o * 1013)) * amp;
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2.0;
+    }
+    sum / norm
+}
+
 fn value_noise(x: f32, z: f32, seed: u32) -> f32 {
     let (xi, zi) = (x.floor() as i32, z.floor() as i32);
     let (fx, fz) = (x - xi as f32, z - zi as f32);
     let (sx, sz) = (fx * fx * (3.0 - 2.0 * fx), fz * fz * (3.0 - 2.0 * fz));
-    let c = |dx: i32, dz: i32| hash(xi + dx, zi + dz, seed);
+    let c = |dx: i32, dz: i32| hash2(xi + dx, zi + dz, seed) * 2.0 - 1.0;
     let a = c(0, 0) + (c(1, 0) - c(0, 0)) * sx;
     let b = c(0, 1) + (c(1, 1) - c(0, 1)) * sx;
     a + (b - a) * sz
 }
 
-fn hash(x: i32, z: i32, seed: u32) -> f32 {
-    let mut h = (x as u32).wrapping_mul(0x27d4_eb2d) ^ (z as u32).wrapping_mul(0x1656_67b1) ^ seed.wrapping_mul(0x9e37_79b9);
+/// Uniform hash in [0, 1).
+pub(crate) fn hash2(x: i32, z: i32, seed: u32) -> f32 {
+    hash3(x, 0x2c1b, z, seed)
+}
+
+pub(crate) fn hash3(x: i32, y: i32, z: i32, seed: u32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x27d4_eb2d)
+        ^ (y as u32).wrapping_mul(0x3c6e_f372)
+        ^ (z as u32).wrapping_mul(0x1656_67b1)
+        ^ seed.wrapping_mul(0x9e37_79b9);
     h ^= h >> 15;
     h = h.wrapping_mul(0x85eb_ca6b);
     h ^= h >> 13;
     h = h.wrapping_mul(0xc2b2_ae35);
     h ^= h >> 16;
-    (h as f32 / u32::MAX as f32) * 2.0 - 1.0
+    (h >> 8) as f32 / (1u32 << 24) as f32
 }

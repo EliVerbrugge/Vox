@@ -1,0 +1,9 @@
+[package]
+name = "vs-jobs"
+description = "Generic job board: post work at a site, let agents claim the nearest available job. Knows nothing about what the work is."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vs-core.workspace = true

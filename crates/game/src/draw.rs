@@ -1,0 +1,163 @@
+//! Presentation: turns simulation state into render-queue draws. Placeholder art: everything is
+//! a tinted cube from one shared mesh, drawn instanced.
+
+use bevy_ecs::prelude::*;
+use vs_combat::{Health, Projectile, Status, Turret};
+use vs_core::glam::{IVec3, Mat4, Quat, Vec3};
+use vs_core::{Aabb, App, Plugin, Position};
+use vs_physics::CharacterBody;
+use vs_render::{Instance, MeshData, MeshId, RenderQueue};
+
+use crate::FrameSet;
+use crate::controls::{Controls, Tool};
+use crate::enemy::Enemy;
+use crate::nav::Navigation;
+use crate::resources::{GOLD, IRON, STONE, WOOD};
+use crate::turrets::TurretMount;
+use crate::workers::{Jobs, WorkJob, Worker};
+use crate::world::Forest;
+
+#[derive(Resource)]
+struct UnitMesh(MeshId);
+
+pub struct DrawPlugin;
+
+impl Plugin for DrawPlugin {
+    fn build(&self, app: &mut App) {
+        let mut rq = app.world.resource_mut::<RenderQueue>();
+        let mesh = rq.alloc_mesh();
+        rq.upload(mesh, MeshData::cube([255, 255, 255, 255]));
+        app.world.insert_resource(UnitMesh(mesh));
+        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor).in_set(FrameSet::Draw));
+    }
+}
+
+fn cube(rq: &mut RenderQueue, mesh: MeshId, center: Vec3, size: Vec3, rot: Quat, tint: [f32; 4]) {
+    rq.draw(mesh, Instance::new(Mat4::from_scale_rotation_translation(size, rot, center), tint));
+}
+
+fn resource_color(r: vs_economy::ResourceId) -> [f32; 4] {
+    match r {
+        r if r == WOOD => [0.55, 0.36, 0.18, 1.0],
+        r if r == STONE => [0.65, 0.65, 0.68, 1.0],
+        r if r == IRON => [0.75, 0.50, 0.40, 1.0],
+        r if r == GOLD => [1.0, 0.85, 0.30, 1.0],
+        _ => [1.0; 4],
+    }
+}
+
+fn draw_units(
+    mesh: Res<UnitMesh>,
+    controls: Res<Controls>,
+    mut rq: ResMut<RenderQueue>,
+    workers: Query<(Entity, &Worker, &CharacterBody, &Health)>,
+    enemies: Query<(&CharacterBody, &Health, &Status), With<Enemy>>,
+) {
+    let m = mesh.0;
+    for (e, w, body, h) in &workers {
+        let c = body.aabb().center();
+        let hurt = h.hp / h.max;
+        let tint = [1.0, 0.82 * hurt + 0.1, 0.30 * hurt, 1.0];
+        cube(&mut rq, m, c, body.half_extents * 2.0, Quat::IDENTITY, tint);
+        if let Some((r, _)) = w.carrying {
+            cube(&mut rq, m, c + Vec3::new(0.0, body.half_extents.y + 0.2, 0.0), Vec3::splat(0.4), Quat::IDENTITY, resource_color(r));
+        }
+        if controls.selection.contains(&e) {
+            let ring = c - Vec3::Y * (body.half_extents.y - 0.03);
+            cube(&mut rq, m, ring, Vec3::new(1.1, 0.06, 1.1), Quat::IDENTITY, [0.4, 1.0, 0.4, 1.0]);
+        }
+    }
+    for (body, h, s) in &enemies {
+        let hurt = (h.hp / h.max).clamp(0.0, 1.0);
+        let mut tint = [0.85, 0.18 + 0.2 * (1.0 - hurt), 0.15, 1.0];
+        if s.slowed() {
+            tint = [0.45, 0.55, 1.0, 1.0];
+        }
+        if s.poisoned() {
+            tint[1] = 0.8;
+        }
+        cube(&mut rq, m, body.aabb().center(), body.half_extents * 2.0, Quat::IDENTITY, tint);
+    }
+}
+
+fn draw_turrets(
+    mesh: Res<UnitMesh>,
+    mut rq: ResMut<RenderQueue>,
+    turrets: Query<(&Turret, &TurretMount, &Position)>,
+    projectiles: Query<(&Projectile, &Position)>,
+) {
+    let m = mesh.0;
+    for (t, mount, p) in &turrets {
+        let yaw = Quat::from_rotation_y(f32::atan2(-t.aim.z, t.aim.x));
+        cube(&mut rq, m, p.0, Vec3::splat(0.9), yaw, mount.kind.color());
+        let barrel = p.0 + Vec3::new(t.aim.x, 0.0, t.aim.z).normalize_or_zero() * 0.6 + Vec3::Y * 0.1;
+        cube(&mut rq, m, barrel, Vec3::new(0.9, 0.25, 0.25), yaw, [0.25, 0.25, 0.3, 1.0]);
+    }
+    for (proj, p) in &projectiles {
+        let (size, tint) = if proj.aoe_radius > 0.0 { (0.4, [1.0, 0.6, 0.2, 1.0]) } else { (0.22, [0.7, 0.95, 1.0, 1.0]) };
+        cube(&mut rq, m, p.0, Vec3::splat(size), Quat::IDENTITY, tint);
+    }
+}
+
+fn draw_jobs(mesh: Res<UnitMesh>, jobs: Res<Jobs>, forest: Res<Forest>, mut rq: ResMut<RenderQueue>) {
+    let m = mesh.0;
+    for (_, job) in jobs.board.iter() {
+        match job.data {
+            WorkJob::Build(p, _) => {
+                cube(&mut rq, m, p.as_vec3() + Vec3::splat(0.5), Vec3::splat(0.86), Quat::IDENTITY, [0.55, 0.75, 1.0, 1.0]);
+            }
+            WorkJob::Dig(p) => {
+                let top = p.as_vec3() + Vec3::new(0.5, 1.02, 0.5);
+                cube(&mut rq, m, top, Vec3::new(0.8, 0.05, 0.8), Quat::IDENTITY, [1.0, 0.55, 0.15, 1.0]);
+            }
+            WorkJob::Chop(i) => {
+                let t = &forest.trees[i];
+                let marker = t.top().as_vec3() + Vec3::new(0.5, t.leaf_radius as f32 + 2.5, 0.5);
+                cube(&mut rq, m, marker, Vec3::splat(0.5), Quat::IDENTITY, [1.0, 0.55, 0.15, 1.0]);
+            }
+        }
+    }
+}
+
+fn draw_cursor(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation>, mut rq: ResMut<RenderQueue>) {
+    let m = mesh.0;
+    let tint = match controls.tool {
+        Tool::Select => [1.0, 1.0, 1.0, 1.0],
+        Tool::Dig => [1.0, 0.6, 0.2, 1.0],
+        Tool::Chop => [0.5, 1.0, 0.4, 1.0],
+        Tool::Wall => [0.55, 0.75, 1.0, 1.0],
+        Tool::Turret(k) => k.color(),
+    };
+    for &col in &controls.preview {
+        let Some(s) = nav.surface_at(col) else { continue };
+        match controls.tool {
+            Tool::Wall => {
+                let c = s.as_vec3() + Vec3::new(0.5, 1.5, 0.5);
+                cube(&mut rq, m, c, Vec3::new(0.7, 3.0, 0.7), Quat::IDENTITY, tint);
+            }
+            Tool::Turret(_) => {
+                let c = s.as_vec3() + Vec3::new(0.5, 1.0, 0.5);
+                cube(&mut rq, m, c, Vec3::new(0.8, 2.0, 0.8), Quat::IDENTITY, tint);
+            }
+            _ => {
+                let c = s.as_vec3() + Vec3::new(0.5, 0.03, 0.5);
+                cube(&mut rq, m, c, Vec3::new(0.95, 0.05, 0.95), Quat::IDENTITY, tint);
+            }
+        }
+    }
+    if controls.drag.is_none()
+        && let Some(h) = controls.hover {
+            let top: IVec3 = h.voxel + IVec3::Y;
+            cube(&mut rq, m, top.as_vec3() + Vec3::new(0.5, 0.03, 0.5), Vec3::new(1.02, 0.05, 1.02), Quat::IDENTITY, tint);
+        }
+}
+
+/// Ray vs box slab test; returns the entry distance.
+pub fn ray_aabb(origin: Vec3, dir: Vec3, b: &Aabb) -> Option<f32> {
+    let inv = dir.recip();
+    let t1 = (b.min - origin) * inv;
+    let t2 = (b.max - origin) * inv;
+    let tmin = t1.min(t2).max_element();
+    let tmax = t1.max(t2).min_element();
+    (tmax >= tmin.max(0.0)).then_some(tmin.max(0.0))
+}

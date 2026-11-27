@@ -15,12 +15,26 @@ impl BlockId {
 #[derive(Debug, Clone)]
 pub struct BlockDef {
     pub name: &'static str,
-    /// Blocks movement and is meshed as an opaque cube.
+    /// Blocks movement.
     pub solid: bool,
+    /// Drawn as an opaque cube and hides neighbouring faces.
+    pub opaque: bool,
+    /// Water-like: not solid, but slows/blocks walkers.
+    pub liquid: bool,
     /// Linear RGB, used by the render adapter until we have textures.
     pub color: [f32; 3],
     /// How many hits it takes to break; 0 = unbreakable.
     pub hardness: u8,
+}
+
+impl BlockDef {
+    pub const fn solid(name: &'static str, color: [f32; 3], hardness: u8) -> Self {
+        Self { name, solid: true, opaque: true, liquid: false, color, hardness }
+    }
+
+    pub const fn liquid(name: &'static str, color: [f32; 3]) -> Self {
+        Self { name, solid: false, opaque: true, liquid: true, color, hardness: 0 }
+    }
 }
 
 #[derive(Resource, Debug, Clone)]
@@ -30,7 +44,9 @@ pub struct BlockRegistry {
 
 impl BlockRegistry {
     pub fn new() -> Self {
-        Self { defs: vec![BlockDef { name: "air", solid: false, color: [0.0; 3], hardness: 0 }] }
+        Self {
+            defs: vec![BlockDef { name: "air", solid: false, opaque: false, liquid: false, color: [0.0; 3], hardness: 0 }],
+        }
     }
 
     pub fn register(&mut self, def: BlockDef) -> BlockId {
@@ -49,6 +65,14 @@ impl BlockRegistry {
 
     pub fn is_solid(&self, id: BlockId) -> bool {
         self.defs[id.0 as usize].solid
+    }
+
+    pub fn is_opaque(&self, id: BlockId) -> bool {
+        self.defs[id.0 as usize].opaque
+    }
+
+    pub fn is_liquid(&self, id: BlockId) -> bool {
+        self.defs[id.0 as usize].liquid
     }
 }
 

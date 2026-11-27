@@ -1,5 +1,5 @@
-//! Browser entry point. Owns the canvas, DOM input events, the frame loop and the renderer, and
-//! forwards everything to the platform-neutral game `App`.
+//! Browser entry point. Owns the canvas, DOM input events, the frame loop, the renderer and the
+//! HTML HUD, and forwards everything to the platform-neutral game `App`.
 
 #![cfg(target_arch = "wasm32")]
 
@@ -11,7 +11,7 @@ use vs_game::hud::HudState;
 use vs_render::{RenderQueue, Renderer};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
-use web_sys::{Document, HtmlCanvasElement, HtmlElement, KeyboardEvent, MouseEvent};
+use web_sys::{Document, Element, HtmlCanvasElement, HtmlElement, KeyboardEvent, MouseEvent, WheelEvent};
 
 struct State {
     app: App,
@@ -20,6 +20,8 @@ struct State {
     last_time: f64,
     fps: f32,
     hud_timer: f32,
+    tool_buttons: Vec<Element>,
+    last_tool: Option<usize>,
 }
 
 #[wasm_bindgen(start)]
@@ -50,6 +52,15 @@ async fn run() -> Result<(), String> {
     let renderer = Renderer::new(wgpu::SurfaceTarget::Canvas(canvas.clone()), w, h).await?;
     let app = vs_game::build_app();
 
+    let mut tool_buttons = Vec::new();
+    if let Ok(list) = document.query_selector_all("#toolbar button") {
+        for i in 0..list.length() {
+            if let Some(el) = list.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
+                tool_buttons.push(el);
+            }
+        }
+    }
+
     let state = Rc::new(RefCell::new(State {
         app,
         renderer,
@@ -57,10 +68,12 @@ async fn run() -> Result<(), String> {
         last_time: now(),
         fps: 60.0,
         hud_timer: 0.0,
+        tool_buttons,
+        last_tool: None,
     }));
 
     install_input(&document, &canvas, state.clone())?;
-    show_overlay("Click to play — WASD move · Space jump · Shift sprint · LMB break/attack · RMB place · 1-4 select");
+    hide_overlay();
     start_frame_loop(state);
     Ok(())
 }
@@ -106,9 +119,32 @@ fn frame(s: &mut State) {
         s.canvas.set_height(h);
         s.renderer.resize(w, h);
     }
+    {
+        let mut input = s.app.world.resource_mut::<Input>();
+        input.viewport.x = s.canvas.client_width() as f32;
+        input.viewport.y = s.canvas.client_height() as f32;
+    }
 
     s.app.update(dt);
     s.renderer.render(&mut s.app.world.resource_mut::<RenderQueue>());
+
+    // The selection box follows the mouse, so update it every frame.
+    let rect = s.app.world.resource::<HudState>().select_rect;
+    if let Some(el) = element("select-rect") {
+        let style = el.style();
+        match rect {
+            Some([x0, y0, x1, y1]) => {
+                let _ = style.set_property("display", "block");
+                let _ = style.set_property("left", &format!("{x0}px"));
+                let _ = style.set_property("top", &format!("{y0}px"));
+                let _ = style.set_property("width", &format!("{}px", x1 - x0));
+                let _ = style.set_property("height", &format!("{}px", y1 - y0));
+            }
+            None => {
+                let _ = style.set_property("display", "none");
+            }
+        }
+    }
 
     s.hud_timer -= dt;
     if s.hud_timer <= 0.0 {
@@ -116,12 +152,13 @@ fn frame(s: &mut State) {
         let hud = s.app.world.resource::<HudState>();
         let st = s.renderer.stats;
         set_text("hud-status", &hud.status);
-        set_text("hud-hotbar", &hud.hotbar);
+        set_text("hud-resources", &hud.resources);
         set_text("hud-banner", &hud.banner);
+        set_text("hud-hint", &hud.hint);
         set_text(
             "hud-perf",
             &format!(
-                "{:.0} fps · {} draws · {} instances · {}k tris · {} meshes",
+                "{:.0} fps · {} draws · {} inst · {}k tris · {} meshes",
                 s.fps,
                 st.draw_calls,
                 st.instances,
@@ -129,6 +166,16 @@ fn frame(s: &mut State) {
                 st.meshes
             ),
         );
+        let tool = hud.tool;
+        if s.last_tool != Some(tool) {
+            s.last_tool = Some(tool);
+            for (i, b) in s.tool_buttons.iter().enumerate() {
+                let is_tool = b.get_attribute("data-key").is_some_and(|k| k.parse::<u8>().is_ok());
+                if is_tool {
+                    b.set_class_name(if i == tool { "active" } else { "" });
+                }
+            }
+        }
     }
 }
 
@@ -136,8 +183,12 @@ fn doc() -> Option<Document> {
     web_sys::window()?.document()
 }
 
+fn element(id: &str) -> Option<HtmlElement> {
+    doc()?.get_element_by_id(id)?.dyn_into::<HtmlElement>().ok()
+}
+
 fn set_text(id: &str, text: &str) {
-    if let Some(el) = doc().and_then(|d| d.get_element_by_id(id)) {
+    if let Some(el) = element(id) {
         if el.text_content().as_deref() != Some(text) {
             el.set_text_content(Some(text));
         }
@@ -145,36 +196,42 @@ fn set_text(id: &str, text: &str) {
 }
 
 fn show_overlay(text: &str) {
-    if let Some(el) = doc().and_then(|d| d.get_element_by_id("overlay")).and_then(|e| e.dyn_into::<HtmlElement>().ok()) {
+    if let Some(el) = element("overlay") {
         el.set_text_content(Some(text));
         let _ = el.style().set_property("display", "flex");
     }
 }
 
 fn hide_overlay() {
-    if let Some(el) = doc().and_then(|d| d.get_element_by_id("overlay")).and_then(|e| e.dyn_into::<HtmlElement>().ok()) {
+    if let Some(el) = element("overlay") {
         let _ = el.style().set_property("display", "none");
     }
 }
 
 fn map_key(code: &str) -> Option<Key> {
     Some(match code {
-        "KeyW" => Key::W,
-        "KeyA" => Key::A,
-        "KeyS" => Key::S,
-        "KeyD" => Key::D,
         "Space" => Key::Space,
         "ShiftLeft" | "ShiftRight" => Key::Shift,
+        "ControlLeft" | "ControlRight" => Key::Ctrl,
+        "Escape" => Key::Escape,
         _ => {
             if let Some(d) = code.strip_prefix("Digit") {
                 Key::Digit(d.parse().ok()?)
             } else if let Some(k) = code.strip_prefix("Key") {
-                Key::Other(k.chars().next()? as u32)
+                Key::Char(k.chars().next()?.to_ascii_uppercase())
             } else {
                 return None;
             }
         }
     })
+}
+
+/// Map a toolbar button's `data-key` to a key.
+fn map_data_key(k: &str) -> Option<Key> {
+    match k.parse::<u8>() {
+        Ok(d) => Some(Key::Digit(d)),
+        Err(_) => k.chars().next().map(|c| Key::Char(c.to_ascii_uppercase())),
+    }
 }
 
 fn map_button(b: i16) -> Option<MouseButton> {
@@ -208,13 +265,12 @@ fn listen<E: JsCast + 'static>(target: &web_sys::EventTarget, name: &str, f: imp
 
 fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefCell<State>>) -> Result<(), String> {
     let window: web_sys::EventTarget = web_sys::window().ok_or("no window")?.into();
-    let doc_target: &web_sys::EventTarget = document.as_ref();
     let canvas_target: &web_sys::EventTarget = canvas.as_ref();
 
     let s = state.clone();
     listen(&window, "keydown", move |e: KeyboardEvent| {
         if let Some(k) = map_key(&e.code()) {
-            if k == Key::Space {
+            if matches!(k, Key::Space) {
                 e.prevent_default();
             }
             if !e.repeat() {
@@ -232,18 +288,25 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
     listen(&window, "blur", move |_: web_sys::Event| with_input(&s, |i| i.release_all()))?;
 
     let s = state.clone();
-    listen(doc_target, "mousemove", move |e: MouseEvent| {
+    listen(&window, "mousemove", move |e: MouseEvent| {
         with_input(&s, |i| {
-            if i.pointer_locked {
-                i.mouse_delta.x += e.movement_x() as f32;
-                i.mouse_delta.y += e.movement_y() as f32;
-            }
+            i.cursor.x = e.client_x() as f32;
+            i.cursor.y = e.client_y() as f32;
+            i.mouse_delta.x += e.movement_x() as f32;
+            i.mouse_delta.y += e.movement_y() as f32;
         });
     })?;
     let s = state.clone();
     listen(canvas_target, "mousedown", move |e: MouseEvent| {
+        if e.button() == 1 {
+            e.prevent_default(); // no auto-scroll on middle click
+        }
         if let Some(b) = map_button(e.button()) {
-            with_input(&s, |i| i.press_button(b));
+            with_input(&s, |i| {
+                i.cursor.x = e.client_x() as f32;
+                i.cursor.y = e.client_y() as f32;
+                i.press_button(b);
+            });
         }
     })?;
     let s = state.clone();
@@ -252,34 +315,23 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             with_input(&s, |i| i.release_button(b));
         }
     })?;
+    let s = state.clone();
+    listen(canvas_target, "wheel", move |e: WheelEvent| {
+        e.prevent_default();
+        with_input(&s, |i| i.scroll += e.delta_y().signum() as f32);
+    })?;
     listen(canvas_target, "contextmenu", |e: web_sys::Event| e.prevent_default())?;
 
-    // Pointer lock: click the canvas or overlay to capture the mouse.
-    let c = canvas.clone();
-    let lock = move |_: web_sys::Event| {
-        c.request_pointer_lock();
-    };
-    listen(canvas_target, "click", lock.clone())?;
-    if let Some(overlay) = document.get_element_by_id("overlay") {
-        let overlay_target: &web_sys::EventTarget = overlay.as_ref();
-        listen(overlay_target, "click", lock)?;
-    }
-
-    let s = state;
-    let d = document.clone();
-    listen(doc_target, "pointerlockchange", move |_: web_sys::Event| {
-        let locked = d.pointer_lock_element().is_some();
-        with_input(&s, |i| {
-            i.pointer_locked = locked;
-            if !locked {
-                i.release_all();
-            }
-        });
-        if locked {
-            hide_overlay();
-        } else {
-            show_overlay("Paused — click to resume");
+    // Toolbar buttons act like their hotkeys.
+    if let Ok(list) = document.query_selector_all("#toolbar button") {
+        for idx in 0..list.length() {
+            let Some(node) = list.item(idx) else { continue };
+            let Some(el) = node.dyn_ref::<Element>() else { continue };
+            let Some(key) = el.get_attribute("data-key").as_deref().and_then(map_data_key) else { continue };
+            let s = state.clone();
+            let target: &web_sys::EventTarget = node.as_ref();
+            listen(target, "click", move |_: MouseEvent| with_input(&s, |i| i.tap_key(key)))?;
         }
-    })?;
+    }
     Ok(())
 }

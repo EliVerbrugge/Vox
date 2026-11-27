@@ -1,0 +1,8 @@
+[package]
+name = "vs-economy"
+description = "Resource stockpiles and costs, keyed by small resource ids. The game defines which resources exist."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

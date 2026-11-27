@@ -1,0 +1,69 @@
+//! Player commands: the only way player intent enters the simulation.
+//!
+//! Controls/UI push [`PlayerCommand`]s into the [`CommandQueue`]; they are applied at the start
+//! of the next fixed tick. Because the simulation is deterministic, a recorded command stream
+//! replays exactly, and lockstep multiplayer only needs to exchange commands.
+
+use bevy_ecs::prelude::*;
+use vs_core::glam::IVec2;
+use vs_core::{App, Plugin};
+
+use crate::SimSet;
+use crate::turrets::TurretKind;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesignationKind {
+    /// Remove the top block of each column.
+    Dig,
+    /// Fell trees.
+    Chop,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlayerCommand {
+    /// Send units to a world column. Their current jobs are dropped.
+    MoveUnits { units: Vec<Entity>, to: IVec2 },
+    /// Mark work in the world-space column rectangle `min..=max` (x, z).
+    Designate { kind: DesignationKind, min: IVec2, max: IVec2 },
+    /// Remove designations and blueprints in the rectangle.
+    Cancel { min: IVec2, max: IVec2 },
+    /// Blueprint a wall `height` blocks tall along the line `from -> to`.
+    BuildWall { from: IVec2, to: IVec2, height: i32 },
+    PlaceTurret { kind: TurretKind, column: IVec2 },
+    TrainWorker,
+    /// Skip the rest of the build phase and start the next wave.
+    CallWave,
+}
+
+#[derive(Resource, Debug, Default)]
+pub struct CommandQueue(pub Vec<PlayerCommand>);
+
+impl CommandQueue {
+    pub fn push(&mut self, c: PlayerCommand) {
+        self.0.push(c);
+    }
+}
+
+pub struct CommandsPlugin;
+
+impl Plugin for CommandsPlugin {
+    fn build(&self, app: &mut App) {
+        app.world.init_resource::<CommandQueue>();
+        app.fixed.add_systems(apply_commands.in_set(SimSet::Commands));
+    }
+}
+
+fn apply_commands(world: &mut World) {
+    let cmds = std::mem::take(&mut world.resource_mut::<CommandQueue>().0);
+    for cmd in cmds {
+        match cmd {
+            PlayerCommand::MoveUnits { units, to } => crate::workers::order_move(world, &units, to),
+            PlayerCommand::Designate { kind, min, max } => crate::workers::designate(world, kind, min, max),
+            PlayerCommand::Cancel { min, max } => crate::workers::cancel(world, min, max),
+            PlayerCommand::BuildWall { from, to, height } => crate::workers::build_wall(world, from, to, height),
+            PlayerCommand::PlaceTurret { kind, column } => crate::turrets::place(world, kind, column),
+            PlayerCommand::TrainWorker => crate::workers::train(world),
+            PlayerCommand::CallWave => world.resource_mut::<crate::enemy::Waves>().start_now(),
+        }
+    }
+}

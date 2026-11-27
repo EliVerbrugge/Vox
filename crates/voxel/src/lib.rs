@@ -5,6 +5,7 @@
 
 pub mod block;
 pub mod chunk;
+pub mod features;
 pub mod raycast;
 pub mod storage;
 pub mod terrain;

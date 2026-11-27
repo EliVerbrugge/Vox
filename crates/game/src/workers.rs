@@ -1,0 +1,573 @@
+﻿//! Workers and their jobs: digging, felling trees, hauling to drop-offs, building blueprints.
+//!
+//! Player designations become jobs on a [`JobBoard`]. Idle workers claim the nearest job they
+//! can do, walk there (A*), work, and haul what they gathered to the nearest drop-off that
+//! accepts it. Building fetches material from a drop-off first.
+
+use std::collections::HashSet;
+
+use bevy_ecs::prelude::*;
+use vs_combat::Health;
+use vs_core::glam::{IVec2, IVec3, Vec2, Vec3};
+use vs_core::{Aabb, App, Plugin, Position, Time};
+use vs_economy::{Cost, ResourceId};
+use vs_jobs::{JobBoard, JobId};
+use vs_physics::{CharacterBody, PhysicsConfig, move_and_slide};
+use vs_voxel::{BlockId, BlockRegistry, VoxelWorld};
+use vs_voxel_adapters::VoxelGeometry;
+
+use crate::SimSet;
+use crate::commands::DesignationKind;
+use crate::keep::{DropOff, Keep};
+use crate::nav::{Goal, Navigation};
+use crate::resources::{STONE, Stockpile, WOOD};
+use crate::world::{Blocks, Forest};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkJob {
+    Dig(IVec3),
+    /// Index into [`Forest::trees`].
+    Chop(usize),
+    Build(IVec3, BlockId),
+}
+
+/// The job board plus the set of voxels already designated (so designations don't duplicate).
+#[derive(Resource, Default)]
+pub struct Jobs {
+    pub board: JobBoard<WorkJob>,
+    /// Lookup only (never iterated), so a HashSet doesn't affect determinism.
+    reserved: HashSet<IVec3>,
+}
+
+impl Jobs {
+    fn post(&mut self, job: WorkJob, key: IVec3) {
+        if self.reserved.insert(key) {
+            self.board.post(job, key.as_vec3() + Vec3::splat(0.5));
+        }
+    }
+
+    fn rebuild_reserved(&mut self, forest: &Forest) {
+        self.reserved = self.board.iter().map(|(_, j)| job_key(&j.data, forest)).collect();
+    }
+}
+
+fn job_key(job: &WorkJob, forest: &Forest) -> IVec3 {
+    match *job {
+        WorkJob::Dig(p) | WorkJob::Build(p, _) => p,
+        WorkJob::Chop(i) => forest.trees[i].base,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Task {
+    Idle,
+    /// Walking to a player-ordered spot.
+    Move,
+    Work(JobId),
+    /// Getting building material for a job from a drop-off.
+    Fetch(JobId),
+    Deliver,
+}
+
+#[derive(Component, Debug)]
+pub struct Worker {
+    pub task: Task,
+    pub carrying: Option<(ResourceId, u32)>,
+    path: Vec<Vec3>,
+    work_left: f32,
+    stuck: f32,
+    repaths: u32,
+}
+
+impl Worker {
+    fn new() -> Self {
+        Self { task: Task::Idle, carrying: None, path: Vec::new(), work_left: 0.0, stuck: 0.0, repaths: 0 }
+    }
+
+    pub fn has_path(&self) -> bool {
+        !self.path.is_empty()
+    }
+}
+
+pub const CARRY_CAPACITY: u32 = 5;
+const SPEED: f32 = 4.2;
+const JUMP_SPEED: f32 = 8.5;
+const REACH_XZ: f32 = 2.4;
+const REACH_Y: f32 = 3.4;
+pub const WORKER_HP: f32 = 10.0;
+pub const WORKER_HALF: Vec3 = Vec3::new(0.3, 0.6, 0.3);
+const START_WORKERS: usize = 6;
+/// Ticks to wait before offering a job again after a worker couldn't reach it.
+const RETRY_TICKS: u64 = 150;
+
+pub fn train_cost() -> Cost {
+    Cost::of(&[(WOOD, 20)])
+}
+
+pub fn wall_cost() -> (ResourceId, u32) {
+    (STONE, 1)
+}
+
+pub struct WorkersPlugin;
+
+impl Plugin for WorkersPlugin {
+    fn build(&self, app: &mut App) {
+        app.world.init_resource::<Jobs>();
+        app.world.init_resource::<PhysicsConfig>();
+        let keep = app.world.resource::<Keep>().clone();
+        for i in 0..START_WORKERS {
+            let a = i as f32 / START_WORKERS as f32 * std::f32::consts::TAU;
+            let p = keep.base.as_vec3() + Vec3::new(0.5 + a.cos() * 3.5, 0.0, 0.5 + a.sin() * 3.5);
+            spawn_worker(&mut app.world, p);
+        }
+        app.fixed.add_systems(worker_ai.in_set(SimSet::Act));
+        app.fixed.add_systems((validate_jobs, worker_deaths).in_set(SimSet::Cleanup));
+    }
+}
+
+fn spawn_worker(world: &mut World, near: Vec3) {
+    let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
+    let pos = Vec3::new(near.x, ground + 0.05, near.z);
+    world.spawn((Worker::new(), CharacterBody::new(pos, WORKER_HALF), Position(pos), Health::new(WORKER_HP)));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Command handlers (called from `commands::apply_commands`)
+// ---------------------------------------------------------------------------------------------
+
+const MAX_AREA: i32 = 64;
+
+fn clamp_rect(min: IVec2, max: IVec2) -> (IVec2, IVec2) {
+    let (lo, hi) = (min.min(max), min.max(max));
+    (lo, hi.min(lo + IVec2::splat(MAX_AREA - 1)))
+}
+
+pub fn designate(world: &mut World, kind: DesignationKind, min: IVec2, max: IVec2) {
+    let (lo, hi) = clamp_rect(min, max);
+    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
+        let (vw, reg, blocks, nav, forest) = (
+            world.resource::<VoxelWorld>(),
+            world.resource::<BlockRegistry>(),
+            world.resource::<Blocks>(),
+            world.resource::<Navigation>(),
+            world.resource::<Forest>(),
+        );
+        match kind {
+            DesignationKind::Dig => {
+                for z in lo.y..=hi.y {
+                    for x in lo.x..=hi.x {
+                        let Some(top) = nav.surface_at(IVec2::new(x, z)) else { continue };
+                        let p = top - IVec3::Y;
+                        let b = vw.get(p);
+                        let def = reg.get(b);
+                        if def.solid && def.hardness > 0 && b != blocks.log && b != blocks.leaves {
+                            jobs.post(WorkJob::Dig(p), p);
+                        }
+                    }
+                }
+            }
+            DesignationKind::Chop => {
+                for (i, t) in forest.trees.iter().enumerate() {
+                    let c = IVec2::new(t.base.x, t.base.z);
+                    if c.cmpge(lo).all() && c.cmple(hi).all() && t.standing(vw, blocks.log) {
+                        jobs.post(WorkJob::Chop(i), t.base);
+                    }
+                }
+            }
+        }
+    });
+}
+
+pub fn cancel(world: &mut World, min: IVec2, max: IVec2) {
+    let (lo, hi) = clamp_rect(min, max);
+    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
+        let forest = world.resource::<Forest>();
+        jobs.board.retain(|j| {
+            let k = job_key(j, forest);
+            let c = IVec2::new(k.x, k.z);
+            !(c.cmpge(lo).all() && c.cmple(hi).all())
+        });
+        jobs.rebuild_reserved(forest);
+    });
+}
+
+pub fn build_wall(world: &mut World, from: IVec2, to: IVec2, height: i32) {
+    let wall = world.resource::<Blocks>().wall;
+    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
+        let (vw, nav, keep) = (world.resource::<VoxelWorld>(), world.resource::<Navigation>(), world.resource::<Keep>());
+        for c in line(from, to).into_iter().take(MAX_AREA as usize) {
+            let Some(surface) = nav.surface_at(c) else { continue };
+            let center = surface.as_vec3() + Vec3::splat(0.5);
+            if keep.distance_xz(center) < 0.5 || nav.grid.is_water(c - nav.grid.origin) {
+                continue;
+            }
+            for k in 0..height.clamp(1, 8) {
+                let p = surface + IVec3::Y * k;
+                if vw.get(p).is_air() {
+                    jobs.post(WorkJob::Build(p, wall), p);
+                }
+            }
+        }
+    });
+}
+
+pub fn order_move(world: &mut World, units: &[Entity], to: IVec2) {
+    const OFFSETS: [IVec2; 9] = [
+        IVec2::new(0, 0),
+        IVec2::new(1, 0),
+        IVec2::new(0, 1),
+        IVec2::new(-1, 0),
+        IVec2::new(0, -1),
+        IVec2::new(1, 1),
+        IVec2::new(-1, 1),
+        IVec2::new(1, -1),
+        IVec2::new(-1, -1),
+    ];
+    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
+        world.resource_scope(|world, nav: Mut<Navigation>| {
+            for (i, &e) in units.iter().enumerate() {
+                let Some(mut ent) = world.get_entity_mut(e).ok() else { continue };
+                let Some(pos) = ent.get::<CharacterBody>().map(|b| b.position) else { continue };
+                let Some(mut w) = ent.get_mut::<Worker>() else { continue };
+                if let Task::Work(id) | Task::Fetch(id) = w.task {
+                    jobs.board.release(id, 0);
+                }
+                let target = to + OFFSETS[i % OFFSETS.len()] * (1 + i as i32 / 9);
+                w.path = nav.find_path(pos, Goal::Near(target, 1)).unwrap_or_default();
+                w.task = Task::Move;
+                w.stuck = 0.0;
+            }
+        });
+    });
+}
+
+pub fn train(world: &mut World) {
+    let cost = train_cost();
+    if !world.resource_mut::<Stockpile>().0.spend(&cost) {
+        return;
+    }
+    let keep = world.resource::<Keep>().clone();
+    let tick = world.resource::<Time>().tick;
+    let a = (tick % 360) as f32 * 0.37;
+    let p = keep.base.as_vec3() + Vec3::new(0.5 + a.cos() * 3.0, 0.0, 0.5 + a.sin() * 3.0);
+    spawn_worker(world, p);
+}
+
+/// Grid line between two columns (Bresenham).
+pub fn line(a: IVec2, b: IVec2) -> Vec<IVec2> {
+    let mut out = Vec::new();
+    let d = (b - a).abs();
+    let s = (b - a).signum();
+    let mut err = d.x - d.y;
+    let mut p = a;
+    loop {
+        out.push(p);
+        if p == b {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 > -d.y {
+            err -= d.y;
+            p.x += s.x;
+        }
+        if e2 < d.x {
+            err += d.x;
+            p.y += s.y;
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Simulation
+// ---------------------------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn worker_ai(
+    time: Res<Time>,
+    physics: Res<PhysicsConfig>,
+    mut world: ResMut<VoxelWorld>,
+    reg: Res<BlockRegistry>,
+    blocks: Res<Blocks>,
+    forest: Res<Forest>,
+    nav: Res<Navigation>,
+    mut jobs: ResMut<Jobs>,
+    mut stock: ResMut<Stockpile>,
+    dropoffs: Query<(&DropOff, &Position), Without<Worker>>,
+    others: Query<&CharacterBody, Without<Worker>>,
+    mut workers: Query<(Entity, &mut Worker, &mut CharacterBody, &mut Position)>,
+    mut scratch: Local<Vec<Aabb>>,
+) {
+    let dt = time.fixed_dt;
+    let tick = time.tick;
+    let mut occupied: Vec<Aabb> = others.iter().map(|b| b.aabb()).collect();
+    occupied.extend(workers.iter().map(|(_, _, b, _)| b.aabb()));
+
+    for (entity, mut w, mut body, mut position) in &mut workers {
+        let agent = entity.to_bits();
+        let w = &mut *w;
+
+        // --- Move along the current path. -------------------------------------------------
+        let here = body.position;
+        let mut wish = Vec2::ZERO;
+        while let Some(&wp) = w.path.first() {
+            let d = Vec2::new(wp.x - here.x, wp.z - here.z);
+            if d.length() < 0.3 || (w.path.len() > 1 && d.length() < 0.6) {
+                w.path.remove(0);
+                continue;
+            }
+            wish = d.normalize() * SPEED;
+            break;
+        }
+        body.velocity.x = wish.x;
+        body.velocity.z = wish.y;
+        body.velocity += physics.gravity * dt;
+        let geo = VoxelGeometry { world: &world, registry: &reg };
+        let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
+        if (res.blocked[0] || res.blocked[2]) && body.grounded && wish != Vec2::ZERO {
+            body.velocity.y = JUMP_SPEED;
+        }
+        let moved = Vec2::new(body.position.x - here.x, body.position.z - here.z).length();
+        w.stuck = if wish != Vec2::ZERO && moved < SPEED * dt * 0.25 { w.stuck + dt } else { 0.0 };
+        position.0 = body.aabb().center();
+        let pos = body.position;
+
+        // Stuck for a while: re-plan from here toward the same goal.
+        if w.stuck > 1.5 {
+            w.stuck = 0.0;
+            w.repaths += 1;
+            let goal = task_goal(w.task, w.carrying, &jobs, &forest, &dropoffs, pos);
+            w.path = goal.and_then(|g| nav.find_path(pos, g)).unwrap_or_default();
+            if w.repaths > 3 {
+                abandon(w, &mut jobs, tick);
+            }
+            continue;
+        }
+
+        // --- Act on the task. ---------------------------------------------------------------
+        let job_alive = |id: JobId, jobs: &Jobs| jobs.board.get(id).is_some_and(|j| j.claimed_by == Some(agent));
+        match w.task {
+            Task::Idle => {
+                let carrying = w.carrying;
+                let job = match carrying {
+                    // Keep gathering the same resource nearby until full, then haul.
+                    Some((r, n)) if n < CARRY_CAPACITY => jobs.board.find_nearest(pos, tick, |j| {
+                        matches!(j, WorkJob::Dig(p) if blocks.dig_yield(world.get(*p)).is_none_or(|(y, _)| y == r)
+                            && p.as_vec3().distance(pos) < 12.0)
+                    }),
+                    Some(_) => None,
+                    None => jobs.board.find_nearest(pos, tick, |j| job_ready(j, &world, &reg, &stock)),
+                };
+                if let Some(id) = job {
+                    let data = jobs.board.get(id).unwrap().data;
+                    let fetch = matches!(data, WorkJob::Build(..)) && carrying.is_none();
+                    let task = if fetch { Task::Fetch(id) } else { Task::Work(id) };
+                    match task_goal(task, carrying, &jobs, &forest, &dropoffs, pos).and_then(|g| nav.find_path(pos, g)) {
+                        Some(path) => {
+                            jobs.board.claim(id, agent);
+                            start(w, task, path);
+                            w.work_left = work_time(&data, &world, &reg);
+                        }
+                        None => jobs.board.release(id, tick + RETRY_TICKS),
+                    }
+                } else if carrying.is_some() {
+                    let path = task_goal(Task::Deliver, carrying, &jobs, &forest, &dropoffs, pos)
+                        .and_then(|g| nav.find_path(pos, g))
+                        .unwrap_or_default();
+                    start(w, Task::Deliver, path);
+                }
+            }
+            Task::Move => {
+                if w.path.is_empty() {
+                    w.task = Task::Idle;
+                }
+            }
+            Task::Fetch(id) => {
+                if !job_alive(id, &jobs) {
+                    w.task = Task::Idle;
+                } else if w.path.is_empty() {
+                    let near = dropoffs.iter().any(|(d, p)| d.in_reach(p.0, pos));
+                    let (r, n) = wall_cost();
+                    if near && stock.0.take(r, n) == n {
+                        w.carrying = Some((r, n));
+                        let goal = task_goal(Task::Work(id), w.carrying, &jobs, &forest, &dropoffs, pos);
+                        let path = goal.and_then(|g| nav.find_path(pos, g)).unwrap_or_default();
+                        start(w, Task::Work(id), path);
+                    } else {
+                        abandon(w, &mut jobs, tick);
+                    }
+                }
+            }
+            Task::Work(id) => {
+                if !job_alive(id, &jobs) {
+                    w.task = Task::Idle;
+                } else if w.path.is_empty() {
+                    let job = jobs.board.get(id).unwrap();
+                    let (data, site) = (job.data, job.site);
+                    let d = site - body.aabb().center();
+                    if Vec2::new(d.x, d.z).length() > REACH_XZ || d.y.abs() > REACH_Y {
+                        abandon(w, &mut jobs, tick);
+                        continue;
+                    }
+                    w.work_left -= dt;
+                    if w.work_left > 0.0 {
+                        continue;
+                    }
+                    match data {
+                        WorkJob::Dig(p) => {
+                            let b = world.get(p);
+                            if reg.get(b).solid && reg.get(b).hardness > 0 {
+                                world.set(p, BlockId::AIR);
+                                if let Some((r, n)) = blocks.dig_yield(b) {
+                                    let have = w.carrying.map_or(0, |c| c.1);
+                                    w.carrying = Some((r, have + n));
+                                }
+                            }
+                            jobs.board.complete(id);
+                            jobs.reserved.remove(&p);
+                            w.task = Task::Idle;
+                        }
+                        WorkJob::Chop(i) => {
+                            let logs = forest.trees[i].fell(&mut world, blocks.log, blocks.leaves);
+                            jobs.board.complete(id);
+                            jobs.reserved.remove(&forest.trees[i].base);
+                            w.carrying = Some((WOOD, logs * 2));
+                            w.task = Task::Idle;
+                        }
+                        WorkJob::Build(p, block) => {
+                            let cell = Aabb::new(p.as_vec3(), p.as_vec3() + Vec3::ONE);
+                            if !world.get(p).is_air() {
+                                jobs.board.complete(id);
+                                jobs.reserved.remove(&p);
+                                w.task = Task::Idle; // keeps the material; it gets delivered back
+                            } else if occupied.iter().any(|b| b.intersects(&cell)) {
+                                w.work_left = 0.5; // someone is standing there; try again shortly
+                            } else {
+                                world.set(p, block);
+                                w.carrying = None;
+                                jobs.board.complete(id);
+                                jobs.reserved.remove(&p);
+                                w.task = Task::Idle;
+                            }
+                        }
+                    }
+                }
+            }
+            Task::Deliver => {
+                let Some((r, n)) = w.carrying else {
+                    w.task = Task::Idle;
+                    continue;
+                };
+                if dropoffs.iter().any(|(d, p)| d.accepts(r) && d.in_reach(p.0, pos)) {
+                    stock.0.add(r, n);
+                    w.carrying = None;
+                    w.task = Task::Idle;
+                } else if w.path.is_empty() {
+                    let goal = task_goal(Task::Deliver, w.carrying, &jobs, &forest, &dropoffs, pos);
+                    w.path = goal.and_then(|g| nav.find_path(pos, g)).unwrap_or_default();
+                    if w.path.is_empty() {
+                        w.stuck += 0.5; // nowhere to go; the stuck logic will eventually reset us
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn start(w: &mut Worker, task: Task, path: Vec<Vec3>) {
+    w.task = task;
+    w.path = path;
+    w.stuck = 0.0;
+    w.repaths = 0;
+}
+
+fn abandon(w: &mut Worker, jobs: &mut Jobs, tick: u64) {
+    if let Task::Work(id) | Task::Fetch(id) = w.task {
+        jobs.board.release(id, tick + RETRY_TICKS);
+    }
+    w.task = Task::Idle;
+    w.path.clear();
+    w.repaths = 0;
+}
+
+fn job_ready(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry, stock: &Stockpile) -> bool {
+    match *job {
+        WorkJob::Dig(_) | WorkJob::Chop(_) => true,
+        WorkJob::Build(p, _) => {
+            let (r, n) = wall_cost();
+            reg.is_solid(world.get(p - IVec3::Y)) && stock.0.get(r) >= n
+        }
+    }
+}
+
+fn work_time(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry) -> f32 {
+    match *job {
+        WorkJob::Dig(p) => 0.3 + 0.3 * reg.get(world.get(p)).hardness as f32,
+        WorkJob::Chop(_) => 3.0,
+        WorkJob::Build(..) => 1.0,
+    }
+}
+
+/// Where a worker should walk for `task`.
+fn task_goal(
+    task: Task,
+    carrying: Option<(ResourceId, u32)>,
+    jobs: &Jobs,
+    forest: &Forest,
+    dropoffs: &Query<(&DropOff, &Position), Without<Worker>>,
+    from: Vec3,
+) -> Option<Goal> {
+    let column = |p: IVec3| IVec2::new(p.x, p.z);
+    let nearest_dropoff = |r: Option<ResourceId>| {
+        dropoffs
+            .iter()
+            .filter(|(d, _)| r.is_none_or(|r| d.accepts(r)))
+            .min_by(|a, b| a.1.0.distance_squared(from).total_cmp(&b.1.0.distance_squared(from)))
+            .map(|(d, p)| Goal::Near(IVec2::new(p.0.x.floor() as i32, p.0.z.floor() as i32), d.path_radius()))
+    };
+    match task {
+        Task::Idle | Task::Move => None,
+        Task::Deliver => nearest_dropoff(carrying.map(|c| c.0)),
+        Task::Fetch(_) => nearest_dropoff(Some(wall_cost().0)),
+        Task::Work(id) => match jobs.board.get(id)?.data {
+            WorkJob::Dig(p) => Some(Goal::At(column(p))),
+            WorkJob::Chop(i) => Some(Goal::Beside(column(forest.trees[i].base))),
+            WorkJob::Build(p, _) => Some(Goal::Beside(column(p))),
+        },
+    }
+}
+
+/// Drop jobs whose target changed under them (e.g. an enemy broke the block first).
+fn validate_jobs(
+    time: Res<Time>,
+    world: Res<VoxelWorld>,
+    reg: Res<BlockRegistry>,
+    blocks: Res<Blocks>,
+    forest: Res<Forest>,
+    mut jobs: ResMut<Jobs>,
+) {
+    if !time.tick.is_multiple_of(15) {
+        return;
+    }
+    let before = jobs.board.len();
+    jobs.board.retain(|j| match *j {
+        WorkJob::Dig(p) => {
+            let d = reg.get(world.get(p));
+            d.solid && d.hardness > 0
+        }
+        WorkJob::Chop(i) => forest.trees[i].standing(&world, blocks.log),
+        WorkJob::Build(p, _) => world.get(p).is_air(),
+    });
+    if jobs.board.len() != before {
+        jobs.rebuild_reserved(&forest);
+    }
+}
+
+fn worker_deaths(mut commands: Commands, mut jobs: ResMut<Jobs>, q: Query<(Entity, &Health), With<Worker>>) {
+    for (e, h) in &q {
+        if h.dead() {
+            jobs.board.release_all(e.to_bits());
+            commands.entity(e).despawn();
+        }
+    }
+}

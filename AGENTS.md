@@ -92,9 +92,12 @@ connects to them only through **adapter crates**.
 | `render` | Generic GPU renderer on `wgpu`: buffers, pipelines, GPU-driven culling, indirect draws. Knows meshes and materials, not voxels | `core` |
 | `physics` | Physics interface: bodies, colliders, queries, `StaticGeometry`, character controller | `core` |
 | `physics-rapier` | Rapier backend for `physics` | `core`, `physics` |
-| `nav` | Flow fields / pathfinding over a generic cost-grid trait | `core` |
+| `nav` | Flow fields (enemies) and A* (workers) over a generic cost-grid trait | `core` |
+| `jobs` | Deterministic job board: post work at a site, agents claim the nearest | `core` |
+| `economy` | Resource stockpiles and costs keyed by small resource ids | — |
+| `combat` | Health, status effects (slow, poison), turrets, projectiles, AoE | `core` |
 | `voxel-adapters` (or one `*-voxel` crate each) | Implements `mesh`, `physics` and `nav` traits for the voxel world | `core`, `voxel`, and the interfaces it adapts |
-| `game` | Gameplay: building, resources, enemies, waves. Picks which modules to install | anything |
+| `game` | Gameplay: commands, RTS controls, workers, keep, turrets, enemies, waves, HUD. Picks which modules to install | anything |
 | `web` | WASM entry point, canvas/worker setup, HTML UI bridge | `game` and anything it wires up |
 
 Forbidden examples: `physics → voxel`, `render → voxel`, `nav → physics-rapier`,
@@ -123,6 +126,7 @@ Rust lives in `%USERPROFILE%\.cargo\bin` (it may not be on PATH in every shell).
   tab, not an embedded preview.
 - Tests (native, headless, includes a full-game smoke test): `cargo test --workspace`
 - Web compile check: `cargo check -p vs-web --target wasm32-unknown-unknown`
+- Version control: local git repo on `main`. Commit finished, tested pieces of work.
 
 ## Engineering conventions
 

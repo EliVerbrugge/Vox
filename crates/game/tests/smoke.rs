@@ -1,33 +1,76 @@
-//! Headless run of the full game: catches ECS access conflicts and logic panics without a
-//! browser or GPU.
+//! Headless runs of the full game, driven only through player commands. Catches ECS access
+//! conflicts and logic bugs without a browser or GPU.
 
-use vs_game::base::Base;
+use bevy_ecs::query::With;
+use vs_core::App;
+use vs_core::glam::IVec2;
+use vs_game::commands::{CommandQueue, DesignationKind, PlayerCommand};
 use vs_game::enemy::{Enemy, Waves};
+use vs_game::keep::Keep;
+use vs_game::resources::{STONE, Stockpile, WOOD};
+use vs_game::turrets::TurretKind;
+use vs_game::world::Blocks;
 use vs_physics::CharacterBody;
+use vs_voxel::VoxelWorld;
+
+fn run(app: &mut App, seconds: f32) {
+    let dt = 1.0 / 60.0;
+    for _ in 0..(seconds / dt) as usize {
+        app.update(dt);
+    }
+}
+
+fn send(app: &mut App, c: PlayerCommand) {
+    app.world.resource_mut::<CommandQueue>().push(c);
+}
 
 #[test]
-fn first_wave_spawns_and_advances_on_base() {
+fn workers_gather_and_build() {
     let mut app = vs_game::build_app();
-    let dt = 1.0 / 60.0;
+    run(&mut app, 1.0);
+    let stock = |app: &App, r| app.world.resource::<Stockpile>().0.get(r);
+    let (wood0, stone0) = (stock(&app, WOOD), stock(&app, STONE));
 
-    // First intermission is 20 s; run until enemies are on the field.
-    for _ in 0..(60 * 24) {
-        app.update(dt);
-    }
+    send(&mut app, PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-40, -40), max: IVec2::new(23, 23) });
+    run(&mut app, 60.0);
+    let wood1 = stock(&app, WOOD);
+    assert!(wood1 > wood0, "workers should deliver wood: {wood0} -> {wood1}");
+
+    // A short wall next to the keep, built from stockpiled stone.
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -3), to: IVec2::new(6, 3), height: 2 });
+    run(&mut app, 60.0);
+    let wall = app.world.resource::<Blocks>().wall;
+    let world = app.world.resource::<VoxelWorld>();
+    let built = (-3..=3)
+        .flat_map(|z| (0..80).map(move |y| vs_core::glam::IVec3::new(6, y, z)))
+        .filter(|&p| world.get(p) == wall)
+        .count();
+    assert!(built >= 7, "wall blocks built: {built}");
+    assert!(stock(&app, STONE) < stone0 + 50, "stone was spent");
+}
+
+#[test]
+fn waves_attack_and_turrets_fight() {
+    let mut app = vs_game::build_app();
+    run(&mut app, 0.5);
+    send(&mut app, PlayerCommand::PlaceTurret { kind: TurretKind::Frost, column: IVec2::new(5, 5) });
+    send(&mut app, PlayerCommand::CallWave);
+    run(&mut app, 8.0);
     assert_eq!(app.world.resource::<Waves>().wave, 1);
 
-    let base = app.world.resource::<Base>().center();
-    let dist = |app: &mut vs_core::App| -> (usize, f32) {
-        let mut q = app.world.query_filtered::<&CharacterBody, bevy_ecs::query::With<Enemy>>();
-        let d: Vec<f32> = q.iter(&app.world).map(|b| (b.position - base).length()).collect();
+    let keep = app.world.resource::<Keep>().center();
+    let mean_dist = |app: &mut App| -> (usize, f32) {
+        let mut q = app.world.query_filtered::<&CharacterBody, With<Enemy>>();
+        let d: Vec<f32> = q.iter(&app.world).map(|b| (b.position - keep).length()).collect();
         (d.len(), d.iter().sum::<f32>() / d.len().max(1) as f32)
     };
-    let (count, before) = dist(&mut app);
+    let (count, before) = mean_dist(&mut app);
     assert!(count > 0, "enemies should have spawned");
+    run(&mut app, 10.0);
+    let (_, after) = mean_dist(&mut app);
+    assert!(after < before - 5.0, "enemies close in on the keep: {before} -> {after}");
 
-    for _ in 0..(60 * 5) {
-        app.update(dt);
-    }
-    let (_, after) = dist(&mut app);
-    assert!(after < before - 5.0, "enemies should close in on the base: {before} -> {after}");
+    // Let the wave arrive; the turret and workers' fate don't matter, only that nothing panics
+    // and the simulation keeps progressing.
+    run(&mut app, 60.0);
 }
