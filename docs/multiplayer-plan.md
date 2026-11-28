@@ -107,7 +107,12 @@ soldiers and trading. Single player keeps working and stays deterministic.
      WebSockets: a minute of game time with orders, identical hash streams, no desync; and a
      client that stalls for 1.5 s doesn't slow the other, then catches up in step. In Chromium,
      two tabs joined, ran turns at the same pace and agreed on every hash.
-   - **Not yet:** the 30-minute soak test, and Firefox. Late join and reconnect need snapshots
+   - **Soak:** two Chromium tabs ran 31 minutes of wall-clock time (23,500 turns, 26 minutes of
+     game time: Windows timer resolution stretches the 66 ms clock) with every one of ~1,560
+     hash comparisons agreeing. Nobody gave orders and the keep was undefended, so the colony
+     may have fallen at the first wave and the rest been a paused game; the native tests cover
+     orders and combat. A soak with players actively playing is still worth doing.
+   - **Not yet:** Firefox. Late join and reconnect need snapshots
      (phase 3); for now a game starts when `--players` have joined and refuses newcomers.
    - Background tabs: frames stop, so a timer keeps pumping turns whenever frames have stopped
      for 250 ms (checking frame times, not `document.hidden`, which some embedded views get
