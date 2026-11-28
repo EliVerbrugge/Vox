@@ -65,3 +65,105 @@ fn waves_come_from_the_four_corners() {
     }
     assert!(used.iter().all(|&n| n == 2), "spread evenly over the corners: {used:?}");
 }
+
+/// Start a wave and keep only its archers (the others die on the spot).
+fn archers_only(app: &mut App) -> usize {
+    use vs_game::enemy::Enemy;
+    run(app, 0.5);
+    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::CallWave);
+    run(app, 4.0);
+    let mut q = app.world.query::<(&Enemy, &mut vs_combat::Health)>();
+    let mut archers = 0;
+    for (e, mut h) in q.iter_mut(&mut app.world) {
+        if e.ranged {
+            archers += 1;
+        } else {
+            h.hp = 0.0;
+        }
+    }
+    run(app, 0.2);
+    archers
+}
+
+#[test]
+fn archers_join_the_waves_from_wave_three() {
+    let s = EnemySettings::default();
+    assert_eq!(s.archers_from, 3);
+    let archers = |wave| (0..s.wave_size(wave)).filter(|&n| s.is_archer(wave, n)).count();
+    assert_eq!((archers(1), archers(2)), (0, 0), "no archers in the first two waves");
+    assert_eq!(archers(3), s.wave_size(3) as usize / 3, "every third enemy of wave 3 is an archer");
+    assert_eq!(EnemySettings::LEGACY.archers_from, 0, "older games never get archers");
+    // And they do turn up in play.
+    let enemies = EnemySettings { first_wave: 6, archers_from: 1, ..Default::default() };
+    let mut app = vs_game::build_app_with(&GameConfig { enemies, ..Default::default() });
+    assert_eq!(archers_only(&mut app), 2);
+}
+
+#[test]
+fn archers_shoot_from_a_distance() {
+    use bevy_ecs::query::With;
+    use vs_game::enemy::{ARCHER_RANGE, Enemy};
+    use vs_physics::CharacterBody;
+    let enemies = EnemySettings { first_wave: 3, archers_from: 1, health: 500.0, ..Default::default() };
+    let mut app = vs_game::build_app_with(&GameConfig { enemies, ..Default::default() });
+    let friendly_hp = |app: &mut App| {
+        let keep = app.world.resource::<Keep>().hp;
+        let mut q = app.world.query_filtered::<&vs_combat::Health, With<vs_game::military::Friendly>>();
+        keep + q.iter(&app.world).map(|h| h.hp).sum::<f32>()
+    };
+    assert_eq!(archers_only(&mut app), 1);
+    let before = friendly_hp(&mut app);
+    let mut closest = f32::MAX;
+    for _ in 0..300 {
+        run(&mut app, 1.0);
+        let keep = app.world.resource::<Keep>().clone();
+        let mut q = app.world.query_filtered::<&CharacterBody, With<Enemy>>();
+        for b in q.iter(&app.world) {
+            closest = closest.min(keep.distance_xz(b.position));
+        }
+    }
+    let after = friendly_hp(&mut app);
+    assert!(after < before, "the archer hurt something ({before} -> {after})");
+    assert!(closest > ARCHER_RANGE * 0.5, "it kept its distance (came within {closest:.1} of the keep)");
+}
+
+#[test]
+fn sniper_towers_outrange_archers() {
+    use vs_core::glam::IVec2;
+    use vs_game::buildings::{Building, BuildingKind};
+    use vs_game::turrets::TurretKind;
+    assert!(TurretKind::Sniper.stats().range > vs_game::enemy::ARCHER_RANGE + 10.0);
+    for t in [TurretKind::Frost, TurretKind::Blast] {
+        assert!(t.stats().range < vs_game::enemy::ARCHER_RANGE, "archers outrange {t:?} turrets");
+    }
+    let enemies = EnemySettings { first_wave: 6, archers_from: 1, damage: 0.0, ..Default::default() };
+    let mut app = vs_game::build_app_with(&GameConfig { enemies, ..Default::default() });
+    vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 40);
+    vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::IRON, 10);
+    run(&mut app, 0.5);
+    for column in [IVec2::new(5, 5), IVec2::new(-5, 5), IVec2::new(5, -5), IVec2::new(-5, -5)] {
+        app.world.resource_mut::<CommandQueue>().push(PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Sniper), column });
+        run(&mut app, 0.2);
+        let mut q = app.world.query::<&Building>();
+        if q.iter(&app.world).count() > 0 {
+            break;
+        }
+    }
+    run(&mut app, 40.0);
+    let mut q = app.world.query::<&Building>();
+    assert!(q.iter(&app.world).any(|b| b.complete), "sniper tower built");
+    let archers = archers_only(&mut app);
+    assert_eq!(archers, 2);
+    let mut cleared = false;
+    for _ in 0..300 {
+        run(&mut app, 1.0);
+        let mut q = app.world.query::<&vs_game::enemy::Enemy>();
+        if q.iter(&app.world).count() == 0 {
+            cleared = true;
+            break;
+        }
+    }
+    assert!(cleared, "the sniper tower shot every archer");
+    let mut q = app.world.query::<&vs_game::turrets::TurretMount>();
+    assert_eq!(q.iter(&app.world).count(), 1, "and still stands");
+}

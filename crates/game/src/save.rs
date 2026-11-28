@@ -77,7 +77,8 @@ pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
     &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0)];
 
 /// 0.5.0: terrain features became a generation number (0.4.0 worlds are generation 1: their
-/// caves and waterfalls must come out exactly as before), and maps gained extra rivers.
+/// caves and waterfalls must come out exactly as before), maps gained extra rivers, and waves
+/// gained archers.
 fn migrate_to_0_5_0(save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
     let world = save.get_mut("world").and_then(|w| w.as_object_mut()).ok_or("save has no world settings")?;
     let style = match world.get("terrain_features") {
@@ -87,6 +88,10 @@ fn migrate_to_0_5_0(save: &mut serde_json::Map<String, serde_json::Value>) -> Re
     };
     world.insert("terrain_features".into(), style.into());
     world.entry("extra_rivers").or_insert(0.into());
+    // Older games had no archers.
+    if let Some(e) = save.get_mut("enemy_settings").and_then(|e| e.as_object_mut()) {
+        e.entry("archers_from").or_insert(0.into());
+    }
     Ok(())
 }
 
@@ -279,6 +284,9 @@ struct SavedUnit {
     /// Soldiers: the spot they defend.
     #[serde(default)]
     guard: Option<F3>,
+    /// Enemies: an archer (ranged).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    archer: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -375,6 +383,7 @@ pub fn save(world: &mut World) -> SaveGame {
         carrying: None,
         sheltered: false,
         guard: None,
+        archer: false,
     };
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Worker)>();
     for (id, body, h, w) in q.iter(world) {
@@ -382,8 +391,8 @@ pub fn save(world: &mut World) -> SaveGame {
     }
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Soldier)>();
     save.soldiers = q.iter(world).map(|(id, body, h, s)| SavedUnit { guard: s.guard.map(f3), ..unit(id, body, h) }).collect();
-    let mut q = world.query_filtered::<(&NetId, &CharacterBody, &Health), With<Enemy>>();
-    save.enemies = q.iter(world).map(|(id, body, h)| unit(id, body, h)).collect();
+    let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Enemy)>();
+    save.enemies = q.iter(world).map(|(id, body, h, e)| SavedUnit { archer: e.ranged, ..unit(id, body, h) }).collect();
     let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>)>();
     save.buildings = q
         .iter(world)
@@ -533,7 +542,7 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
         }
     }
     for u in &save.enemies {
-        world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), Health { hp: u.hp, max: u.max_hp }));
+        world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), Health { hp: u.hp, max: u.max_hp }, u.archer));
     }
     for s in &save.buildings {
         let b = Building {

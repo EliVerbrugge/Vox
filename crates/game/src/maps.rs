@@ -143,26 +143,34 @@ pub struct EnemySettings {
     pub damage: f32,
     /// Hits a block takes per strike when enemies break walls and turrets.
     pub structure_damage: u8,
+    /// First wave with archers (ranged enemies, every third one). 0: no archers.
+    /// (Settings remembered by the menu from before archers get them; saves are migrated.)
+    #[serde(default = "archers_default")]
+    pub archers_from: u32,
+}
+
+fn archers_default() -> u32 {
+    3
 }
 
 impl Default for EnemySettings {
     fn default() -> Self {
-        Self { health: 6.0, health_per_wave: 2.0, speed: 3.5, first_wave: 8, per_wave: 4, damage: 3.0, structure_damage: 2 }
+        Self { health: 6.0, health_per_wave: 2.0, speed: 3.5, first_wave: 8, per_wave: 4, damage: 3.0, structure_damage: 2, archers_from: 3 }
     }
 }
 
 impl EnemySettings {
     /// The values every game used before enemy settings existed (save format < 0.1.0).
     pub const LEGACY: EnemySettings =
-        EnemySettings { health: 4.0, health_per_wave: 1.0, speed: 3.0, first_wave: 8, per_wave: 4, damage: 2.0, structure_damage: 1 };
+        EnemySettings { health: 4.0, health_per_wave: 1.0, speed: 3.0, first_wave: 8, per_wave: 4, damage: 2.0, structure_damage: 1, archers_from: 0 };
 
     /// Named difficulty presets for the menu.
     pub fn presets() -> [(&'static str, EnemySettings); 3] {
         let normal = EnemySettings::default();
         [
-            ("Easy", EnemySettings { health: 4.0, health_per_wave: 1.0, speed: 3.0, damage: 2.0, structure_damage: 1, first_wave: 6, per_wave: 3 }),
+            ("Easy", EnemySettings { health: 4.0, health_per_wave: 1.0, speed: 3.0, damage: 2.0, structure_damage: 1, first_wave: 6, per_wave: 3, archers_from: 4 }),
             ("Normal", normal),
-            ("Hard", EnemySettings { health: 9.0, health_per_wave: 3.0, speed: 4.2, damage: 4.0, structure_damage: 3, first_wave: 10, per_wave: 6 }),
+            ("Hard", EnemySettings { health: 9.0, health_per_wave: 3.0, speed: 4.2, damage: 4.0, structure_damage: 3, first_wave: 10, per_wave: 6, archers_from: 2 }),
         ]
     }
 
@@ -177,6 +185,7 @@ impl EnemySettings {
             per_wave: self.per_wave.min(100),
             damage: f(self.damage, 0.0, 100.0),
             structure_damage: self.structure_damage.clamp(1, 20),
+            archers_from: self.archers_from.min(1000),
         }
     }
 
@@ -186,6 +195,12 @@ impl EnemySettings {
 
     pub fn wave_hp(&self, wave: u32) -> f32 {
         self.health + self.health_per_wave * wave.saturating_sub(1) as f32
+    }
+
+    /// Is the `nth` enemy of wave `wave` (counting from 0) an archer? Every third one is, from
+    /// wave [`archers_from`](Self::archers_from) on.
+    pub fn is_archer(&self, wave: u32, nth: u32) -> bool {
+        self.archers_from > 0 && wave >= self.archers_from && nth % 3 == 2
     }
 }
 

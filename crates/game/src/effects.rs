@@ -15,17 +15,32 @@ struct Poof {
     color: [f32; 4],
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Arrow {
+    from: Vec3,
+    to: Vec3,
+    age: f32,
+}
+
 #[derive(Resource, Default)]
 pub struct Effects {
     poofs: Vec<Poof>,
+    arrows: Vec<Arrow>,
 }
 
 const POOF_SECS: f32 = 0.7;
+/// How long an arrow takes to fly (it has already hit: this is just the picture).
+const ARROW_SECS: f32 = 0.35;
 
 impl Effects {
     /// A little puff of smoke, e.g. where a unit appears.
     pub fn poof(&mut self, pos: Vec3, color: [f32; 4]) {
         self.poofs.push(Poof { pos, age: 0.0, color });
+    }
+
+    /// An arrow flying from `from` to `to`.
+    pub fn arrow(&mut self, from: Vec3, to: Vec3) {
+        self.arrows.push(Arrow { from, to, age: 0.0 });
     }
 }
 
@@ -44,6 +59,23 @@ fn draw_effects(time: Res<FrameTime>, mut fx: ResMut<Effects>, mut rq: ResMut<vs
         p.age += dt;
         p.age < POOF_SECS
     });
+    fx.arrows.retain_mut(|a| {
+        a.age += dt;
+        a.age < ARROW_SECS
+    });
+    for a in &fx.arrows {
+        let d = a.to - a.from;
+        let len = d.length();
+        if len < 1e-3 {
+            continue;
+        }
+        let dir = d / len;
+        let t = a.age / ARROW_SECS;
+        // A slight arc, highest halfway.
+        let pos = a.from + d * t + Vec3::Y * (len * 0.08 * 4.0 * t * (1.0 - t));
+        let rot = Quat::from_rotation_arc(Vec3::Z, dir);
+        crate::draw::cube(&mut rq, mesh.0, pos, Vec3::new(0.07, 0.07, 0.9), rot, [0.35, 0.25, 0.15, 1.0]);
+    }
     for p in &fx.poofs {
         let t = p.age / POOF_SECS;
         let size = 0.45 * (1.0 - t) + 0.05;

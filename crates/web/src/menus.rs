@@ -238,7 +238,7 @@ pub fn url_shortcut() -> Option<usize> {
 const ENEMY_KEY: &str = "voxel-siege.enemies";
 
 /// Input ids of the enemy settings fields.
-const ENEMY_FIELDS: [&str; 7] = ["es-health", "es-health-wave", "es-speed", "es-first", "es-per-wave", "es-damage", "es-structure"];
+const ENEMY_FIELDS: [&str; 8] = ["es-health", "es-health-wave", "es-speed", "es-first", "es-per-wave", "es-damage", "es-structure", "es-archers"];
 
 /// The last enemy settings the player chose (defaults if none or unreadable).
 pub fn load_enemy_settings() -> maps::EnemySettings {
@@ -269,6 +269,7 @@ pub fn render_enemy_settings(doc: &Document, s: &maps::EnemySettings) {
         s.per_wave.to_string(),
         s.damage.to_string(),
         s.structure_damage.to_string(),
+        s.archers_from.to_string(),
     ];
     for (id, v) in ENEMY_FIELDS.iter().zip(values) {
         if let Some(i) = input(doc, id) {
@@ -299,6 +300,7 @@ pub fn read_enemy_settings(doc: &Document, fallback: maps::EnemySettings) -> map
         per_wave: num("es-per-wave").map_or(f.per_wave, |v| v.max(0.0).round() as u32),
         damage: num("es-damage").unwrap_or(f.damage),
         structure_damage: num("es-structure").map_or(f.structure_damage, |v| v.clamp(0.0, 255.0).round() as u8),
+        archers_from: num("es-archers").map_or(f.archers_from, |v| v.max(0.0).round() as u32),
     }
     .sanitized()
 }

@@ -25,6 +25,8 @@ pub struct Enemy {
     /// Seconds spent pushing against something without making progress.
     stuck: f32,
     attack_cooldown: f32,
+    /// An archer: shoots from range instead of fighting hand to hand.
+    pub ranged: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -60,6 +62,12 @@ const CORNER_INSET: i32 = 20;
 const FIRST_INTERMISSION: f32 = 480.0;
 const INTERMISSION: f32 = 60.0;
 const SEPARATION_RADIUS: f32 = 0.9;
+/// How far archers shoot: further than frost and blast turrets reach, not as far as snipers.
+pub const ARCHER_RANGE: f32 = 20.0;
+/// Seconds between arrows.
+const ARCHER_INTERVAL: f32 = 2.0;
+/// Archers are frailer than other enemies of the same wave.
+const ARCHER_HEALTH: f32 = 0.7;
 
 pub struct EnemyPlugin;
 
@@ -111,7 +119,10 @@ fn wave_director(
         WavePhase::Spawning { left, timer } if timer <= 0.0 => {
             // Each enemy comes from the next corner of the map in turn.
             let corner = spawn_corners(&bounds)[(left % 4) as usize];
-            spawn_enemy(&mut commands, &keep, &nav, &mut rng, settings.wave_hp(waves.wave), corner, config.world.spawn_radius, &mut fx, ids.allocate());
+            let nth = settings.wave_size(waves.wave).saturating_sub(left);
+            let archer = settings.is_archer(waves.wave, nth);
+            let hp = settings.wave_hp(waves.wave) * if archer { ARCHER_HEALTH } else { 1.0 };
+            spawn_enemy(&mut commands, &keep, &nav, &mut rng, hp, archer, corner, config.world.spawn_radius, &mut fx, ids.allocate());
             WavePhase::Spawning { left: left - 1, timer: 0.5 }
         }
         WavePhase::Spawning { left, timer } => WavePhase::Spawning { left, timer: timer - dt },
@@ -130,7 +141,7 @@ pub fn spawn_corners(bounds: &crate::world::WorldBounds) -> [Vec2; 4] {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, corner: Vec2, radius: f32, fx: &mut Effects, id: NetId) {
+fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, archer: bool, corner: Vec2, radius: f32, fx: &mut Effects, id: NetId) {
     // A reachable spot near the corner (right at the corner may be water or a mountain), widening
     // the search a little each try.
     let mut spots: Vec<Vec2> = (0..24)
@@ -147,16 +158,16 @@ fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut
     }));
     for p in spots {
         let Some(pos) = nav.enemy_spawn(IVec2::new(p.x.floor() as i32, p.y.floor() as i32)) else { continue };
-        commands.spawn(enemy_bundle(id, pos, Health::new(hp)));
+        commands.spawn(enemy_bundle(id, pos, Health::new(hp), archer));
         fx.poof(pos + Vec3::Y * 0.8, [0.55, 0.45, 0.5, 1.0]);
         return;
     }
 }
 
 /// Everything an enemy entity consists of (also used when loading a save game).
-pub(crate) fn enemy_bundle(id: NetId, pos: Vec3, health: Health) -> impl Bundle {
+pub(crate) fn enemy_bundle(id: NetId, pos: Vec3, health: Health, ranged: bool) -> impl Bundle {
     (
-        Enemy { stuck: 0.0, attack_cooldown: 0.0 },
+        Enemy { stuck: 0.0, attack_cooldown: 0.0, ranged },
         id,
         Hostile,
         health,
@@ -176,9 +187,10 @@ fn enemy_ai(
     mut keep: ResMut<Keep>,
     mut damage: ResMut<BlockDamage>,
     mut q: Query<(&mut Enemy, &mut CharacterBody, &mut Position, &Status, &NetId), Without<Worker>>,
-    mut workers: Query<(&Position, &mut Health, Option<&Worker>, &NetId), (With<crate::military::Friendly>, Without<Enemy>)>,
+    mut workers: Friendlies,
     turrets: Query<(&TurretMount, &NetId)>,
     config: Res<GameConfig>,
+    mut fx: ResMut<Effects>,
     mut scratch: Local<Vec<Aabb>>,
     mut buckets: Local<HashMap<IVec2, Vec<(NetId, Vec2)>>>,
 ) {
@@ -210,6 +222,8 @@ fn enemy_ai(
                 keep.hp = (keep.hp - settings.damage * KEEP_DAMAGE_FACTOR).max(0.0);
                 enemy.attack_cooldown = ATTACK_INTERVAL;
             }
+        } else if enemy.ranged && archer_shoots(&mut enemy, &body, &world, &registry, &mut keep, &mut workers, &pillars, &mut digs, &mut fx, settings) {
+            // Standing still and shooting.
         } else {
             // Hit a worker in reach, otherwise march.
             let center = body.aabb().center();
@@ -317,6 +331,90 @@ fn enemy_ai(
             world.set(v, BlockId::AIR);
         }
     }
+}
+
+type Friendlies<'w, 's> =
+    Query<'w, 's, (&'static Position, &'static mut Health, Option<&'static Worker>, &'static NetId), (With<crate::military::Friendly>, Without<Enemy>)>;
+
+/// An archer with something in range and in sight shoots at it (an arrow whenever it's ready)
+/// and returns true: it stands still meanwhile. Targets, in order: the nearest friendly unit,
+/// the nearest turret pillar, the keep. Arrows hit instantly.
+#[allow(clippy::too_many_arguments)]
+fn archer_shoots(
+    enemy: &mut Enemy,
+    body: &CharacterBody,
+    world: &VoxelWorld,
+    registry: &BlockRegistry,
+    keep: &mut Keep,
+    workers: &mut Friendlies,
+    pillars: &[(NetId, IVec3)],
+    digs: &mut Vec<IVec3>,
+    fx: &mut Effects,
+    settings: &crate::maps::EnemySettings,
+) -> bool {
+    let eye = body.aabb().center() + Vec3::Y * 0.5;
+    let range2 = ARCHER_RANGE * ARCHER_RANGE;
+    let ready = enemy.attack_cooldown <= 0.0;
+    let clear = |to: Vec3| line_clear(world, registry, eye, to);
+
+    let victim = workers
+        .iter_mut()
+        .filter(|(p, h, w, _)| !w.is_some_and(|w| w.sheltered) && !h.dead() && p.0.distance_squared(eye) < range2)
+        .filter(|(p, ..)| clear(p.0))
+        .min_by(|a, b| a.0.0.distance_squared(eye).total_cmp(&b.0.0.distance_squared(eye)).then(a.3.cmp(b.3)));
+    if let Some((p, mut h, _, _)) = victim {
+        if ready {
+            h.damage(settings.damage);
+            fx.arrow(eye, p.0);
+            enemy.attack_cooldown = ARCHER_INTERVAL;
+        }
+        return true;
+    }
+
+    let pillar = pillars
+        .iter()
+        .map(|(_, b)| *b)
+        .filter(|b| world.get(*b) != BlockId::AIR)
+        .map(|b| b.as_vec3() + Vec3::splat(0.5))
+        .filter(|b| b.distance_squared(eye) < range2 && clear(*b))
+        .min_by(|a, b| a.distance_squared(eye).total_cmp(&b.distance_squared(eye)));
+    if let Some(b) = pillar {
+        if ready {
+            digs.push(b.floor().as_ivec3());
+            fx.arrow(eye, b);
+            enemy.attack_cooldown = ARCHER_INTERVAL;
+        }
+        return true;
+    }
+
+    if !keep.destroyed() && keep.distance_xz(body.position) < ARCHER_RANGE && (body.position.y - keep.base.y as f32).abs() < 10.0 {
+        if ready {
+            keep.hp = (keep.hp - settings.damage * KEEP_DAMAGE_FACTOR).max(0.0);
+            fx.arrow(eye, keep.center());
+            enemy.attack_cooldown = ARCHER_INTERVAL;
+        }
+        return true;
+    }
+    false
+}
+
+/// Nothing solid between `from` and `to` (ignoring the last stretch, so a target block itself
+/// doesn't count as being in the way).
+fn line_clear(world: &VoxelWorld, registry: &BlockRegistry, from: Vec3, to: Vec3) -> bool {
+    let d = to - from;
+    let len = d.length();
+    if len < 1e-3 {
+        return true;
+    }
+    let dir = d / len;
+    let mut t = 0.5;
+    while t < len - 0.8 {
+        if registry.is_solid(world.get((from + dir * t).floor().as_ivec3())) {
+            return false;
+        }
+        t += 0.4;
+    }
+    true
 }
 
 fn enemy_deaths(

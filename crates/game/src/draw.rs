@@ -85,7 +85,7 @@ fn draw_units(
     mut rq: ResMut<RenderQueue>,
     workers: Query<(Entity, &Worker, &CharacterBody, &Health)>,
     soldiers: Query<(Entity, &crate::military::Soldier, &CharacterBody, &Health)>,
-    enemies: Query<(&CharacterBody, &Health, &Status), With<Enemy>>,
+    enemies: Query<(&CharacterBody, &Health, &Status, &Enemy)>,
 ) {
     let m = mesh.0;
     for (e, w, body, h) in workers.iter().filter(|(_, w, ..)| !w.sheltered) {
@@ -121,9 +121,10 @@ fn draw_units(
             }
         }
     }
-    for (body, h, s) in &enemies {
+    for (body, h, s, enemy) in &enemies {
         let hurt = (h.hp / h.max).clamp(0.0, 1.0);
-        let mut tint = [0.85, 0.18 + 0.2 * (1.0 - hurt), 0.15, 1.0];
+        // Archers are purple; the rest red.
+        let mut tint = if enemy.ranged { [0.55, 0.16 + 0.2 * (1.0 - hurt), 0.7, 1.0] } else { [0.85, 0.18 + 0.2 * (1.0 - hurt), 0.15, 1.0] };
         if s.slowed() {
             tint = [0.45, 0.55, 1.0, 1.0];
         }
@@ -132,6 +133,11 @@ fn draw_units(
         }
         let c = body.aabb().center();
         cube(&mut rq, m, c, body.half_extents * 2.0, Quat::IDENTITY, tint);
+        if enemy.ranged {
+            // A bow at its side: a tall thin stave and its string.
+            cube(&mut rq, m, c + Vec3::new(0.48, 0.15, 0.0), Vec3::new(0.08, 1.3, 0.12), Quat::IDENTITY, [0.45, 0.3, 0.15, 1.0]);
+            cube(&mut rq, m, c + Vec3::new(0.6, 0.15, 0.0), Vec3::new(0.02, 1.2, 0.02), Quat::IDENTITY, [0.9, 0.9, 0.85, 1.0]);
+        }
         // Hurt enemies show how much they have left.
         if h.hp < h.max && !controls.selection.is_empty() {
             health_bar(&mut rq, m, c + Vec3::Y * body.half_extents.y, h);
