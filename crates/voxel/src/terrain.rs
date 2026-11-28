@@ -50,6 +50,8 @@ pub struct TerrainGen {
     /// Rich iron and gold deposits that poke out of the ground. When set, ore scattered
     /// through the rock becomes much rarer.
     pub ore_nodes: Option<OreParams>,
+    /// Extra deposits (cell x, cell z, kind) so every map has enough of each ore.
+    pub ore_overrides: Vec<(i32, i32, OreKind)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -127,7 +129,9 @@ impl TerrainGen {
         None
     }
 
-    fn node_in_cell(&self, cx: i32, cz: i32) -> Option<OreNode> {
+    /// Where a deposit in this cell would go, if the ground there allows one: its centre and
+    /// how high that ground is (0 = plains, 1 = hills, 2 = mountains).
+    fn node_spot(&self, cx: i32, cz: i32) -> Option<(i32, i32, u8)> {
         let p = self.ore_nodes?;
         let s = self.seed ^ 0x0ae5;
         let margin = 6;
@@ -143,19 +147,78 @@ impl TerrainGen {
             return None;
         }
         let rocky = self.base_height as i32 + (self.mountain_amplitude * 0.45) as i32;
-        let (chance, gold) = if base.height >= rocky - 4 {
-            (p.chance * 2.5, p.gold_share * 1.8)
+        let level = if base.height >= rocky - 4 {
+            2
         } else if base.height >= self.base_height as i32 + 4 {
-            (p.chance * 1.8, p.gold_share)
+            1
         } else {
-            (p.chance, p.gold_share * 0.6)
+            0
+        };
+        Some((x, z, level))
+    }
+
+    fn node_in_cell(&self, cx: i32, cz: i32) -> Option<OreNode> {
+        let p = self.ore_nodes?;
+        let s = self.seed ^ 0x0ae5;
+        let (x, z, level) = self.node_spot(cx, cz)?;
+        let radius = 2 + (hash3(cx, 5, cz, s) * 2.0) as i32;
+        // Deposits added so every map has enough iron and gold (see `guarantee_ores`).
+        if let Some(&(_, _, kind)) = self.ore_overrides.iter().find(|(ox, oz, _)| (*ox, *oz) == (cx, cz)) {
+            return Some(OreNode { x, z, radius, kind });
+        }
+        let (chance, gold) = match level {
+            2 => (p.chance * 2.5, p.gold_share * 1.3),
+            1 => (p.chance * 1.8, p.gold_share),
+            _ => (p.chance, p.gold_share * 0.6),
         };
         if hash3(cx, 3, cz, s) >= chance {
             return None;
         }
         let kind = if hash3(cx, 4, cz, s) < gold { OreKind::Gold } else { OreKind::Iron };
-        let radius = 2 + (hash3(cx, 5, cz, s) * 2.0) as i32;
         Some(OreNode { x, z, radius, kind })
+    }
+
+    /// Make sure the area `min..=max` has at least `iron` iron and `gold` gold deposits, adding
+    /// deposits at spots the dice passed over (highest ground first for gold). Call before
+    /// generating chunks; the same inputs always add the same deposits.
+    pub fn guarantee_ores(&mut self, min: (i32, i32), max: (i32, i32), iron: usize, gold: usize) {
+        let Some(p) = self.ore_nodes else { return };
+        let nodes = self.ore_nodes_in(min, max);
+        let have = |k: OreKind| nodes.iter().filter(|n| n.kind == k).count();
+        let (mut need_iron, mut need_gold) = (iron.saturating_sub(have(OreKind::Iron)), gold.saturating_sub(have(OreKind::Gold)));
+        if need_iron + need_gold == 0 {
+            return;
+        }
+        // Free spots inside the area, spread out by a hash so they don't bunch up in a corner.
+        let s = self.seed ^ 0x0ae5;
+        let mut free: Vec<(u8, u32, i32, i32)> = Vec::new();
+        for cz in min.1.div_euclid(p.cell)..=max.1.div_euclid(p.cell) {
+            for cx in min.0.div_euclid(p.cell)..=max.0.div_euclid(p.cell) {
+                if let Some((x, z, level)) = self.node_spot(cx, cz)
+                    && self.node_in_cell(cx, cz).is_none()
+                    && (min.0..=max.0).contains(&x)
+                    && (min.1..=max.1).contains(&z)
+                {
+                    free.push((level, (hash3(cx, 6, cz, s) * 1e6) as u32, cx, cz));
+                }
+            }
+        }
+        // Gold on the highest ground, iron wherever is left.
+        free.sort_by_key(|&(level, h, cx, cz)| (std::cmp::Reverse(level), h, cx, cz));
+        let mut added = Vec::new();
+        for &(_, _, cx, cz) in &free {
+            let kind = if need_gold > 0 {
+                need_gold -= 1;
+                OreKind::Gold
+            } else if need_iron > 0 {
+                need_iron -= 1;
+                OreKind::Iron
+            } else {
+                break;
+            };
+            added.push((cx, cz, kind));
+        }
+        self.ore_overrides.extend(added);
     }
 
     /// Every deposit whose centre lies in `min..=max` (x, z), in a fixed order.

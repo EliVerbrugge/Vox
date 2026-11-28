@@ -149,8 +149,10 @@ fn draw_turrets(
     for (t, mount, p) in &turrets {
         let yaw = Quat::from_rotation_y(f32::atan2(-t.aim.z, t.aim.x));
         cube(&mut rq, m, p.0, Vec3::splat(0.9), yaw, mount.kind.color());
-        let barrel = p.0 + Vec3::new(t.aim.x, 0.0, t.aim.z).normalize_or_zero() * 0.6 + Vec3::Y * 0.1;
-        cube(&mut rq, m, barrel, Vec3::new(0.9, 0.25, 0.25), yaw, [0.25, 0.25, 0.3, 1.0]);
+        // Snipers get a long, thin barrel.
+        let (reach, size) = if mount.kind == crate::turrets::TurretKind::Sniper { (1.1, Vec3::new(1.9, 0.14, 0.14)) } else { (0.6, Vec3::new(0.9, 0.25, 0.25)) };
+        let barrel = p.0 + Vec3::new(t.aim.x, 0.0, t.aim.z).normalize_or_zero() * reach + Vec3::Y * 0.1;
+        cube(&mut rq, m, barrel, size, yaw, [0.25, 0.25, 0.3, 1.0]);
     }
     for (proj, p) in &projectiles {
         let (size, tint) = if proj.aoe_radius > 0.0 { (0.4, [1.0, 0.6, 0.2, 1.0]) } else { (0.22, [0.7, 0.95, 1.0, 1.0]) };

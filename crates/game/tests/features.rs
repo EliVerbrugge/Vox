@@ -379,3 +379,64 @@ fn iron_and_gold_deposits_poke_out_of_the_ground() {
     let legacy = vs_game::build_app_with(&vs_game::maps::GameConfig { world: vs_game::maps::WorldSettings::LEGACY, ..Default::default() });
     assert!(legacy.world.resource::<OreDeposits>().0.is_empty());
 }
+
+#[test]
+fn every_map_has_iron_and_gold_deposits() {
+    use vs_game::maps::{GameConfig, MapChoice, blank_map, presets};
+    use vs_game::world::{MIN_GOLD_DEPOSITS, MIN_IRON_DEPOSITS, OreDeposits};
+    use vs_voxel::biomes::Biome;
+    let mut maps: Vec<(String, MapChoice)> = presets().into_iter().map(|p| (p.name.to_string(), p.map)).collect();
+    maps.push(("blank".into(), MapChoice::Painted(blank_map())));
+    // Nearly all water: one island of plains. The dice alone would give almost nothing.
+    let mut sea = blank_map();
+    for z in 0..64 {
+        for x in 0..64 {
+            sea.set(x, z, Biome::Water);
+        }
+    }
+    sea.paint(32, 32, 12, Biome::Plains);
+    maps.push(("island".into(), MapChoice::Painted(sea)));
+    for (name, map) in maps {
+        let app = vs_game::build_app_with(&GameConfig { map, ..Default::default() });
+        let d = app.world.resource::<OreDeposits>().0.clone();
+        let (iron, gold) = (d.iter().filter(|d| !d.gold).count(), d.iter().filter(|d| d.gold).count());
+        assert!(iron >= MIN_IRON_DEPOSITS && gold >= MIN_GOLD_DEPOSITS, "{name}: {iron} iron, {gold} gold");
+        assert!(gold <= iron, "{name}: iron should be more common than gold ({iron} iron, {gold} gold)");
+        let (world, blocks) = (app.world.resource::<VoxelWorld>(), app.world.resource::<Blocks>());
+        for dep in &d {
+            assert!(dep.remaining(world, blocks) > 0, "{name}: deposit at {:?} has ore", dep.center);
+        }
+    }
+}
+
+#[test]
+fn sniper_towers_reach_far_but_fire_slowly() {
+    use vs_game::turrets::TurretKind;
+    let (sniper, frost, blast) = (TurretKind::Sniper.stats(), TurretKind::Frost.stats(), TurretKind::Blast.stats());
+    assert!(sniper.range >= 2.0 * blast.range.max(frost.range), "much larger range");
+    assert!(sniper.fire_interval >= 2.0 * blast.fire_interval.max(frost.fire_interval), "much slower fire");
+    // In play: a tower out at the edge of the keep's clearing picks off enemies long before
+    // they reach it.
+    use vs_game::buildings::{Building, BuildingKind};
+    let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig {
+        enemies: vs_game::maps::EnemySettings { first_wave: 4, health: 9.0, damage: 0.0, ..Default::default() },
+        ..Default::default()
+    });
+    vs_game::storage::add_to_keep(&mut app.world, STONE, 40);
+    vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::IRON, 10);
+    run(&mut app, 0.5);
+    for column in [IVec2::new(5, 5), IVec2::new(-5, 5), IVec2::new(5, -5), IVec2::new(-5, -5)] {
+        send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Sniper), column });
+        run(&mut app, 0.2);
+        let mut q = app.world.query::<&Building>();
+        if q.iter(&app.world).count() > 0 {
+            break;
+        }
+    }
+    run(&mut app, 40.0);
+    let mut q = app.world.query::<&Building>();
+    assert!(q.iter(&app.world).any(|b| b.complete), "sniper tower built");
+    send(&mut app, PlayerCommand::CallWave);
+    run(&mut app, 120.0);
+    assert!(app.world.resource::<GameStats>().enemies_killed >= 1, "the sniper got kills");
+}

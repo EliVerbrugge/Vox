@@ -60,6 +60,10 @@ impl Blocks {
 /// Height of water surfaces (rivers, lakes): the top water block is at this y.
 pub const WATER_LEVEL: i32 = 22;
 
+/// Every map has at least this many iron and gold deposits (when deposits are on).
+pub const MIN_IRON_DEPOSITS: usize = 6;
+pub const MIN_GOLD_DEPOSITS: usize = 3;
+
 /// Extent of the generated world, in chunks: x and z in `-half..half`, y in `0..height`.
 #[derive(Resource, Debug, Clone, Copy)]
 pub struct WorldBounds {
@@ -147,12 +151,17 @@ impl WorldPlugin {
             flat_area: Some((0.0, 0.0, 12.0)),
             biomes: None,
             ore_nodes: w.ore_nodes.then_some(OreParams { cell: 44, chance: 0.22, gold_share: 0.34, keep_clear: 30.0 }),
+            ore_overrides: Vec::new(),
         };
         if let crate::maps::MapChoice::Painted(m) = &config.map {
             terrain.biomes = Some(std::sync::Arc::new(w.fit(m)));
             terrain.river = None;
         }
-        Self { bounds: WorldBounds { half_chunks: w.half_chunks, height_chunks: 3 }, terrain }
+        let bounds = WorldBounds { half_chunks: w.half_chunks, height_chunks: 3 };
+        // Every map gets enough iron and gold, painted or not.
+        let (lo, hi) = (bounds.min_block(), bounds.max_block());
+        terrain.guarantee_ores((lo.x + 2, lo.z + 2), (hi.x - 2, hi.z - 2), MIN_IRON_DEPOSITS, MIN_GOLD_DEPOSITS);
+        Self { bounds, terrain }
     }
 }
 
