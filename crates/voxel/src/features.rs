@@ -259,13 +259,14 @@ pub fn place_waterfalls(world: &mut VoxelWorld, terrain: &TerrainGen, water: Blo
 /// Overhangs: shallow caves cut into the foot of steep slopes (hills, mountains, plateau
 /// cliffs), with the hillside left above as a roof. Returns each mouth (floor level).
 pub fn place_overhangs(world: &mut VoxelWorld, terrain: &TerrainGen, min: IVec3, max: IVec3, clear: Option<ClearArea>) -> Vec<IVec3> {
-    const CELL: i32 = 40;
-    const MIN_RISE: i32 = 5;
+    // Few and big: one candidate per large cell, only on tall slopes.
+    const CELL: i32 = 80;
+    const MIN_RISE: i32 = 7;
     let seed = terrain.seed ^ 0x0E4A;
     let mut out = Vec::new();
     for cz in min.z.div_euclid(CELL)..=max.z.div_euclid(CELL) {
         for cx in min.x.div_euclid(CELL)..=max.x.div_euclid(CELL) {
-            if hash2(cx, cz, seed) > 0.6 {
+            if hash2(cx, cz, seed) > 0.55 {
                 continue;
             }
             // Find the foot of a steep slope in this cell: a column with ground rising sharply
@@ -291,13 +292,13 @@ pub fn place_overhangs(world: &mut VoxelWorld, terrain: &TerrainGen, min: IVec3,
             }
             let Some((foot, d)) = found else { continue };
             let side = IVec3::new(d.z, 0, d.x);
-            let depth = 3 + (hash2(cx, cz, seed ^ 3) * 4.0) as i32; // 3..=6 deep
-            let half = 1 + (hash2(cz, cx, seed ^ 4) * 2.0) as i32; // 3..=5 wide
+            let depth = 6 + (hash2(cx, cz, seed ^ 3) * 6.0) as i32; // 6..=11 deep
+            let half = 3 + (hash2(cz, cx, seed ^ 4) * 3.0) as i32; // 7..=11 wide
             let mut carved = false;
             for i in 1..=depth {
-                // Narrower and lower further in.
+                // A tall wide mouth, narrowing and lowering further in.
                 let w = (half - i / 3).max(1);
-                let h = if i <= 2 { 4 } else { 3 };
+                let h = if i <= 3 { 6 } else if i <= 7 { 5 } else { 4 };
                 for s in -w..=w {
                     let c = foot + d * i + side * s;
                     let ground = terrain.column(c.x, c.z).height;

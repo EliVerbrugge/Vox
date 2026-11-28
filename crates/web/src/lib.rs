@@ -195,6 +195,15 @@ impl State {
                     self.show(menus::Screen::Survival);
                 }
             }
+            (Some("order"), Some("look"), Some(id)) if !self.in_menu() => {
+                // Point the camera at where this job's work is.
+                let focus = self.app.world.resource::<HudState>().orders.iter().find(|o| o.id == id as u32).and_then(|o| o.focus);
+                if let Some([x, _, z]) = focus {
+                    let mut cam = self.app.world.resource_mut::<vs_game::controls::RtsCamera>();
+                    cam.focus.x = x;
+                    cam.focus.z = z;
+                }
+            }
             (Some("order"), Some(what), Some(id)) if !self.in_menu() => {
                 use vs_game::commands::{CommandQueue, PlayerCommand};
                 let order = id as u32;
@@ -547,8 +556,9 @@ fn frame(s: &mut State) {
             let busy = if o.all_workers > 0 && o.workers >= o.all_workers { "all".to_string() } else { o.workers.to_string() };
             let cap = o.limit;
             let cancel = if o.permanent { String::new() } else { format!(r#"<button class="x" data-ui="order:cancel:{}" title="Cancel">✕</button>"#, o.id) };
+            let look = if o.focus.is_some() { format!(r#"<button class="eye" data-ui="order:look:{}" title="Show where this job is">👁</button>"#, o.id) } else { String::new() };
             jobs_html.push_str(&format!(
-                r#"<div class="job"><div class="job-head"><b>{}</b><span class="job-count">{done}/{}</span></div><div class="job-bar"><div style="width:{pct:.0}%"></div></div><div class="job-ctrl"><span title="Workers on it / allowed (set a limit with − and +)">👷 {busy} / {cap}</span><button data-ui="order:capdown:{id}" title="Fewer workers">−</button><button data-ui="order:capup:{id}" title="More workers">+</button><span class="grow"></span><button data-ui="order:up:{id}" title="Higher priority">▲</button><button data-ui="order:down:{id}" title="Lower priority">▼</button>{cancel}</div></div>"#,
+                r#"<div class="job"><div class="job-head">{look}<b>{}</b><span class="job-count">{done}/{}</span></div><div class="job-bar"><div style="width:{pct:.0}%"></div></div><div class="job-ctrl"><span title="Workers on it / allowed (set a limit with − and +)">👷 {busy} / {cap}</span><button data-ui="order:capdown:{id}" title="Fewer workers">−</button><button data-ui="order:capup:{id}" title="More workers">+</button><span class="grow"></span><button data-ui="order:up:{id}" title="Higher priority">▲</button><button data-ui="order:down:{id}" title="Lower priority">▼</button>{cancel}</div></div>"#,
                 escape(&o.label),
                 o.total,
                 id = o.id,

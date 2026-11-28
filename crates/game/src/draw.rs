@@ -32,7 +32,7 @@ impl Plugin for DrawPlugin {
         let mesh = rq.alloc_mesh();
         rq.upload(mesh, MeshData::cube([255, 255, 255, 255]));
         app.world.insert_resource(UnitMesh(mesh));
-        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_selection, draw_pallets, draw_vehicles).in_set(FrameSet::Draw));
+        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_selection, draw_pallets, draw_vehicles, draw_blueprints).in_set(FrameSet::Draw));
     }
 }
 
@@ -164,12 +164,10 @@ fn draw_jobs(mesh: Res<UnitMesh>, jobs: Res<Jobs>, forest: Res<Forest>, mut rq: 
     let m = mesh.0;
     for (_, job) in jobs.board.iter() {
         match job.data {
-            WorkJob::Build(p, _) => {
-                cube(&mut rq, m, p.as_vec3() + Vec3::splat(0.5), Vec3::splat(0.86), Quat::IDENTITY, [0.55, 0.75, 1.0, 1.0]);
-            }
-            WorkJob::Construct(p, _) => {
-                cube(&mut rq, m, p.as_vec3() + Vec3::splat(0.5), Vec3::splat(0.82), Quat::IDENTITY, [1.0, 0.86, 0.55, 1.0]);
-            }
+            // Planned wall blocks: see-through blue, like building blueprints.
+            WorkJob::Build(p, _) => ghost(&mut rq, m, p),
+            // (Building blocks are drawn from the blueprint itself, see `draw_blueprints`.)
+            WorkJob::Construct(..) => {}
             WorkJob::Harvest(origin) => {
                 let marker = origin.as_vec3() + Vec3::new(2.0, 2.6, 2.0);
                 cube(&mut rq, m, marker, Vec3::splat(0.45), Quat::IDENTITY, [1.0, 0.85, 0.3, 1.0]);
@@ -410,6 +408,28 @@ fn draw_vehicles(
                 let off = Vec3::new(-1.0 + (slot % 3) as f32 * 0.8, 0.5 + (slot / 3) as f32 * 0.55, 0.0);
                 cube(&mut rq, m, c + yaw * off, Vec3::splat(0.5), yaw, resource_color(r));
                 slot += 1;
+            }
+        }
+    }
+}
+
+/// Blueprint blue, and how see-through.
+const GHOST_TINT: [f32; 4] = [0.35, 0.62, 1.0, 1.0];
+const GHOST_OPACITY: f32 = 0.3;
+
+/// A see-through blue cube where a block is planned.
+fn ghost(rq: &mut RenderQueue, mesh: MeshId, p: IVec3) {
+    let model = Mat4::from_translation(p.as_vec3() + Vec3::splat(0.5));
+    rq.draw_ghost(mesh, Instance::new(model, GHOST_TINT), GHOST_OPACITY);
+}
+
+/// Buildings placed but not finished: every block not built yet, as a see-through blue cube
+/// (from the moment it's placed, while its materials are still on the way).
+fn draw_blueprints(mesh: Res<UnitMesh>, world: Res<vs_voxel::VoxelWorld>, mut rq: ResMut<RenderQueue>, buildings: Query<&Building>) {
+    for b in buildings.iter().filter(|b| !b.complete) {
+        for &(p, block) in &b.blocks {
+            if world.get(p) != block {
+                ghost(&mut rq, mesh.0, p);
             }
         }
     }

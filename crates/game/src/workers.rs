@@ -866,10 +866,10 @@ pub(crate) fn worker_ai(
                 let carrying = w.carrying;
                 let job = match carrying {
                     // Keep gathering the same resource nearby until full, then haul.
-                    Some((r, n)) if n < CARRY_CAPACITY => jobs.board.find_nearest(pos, tick, |j| {
-                        matches!(j, WorkJob::Dig(p) if blocks.dig_yield(world.get(*p)).is_none_or(|(y, _)| y == r)
+                    Some((r, n)) if n < CARRY_CAPACITY => jobs.board.find_nearest_where(pos, tick, |j| {
+                        matches!(j.data, WorkJob::Dig(p) if blocks.dig_yield(world.get(p)).is_none_or(|(y, _)| y == r)
                             && p.as_vec3().distance(pos) < 12.0
-                            && dig_tops.ready(*p))
+                            && dig_tops.ready(p, j.group))
                     }),
                     Some(_) => None,
                     // Highest-priority order first (nearest job within it), skipping orders at
@@ -880,11 +880,11 @@ pub(crate) fn worker_ai(
                         .iter()
                         .filter(|o| o.cap.is_none_or(|cap| busy.get(&o.id).copied().unwrap_or(0) < cap))
                         .find_map(|o| {
-                            jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, &world, &reg, &stock, &stored, &dig_tops))
+                            jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, &dig_tops))
                         })
                         .or_else(|| {
                             jobs.board.find_nearest_where(pos, tick, |j| {
-                                !ctx.priorities.contains(j.group) && job_ready(&j.data, &world, &reg, &stock, &stored, &dig_tops)
+                                !ctx.priorities.contains(j.group) && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, &dig_tops)
                             })
                         }),
                 };
@@ -1103,34 +1103,40 @@ fn abandon(w: &mut Worker, jobs: &mut Jobs, tick: u64) {
     w.repaths = 0;
 }
 
-/// Highest designated dig block per column, so excavations go down one layer at a time.
-struct DigTops(HashMap<IVec2, i32>);
+/// Highest designated dig block per column and per order, so excavations go down one layer at
+/// a time.
+struct DigTops(HashMap<IVec2, i32>, std::collections::BTreeMap<u32, i32>);
 
 impl DigTops {
     fn from_board(board: &JobBoard<WorkJob>) -> Self {
         let mut m: HashMap<IVec2, i32> = HashMap::new();
+        let mut orders = std::collections::BTreeMap::new();
         for (_, j) in board.iter() {
             if let WorkJob::Dig(p) = j.data {
                 let e = m.entry(IVec2::new(p.x, p.z)).or_insert(p.y);
                 *e = (*e).max(p.y);
+                let o = orders.entry(j.group).or_insert(p.y);
+                *o = (*o).max(p.y);
             }
         }
-        Self(m)
+        Self(m, orders)
     }
 
-    /// A block may be dug once nothing higher is still designated in its own or any
-    /// neighbouring column. Pits then deepen layer by layer, so workers never end up at the
-    /// bottom of a shaft they can't climb out of.
-    fn ready(&self, p: IVec3) -> bool {
-        (-1..=1).all(|dz| (-1..=1).all(|dx| self.0.get(&IVec2::new(p.x + dx, p.z + dz)).is_none_or(|&top| top <= p.y)))
+    /// A block may be dug once its order's higher layers are all done (the whole layer is
+    /// cleared before anyone goes deeper) and nothing higher is still designated in its own or
+    /// any neighbouring column (overlapping orders). Pits deepen evenly, so workers never end
+    /// up at the bottom of a shaft they can't climb out of.
+    fn ready(&self, p: IVec3, group: u32) -> bool {
+        self.1.get(&group).is_none_or(|&top| p.y >= top)
+            && (-1..=1).all(|dz| (-1..=1).all(|dx| self.0.get(&IVec2::new(p.x + dx, p.z + dz)).is_none_or(|&top| top <= p.y)))
     }
 }
 
 /// Can this job be started now? `stock` is what's spendable, `stored` what's physically in
 /// storage (supply trips pick up goods demands have already claimed).
-fn job_ready(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry, stock: &Stockpile, stored: &vs_economy::Stock, dig_tops: &DigTops) -> bool {
+fn job_ready(job: &WorkJob, group: u32, world: &VoxelWorld, reg: &BlockRegistry, stock: &Stockpile, stored: &vs_economy::Stock, dig_tops: &DigTops) -> bool {
     match *job {
-        WorkJob::Dig(p) => dig_tops.ready(p),
+        WorkJob::Dig(p) => dig_tops.ready(p, group),
         WorkJob::Chop(_) | WorkJob::Harvest(_) => true,
         WorkJob::Construct(p, _) => supported(world, reg, p),
         WorkJob::Build(p, _) => {

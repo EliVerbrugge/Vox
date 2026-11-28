@@ -46,6 +46,7 @@ pub struct Renderer {
     view_format: wgpu::TextureFormat,
     depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
+    ghost_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     shadow_view: wgpu::TextureView,
     shadow_bind: wgpu::BindGroup,
@@ -235,6 +236,40 @@ impl Renderer {
             cache: None,
         });
 
+        // See-through draws: blended over the solid world, without writing depth (so they never
+        // hide each other or what's behind them).
+        let ghost_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ghost pipeline"),
+            layout: Some(&main_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &buffers,
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_ghost"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: view_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let shadow_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shadow pipeline layout"),
             bind_group_layouts: &[Some(&globals_layout)],
@@ -275,6 +310,7 @@ impl Renderer {
             view_format,
             depth,
             pipeline,
+            ghost_pipeline,
             shadow_pipeline,
             shadow_view,
             shadow_bind,
@@ -333,6 +369,11 @@ impl Renderer {
         self.scratch.clear();
         self.scratch.extend(rq.draws.drain(..).filter(|(id, _)| self.meshes.contains_key(id)));
         self.scratch.sort_unstable_by_key(|(id, _)| *id);
+        // See-through draws go after the solid ones in the same instance buffer.
+        let solid = self.scratch.len();
+        let mut ghosts: Vec<(MeshId, Instance)> = rq.ghosts.drain(..).filter(|(id, _)| self.meshes.contains_key(id)).collect();
+        ghosts.sort_unstable_by_key(|(id, _)| *id);
+        self.scratch.extend(ghosts);
         if self.scratch.len() > self.instance_capacity {
             self.instance_capacity = self.scratch.len().next_power_of_two();
             self.instances = create_instance_buffer(&self.device, self.instance_capacity);
@@ -394,7 +435,7 @@ impl Renderer {
             pass.set_pipeline(&self.shadow_pipeline);
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
-            self.draw_batches(&mut pass, None);
+            self.draw_batches(&mut pass, 0..solid, None);
         }
 
         {
@@ -420,7 +461,11 @@ impl Renderer {
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_bind_group(1, &self.shadow_bind, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
-            self.draw_batches(&mut pass, Some(&mut stats));
+            self.draw_batches(&mut pass, 0..solid, Some(&mut stats));
+            if solid < self.scratch.len() {
+                pass.set_pipeline(&self.ghost_pipeline);
+                self.draw_batches(&mut pass, solid..self.scratch.len(), Some(&mut stats));
+            }
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
@@ -428,12 +473,12 @@ impl Renderer {
     }
 
     /// One instanced draw per mesh, over the sorted draw list.
-    fn draw_batches(&self, pass: &mut wgpu::RenderPass<'_>, mut stats: Option<&mut FrameStats>) {
-        let mut start = 0;
-        while start < self.scratch.len() {
+    fn draw_batches(&self, pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<usize>, mut stats: Option<&mut FrameStats>) {
+        let mut start = range.start;
+        while start < range.end {
             let id = self.scratch[start].0;
             let mut end = start + 1;
-            while end < self.scratch.len() && self.scratch[end].0 == id {
+            while end < range.end && self.scratch[end].0 == id {
                 end += 1;
             }
             let mesh = &self.meshes[&id];

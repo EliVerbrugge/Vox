@@ -53,6 +53,8 @@ pub struct OrderView {
     pub limit: u32,
     /// Every worker there is (to show "all" only when they really are all on it).
     pub all_workers: u32,
+    /// Where its work is (for the eye button that looks there), if it has any left.
+    pub focus: Option<[f32; 3]>,
     pub permanent: bool,
 }
 
@@ -210,10 +212,15 @@ fn update_hud(
     h.menu = menu.open.then_some(*menu);
     {
         let mut remaining: std::collections::BTreeMap<u32, (u32, u32)> = std::collections::BTreeMap::new();
+        // Where each order's work is: the middle of its remaining job sites.
+        let mut sites: std::collections::BTreeMap<u32, (vs_core::glam::Vec3, u32)> = std::collections::BTreeMap::new();
         for (_, j) in jobs.board.iter() {
             let e = remaining.entry(j.group).or_default();
             e.0 += 1;
             e.1 += j.claimed_by.is_some() as u32;
+            let s = sites.entry(j.group).or_default();
+            s.0 += j.site;
+            s.1 += 1;
         }
         let worker_count = workers.iter().count() as u32;
         h.orders = priorities
@@ -232,6 +239,7 @@ fn update_hud(
                     limit: o.cap.unwrap_or(worker_count).min(worker_count),
                     all_workers: worker_count,
                     permanent: o.permanent,
+                    focus: sites.get(&o.id).map(|(sum, n)| (*sum / *n as f32).to_array()),
                 })
             })
             .collect();

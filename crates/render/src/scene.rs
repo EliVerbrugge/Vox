@@ -164,6 +164,8 @@ pub struct RenderQueue {
     next_id: u32,
     pub(crate) mesh_ops: Vec<MeshOp>,
     pub(crate) draws: Vec<(MeshId, Instance)>,
+    /// See-through draws (drawn after everything solid, without hiding what's behind).
+    pub(crate) ghosts: Vec<(MeshId, Instance)>,
     pub camera: Camera,
     pub sky_color: [f32; 3],
     pub lighting: Lighting,
@@ -195,8 +197,15 @@ impl RenderQueue {
         self.draws.push((mesh, instance));
     }
 
-    /// Draws queued so far this frame (the renderer drains them).
+    /// Draw `mesh` see-through this frame (e.g. a blueprint), `opacity` from 0 to 1. The
+    /// instance's tint alpha is replaced by the opacity.
+    pub fn draw_ghost(&mut self, mesh: MeshId, mut instance: Instance, opacity: f32) {
+        instance.tint[3] = opacity.clamp(0.0, 1.0);
+        self.ghosts.push((mesh, instance));
+    }
+
+    /// Draws queued so far this frame, solid and see-through (the renderer drains them).
     pub fn draw_count(&self) -> usize {
-        self.draws.len()
+        self.draws.len() + self.ghosts.len()
     }
 }

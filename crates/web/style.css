@@ -883,3 +883,7 @@ body.in-menu #minimap { display: none; }
 /* Multiplayer connection status, bottom left. */
 #net-status { position: fixed; left: 10px; bottom: 10px; font-size: 11px; color: #e8eef6; background: rgba(0,0,0,0.45); padding: 3px 8px; border-radius: 6px; z-index: 5; pointer-events: none; }
 #net-status:empty { display: none; }
+
+/* Job panel: the eye button that looks at a job. */
+.job-head .eye { background: none; border: none; padding: 0 4px 0 0; cursor: pointer; font-size: 13px; opacity: 0.75; }
+.job-head .eye:hover { opacity: 1; }

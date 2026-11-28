@@ -99,13 +99,24 @@ fn sun_visibility(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
 
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(shade(i, i.variation), 1.0);
+}
+
+// See-through draws (blueprints): lit like everything else, no colour variation; the instance
+// tint's alpha is the opacity.
+@fragment
+fn fs_ghost(i: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(shade(i, 0.0), i.variation);
+}
+
+fn shade(i: VsOut, variation: f32) -> vec3<f32> {
     let n = normalize(i.normal);
     var albedo = i.color;
 
     // Subtle per-block colour variation so large flat areas don't look like plastic.
-    if (i.variation > 0.0) {
+    if (variation > 0.0) {
         let cell = floor(i.world_pos - n * 0.01);
-        albedo *= 1.0 + (hash3(cell) - 0.5) * 0.14 * i.variation;
+        albedo *= 1.0 + (hash3(cell) - 0.5) * 0.14 * variation;
     }
 
     let time = g.camera_pos.w;
@@ -135,6 +146,5 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
 
     let dist = distance(i.world_pos, g.camera_pos.xyz);
     let fog = 1.0 - exp(-pow(dist * g.fog.a, 2.0));
-    rgb = mix(rgb, g.fog.rgb, clamp(fog, 0.0, 1.0));
-    return vec4<f32>(rgb, 1.0);
+    return mix(rgb, g.fog.rgb, clamp(fog, 0.0, 1.0));
 }

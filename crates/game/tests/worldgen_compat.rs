@@ -52,3 +52,13 @@ fn old_world_generations_never_change() {
     m.paint(42, 42, 2, Biome::Water);
     assert_eq!(fingerprint(&GameConfig { map: vs_game::maps::MapChoice::Painted(m), world: v040, ..Default::default() }), 0x918d43d865353f96, "0.4.0 painted worlds");
 }
+
+#[test]
+fn current_world_generation_is_pinned() {
+    use vs_game::maps::GameConfig;
+    let fp = fingerprint(&GameConfig::default());
+    assert_eq!(fp, CURRENT, "terrain generation 2 (0.5.0) changed: existing saves would break");
+}
+
+/// Recorded when generation 2 shipped (0.5.0).
+const CURRENT: u64 = 0x955b2262879ae601;

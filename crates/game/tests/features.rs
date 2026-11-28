@@ -564,3 +564,28 @@ fn rivers_connect_across_the_map() {
     let span_z = zs.iter().max().unwrap() - zs.iter().min().unwrap();
     assert!(span_x > 500 && span_z > 500, "one river network spans the map both ways: {span_x} x {span_z}");
 }
+
+#[test]
+fn digs_finish_each_layer_before_going_deeper() {
+    use vs_game::workers::{Jobs, WorkJob};
+    let mut app = vs_game::build_app();
+    run(&mut app, 0.5);
+    let ground = app.world.resource::<Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(12, 3), floor: ground - 4 });
+    run(&mut app, 0.2);
+    let mut layers_seen = std::collections::BTreeSet::new();
+    for _ in 0..240 {
+        run(&mut app, 0.5);
+        // The layer being worked: the highest block still to dig.
+        let Some(layer) = app.world.resource::<Jobs>().board.iter().filter_map(|(_, j)| if let WorkJob::Dig(p) = j.data { Some(p.y) } else { None }).max() else { break };
+        layers_seen.insert(layer);
+        let nav = app.world.resource::<Navigation>();
+        for z in -3..=3 {
+            for x in 8..=12 {
+                let s = nav.surface_at(IVec2::new(x, z)).unwrap().y;
+                assert!(s >= layer, "column ({x},{z}) dug to {s} while layer {layer} isn't finished");
+            }
+        }
+    }
+    assert!(layers_seen.len() >= 3, "went down several layers: {layers_seen:?}");
+}
