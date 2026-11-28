@@ -56,6 +56,8 @@ pub enum PlayerCommand {
     ShiftOrder { order: u32, delta: i32 },
     /// Change how many workers may work on an order at once.
     CapOrder { order: u32, delta: i32 },
+    /// Set the workers kept on an order and the most it may have (`None`: no max).
+    StaffOrder { order: u32, reserved: u32, max: Option<u32> },
     /// Drop an order and its remaining jobs.
     CancelOrder { order: u32 },
     TrainWorker,
@@ -114,6 +116,7 @@ pub fn apply_commands(world: &mut World) {
                 let workers = world.query_filtered::<(), With<crate::workers::Worker>>().iter(world).count() as u32;
                 world.resource_mut::<crate::orders::Orders>().adjust_cap(order, delta, workers);
             }
+            PlayerCommand::StaffOrder { order, reserved, max } => world.resource_mut::<crate::orders::Orders>().set_staff(order, reserved, max),
             PlayerCommand::CancelOrder { order } => crate::orders::cancel(world, order),
             PlayerCommand::TrainWorker => crate::workers::train(world),
             PlayerCommand::RecruitSoldier => crate::military::recruit(world),

@@ -48,6 +48,8 @@ pub struct OrderView {
     pub remaining: u32,
     pub total: u32,
     pub workers: u32,
+    /// Workers kept on it.
+    pub reserved: u32,
     pub cap: Option<u32>,
     /// How many workers may work on it: its cap, or every worker if it has none.
     pub limit: u32,
@@ -236,6 +238,7 @@ fn update_hud(
                     total: o.total.max(left),
                     workers: busy,
                     cap: o.cap,
+                    reserved: o.reserved,
                     limit: o.cap.unwrap_or(worker_count).min(worker_count),
                     all_workers: worker_count,
                     permanent: o.permanent,

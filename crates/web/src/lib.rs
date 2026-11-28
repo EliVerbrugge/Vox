@@ -212,6 +212,19 @@ impl State {
                     "down" => PlayerCommand::ShiftOrder { order, delta: 1 },
                     "capdown" => PlayerCommand::CapOrder { order, delta: -1 },
                     "capup" => PlayerCommand::CapOrder { order, delta: 1 },
+                    "workers-" | "workers+" | "max-" | "max+" => {
+                        let Some(o) = self.app.world.resource::<HudState>().orders.iter().find(|o| o.id == order).cloned() else { return };
+                        let (mut reserved, mut max) = (o.reserved, o.cap);
+                        match what {
+                            "workers-" => reserved = reserved.saturating_sub(1),
+                            "workers+" => reserved += 1,
+                            // Down from "all" starts at the workers there are.
+                            "max-" => max = Some(max.unwrap_or(o.all_workers).saturating_sub(1)),
+                            // Up past the workers there are is "all" again.
+                            _ => max = max.map(|m| m + 1).filter(|&m| m < o.all_workers),
+                        }
+                        PlayerCommand::StaffOrder { order, reserved, max }
+                    }
                     "cancel" => PlayerCommand::CancelOrder { order },
                     _ => return,
                 };
@@ -552,19 +565,36 @@ fn frame(s: &mut State) {
         for o in &orders {
             let done = o.total.saturating_sub(o.remaining);
             let pct = if o.total > 0 { done as f32 / o.total as f32 * 100.0 } else { 0.0 };
-            // "all" only when every worker is on this job; otherwise real numbers.
-            let busy = if o.all_workers > 0 && o.workers >= o.all_workers { "all".to_string() } else { o.workers.to_string() };
-            let cap = o.limit;
+            let busy = o.workers;
+            let reserved = o.reserved;
+            let max = o.cap.map_or(String::new(), |c| c.to_string());
             let cancel = if o.permanent { String::new() } else { format!(r#"<button class="x" data-ui="order:cancel:{}" title="Cancel">✕</button>"#, o.id) };
             let look = if o.focus.is_some() { format!(r#"<button class="eye" data-ui="order:look:{}" title="Show where this job is">👁</button>"#, o.id) } else { String::new() };
             jobs_html.push_str(&format!(
-                r#"<div class="job"><div class="job-head">{look}<b>{}</b><span class="job-count">{done}/{}</span></div><div class="job-bar"><div style="width:{pct:.0}%"></div></div><div class="job-ctrl"><span title="Workers on it / allowed (set a limit with − and +)">👷 {busy} / {cap}</span><button data-ui="order:capdown:{id}" title="Fewer workers">−</button><button data-ui="order:capup:{id}" title="More workers">+</button><span class="grow"></span><button data-ui="order:up:{id}" title="Higher priority">▲</button><button data-ui="order:down:{id}" title="Lower priority">▼</button>{cancel}</div></div>"#,
+                concat!(
+                    r#"<div class="job"><div class="job-head">{look}<b>{}</b><span class="job-count">👷 {busy} · {done}/{}</span></div>"#,
+                    r#"<div class="job-bar"><div style="width:{pct:.0}%"></div></div><div class="job-ctrl">"#,
+                    r#"<span class="staff" title="Workers kept on this job: idle workers come here before jobs lower down, and workers move over from other jobs to make it up">Workers"#,
+                    r#"<button data-ui="order:workers-:{id}">−</button><input type="number" min="0" data-staff="workers:{id}" value="{reserved}"><button data-ui="order:workers+:{id}">+</button></span>"#,
+                    r#"<span class="staff" title="The most workers on it at once (blank: no limit), e.g. once other jobs are done">Max"#,
+                    r#"<button data-ui="order:max-:{id}">−</button><input type="number" min="0" placeholder="all" data-staff="max:{id}" value="{max}"><button data-ui="order:max+:{id}">+</button></span>"#,
+                    r#"<span class="grow"></span><button data-ui="order:up:{id}" title="Higher priority">▲</button><button data-ui="order:down:{id}" title="Lower priority">▼</button>{cancel}</div></div>"#,
+                ),
                 escape(&o.label),
                 o.total,
                 id = o.id,
+                look = look,
+                busy = busy,
+                done = done,
+                pct = pct,
+                reserved = reserved,
+                max = max,
+                cancel = cancel,
             ));
         }
-        if jobs_html != s.last_jobs {
+        // Not while someone is typing a number into the panel (it would be wiped).
+        let typing = doc().and_then(|d| d.active_element()).is_some_and(|e| e.has_attribute("data-staff"));
+        if jobs_html != s.last_jobs && !typing {
             if let Some(panel) = element("jobs") {
                 panel.set_inner_html(&jobs_html);
             }
@@ -772,6 +802,10 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
 
     let s = state.clone();
     listen(&window, "keydown", move |e: KeyboardEvent| {
+        // Typing in a field (a job's worker count) isn't a game shortcut.
+        if e.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()).is_some() {
+            return;
+        }
         let Some(k) = map_key(&e.code()) else { return };
         with_state(&s, |st| {
             if st.in_menu() {
@@ -919,6 +953,28 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         if let Some(a) = action {
             with_state(&s, |st| st.handle_ui(&a));
         }
+    })?;
+
+    // Job panel: worker counts typed in (Enter or leaving the field).
+    let s = state.clone();
+    listen(&doc_target, "change", move |e: web_sys::Event| {
+        let Some(input) = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
+        let Some(tag) = input.get_attribute("data-staff") else { return };
+        let mut parts = tag.split(':');
+        let (Some(field), Some(Ok(order))) = (parts.next(), parts.next().map(str::parse::<u32>)) else { return };
+        let typed = input.value().trim().parse::<f64>().ok().map(|v| v.max(0.0).round() as u32);
+        let _ = input.blur();
+        with_state(&s, |st| {
+            use vs_game::commands::{CommandQueue, PlayerCommand};
+            let Some(o) = st.app.world.resource::<HudState>().orders.iter().find(|o| o.id == order).cloned() else { return };
+            let cmd = match field {
+                "workers" => PlayerCommand::StaffOrder { order, reserved: typed.unwrap_or(0), max: o.cap },
+                // Blank, or as many as there are workers: no limit.
+                _ => PlayerCommand::StaffOrder { order, reserved: o.reserved, max: typed.filter(|&m| m < o.all_workers.max(1)) },
+            };
+            st.app.world.resource_mut::<CommandQueue>().push(cmd);
+            st.last_jobs.clear();
+        });
     })?;
 
     // Loading a save game: the hidden file picker that "Load game" opens.

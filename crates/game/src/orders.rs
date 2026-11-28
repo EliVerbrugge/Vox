@@ -16,7 +16,11 @@ pub const HARVEST_ORDER: u32 = 1;
 pub struct Order {
     pub id: u32,
     pub label: String,
-    /// At most this many workers at once (`None` = no limit).
+    /// Workers kept on it: idle workers go here before anything lower on the list, and
+    /// workers come over from other orders (beyond their own reserved ones) to make it up.
+    #[serde(default)]
+    pub reserved: u32,
+    /// At most this many workers at once (`None` = no limit), e.g. when other work is done.
     pub cap: Option<u32>,
     /// Jobs the order started with.
     pub total: u32,
@@ -34,7 +38,7 @@ pub struct Orders {
 impl Default for Orders {
     fn default() -> Self {
         Self {
-            list: vec![Order { id: HARVEST_ORDER, label: "Harvest crops".into(), cap: None, total: 0, permanent: true }],
+            list: vec![Order { id: HARVEST_ORDER, label: "Harvest crops".into(), reserved: 0, cap: None, total: 0, permanent: true }],
             next: HARVEST_ORDER,
         }
     }
@@ -46,7 +50,7 @@ impl Orders {
     pub fn create(&mut self, label: impl Into<String>, jobs: u32) -> u32 {
         self.next += 1;
         let at = self.list.iter().take_while(|o| o.permanent).count();
-        self.list.insert(at, Order { id: self.next, label: label.into(), cap: None, total: jobs, permanent: false });
+        self.list.insert(at, Order { id: self.next, label: label.into(), reserved: 0, cap: None, total: jobs, permanent: false });
         self.next
     }
 
@@ -68,7 +72,7 @@ impl Orders {
             return;
         }
         let at = self.list.iter().take_while(|o| o.permanent).count();
-        self.list.insert(at, Order { id, label: label.into(), cap: None, total: jobs, permanent: false });
+        self.list.insert(at, Order { id, label: label.into(), reserved: 0, cap: None, total: jobs, permanent: false });
         self.next = self.next.max(id);
     }
 
@@ -91,6 +95,24 @@ impl Orders {
             let j = (i as i32 + delta).clamp(0, self.list.len() as i32 - 1) as usize;
             let o = self.list.remove(i);
             self.list.insert(j, o);
+        }
+    }
+
+    /// Set the workers kept on an order and its max (`None`: no max). The max is never below
+    /// the reserved count: whichever was changed wins.
+    pub fn set_staff(&mut self, id: u32, reserved: u32, cap: Option<u32>) {
+        if let Some(o) = self.list.iter_mut().find(|o| o.id == id) {
+            let (reserved, cap) = (reserved.min(10_000), cap.map(|c| c.min(10_000)));
+            match cap {
+                Some(c) if c < reserved && o.reserved != reserved => o.cap = Some(reserved),
+                Some(c) if c < reserved => {
+                    o.cap = Some(c);
+                    o.reserved = c;
+                    return;
+                }
+                c => o.cap = c,
+            }
+            o.reserved = reserved;
         }
     }
 

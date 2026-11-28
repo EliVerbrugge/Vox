@@ -766,6 +766,24 @@ pub(crate) fn worker_ai(
     let mut occupied: Vec<Aabb> = others.iter().map(|b| b.aabb()).collect();
     occupied.extend(workers.iter().filter(|(w, ..)| !w.sheltered).map(|(_, b, ..)| b.aabb()));
     let dig_tops = DigTops::from_board(&jobs.board);
+    // Orders short of the workers reserved for them that have work ready: workers on other
+    // orders beyond those orders' own reserved workers come over (idle workers first).
+    let mut short: u32 = {
+        let idle = workers.iter().filter(|(w, ..)| w.task == Task::Idle && w.carrying.is_none() && !w.sheltered).count() as u32;
+        let wanted: u32 = ctx
+            .priorities
+            .list
+            .iter()
+            .filter(|o| busy.get(&o.id).copied().unwrap_or(0) < o.reserved)
+            .filter(|o| {
+                jobs.board.iter().any(|(_, j)| {
+                    j.group == o.id && j.claimed_by.is_none() && j.retry_at <= tick && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, &dig_tops)
+                })
+            })
+            .map(|o| o.reserved - busy.get(&o.id).copied().unwrap_or(0))
+            .sum();
+        wanted.saturating_sub(idle)
+    };
     let keep_goal = Goal::Near { column: orders.keep_column, radius: orders.keep_radius, level: None };
 
     for (mut w, mut body, mut position, mut health, net_id) in &mut workers {
@@ -844,9 +862,14 @@ pub(crate) fn worker_ai(
         // --- Over an order's worker cap (it was lowered): drop the job. --------------------
         if let Task::Work(id) | Task::Fetch(id) = w.task
             && let Some(group) = jobs.board.get(id).map(|j| j.group)
-            && let Some(cap) = ctx.priorities.get(group).and_then(|o| o.cap)
-            && busy.get(&group).copied().unwrap_or(0) > cap
+            && let Some(order) = ctx.priorities.get(group)
+            && let n = busy.get(&group).copied().unwrap_or(0)
+            // Over the cap (it was lowered), or an extra hand another order has reserved.
+            && (order.cap.is_some_and(|cap| n > cap) || (short > 0 && n > order.reserved))
         {
+            if !order.cap.is_some_and(|cap| n > cap) {
+                short -= 1;
+            }
             jobs.board.release(id, 0);
             *busy.entry(group).or_default() -= 1;
             w.task = Task::Idle;
@@ -880,16 +903,17 @@ pub(crate) fn worker_ai(
                             && dig_tops.ready(p, j.group))
                     }),
                     Some(_) => None,
-                    // Highest-priority order first (nearest job within it), skipping orders at
-                    // their worker cap; jobs outside any order come last.
-                    None => ctx
-                        .priorities
-                        .list
-                        .iter()
-                        .filter(|o| o.cap.is_none_or(|cap| busy.get(&o.id).copied().unwrap_or(0) < cap))
-                        .find_map(|o| {
+                    // First orders still short of their reserved workers, then any order below
+                    // its max, highest priority first (nearest job within it); jobs outside any
+                    // order come last.
+                    None => {
+                        let on = |o: &crate::orders::Order| busy.get(&o.id).copied().unwrap_or(0);
+                        let take = |o: &crate::orders::Order| {
                             jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, &dig_tops))
-                        })
+                        };
+                        let list = &ctx.priorities.list;
+                        list.iter().filter(|o| on(o) < o.reserved).find_map(take).or_else(|| list.iter().filter(|o| o.cap.is_none_or(|cap| on(o) < cap)).find_map(take))
+                    }
                         .or_else(|| {
                             jobs.board.find_nearest_where(pos, tick, |j| {
                                 !ctx.priorities.contains(j.group) && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, &dig_tops)

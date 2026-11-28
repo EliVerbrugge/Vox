@@ -589,3 +589,39 @@ fn digs_finish_each_layer_before_going_deeper() {
     }
     assert!(layers_seen.len() >= 3, "went down several layers: {layers_seen:?}");
 }
+
+#[test]
+fn jobs_keep_their_reserved_workers_and_respect_their_max() {
+    use vs_game::orders::Orders;
+    use vs_game::workers::Jobs;
+    let mut app = vs_game::build_app();
+    run(&mut app, 0.5);
+    send(&mut app, PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: IVec2::new(-60, -60), max: IVec2::new(60, 60) });
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(6, -6), max: IVec2::new(12, 6), floor: 0 });
+    run(&mut app, 0.2);
+    let ids: Vec<u32> = app.world.resource::<Orders>().list.iter().filter(|o| !o.permanent).map(|o| o.id).collect();
+    let (dig, chop) = (ids[0], ids[1]); // newest (digging) on top
+    let on = |app: &App, order: u32| app.world.resource::<Jobs>().board.iter().filter(|(_, j)| j.group == order && j.claimed_by.is_some()).count() as u32;
+    let mut q = app.world.query_filtered::<(), With<Worker>>();
+    let workers = q.iter(&app.world).count() as u32;
+    assert!(workers >= 4, "enough workers to share ({workers})");
+
+    // Digging is on top and takes everyone, until chopping keeps two.
+    run(&mut app, 5.0);
+    send(&mut app, PlayerCommand::StaffOrder { order: chop, reserved: 2, max: None });
+    run(&mut app, 10.0);
+    assert!(on(&app, chop) >= 2, "two workers moved over to chopping ({} on it)", on(&app, chop));
+
+    // At most one digger: the rest go chopping.
+    send(&mut app, PlayerCommand::StaffOrder { order: dig, reserved: 0, max: Some(1) });
+    run(&mut app, 10.0);
+    assert!(on(&app, dig) <= 1, "digging is held to one ({} on it)", on(&app, dig));
+    // (Those carrying wood back to storage count as on no job meanwhile.)
+    assert!(on(&app, chop) >= workers / 2, "the rest chop ({} of {workers})", on(&app, chop));
+
+    // Workers above the max: the max goes up with it.
+    send(&mut app, PlayerCommand::StaffOrder { order: dig, reserved: 3, max: Some(1) });
+    run(&mut app, 0.2);
+    let o = app.world.resource::<Orders>().get(dig).unwrap().clone();
+    assert_eq!((o.reserved, o.cap), (3, Some(3)));
+}
