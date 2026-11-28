@@ -919,3 +919,87 @@ body.in-menu #minimap { display: none; }
 .job-ctrl input[type="number"]::placeholder {
   color: var(--muted);
 }
+
+/* Saved games screen. */
+.saves-folder {
+  margin: -6px 0 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.saves-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 50vh;
+  overflow-y: auto;
+  margin-bottom: 12px;
+  text-align: left;
+}
+.save-row {
+  display: flex;
+  gap: 6px;
+}
+.screen .save-row .save-load {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  text-align: left;
+}
+.save-load b {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.save-load span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.screen .save-row .x {
+  flex: none;
+  width: 40px;
+}
+.screen .save-row .x:hover {
+  background: var(--danger);
+}
+.saves-note {
+  margin: 8px 0;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+.saves-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.saves-actions .grow {
+  flex: 1;
+}
+
+/* A short message at the bottom of the screen ("Saved to …"). */
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 90px;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 32px);
+  padding: 8px 14px;
+  background: var(--panel-solid);
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  font-size: 13px;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 50;
+}
+#toast.show {
+  animation: toast 3.2s ease forwards;
+}
+@keyframes toast {
+  0%, 85% { opacity: 1; }
+  100% { opacity: 0; }
+}

@@ -101,6 +101,22 @@
 
     <input type="file" id="load-file" accept=".json,application/json" hidden>
 
+    <div id="saves-menu" class="screen front">
+      <div class="screen-panel wide">
+        <h2>Saved games</h2>
+        <p class="saves-folder" id="saves-folder"></p>
+        <div id="saves-list" class="saves-list"></div>
+        <div class="saves-actions">
+          <button data-ui="saves:folder" title="Save and load games in another folder">📁 Choose folder…</button>
+          <button data-ui="saves:file" title="Load a save file from anywhere">Open a file…</button>
+          <span class="grow"></span>
+          <button data-ui="saves:back">Back</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast"></div>
+
     <div id="main-menu" class="screen front">
       <div class="screen-panel">
         <h1>Voxel Siege</h1>

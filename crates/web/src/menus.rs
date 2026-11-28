@@ -15,6 +15,8 @@ pub enum Screen {
     Main,
     Survival,
     Editor,
+    /// Saved games in the save folder.
+    Saves,
 }
 
 pub struct Editor {
@@ -45,7 +47,7 @@ fn escape(s: &str) -> String {
 }
 
 pub fn show(doc: &Document, screen: Screen) {
-    for (id, s) in [("main-menu", Screen::Main), ("survival-menu", Screen::Survival), ("editor", Screen::Editor)] {
+    for (id, s) in [("main-menu", Screen::Main), ("survival-menu", Screen::Survival), ("editor", Screen::Editor), ("saves-menu", Screen::Saves)] {
         if let Some(e) = el(doc, id) {
             let _ = e.style().set_property("display", if screen == s { "flex" } else { "none" });
         }
@@ -303,4 +305,31 @@ pub fn read_enemy_settings(doc: &Document, fallback: maps::EnemySettings) -> map
         archers_from: num("es-archers").map_or(f.archers_from, |v| v.max(0.0).round() as u32),
     }
     .sanitized()
+}
+
+/// Fill the saved-games screen: the folder, its save files (newest first) and a note.
+pub fn render_saves(files: &[crate::disk::SaveFile], folder: Option<&str>, note: &str) {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
+    if let Some(e) = el(&doc, "saves-folder") {
+        e.set_inner_html(&match folder {
+            Some(f) => format!("Folder: <b>{}</b>", escape(f)),
+            None => "No save folder chosen yet".to_string(),
+        });
+    }
+    let mut html = String::new();
+    for (i, f) in files.iter().enumerate() {
+        let name = f.name.strip_suffix(".json").unwrap_or(&f.name);
+        html.push_str(&format!(
+            r#"<div class="save-row"><button class="save-load" data-ui="saves:load:{i}" title="Load this game"><b>{}</b><span>{} · {:.0} KB</span></button><button class="x" data-ui="saves:delete:{i}" title="Delete this save">🗑</button></div>"#,
+            escape(name),
+            crate::disk::when(f.modified),
+            f.size / 1024.0,
+        ));
+    }
+    if !note.is_empty() {
+        html.push_str(&format!(r#"<p class="saves-note">{}</p>"#, escape(note)));
+    }
+    if let Some(e) = el(&doc, "saves-list") {
+        e.set_inner_html(&html);
+    }
 }

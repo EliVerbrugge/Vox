@@ -5,6 +5,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
+mod disk;
 mod menus;
 mod net;
 mod radial;
@@ -34,6 +35,11 @@ struct State {
     last_resources: String,
     last_gameover: String,
     last_jobs: String,
+    /// This state itself, for async work (save files) to come back to.
+    me: std::rc::Weak<RefCell<State>>,
+    /// Save files listed on the saved-games screen, and where its Back button goes.
+    save_files: Vec<disk::SaveFile>,
+    saves_back: menus::Screen,
     /// Minimap terrain version last uploaded, and the offscreen canvas holding it.
     minimap_version: u32,
     minimap_terrain: Option<HtmlCanvasElement>,
@@ -90,14 +96,75 @@ impl State {
         self.show(menus::Screen::None);
     }
 
-    /// Download the running game as a save file.
+    /// Save the running game: into the save folder (asking for it the first time), or as a
+    /// download where browsers can't write to folders.
     fn save_game(&mut self) {
         let json = vs_game::save::to_json(&mut self.app.world);
         let wave = self.app.world.resource::<vs_game::enemy::Waves>().wave;
         let mins = self.app.world.resource::<vs_core::Time>().tick / (vs_game::FIXED_HZ as u64 * 60);
-        if let Err(e) = download(&format!("voxel-siege-wave{wave}-{mins}min.json"), &json) {
-            alert(&format!("Could not save: {e}"));
+        if !disk::supported() {
+            if let Err(e) = download(&format!("voxel-siege-wave{wave}-{mins}min.json"), &json) {
+                alert(&format!("Could not save: {e}"));
+            }
+            return;
         }
+        let name = disk::file_name(wave, mins);
+        wasm_bindgen_futures::spawn_local(async move {
+            match disk::write(&name, &json).await {
+                Ok(folder) => toast(&format!("Saved to {folder}/{name}")),
+                Err(e) if e.contains("abort") => toast("Not saved: no folder chosen"),
+                Err(e) => alert(&format!("Could not save: {e}")),
+            }
+        });
+    }
+
+    /// The saved-games screen (save folder), or the file picker where there are no folders.
+    fn open_saves(&mut self) {
+        if !disk::supported() {
+            if let Some(input) = element("load-file") {
+                input.click();
+            }
+            return;
+        }
+        if self.screen != menus::Screen::Saves {
+            self.saves_back = self.screen;
+        }
+        self.save_files.clear();
+        menus::render_saves(&self.save_files, None, "Reading the save folder…");
+        self.show(menus::Screen::Saves);
+        self.refresh_saves();
+    }
+
+    /// Read the save folder again and redraw the list.
+    fn refresh_saves(&self) {
+        let me = self.me.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let folder = disk::folder().await;
+            let (files, note) = match (&folder, disk::list().await) {
+                (None, _) => (Vec::new(), "No save folder yet: choose one, or save a game to pick it.".to_string()),
+                (Some(_), Ok(f)) if f.is_empty() => (f, "No saved games in this folder yet.".to_string()),
+                (Some(_), Ok(f)) => (f, String::new()),
+                (Some(_), Err(e)) => (Vec::new(), format!("Can't read the folder: {e}")),
+            };
+            menus::render_saves(&files, folder.as_deref(), &note);
+            if let Some(s) = me.upgrade() {
+                s.borrow_mut().save_files = files;
+            }
+        });
+    }
+
+    /// Load the `i`th listed save file.
+    fn load_save_file(&mut self, i: usize) {
+        let Some(file) = self.save_files.get(i).cloned() else { return };
+        let me = self.me.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = disk::read(&file.name).await.and_then(|t| vs_game::save::load_json(&t));
+            match (result, me.upgrade()) {
+                (Ok(app), Some(s)) => s.borrow_mut().load_game(app),
+                (Err(e), _) => alert(&format!("Could not load {}: {e}", file.name)),
+                _ => {}
+            }
+        });
     }
 
     /// Clicks on menu elements carrying `data-ui="…"`.
@@ -116,9 +183,47 @@ impl State {
             (Some("load-game"), ..) if self.net.is_some() => {
                 alert("Loading a save isn't possible in a multiplayer game.");
             }
-            (Some("load-game"), ..) => {
+            (Some("load-game"), ..) => self.open_saves(),
+            (Some("saves"), Some("load"), Some(i)) => self.load_save_file(i),
+            (Some("saves"), Some("delete"), Some(i)) => {
+                let Some(file) = self.save_files.get(i).cloned() else { return };
+                let sure = web_sys::window().and_then(|w| w.confirm_with_message(&format!("Delete {}? This can't be undone.", file.name)).ok());
+                if sure == Some(true) {
+                    let me = self.me.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        if let Err(e) = disk::delete(&file.name).await {
+                            alert(&format!("Could not delete {}: {e}", file.name));
+                        }
+                        if let Some(s) = me.upgrade() {
+                            s.borrow().refresh_saves();
+                        }
+                    });
+                }
+            }
+            (Some("saves"), Some("folder"), _) => {
+                let me = self.me.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    match disk::pick_folder().await {
+                        Ok(_) => {
+                            if let Some(s) = me.upgrade() {
+                                s.borrow().refresh_saves();
+                            }
+                        }
+                        Err(e) if e.contains("abort") => {}
+                        Err(e) => alert(&format!("Could not use that folder: {e}")),
+                    }
+                });
+            }
+            (Some("saves"), Some("file"), _) => {
                 if let Some(input) = d.get_element_by_id("load-file").and_then(|e| e.dyn_into::<HtmlElement>().ok()) {
                     input.click();
+                }
+            }
+            (Some("saves"), Some("back"), _) => {
+                let back = self.saves_back;
+                self.show(back);
+                if back == menus::Screen::None {
+                    self.app.world.resource_mut::<SimControl>().paused = false;
                 }
             }
             (Some("survival"), ..) => {
@@ -334,6 +439,9 @@ async fn run() -> Result<(), String> {
         last_resources: String::new(),
         last_gameover: String::new(),
         last_jobs: String::new(),
+        me: std::rc::Weak::new(),
+        save_files: Vec::new(),
+        saves_back: menus::Screen::Main,
         minimap_version: u32::MAX,
         minimap_terrain: None,
         config,
@@ -342,6 +450,7 @@ async fn run() -> Result<(), String> {
         saved: menus::load_saved(),
         net: None,
     }));
+    state.borrow_mut().me = Rc::downgrade(&state);
     set_text("game-version", &format!("v{}", vs_game::save::VERSION));
     // `?mode=mp[&server=ws://…]`: join a multiplayer game.
     let multiplayer = net::server_url();
@@ -759,6 +868,17 @@ fn chosen_enemies(d: &Document) -> vs_game::maps::EnemySettings {
     let s = menus::read_enemy_settings(d, menus::load_enemy_settings());
     menus::store_enemy_settings(&s);
     s
+}
+
+/// A short message at the bottom of the screen that fades out by itself.
+fn toast(text: &str) {
+    if let Some(t) = element("toast") {
+        t.set_text_content(Some(text));
+        // Restart the fade animation.
+        let _ = t.class_list().remove_1("show");
+        let _ = t.offset_width();
+        let _ = t.class_list().add_1("show");
+    }
 }
 
 fn alert(text: &str) {
