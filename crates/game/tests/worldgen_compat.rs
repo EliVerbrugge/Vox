@@ -54,11 +54,19 @@ fn old_world_generations_never_change() {
 }
 
 #[test]
-fn current_world_generation_is_pinned() {
-    use vs_game::maps::GameConfig;
-    let fp = fingerprint(&GameConfig::default());
-    assert_eq!(fp, CURRENT, "terrain generation 2 (0.5.0) changed: existing saves would break");
+fn generation_2_worlds_never_change() {
+    use vs_game::maps::{GameConfig, WorldSettings};
+    let world = WorldSettings { terrain_features: 2, ..Default::default() };
+    assert_eq!(fingerprint(&GameConfig { world, ..Default::default() }), 0x955b2262879ae601, "terrain generation 2 (0.5.0 overhangs) changed: existing saves would break");
 }
 
-/// Recorded when generation 2 shipped (0.5.0).
-const CURRENT: u64 = 0x955b2262879ae601;
+#[test]
+fn current_world_generation_is_pinned() {
+    use vs_game::maps::GameConfig;
+    assert_eq!(GameConfig::default().world.terrain_features, 3);
+    let fp = fingerprint(&GameConfig::default());
+    assert_eq!(fp, CURRENT, "terrain generation 3 changed: once released, existing saves would break (fingerprint {fp:#x})");
+}
+
+/// Recorded for generation 3 (varied ground). Never change it once released.
+const CURRENT: u64 = 0x9ee6ee58c52198e6;

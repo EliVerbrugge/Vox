@@ -39,6 +39,16 @@ pub struct Blocks {
     pub door: BlockId,
     /// Flowing (not source) water, from a trickle (level 1) to level 7; see `water.rs`.
     pub flowing: [BlockId; 7],
+    /// Ground variety (terrain generation 3).
+    pub gravel: BlockId,
+    pub clay: BlockId,
+    pub snow: BlockId,
+    pub slate: BlockId,
+    pub granite: BlockId,
+    pub mossy_stone: BlockId,
+    pub sandstone: BlockId,
+    /// Bridge decks and paving.
+    pub stone_bricks: BlockId,
 }
 
 impl Blocks {
@@ -46,6 +56,7 @@ impl Blocks {
     pub fn dig_yield(&self, b: BlockId) -> Option<(ResourceId, u32)> {
         match b {
             b if b == self.stone || b == self.wall || b == self.turret_base || b == self.door => Some((STONE, 1)),
+            b if [self.slate, self.granite, self.mossy_stone, self.sandstone, self.stone_bricks].contains(&b) => Some((STONE, 1)),
             b if b == self.iron_ore => Some((IRON, 1)),
             b if b == self.gold_ore => Some((GOLD, 1)),
             b if b == self.log || b == self.planks || b == self.beam => Some((WOOD, 1)),
@@ -55,7 +66,7 @@ impl Blocks {
 
     /// Blocks the player placed (walls, stairs, buildings) — what Deconstruct takes down.
     pub fn is_player_built(&self, b: BlockId) -> bool {
-        [self.wall, self.turret_base, self.planks, self.beam, self.crop_bed, self.door].contains(&b)
+        [self.wall, self.turret_base, self.planks, self.beam, self.crop_bed, self.door, self.stone_bricks].contains(&b)
     }
 }
 
@@ -206,6 +217,14 @@ impl Plugin for WorldPlugin {
             copper: def(BlockDef::solid("copper", [0.80, 0.50, 0.30], 0)),
             // A little lighter than source water, so you can see where it runs.
             flowing: std::array::from_fn(|_| def(BlockDef::liquid("flowing water", [0.32, 0.62, 0.88]))),
+            gravel: def(BlockDef::solid("gravel", [0.55, 0.53, 0.50], 1)),
+            clay: def(BlockDef::solid("clay", [0.62, 0.55, 0.50], 2)),
+            snow: def(BlockDef::solid("snow", [0.94, 0.96, 0.98], 1).with_sides([0.80, 0.83, 0.88])),
+            slate: def(BlockDef::solid("slate", [0.36, 0.38, 0.42], 5)),
+            granite: def(BlockDef::solid("granite", [0.66, 0.54, 0.50], 5)),
+            mossy_stone: def(BlockDef::solid("mossy stone", [0.45, 0.56, 0.38], 4).with_sides([0.52, 0.55, 0.50])),
+            sandstone: def(BlockDef::solid("sandstone", [0.84, 0.74, 0.52], 3)),
+            stone_bricks: def(BlockDef::solid("stone bricks", [0.62, 0.60, 0.58], 10)),
         };
         let palette = TerrainPalette {
             stone: blocks.stone,
@@ -215,6 +234,15 @@ impl Plugin for WorldPlugin {
             water: blocks.water,
             iron_ore: blocks.iron_ore,
             gold_ore: blocks.gold_ore,
+            variety: Some(vs_voxel::terrain::VarietyPalette {
+                gravel: blocks.gravel,
+                clay: blocks.clay,
+                snow: blocks.snow,
+                slate: blocks.slate,
+                granite: blocks.granite,
+                mossy_stone: blocks.mossy_stone,
+                sandstone: blocks.sandstone,
+            }),
         };
         let mut world = VoxelWorld::new();
         let b = self.bounds;

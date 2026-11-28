@@ -59,8 +59,9 @@ impl Navigation {
                 Goal::Reach { block, beside } => {
                     // Feet height minus block height: reach up to 3 blocks above the feet
                     // (e.g. the top of a windmill) or 2 below (digging down beside you).
+                    // Not while swimming: workers work from dry footing.
                     let dy = g.surface(n).y - block.y;
-                    d <= 1 && !(beside && d == 0) && (-3..=2).contains(&dy)
+                    d <= 1 && !(beside && d == 0) && (-3..=2).contains(&dy) && !g.surface(n).water
                 }
                 Goal::Near { radius, level, .. } => d <= radius && level.is_none_or(|y| (g.surface(n).y - y).abs() <= 1),
             }

@@ -98,7 +98,7 @@ impl Tool {
             Tool::Stairs => "Drag from the ground toward a wall to build stairs up onto it",
             Tool::Door => "Click for a 2-wide doorway (or drag a line): workers pass, enemies must break it",
             Tool::Block => "Click to place single blocks; click on top of one to stack",
-            Tool::Bridge => "Drag from bank to bank: a deck at bank height with arched ends",
+            Tool::Bridge => "Drag from bank to bank: a paved stone bridge with parapets, piers and arches",
             Tool::Deconstruct => "Drag over walls, buildings or turrets to take them down",
             Tool::Building(BuildingKind::Pallet) => "Click for one pallet, drag for a row, Shift+drag to fill an area",
             Tool::Building(_) => "Click to place the blueprint; workers build it",

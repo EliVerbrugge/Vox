@@ -20,6 +20,20 @@ pub struct TerrainPalette {
     pub water: BlockId,
     pub iron_ore: BlockId,
     pub gold_ore: BlockId,
+    /// Rock and ground variety (terrain generation 3 on).
+    pub variety: Option<VarietyPalette>,
+}
+
+/// Extra blocks for varied ground: riverbeds, snowy peaks, layered rock.
+#[derive(Debug, Clone, Copy)]
+pub struct VarietyPalette {
+    pub gravel: BlockId,
+    pub clay: BlockId,
+    pub snow: BlockId,
+    pub slate: BlockId,
+    pub granite: BlockId,
+    pub mossy_stone: BlockId,
+    pub sandstone: BlockId,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -59,7 +73,8 @@ pub struct TerrainGen {
     pub ore_overrides: Vec<(i32, i32, OreKind)>,
     /// Plateaus (procedural maps), caves and waterfalls, by generation: 0 none (worlds before
     /// 0.4.0), 1 the 0.4.0 style (ramped cave entrances, many waterfalls), 2 caves mostly as
-    /// overhangs in mountainsides and fewer waterfalls.
+    /// overhangs in mountainsides and fewer waterfalls, 3 as 2 plus varied ground (gravel and clay
+    /// riverbeds, snowy peaks, layered rock).
     pub features: u8,
     /// Every cell's deposit, worked out once (see [`TerrainGen::cache_ore_nodes`]).
     pub ore_cache: Option<Arc<std::collections::BTreeMap<(i32, i32), Option<OreNode>>>>,
@@ -473,7 +488,7 @@ impl TerrainGen {
                     if caves.is_some_and(|(lo, hi)| (lo..hi).contains(&y)) && self.cave_at(x, y, z) {
                         continue; // hollowed out (chunks start as air)
                     }
-                    let block = if y > h {
+                    let mut block = if y > h {
                         pal.water
                     } else if let Some(kind) = col.ore.filter(|_| y >= h - 4) {
                         // The deposit: solid ore on top, mostly ore just below.
@@ -508,11 +523,56 @@ impl TerrainGen {
                             pal.stone
                         }
                     };
+                    if self.features >= 3
+                        && let Some(v) = &pal.variety
+                    {
+                        block = self.vary(block, x, y, z, &col, pal, v, rocky);
+                    }
                     chunk.set(IVec3::new(lx, ly, lz), block);
                 }
             }
         }
         chunk
+    }
+}
+
+impl TerrainGen {
+    /// Generation 3's ground variety, on top of the block generation 2 would put at (x, y, z).
+    #[allow(clippy::too_many_arguments)]
+    fn vary(&self, block: BlockId, x: i32, y: i32, z: i32, col: &Column, pal: &TerrainPalette, v: &VarietyPalette, rocky: i32) -> BlockId {
+        let h = col.height;
+        let r = hash3(x, y, z, self.seed ^ 0x7a71);
+        let soil = block == pal.grass || block == pal.dirt || block == pal.sand;
+        // Riverbeds and lake floors: gravel with patches of clay.
+        if soil && y == h && h < self.water_level {
+            let patch = value_noise3(x as f32 / 9.0, 0.0, z as f32 / 9.0, self.seed ^ 0xc1a7);
+            return if patch > 0.25 { v.clay } else if r < 0.15 { pal.sand } else { v.gravel };
+        }
+        // Under beaches: sandstone instead of dirt.
+        if block == pal.dirt && col.beach {
+            return v.sandstone;
+        }
+        if block != pal.stone {
+            return block;
+        }
+        // Peaks: snow on top, the line wandering a little.
+        let snow_line = rocky + (self.mountain_amplitude * 0.3) as i32 + (value_noise3(x as f32 / 30.0, 1.0, z as f32 / 30.0, self.seed ^ 0x5e0) * 3.0) as i32;
+        if y == h && h >= snow_line {
+            return v.snow;
+        }
+        // Bare rock faces lower down: moss here and there.
+        if y == h && r < 0.35 {
+            return v.mossy_stone;
+        }
+        // Inside the rock: granite blobs and bands of slate that rise and fall gently.
+        if value_noise3(x as f32 / 13.0, y as f32 / 13.0, z as f32 / 13.0, self.seed ^ 0x6a2) > 0.5 {
+            return v.granite;
+        }
+        let wave = value_noise3(x as f32 / 48.0, 2.0, z as f32 / 48.0, self.seed ^ 0x51a7) * 5.0;
+        if (y as f32 + wave).rem_euclid(9.0) < 2.0 {
+            return v.slate;
+        }
+        block
     }
 }
 

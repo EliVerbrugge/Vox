@@ -40,7 +40,7 @@ pub enum PlayerCommand {
     Cancel { min: IVec2, max: IVec2 },
     /// Blueprint a wall `height` blocks tall along the line `from -> to`.
     BuildWall { from: IVec2, to: IVec2, height: i32 },
-    /// Blueprint a bridge (deck at the higher bank's level, arched ends) along the line.
+    /// Blueprint a bridge along the line (deck at the higher bank's level, parapets, piers, arches).
     BuildBridge { from: IVec2, to: IVec2 },
     /// Blueprint a doorway (workers pass, enemies must break it) along the line.
     BuildDoor { from: IVec2, to: IVec2 },

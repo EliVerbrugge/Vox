@@ -122,3 +122,54 @@ fn water_never_moves_in_an_untouched_world() {
     assert_eq!(moved, 0, "no water appeared anywhere");
     assert!(app.world.resource::<vs_game::water::WaterSim>().active.is_empty());
 }
+
+#[test]
+fn bridges_have_a_deck_parapets_and_piers_and_get_built() {
+    use vs_game::commands::{CommandQueue, PlayerCommand};
+    let mut app = vs_game::build_app();
+    vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 3000);
+    // No waves while it gets built (an undefended keep falls to the first one).
+    app.world.resource_mut::<vs_game::enemy::Waves>().phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+    run(&mut app, 0.5);
+    let (river, toward) = river_bank(&app);
+    let (near, far) = {
+        let nav = app.world.resource::<Navigation>();
+        // The far bank: past any islands (eight dry columns in a row).
+        let mut far = river;
+        while (0..8).any(|k| nav.is_water(far - IVec2::new(toward * k, 0))) {
+            far.x -= toward;
+        }
+        (river + IVec2::new(toward, 0), far)
+    };
+    let span = (far.x - near.x).abs();
+    assert!(span > 10, "a wide enough river to need piers ({span})");
+    let planned = app.world.resource::<vs_game::workers::Jobs>().board.iter().count();
+    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::BuildBridge { from: near, to: far });
+    run(&mut app, 0.2);
+    let jobs = app.world.resource::<vs_game::workers::Jobs>().board.iter().count() - planned;
+    assert!(jobs as i32 > span * 5, "deck, parapets and piers ({jobs} blocks for a span of {span})");
+
+    let left = |app: &App| app.world.resource::<vs_game::workers::Jobs>().board.iter().filter(|(_, j)| matches!(j.data, vs_game::workers::WorkJob::Build(..))).count();
+    for _ in 0..180 {
+        run(&mut app, 10.0);
+        if left(&app) == 0 {
+            break;
+        }
+    }
+    assert_eq!(left(&app), 0, "the whole bridge got built");
+
+    let blocks = *app.world.resource::<Blocks>();
+    let nav = app.world.resource::<Navigation>();
+    let deck = nav.surface_at(near).unwrap().y.max(nav.surface_at(far).unwrap().y) - 1;
+    let mid = IVec2::new((near.x + far.x) / 2, near.y);
+    assert_eq!(nav.surface_at(mid).map(|s| s.y), Some(deck + 1), "you can walk across the middle");
+    for across in [-1, 0, 1] {
+        assert_eq!(block(&app, mid.x, deck, mid.y + across), blocks.stone_bricks, "paved deck, three wide");
+    }
+    for across in [-2, 2] {
+        assert_eq!(block(&app, mid.x, deck + 1, mid.y + across), blocks.wall, "parapets on both sides");
+    }
+    // Somewhere along it a pier reaches down to the riverbed.
+    let pier = (near.x.min(far.x)..=near.x.max(far.x)).any(|x| (0..=1).all(|d| block(&app, x, WATER_LEVEL - d, near.y) == blocks.wall));
+    assert!(pier, "a pier stands in the river, its foundation below the waterline");
+}

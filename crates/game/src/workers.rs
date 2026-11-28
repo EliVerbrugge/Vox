@@ -81,7 +81,8 @@ fn replaceable(world: &VoxelWorld, reg: &BlockRegistry, blocks: &Blocks, p: IVec
 /// A block can be placed if something solid is below it or beside it (so roofs can be built
 /// out from their posts).
 fn supported(world: &VoxelWorld, reg: &BlockRegistry, p: IVec3) -> bool {
-    [IVec3::NEG_Y, IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z].iter().any(|&d| reg.is_solid(world.get(p + d)))
+    // (From above too: a pier or arch hangs from the bridge deck.)
+    [IVec3::NEG_Y, IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z, IVec3::Y].iter().any(|&d| reg.is_solid(world.get(p + d)))
 }
 
 /// Post construction jobs for a building blueprint.
@@ -259,6 +260,8 @@ fn spawn_worker(world: &mut World, near: Vec3) {
 
 /// Largest side of a designation rectangle or wall line, in blocks.
 pub const MAX_AREA: i32 = 64;
+/// Bridges get a pier about this often (blocks), arches between.
+pub const BRIDGE_SPAN: i32 = 8;
 
 pub fn clamp_rect(min: IVec2, max: IVec2) -> (IVec2, IVec2) {
     let (lo, hi) = (min.min(max), min.max(max));
@@ -375,29 +378,103 @@ impl Planner<'_> {
             .collect()
     }
 
-    /// A bridge along the line: a deck level with the higher bank, extending out from it, with
-    /// arch supports under both ends. Can span water and gaps.
-    pub fn bridge_targets(&self, from: IVec2, to: IVec2) -> Vec<IVec3> {
+    /// A bridge along the line, level with the higher bank: a paved deck three blocks wide with
+    /// a parapet along each side (taller posts every few blocks), stone piers down to the
+    /// ground or riverbed every [`BRIDGE_SPAN`] blocks, and arches springing from each pier
+    /// and bank. Can span water and gaps.
+    pub fn bridge_targets(&self, from: IVec2, to: IVec2) -> Vec<(IVec3, BlockId)> {
         let mut out = Vec::new();
         let (Some(a), Some(b)) = (self.nav.surface_at(from), self.nav.surface_at(to)) else { return out };
-        let deck = a.y.max(b.y) - 1;
+        // Level with the higher bank, and clear of the water.
+        let deck = (a.y.max(b.y) - 1).max(crate::world::WATER_LEVEL + 1);
         let cols: Vec<IVec2> = line(from, to).into_iter().take(MAX_AREA as usize).collect();
         let n = cols.len() as i32;
+        let d = to - from;
+        // Across the bridge.
+        let side = if d.x.abs() >= d.y.abs() { IVec2::Y } else { IVec2::X };
         let free = |p: IVec3| {
             let blk = self.world.get(p);
             (blk.is_air() || self.reg.is_liquid(blk) || blk == self.blocks.leaves) && !self.jobs.reserved.contains(&p)
         };
-        for (i, &c) in cols.iter().enumerate() {
-            let p = IVec3::new(c.x, deck, c.y);
-            if free(p) {
-                out.push(p);
+        let (paving, stone) = (self.blocks.stone_bricks, self.blocks.wall);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut put = |p: IVec3, blk: BlockId| {
+            if free(p) && seen.insert((p.x, p.y, p.z)) {
+                out.push((p, blk));
             }
-            // Arch: hangs one block under the deck near the ends, two at the very ends.
-            let from_end = (i as i32).min(n - 1 - i as i32);
-            for depth in 1..=(2 - from_end).max(0) {
-                let q = p - IVec3::Y * depth;
-                if free(q) {
-                    out.push(q);
+        };
+        let at = |c: IVec2, across: i32, y: i32| {
+            let q = c + side * across;
+            IVec3::new(q.x, y, q.y)
+        };
+        // Piers: evenly spaced, none right at the banks.
+        let piers: Vec<i32> = if n > BRIDGE_SPAN + 2 {
+            let count = (n - 2) / BRIDGE_SPAN;
+            let step = n as f32 / (count + 1) as f32;
+            (1..=count).map(|k| (k as f32 * step).round() as i32).collect()
+        } else {
+            Vec::new()
+        };
+        for (i, &c) in cols.iter().enumerate() {
+            let i = i as i32;
+            for across in -1..=1 {
+                put(at(c, across, deck), paving);
+            }
+            // Parapets on both edges, with a taller post every few blocks and at the ends.
+            let post = i == 0 || i == n - 1 || i % 4 == 0;
+            for across in [-2, 2] {
+                put(at(c, across, deck), paving);
+                put(at(c, across, deck + 1), stone);
+                if post {
+                    put(at(c, across, deck + 2), stone);
+                }
+            }
+            // Supports: the banks (ends) and piers. Each column's distance to the nearest one
+            // shapes the arches under the deck.
+            let to_support = piers.iter().map(|&p| (p - i).abs()).chain([i, n - 1 - i]).min().unwrap_or(0);
+            if piers.contains(&i) {
+                // A pier, as wide as the deck, down to solid ground. In a river it's built down
+                // to the waterline: the stone placed there sinks a foundation to the bed.
+                for across in -2..=2 {
+                    for depth in 1..=32 {
+                        let p = at(c, across, deck - depth);
+                        if !free(p) {
+                            break;
+                        }
+                        put(p, stone);
+                        if self.reg.is_liquid(self.world.get(p)) {
+                            break;
+                        }
+                    }
+                }
+            } else {
+                for depth in 1..=(3 - to_support).max(0) {
+                    for across in -2..=2 {
+                        let p = at(c, across, deck - depth);
+                        // Arches stop at the water.
+                        if !self.reg.is_liquid(self.world.get(p)) {
+                            put(p, paving);
+                        }
+                    }
+                }
+            }
+        }
+        // A bank lower than the deck gets a ramp of steps up to it (built solid from the ground).
+        let along = if side == IVec2::Y { IVec2::new(d.x.signum(), 0) } else { IVec2::new(0, d.y.signum()) };
+        if n > 0 && along != IVec2::ZERO {
+            for (end, out_dir) in [(cols[0], -along), (cols[n as usize - 1], along)] {
+                for k in 1..=24 {
+                    let c = end + out_dir * k;
+                    let Some(ground) = self.nav.surface_at(c).map(|s| s.y) else { break };
+                    let step = deck - k; // top block of this step
+                    if step < ground {
+                        break;
+                    }
+                    for y in ground..=step {
+                        for across in -1..=1 {
+                            put(at(c, across, y), paving);
+                        }
+                    }
                 }
             }
         }
@@ -616,8 +693,7 @@ pub fn cancel_blocks(world: &mut World, cells: &[IVec3]) {
 }
 
 pub fn build_bridge(world: &mut World, from: IVec2, to: IVec2) {
-    let wall = world.resource::<Blocks>().wall;
-    plan_and_post(world, "Bridge", |_| {}, |p| p.bridge_targets(from, to).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
+    plan_and_post(world, "Bridge", |_| {}, |p| p.bridge_targets(from, to).into_iter().map(|(t, b)| WorkJob::Build(t, b)).collect());
 }
 
 pub fn build_door(world: &mut World, from: IVec2, to: IVec2) {
@@ -1033,6 +1109,14 @@ pub(crate) fn worker_ai(
                                 w.work_left = 0.5; // someone is standing there; try again shortly
                             } else {
                                 world.set(p, block);
+                                // Stone set into a river sinks a foundation down to the bed.
+                                if block == blocks.wall {
+                                    let mut q = p - IVec3::Y;
+                                    while q.y > p.y - 16 && reg.is_liquid(world.get(q)) && !jobs.reserved.contains(&q) {
+                                        world.set(q, block);
+                                        q -= IVec3::Y;
+                                    }
+                                }
                                 w.carrying = None;
                                 jobs.board.complete(id);
                                 jobs.reserved.remove(&p);
