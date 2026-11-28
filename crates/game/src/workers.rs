@@ -716,7 +716,7 @@ pub struct WorkerContext<'w, 's> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn worker_ai(
+pub(crate) fn worker_ai(
     time: Res<Time>,
     physics: Res<PhysicsConfig>,
     mut world: ResMut<VoxelWorld>,
@@ -837,6 +837,20 @@ fn worker_ai(
         let job_alive = |id: JobId, jobs: &Jobs| jobs.board.get(id).is_some_and(|j| j.claimed_by == Some(agent));
         match w.task {
             Task::Idle => {
+                // Standing where a block is about to be built? Step aside first, or nobody can
+                // ever place it.
+                let feet = pos.floor().as_ivec3();
+                if jobs.is_reserved(feet) || jobs.is_reserved(feet + IVec3::Y) {
+                    let spot = [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y, IVec2::ONE, IVec2::NEG_ONE, IVec2::new(1, -1), IVec2::new(-1, 1)]
+                        .into_iter()
+                        .map(|d| IVec2::new(feet.x, feet.z) + d)
+                        .filter_map(|c| nav.surface_at(c))
+                        .find(|s| (s.y - feet.y).abs() <= 1 && !jobs.is_reserved(*s) && !jobs.is_reserved(*s + IVec3::Y));
+                    if let Some(s) = spot {
+                        start(w, Task::Move, vec![s.as_vec3() + Vec3::new(0.5, 0.0, 0.5)]);
+                        continue;
+                    }
+                }
                 let carrying = w.carrying;
                 let job = match carrying {
                     // Keep gathering the same resource nearby until full, then haul.

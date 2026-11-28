@@ -31,6 +31,8 @@ pub enum MarkerKind {
     Worker,
     Soldier,
     Enemy,
+    Cart,
+    Boat,
 }
 
 /// A point on the minimap, in 0..1 map coordinates (x right, y down = +z).
@@ -92,7 +94,8 @@ fn update_minimap(
     keep: Res<Keep>,
     camera: Res<RtsCamera>,
     mut map: ResMut<Minimap>,
-    units: Query<(&CharacterBody, Option<&Worker>, Option<&Soldier>, Option<&Enemy>)>,
+    units: Query<(&CharacterBody, Option<&Worker>, Option<&Soldier>, Option<&Enemy>, Option<&crate::transport::Cart>)>,
+    boats: Query<&vs_core::Position, With<crate::transport::Boat>>,
 ) {
     let m = &mut *map;
     if m.last_draw.is_none_or(|t| time.elapsed - t >= REDRAW_SECS) {
@@ -111,8 +114,9 @@ fn update_minimap(
         let at = m.to_map(Vec3::new(c.x as f32 + 0.5, 0.0, c.y as f32 + 0.5));
         markers.push(Marker { kind: if gold { MarkerKind::Gold } else { MarkerKind::Iron }, at });
     }
-    for (body, w, s, e) in &units {
+    for (body, w, s, e, cart) in &units {
         let kind = match (w, s, e) {
+            _ if cart.is_some() => MarkerKind::Cart,
             (Some(w), ..) if w.sheltered => continue,
             (Some(_), ..) => MarkerKind::Worker,
             (_, Some(_), _) => MarkerKind::Soldier,
@@ -120,6 +124,9 @@ fn update_minimap(
             _ => continue,
         };
         markers.push(Marker { kind, at: m.to_map(body.position) });
+    }
+    for p in &boats {
+        markers.push(Marker { kind: MarkerKind::Boat, at: m.to_map(p.0) });
     }
     markers.push(Marker { kind: MarkerKind::Keep, at: m.to_map(keep.center()) });
     m.markers = markers;

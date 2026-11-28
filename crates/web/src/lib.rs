@@ -478,6 +478,13 @@ fn frame(s: &mut State) {
                 if let Some(d) = element("bc-destroy") {
                     let _ = d.style().set_property("display", if c.can_destroy { "inline-block" } else { "none" });
                 }
+                if let Some(v) = element("bc-vehicle") {
+                    let _ = v.style().set_property("display", if c.vehicle.is_some() { "inline-block" } else { "none" });
+                    if let Some((label, ok)) = &c.vehicle {
+                        v.set_inner_text(label);
+                        let _ = v.class_list().toggle_with_force("disabled", !ok);
+                    }
+                }
                 if let Some(u) = element("bc-upgrade") {
                     let _ = u.style().set_property("display", if c.upgrade.is_some() { "inline-block" } else { "none" });
                     if let Some((label, ok)) = &c.upgrade {
@@ -1024,11 +1031,13 @@ fn draw_minimap(s: &mut State) {
         MarkerKind::Worker => ("#ffe066", 2.0),
         MarkerKind::Soldier => ("#7aa8ff", 2.5),
         MarkerKind::Enemy => ("#ff4040", 2.5),
+        MarkerKind::Cart => ("#c08a50", 3.0),
+        MarkerKind::Boat => ("#ffffff", 3.5),
         MarkerKind::Iron => ("#d9825b", 4.5),
         MarkerKind::Gold => ("#ffd21f", 4.5),
         MarkerKind::Keep => ("#ffffff", 5.0),
     };
-    let order = [MarkerKind::Worker, MarkerKind::Soldier, MarkerKind::Enemy, MarkerKind::Iron, MarkerKind::Gold, MarkerKind::Keep];
+    let order = [MarkerKind::Worker, MarkerKind::Cart, MarkerKind::Boat, MarkerKind::Soldier, MarkerKind::Enemy, MarkerKind::Iron, MarkerKind::Gold, MarkerKind::Keep];
     for kind in order {
         let (color, r) = style(kind);
         ctx.set_fill_style_str(color);

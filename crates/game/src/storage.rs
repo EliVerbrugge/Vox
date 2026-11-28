@@ -118,6 +118,10 @@ pub enum DemandAction {
     TrainWorker,
     RecruitSoldier,
     UpgradeKeep,
+    /// A cart at the depot with this id.
+    BuildCart(u32),
+    /// A boat at the dock with this id.
+    BuildBoat(u32),
 }
 
 impl DemandAction {
@@ -127,6 +131,8 @@ impl DemandAction {
             DemandAction::TrainWorker => "Train worker",
             DemandAction::RecruitSoldier => "Recruit soldier",
             DemandAction::UpgradeKeep => "Upgrade keep",
+            DemandAction::BuildCart(_) => "Build cart",
+            DemandAction::BuildBoat(_) => "Build boat",
         }
     }
 }
@@ -222,7 +228,7 @@ pub fn request(world: &mut World, cost: &Cost, site: IVec3, radius: i32, action:
     }
     let mut needs = Stock::default();
     needs.add_cost(cost);
-    let at_keep = !matches!(action, DemandAction::Building(_));
+    let at_keep = matches!(action, DemandAction::TrainWorker | DemandAction::RecruitSoldier | DemandAction::UpgradeKeep);
     if at_keep {
         // Goods already in the keep don't need carrying.
         let mut q = world.query_filtered::<&mut Store, With<crate::keep::KeepBuilding>>();
@@ -300,6 +306,8 @@ fn fulfil_demands(world: &mut World) {
             DemandAction::TrainWorker => crate::workers::spawn_trained(world),
             DemandAction::RecruitSoldier => crate::military::spawn_recruit(world),
             DemandAction::UpgradeKeep => crate::keep::start_upgrade(world),
+            DemandAction::BuildCart(depot) => crate::transport::cart_built(world, NetId(depot)),
+            DemandAction::BuildBoat(dock) => crate::transport::boat_built(world, NetId(dock)),
         }
     }
 }

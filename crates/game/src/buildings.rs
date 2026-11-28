@@ -34,6 +34,10 @@ pub enum BuildingKind {
     Turret(TurretKind),
     /// Stores one resource, stacked tall.
     Pallet,
+    /// Builds carts that haul goods in bulk.
+    CartDepot,
+    /// On the shore: stores goods and builds boats that ferry them along the water.
+    Dock,
 }
 
 impl BuildingKind {
@@ -45,6 +49,8 @@ impl BuildingKind {
             Self::Windmill => "Windmill",
             Self::Turret(k) => k.name(),
             Self::Pallet => "Pallet",
+            Self::CartDepot => "Cart depot",
+            Self::Dock => "Dock",
         }
     }
 
@@ -57,6 +63,8 @@ impl BuildingKind {
             Self::Turret(TurretKind::Frost) => "❄️",
             Self::Turret(TurretKind::Blast) => "💥",
             Self::Pallet => "📦",
+            Self::CartDepot => "🛒",
+            Self::Dock => "⚓",
         }
     }
 
@@ -69,6 +77,8 @@ impl BuildingKind {
             Self::Turret(TurretKind::Frost) => "Slows enemies",
             Self::Turret(TurretKind::Blast) => "Splash + poison; needs power",
             Self::Pallet => "Stores up to 200 of one resource",
+            Self::CartDepot => "Builds carts: 40 goods per trip, hauled automatically",
+            Self::Dock => "On the shore: stores goods; builds boats that ferry 200 at a time",
         }
     }
 
@@ -80,6 +90,8 @@ impl BuildingKind {
             Self::Windmill => Cost::of(&[(WOOD, 25), (STONE, 10)]),
             Self::Turret(k) => k.cost(),
             Self::Pallet => Cost::of(&[(WOOD, 5)]),
+            Self::CartDepot => Cost::of(&[(WOOD, 40), (STONE, 10)]),
+            Self::Dock => Cost::of(&[(WOOD, 30), (STONE, 10)]),
         }
     }
 
@@ -98,6 +110,7 @@ impl BuildingKind {
             Self::LumberCamp | Self::MiningCamp => IVec2::new(3, 3),
             Self::Farm => IVec2::new(4, 4),
             Self::Windmill | Self::Turret(_) | Self::Pallet => IVec2::ONE,
+            Self::CartDepot | Self::Dock => IVec2::new(2, 2),
         }
     }
 
@@ -129,6 +142,18 @@ impl BuildingKind {
             Self::Windmill => {
                 for y in 0..4 {
                     out.push((IVec3::new(0, y, 0), b.planks));
+                }
+            }
+            Self::CartDepot | Self::Dock => {
+                // Two posts on opposite corners holding up a plank roof (depot) or deck (dock).
+                // Nothing solid fills the floor, so workers can always reach every block.
+                let post = if self == Self::Dock { b.beam } else { b.planks };
+                out.push((IVec3::new(0, 0, 0), post));
+                out.push((IVec3::new(1, 0, 1), post));
+                for z in 0..2 {
+                    for x in 0..2 {
+                        out.push((IVec3::new(x, 1, z), b.planks));
+                    }
                 }
             }
             Self::Turret(_) => {
@@ -195,6 +220,8 @@ const WINDMILL_RANGE: f32 = 16.0;
 const RUIN_THRESHOLD: f32 = 0.6;
 /// What a camp stores, per resource it takes.
 pub const CAMP_CAPACITY: u32 = 100;
+/// What a dock stores, per resource.
+pub const DOCK_CAPACITY: u32 = 200;
 
 pub fn resource_mask(rs: &[ResourceId]) -> u32 {
     rs.iter().fold(0, |m, r| m | 1 << r.0)
@@ -233,6 +260,9 @@ pub fn plan(kind: BuildingKind, column: IVec2, p: &Planner, taken: &[(IVec2, IVe
             floor = floor.max(s.y);
             lowest = lowest.min(s.y);
         }
+    }
+    if kind == BuildingKind::Dock && !columns.iter().any(|c| (-2..=2).any(|dz| (-2..=2).any(|dx| p.nav.is_water(*c + IVec2::new(dx, dz))))) {
+        return Err("Docks go on the shore, next to water");
     }
     if floor - lowest > 2 {
         return Err("Ground too uneven");
@@ -445,6 +475,12 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building) {
         }
         BuildingKind::MiningCamp => {
             ent.insert((Store::multi(resource_mask(&[STONE, IRON, GOLD]), CAMP_CAPACITY, half), Position(center)));
+        }
+        BuildingKind::CartDepot => {
+            ent.insert(crate::transport::Depot);
+        }
+        BuildingKind::Dock => {
+            ent.insert((Store::multi(u32::MAX, DOCK_CAPACITY, half), crate::transport::Dock { berth: None }, Position(center)));
         }
         BuildingKind::Pallet => {
             ent.insert((Store::pallet(), Position(b.origin.as_vec3() + Vec3::new(0.5, 1.0, 0.5))));

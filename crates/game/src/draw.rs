@@ -32,7 +32,7 @@ impl Plugin for DrawPlugin {
         let mesh = rq.alloc_mesh();
         rq.upload(mesh, MeshData::cube([255, 255, 255, 255]));
         app.world.insert_resource(UnitMesh(mesh));
-        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_selection, draw_pallets).in_set(FrameSet::Draw));
+        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_selection, draw_pallets, draw_vehicles).in_set(FrameSet::Draw));
     }
 }
 
@@ -362,6 +362,53 @@ fn draw_pallets(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, pallets: Query
             let jog = if i % 2 == 0 { 0.03 } else { -0.03 };
             let c = pos.0 + Vec3::new(jog, 0.38 + i as f32 * 0.78, -jog);
             cube(&mut rq, m, c, Vec3::splat(0.74), Quat::IDENTITY, color);
+        }
+    }
+}
+
+/// Carts (a plank wagon on four wheels) and boats (a hull with crates on deck), each showing
+/// its cargo as crates.
+fn draw_vehicles(
+    mesh: Res<UnitMesh>,
+    mut rq: ResMut<RenderQueue>,
+    carts: Query<(&crate::transport::Cart, &CharacterBody)>,
+    boats: Query<(&crate::transport::Boat, &Position)>,
+) {
+    let m = mesh.0;
+    let wood = [0.62, 0.45, 0.27, 1.0];
+    let dark = [0.22, 0.18, 0.15, 1.0];
+    for (cart, body) in &carts {
+        let c = body.aabb().center();
+        let v = Vec3::new(body.velocity.x, 0.0, body.velocity.z);
+        let yaw = if v.length_squared() > 0.01 { Quat::from_rotation_y(f32::atan2(-v.z, v.x)) } else { Quat::IDENTITY };
+        cube(&mut rq, m, c, Vec3::new(1.3, 0.45, 0.9), yaw, wood);
+        for (dx, dz) in [(-0.45, -0.5), (0.45, -0.5), (-0.45, 0.5), (0.45, 0.5)] {
+            let w = c + yaw * Vec3::new(dx, -0.3, dz);
+            cube(&mut rq, m, w, Vec3::new(0.4, 0.4, 0.12), yaw, dark);
+        }
+        if let Some((r, n)) = cart.cargo {
+            let color = resource_color(r);
+            for i in 0..n.div_ceil(10).min(4) {
+                let off = Vec3::new(if i % 2 == 0 { -0.3 } else { 0.3 }, 0.45 + (i / 2) as f32 * 0.42, 0.0);
+                cube(&mut rq, m, c + yaw * off, Vec3::splat(0.4), yaw, color);
+            }
+        }
+    }
+    for (boat, pos) in &boats {
+        let yaw = Quat::from_rotation_y(f32::atan2(-boat.heading.y, boat.heading.x));
+        let c = pos.0 + Vec3::Y * 0.1;
+        cube(&mut rq, m, c, Vec3::new(3.2, 0.5, 1.4), yaw, [0.45, 0.32, 0.2, 1.0]);
+        cube(&mut rq, m, c + yaw * Vec3::new(1.7, 0.1, 0.0), Vec3::new(0.4, 0.45, 1.0), yaw, [0.45, 0.32, 0.2, 1.0]);
+        let mut slot = 0;
+        for (r, _) in crate::resources::ALL {
+            for _ in 0..boat.cargo.get(r).div_ceil(40) {
+                if slot >= 6 {
+                    break;
+                }
+                let off = Vec3::new(-1.0 + (slot % 3) as f32 * 0.8, 0.5 + (slot / 3) as f32 * 0.55, 0.0);
+                cube(&mut rq, m, c + yaw * off, Vec3::splat(0.5), yaw, resource_color(r));
+                slot += 1;
+            }
         }
     }
 }

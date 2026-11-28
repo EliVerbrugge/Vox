@@ -57,6 +57,9 @@ impl Blocks {
     }
 }
 
+/// Height of water surfaces (rivers, lakes): the top water block is at this y.
+pub const WATER_LEVEL: i32 = 22;
+
 /// Extent of the generated world, in chunks: x and z in `-half..half`, y in `0..height`.
 #[derive(Resource, Debug, Clone, Copy)]
 pub struct WorldBounds {
@@ -130,7 +133,7 @@ impl WorldPlugin {
         let w = config.world;
         let mut terrain = TerrainGen {
             seed: 1337,
-            water_level: 22,
+            water_level: WATER_LEVEL,
             base_height: 26.0,
             hill_amplitude: 7.0,
             mountain_amplitude: 34.0,

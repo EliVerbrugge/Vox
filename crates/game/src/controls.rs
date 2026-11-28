@@ -43,7 +43,7 @@ pub enum Tool {
 
 impl Tool {
     /// Every tool, in menu order. The first ten have number-key shortcuts (1–9, 0).
-    pub const ALL: [Tool; 16] = [
+    pub const ALL: [Tool; 18] = [
         Tool::Select,
         Tool::Dig,
         Tool::Chop,
@@ -60,6 +60,8 @@ impl Tool {
         Tool::Building(BuildingKind::MiningCamp),
         Tool::Building(BuildingKind::Windmill),
         Tool::Building(BuildingKind::Pallet),
+        Tool::Building(BuildingKind::CartDepot),
+        Tool::Building(BuildingKind::Dock),
     ];
 
     /// Number key for the tool at `index` in [`Tool::ALL`], if it has one.
@@ -627,6 +629,9 @@ pub fn tool_input(
                 wall: None,
                 floors: Vec::new(),
             });
+        }
+        if input.key_pressed(Key::Ui(crate::hud::UI_BUILD_VEHICLE)) {
+            queue.push(PlayerCommand::BuildVehicle { at: id });
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_CLOSE)) {
             c.selected_building = None;

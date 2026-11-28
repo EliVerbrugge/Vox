@@ -114,6 +114,21 @@ pub fn sim_hash(world: &mut World) -> u64 {
             h.u32(id.0);
             items.iter().for_each(|&n| h.u32(n));
         }
+        let mut q = world.query::<(&NetId, &crate::transport::Cart)>();
+        let mut carts: Vec<_> = q.iter(world).map(|(id, c)| (*id, c.cargo.map_or((0, 0), |(r, n)| (r.0 as u32 + 1, n)))).collect();
+        carts.sort_by_key(|c| c.0);
+        for (id, (r, n)) in carts {
+            h.u32(id.0);
+            h.u32(r);
+            h.u32(n);
+        }
+        let mut q = world.query::<(&NetId, &crate::transport::Boat)>();
+        let mut boats: Vec<_> = q.iter(world).map(|(id, b)| (*id, ALL.map(|(r, _)| b.cargo.get(r)))).collect();
+        boats.sort_by_key(|b| b.0);
+        for (id, cargo) in boats {
+            h.u32(id.0);
+            cargo.iter().for_each(|&n| h.u32(n));
+        }
         let mut q = world.query::<(&NetId, &crate::storage::Demand)>();
         let mut demands: Vec<_> = q.iter(world).map(|(id, d)| (*id, ALL.map(|(r, _)| d.needs.get(r)))).collect();
         demands.sort_by_key(|d| d.0);

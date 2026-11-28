@@ -170,6 +170,24 @@ pub struct SaveGame {
     /// Goods in the keep's cellar, per resource in `resources::ALL` order.
     keep_store: Vec<u32>,
     demands: Vec<SavedDemand>,
+    #[serde(default)]
+    carts: Vec<SavedCart>,
+    #[serde(default)]
+    boats: Vec<SavedBoat>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedCart {
+    id: u32,
+    pos: F3,
+    cargo: Option<(u8, u32)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedBoat {
+    id: u32,
+    pos: F3,
+    cargo: Vec<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -325,6 +343,8 @@ pub fn save(world: &mut World) -> SaveGame {
         buildings: Vec::new(),
         keep_store: Vec::new(),
         demands: Vec::new(),
+        carts: Vec::new(),
+        boats: Vec::new(),
     };
     let unit = |id: &NetId, body: &CharacterBody, h: &Health| SavedUnit {
         id: id.0,
@@ -378,6 +398,12 @@ pub fn save(world: &mut World) -> SaveGame {
         })
         .collect();
     save.demands.sort_by_key(|d| d.id);
+    let mut q = world.query::<(&NetId, &CharacterBody, &crate::transport::Cart)>();
+    save.carts = q.iter(world).map(|(id, b, c)| SavedCart { id: id.0, pos: f3(b.position), cargo: c.cargo.map(|(r, n)| (r.0, n)) }).collect();
+    save.carts.sort_by_key(|c| c.id);
+    let mut q = world.query::<(&NetId, &Position, &crate::transport::Boat)>();
+    save.boats = q.iter(world).map(|(id, p, b)| SavedBoat { id: id.0, pos: f3(p.0), cargo: stock_items(&b.cargo) }).collect();
+    save.boats.sort_by_key(|b| b.id);
     save
 }
 
@@ -528,6 +554,12 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
             },
             NetId(d.id),
         ));
+    }
+    for c in &save.carts {
+        crate::transport::spawn_cart(world, NetId(c.id), v3(c.pos), c.cargo.map(|(r, n)| (ResourceId(r as _), n)));
+    }
+    for b in &save.boats {
+        crate::transport::spawn_boat(world, NetId(b.id), vs_core::glam::Vec2::new(b.pos[0], b.pos[2]), items_stock(&b.cargo));
     }
     Ok(app)
 }

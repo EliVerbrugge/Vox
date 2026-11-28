@@ -31,6 +31,7 @@ fn every_released_save_format_still_loads_and_plays() {
     assert!(files.iter().any(|(n, _)| n == "legacy-v1.json"));
     assert!(files.iter().any(|(n, _)| n == "0.1.0.json"));
     assert!(files.iter().any(|(n, _)| n == "0.2.0.json"));
+    assert!(files.iter().any(|(n, _)| n == "0.3.0.json"));
     for (name, json) in files {
         let parsed = save::parse(&json).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(parsed.version, save::VERSION, "{name}: upgraded to the current version");

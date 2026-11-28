@@ -60,6 +60,7 @@ pub const UI_BUILDING_MOVE: u8 = 210;
 pub const UI_BUILDING_DESTROY: u8 = 211;
 pub const UI_BUILDING_CLOSE: u8 = 212;
 pub const UI_KEEP_UPGRADE: u8 = 213;
+pub const UI_BUILD_VEHICLE: u8 = 214;
 
 /// The selected building's card.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +71,8 @@ pub struct BuildingView {
     pub can_destroy: bool,
     /// Keep only: the upgrade button label, and whether it can be pressed now.
     pub upgrade: Option<(String, bool)>,
+    /// Cart depots and docks: the build cart/boat button label, and whether it can be pressed.
+    pub vehicle: Option<(String, bool)>,
     /// Moving mode: waiting for the player to click the new spot.
     pub moving: bool,
     /// Screen position (CSS pixels); `None` if off-screen.
@@ -249,6 +252,11 @@ fn update_hud(
             can_move: b.kind.footprint() == vs_core::glam::IVec2::ONE,
             can_destroy: true,
             upgrade: None,
+            vehicle: match b.kind {
+                crate::buildings::BuildingKind::CartDepot if b.complete => Some((format!("Build cart ({})", cost_text(&crate::transport::cart_cost())), stock.0.can_afford(&crate::transport::cart_cost()))),
+                crate::buildings::BuildingKind::Dock if b.complete => Some((format!("Build boat ({})", cost_text(&crate::transport::boat_cost())), stock.0.can_afford(&crate::transport::boat_cost()))),
+                _ => None,
+            },
             moving: controls.moving == Some(*id),
             at: controls.selected_screen.map(|p| [p.x, p.y]),
         }
@@ -269,6 +277,7 @@ fn update_hud(
             can_move: false,
             can_destroy: false,
             upgrade,
+            vehicle: None,
             moving: false,
             at: controls.selected_screen.map(|p| [p.x, p.y]),
         });
