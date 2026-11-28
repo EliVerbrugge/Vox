@@ -99,6 +99,19 @@ soldiers and trading. Single player keeps working and stays deterministic.
      `gpu` feature, so `vs-game` (and anything built on it, like the server) builds without a GPU
      stack. Split the crate later only if the presentation code gets in the server's way.
 1. **Two browser tabs in lockstep on a local server,** sharing one colony. Done when 30 minutes run without desync and a throttled tab doesn't stall the other.
+   - **Status (0.3.0): working.** `crates/net-protocol` (messages + the client `Lockstep`
+     driver), `crates/server` (`vs-server`: lobby, 66 ms turn clock, hash comparison, optional
+     static files with COOP/COEP), and the browser client (`?mode=mp[&server=ws://…]`, or
+     Multiplayer on the main menu). JSON messages for now.
+   - **Tested:** `cargo test -p vs-server` runs a real server with two headless clients over
+     WebSockets: a minute of game time with orders, identical hash streams, no desync; and a
+     client that stalls for 1.5 s doesn't slow the other, then catches up in step. In Chromium,
+     two tabs joined, ran turns at the same pace and agreed on every hash.
+   - **Not yet:** the 30-minute soak test, and Firefox. Late join and reconnect need snapshots
+     (phase 3); for now a game starts when `--players` have joined and refuses newcomers.
+   - Background tabs: frames stop, so a timer keeps pumping turns whenever frames have stopped
+     for 250 ms (checking frame times, not `document.hidden`, which some embedded views get
+     wrong).
 2. **Per-player state.** Players, keeps, waves and flow fields, ownership checks, multi-keep worldgen. Done when 4 bot clients survive independent waves.
 3. **Robustness.** Snapshot and rejoin, catch-up, desync resync. Done when snapshot → restore → continue gives identical hashes, and reconnecting mid-match works.
 4. **Soldiers and PvP.** Factions, melee, breaking blocks.

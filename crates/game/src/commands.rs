@@ -11,7 +11,7 @@ use vs_core::{App, NetId, Plugin};
 use crate::SimSet;
 use crate::buildings::BuildingKind;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DesignationKind {
     /// Fell trees.
     Chop,
@@ -19,7 +19,7 @@ pub enum DesignationKind {
     Deconstruct,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PlayerCommand {
     /// Send units to a world column. Their current jobs are dropped.
     MoveUnits { units: Vec<NetId>, to: IVec2 },
@@ -69,6 +69,11 @@ pub enum PlayerCommand {
 pub struct CommandQueue(pub Vec<PlayerCommand>);
 
 impl CommandQueue {
+    /// Take every queued command (e.g. to send it to the server instead of applying it).
+    pub fn drain(&mut self) -> Vec<PlayerCommand> {
+        std::mem::take(&mut self.0)
+    }
+
     pub fn push(&mut self, c: PlayerCommand) {
         self.0.push(c);
     }

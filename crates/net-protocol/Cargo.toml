@@ -1,0 +1,12 @@
+[package]
+name = "vs-net-protocol"
+description = "Lockstep multiplayer messages, and the client-side driver that runs network turns on a game."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vs-core.workspace = true
+vs-game.workspace = true
+serde.workspace = true
+serde_json.workspace = true

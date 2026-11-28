@@ -1,7 +1,7 @@
 //! Save-game compatibility: every file in `tests/saves/` (one per released format, plus the
 //! pre-semver legacy format) must keep loading in every later build.
 
-use vs_core::App;
+use vs_core::{App, NetId};
 use vs_core::glam::IVec2;
 use vs_game::commands::{CommandQueue, PlayerCommand};
 use vs_game::maps::{EnemySettings, GameConfig};
@@ -149,5 +149,27 @@ fn saves_from_before_0_2_keep_their_small_world() {
         assert_eq!(app.world.resource::<vs_game::world::WorldBounds>().half_chunks, 4, "{name}");
         let keep = app.world.resource::<vs_game::keep::Keep>();
         assert_eq!((keep.half, keep.level), (1, vs_game::keep::ELECTRICITY_LEVEL), "{name}: small keep, electricity kept");
+    }
+}
+
+#[test]
+fn commands_and_configs_survive_the_wire() {
+    use vs_game::commands::DesignationKind;
+    use vs_game::maps::ConfigWire;
+    let cmds = vec![
+        PlayerCommand::MoveUnits { units: vec![NetId(2), NetId(3)], to: IVec2::new(-4, 7) },
+        PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-1, -2), max: IVec2::new(3, 4) },
+        PlayerCommand::PlaceBuilding { kind: vs_game::buildings::BuildingKind::Turret(vs_game::turrets::TurretKind::Sniper), column: IVec2::new(5, 5) },
+        PlayerCommand::UpgradeKeep,
+    ];
+    let json = serde_json::to_string(&cmds).unwrap();
+    assert_eq!(serde_json::from_str::<Vec<PlayerCommand>>(&json).unwrap(), cmds);
+    for p in vs_game::maps::presets() {
+        let config = GameConfig { map: p.map, ..Default::default() };
+        let wire: ConfigWire = (&config).into();
+        let back: ConfigWire = serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
+        assert_eq!(back, wire);
+        let rebuilt: ConfigWire = (&back.to_config().unwrap()).into();
+        assert_eq!(rebuilt, wire, "{}", p.name);
     }
 }

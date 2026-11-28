@@ -1,0 +1,19 @@
+[package]
+name = "vs-server"
+description = "Dedicated lockstep server: lobby, turn clock, desync detection, static files."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vs-game.workspace = true
+vs-net-protocol.workspace = true
+tokio.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+tower-http.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+vs-core.workspace = true
+tokio-tungstenite.workspace = true

@@ -19,7 +19,7 @@ pub use time::{FrameTime, Time};
 
 /// Stable identity of a simulation entity, the same on every machine (unlike `Entity`, whose
 /// bits depend on allocation history). Commands, job claims and tie-breaks use this.
-#[derive(bevy_ecs::prelude::Component, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(bevy_ecs::prelude::Component, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct NetId(pub u32);
 
 /// Hands out [`NetId`]s in spawn order.

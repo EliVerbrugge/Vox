@@ -13,6 +13,8 @@ members = [
     "crates/power",
     "crates/voxel-adapters",
     "crates/game",
+    "crates/net-protocol",
+    "crates/server",
     "crates/web",
 ]
 
@@ -35,16 +37,22 @@ vs-combat = { path = "crates/combat" }
 vs-power = { path = "crates/power" }
 vs-voxel-adapters = { path = "crates/voxel-adapters" }
 vs-game = { path = "crates/game" }
+vs-net-protocol = { path = "crates/net-protocol" }
 
 # External
 bevy_ecs = "0.20.1"
-glam = { version = "0.34.3", features = ["bytemuck"] }
+glam = { version = "0.34.3", features = ["bytemuck", "serde"] }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 wgpu = "30.0.2"
 log = "0.4.35"
 libm = "0.2.16"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.149"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+axum = { version = "0.8.9", features = ["ws"] }
+tokio-tungstenite = "0.30.0"
+futures-util = "0.3.34"
+tower-http = { version = "0.7.1", features = ["fs", "set-header"] }
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4.80"
 js-sys = "0.3.107"

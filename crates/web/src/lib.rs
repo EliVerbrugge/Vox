@@ -6,6 +6,7 @@
 #![cfg(target_arch = "wasm32")]
 
 mod menus;
+mod net;
 mod radial;
 
 use std::cell::RefCell;
@@ -41,6 +42,8 @@ struct State {
     screen: menus::Screen,
     editor: Option<menus::Editor>,
     saved: Vec<menus::SavedMap>,
+    /// Playing over the network (`?mode=mp`).
+    net: Option<net::NetSession>,
 }
 
 impl State {
@@ -104,6 +107,15 @@ impl State {
         match (parts.next(), parts.next(), parts.next().and_then(|n| n.parse::<usize>().ok())) {
             (Some("main-menu"), ..) => self.show(menus::Screen::Main),
             (Some("save-game"), ..) => self.save_game(),
+            (Some("multiplayer"), ..) => {
+                // Join the local server's game (reload with ?mode=mp).
+                if let Some(w) = web_sys::window() {
+                    let _ = w.location().set_search("mode=mp");
+                }
+            }
+            (Some("load-game"), ..) if self.net.is_some() => {
+                alert("Loading a save isn't possible in a multiplayer game.");
+            }
             (Some("load-game"), ..) => {
                 if let Some(input) = d.get_element_by_id("load-file").and_then(|e| e.dyn_into::<HtmlElement>().ok()) {
                     input.click();
@@ -306,14 +318,25 @@ async fn run() -> Result<(), String> {
         screen: menus::Screen::None,
         editor: None,
         saved: menus::load_saved(),
+        net: None,
     }));
     set_text("game-version", &format!("v{}", vs_game::save::VERSION));
-    if shortcut.is_none() {
+    // `?mode=mp[&server=ws://…]`: join a multiplayer game.
+    let multiplayer = net::server_url();
+    if let Some(url) = &multiplayer {
+        match net::NetSession::connect(url) {
+            Ok(session) => state.borrow_mut().net = Some(session),
+            Err(e) => show_overlay(&e),
+        }
+    } else if shortcut.is_none() {
         state.borrow_mut().show(menus::Screen::Main);
     }
 
     install_input(&document, &canvas, state.clone())?;
     hide_overlay();
+    if multiplayer.is_some() {
+        start_background_pump(state.clone());
+    }
     start_frame_loop(state);
     Ok(())
 }
@@ -366,9 +389,20 @@ fn frame(s: &mut State) {
         input.viewport.y = vh;
     }
 
-    s.app.update(dt);
+    match s.net.take() {
+        Some(mut session) => {
+            net_frame(s, &mut session, dt);
+            s.net = Some(session);
+        }
+        None => s.app.update(dt),
+    }
     s.renderer.render(&mut s.app.world.resource_mut::<RenderQueue>());
 
+    if s.net.is_some() && s.app.world.resource::<SimControl>().restart_requested {
+        // Everyone shares one game: restarting it alone would split from the others.
+        s.app.world.resource_mut::<SimControl>().restart_requested = false;
+        alert("This is a multiplayer game: restarting isn't possible (reload the page to leave).");
+    }
     if s.app.world.resource::<SimControl>().restart_requested {
         s.app = vs_game::build_app_with(&s.config);
         s.renderer.clear_meshes();
@@ -1065,4 +1099,104 @@ fn draw_minimap(s: &mut State) {
     ctx.set_line_width(1.5);
     ctx.stroke_rect((vx - hw) as f64 * w, (vy - hh) as f64 * h, (hw * 2.0) as f64 * w, (hh * 2.0) as f64 * h);
     ctx.set_line_width(1.0);
+}
+
+/// Multiplayer bookkeeping without drawing: handle server messages, send local commands, run
+/// up to `max_turns` of the turns that have arrived. Called every frame, and by a timer while
+/// the tab is hidden (frames don't run then).
+fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
+    use vs_net_protocol::ServerMsg;
+    for msg in session.poll() {
+        match msg {
+            ServerMsg::Welcome { player, connected, needed } => {
+                session.player = player;
+                session.status = format!("You are player {player} · waiting for players ({connected}/{needed})");
+            }
+            ServerMsg::Lobby { connected, needed } if !session.started => {
+                session.status = format!("You are player {} · waiting for players ({connected}/{needed})", session.player);
+            }
+            ServerMsg::Start { config, players, turn_ticks } => match config.to_config() {
+                Ok(c) => {
+                    s.app = vs_game::build_app_with(&c);
+                    s.config = c;
+                    s.renderer.clear_meshes();
+                    s.last_tool = None;
+                    s.last_resources.clear();
+                    s.last_gameover.clear();
+                    s.last_jobs.clear();
+                    s.minimap_version = u32::MAX;
+                    session.lock = vs_net_protocol::Lockstep::new(turn_ticks);
+                    session.started = true;
+                    session.status = format!("Multiplayer · player {} of {players}", session.player);
+                }
+                Err(e) => session.status = format!("Can't start: {e}"),
+            },
+            ServerMsg::Turn { n, cmds } => session.lock.push_turn(n, cmds),
+            ServerMsg::Desync { tick, hashes } => {
+                log::error!("desync at tick {tick}: {hashes:?}");
+                session.desynced = true;
+                session.status = format!("Out of sync with the other players at tick {tick} (reload to rejoin a new game)");
+            }
+            ServerMsg::Refused(why) => session.status = format!("The server refused: {why}"),
+            _ => {}
+        }
+    }
+    if !session.started {
+        return;
+    }
+    // Local orders go to the server; they come back in a turn, for everyone at once.
+    if let Some(m) = session.lock.outgoing_commands(&mut s.app) {
+        session.send(&m);
+    }
+    if session.lock.run(&mut s.app, max_turns) > 0 {
+        session.last_turn_at = now();
+    }
+    for h in session.lock.outgoing_hashes() {
+        session.send(&h);
+    }
+    set_text("net-status", &format!("{} · turn {} · {} behind", session.status, session.lock.next_turn(), session.lock.backlog()));
+}
+
+/// One frame of a multiplayer game: draw, then pump (commands issued while drawing go out,
+/// turns that arrived run).
+fn net_frame(s: &mut State, session: &mut net::NetSession, dt: f32) {
+    if !session.started {
+        net_pump(s, session, 0);
+        // Nothing runs until the game starts; the overlay says why.
+        if session.started {
+            hide_overlay();
+        } else {
+            show_overlay(&session.status);
+        }
+        s.app.run_frame(dt, 0.0);
+        return;
+    }
+    // Smooth motion between ticks: how far into the next tick we are.
+    let tick_ms = vs_net_protocol::TURN_MS as f64 / vs_net_protocol::TURN_TICKS as f64;
+    let alpha = (((now() - session.last_turn_at) / tick_ms) as f32).clamp(0.0, 1.0);
+    s.app.run_frame(dt, alpha);
+    // Catch up faster when behind (e.g. just back from the background).
+    let max = if session.lock.backlog() > 4 { 12 } else { 3 };
+    net_pump(s, session, max);
+}
+
+/// While the tab is hidden, browsers stop animation frames and slow timers to about once a
+/// second; keep the game in step anyway by running everything that has arrived.
+fn start_background_pump(state: Rc<RefCell<State>>) {
+    let tick = Closure::<dyn FnMut()>::new(move || {
+        // Frames stopped (hidden tab, minimized window, hidden embedded view)? Then keep the
+        // game in step from here. Checking frame times works even where `document.hidden`
+        // still says the page is visible.
+        if let Ok(mut s) = state.try_borrow_mut()
+            && now() - s.last_time > 250.0
+            && let Some(mut session) = s.net.take()
+        {
+            net_pump(&mut s, &mut session, 2000);
+            s.net = Some(session);
+        }
+    });
+    if let Some(w) = web_sys::window() {
+        let _ = w.set_interval_with_callback_and_timeout_and_arguments_0(tick.as_ref().unchecked_ref(), 100);
+    }
+    tick.forget();
 }

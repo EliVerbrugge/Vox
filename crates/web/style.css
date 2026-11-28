@@ -879,3 +879,7 @@ body.in-menu #building-card {
   z-index: 5;
 }
 body.in-menu #minimap { display: none; }
+
+/* Multiplayer connection status, bottom left. */
+#net-status { position: fixed; left: 10px; bottom: 10px; font-size: 11px; color: #e8eef6; background: rgba(0,0,0,0.45); padding: 3px 8px; border-radius: 6px; z-index: 5; pointer-events: none; }
+#net-status:empty { display: none; }

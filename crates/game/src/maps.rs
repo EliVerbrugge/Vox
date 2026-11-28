@@ -249,3 +249,39 @@ fn deep_woods() -> BiomeMap {
     m.paint(10, 54, 4, Biome::Hills);
     m
 }
+
+/// [`GameConfig`] in a form that serializes (for the network and files): painted maps as
+/// their digit string.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ConfigWire {
+    pub map: MapWire,
+    pub enemies: EnemySettings,
+    pub world: WorldSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum MapWire {
+    RiverValley,
+    Painted(String),
+}
+
+impl From<&GameConfig> for ConfigWire {
+    fn from(c: &GameConfig) -> Self {
+        let map = match &c.map {
+            MapChoice::RiverValley => MapWire::RiverValley,
+            MapChoice::Painted(m) => MapWire::Painted(m.to_digits()),
+        };
+        Self { map, enemies: c.enemies, world: c.world }
+    }
+}
+
+impl ConfigWire {
+    /// Back to a config (settings clamped to sane values; a damaged map is an error).
+    pub fn to_config(&self) -> Result<GameConfig, String> {
+        let map = match &self.map {
+            MapWire::RiverValley => MapChoice::RiverValley,
+            MapWire::Painted(d) => MapChoice::Painted(painted_from_digits(d).ok_or("damaged painted map")?),
+        };
+        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized() })
+    }
+}

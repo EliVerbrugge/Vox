@@ -109,6 +109,8 @@ connects to them only through **adapter crates**.
 | `power` | Power networks: producers/consumers connect by range and share supply | `core` |
 | `voxel-adapters` (or one `*-voxel` crate each) | Implements `mesh`, `physics` and `nav` traits for the voxel world | `core`, `voxel`, and the interfaces it adapts |
 | `game` | Gameplay: commands, RTS controls, workers, keep, turrets, enemies, waves, HUD. Picks which modules to install | anything |
+| `net-protocol` | Lockstep messages and the client-side turn driver | `core`, `game` |
+| `server` | Dedicated lockstep server binary (`vs-server`): lobby, turn clock, desync detection | `game`, `net-protocol` |
 | `web` | WASM entry point, canvas/worker setup, HTML UI bridge | `game` and anything it wires up |
 
 Forbidden examples: `physics → voxel`, `render → voxel`, `nav → physics-rapier`,
@@ -137,6 +139,8 @@ Rust lives in `%USERPROFILE%\.cargo\bin` (it may not be on PATH in every shell).
   tab, not an embedded preview.
 - Tests (native, headless, includes a full-game smoke test): `cargo test --workspace`
 - Web compile check: `cargo check -p vs-web --target wasm32-unknown-unknown`
+- Multiplayer locally: `cargo run --release -p vs-server -- --players 2` (port 9000), then
+  open `?mode=mp` in two tabs (or Multiplayer on the main menu).
 - Version control: local git repo on `main`. Commit finished, tested pieces of work.
 
 ## Save games and versions
