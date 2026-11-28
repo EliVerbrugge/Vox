@@ -30,6 +30,8 @@ pub struct RiverParams {
     pub amplitude: f32,
     pub wavelength: f32,
     pub half_width: f32,
+    /// Scatter small sand islands and rocks along the middle of the channel.
+    pub islands: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +60,8 @@ pub struct Column {
     pub river_distance: f32,
     /// Sandy shore (or sand biome): the top block is sand.
     pub beach: bool,
+    /// Bare rock poking out of the water: stone all the way up.
+    pub rock: bool,
 }
 
 impl TerrainGen {
@@ -82,6 +86,7 @@ impl TerrainGen {
 
         let mut river = false;
         let mut river_distance = f32::INFINITY;
+        let mut island: Option<(i32, bool)> = None;
         if let Some(rp) = self.river {
             let wobble = fbm(fz / 40.0, 0.5, s ^ 0x1234, 2) * rp.amplitude * 0.3;
             let center = rp.x_offset + vs_core::dmath::sin(fz / rp.wavelength * std::f32::consts::TAU) * rp.amplitude + wobble;
@@ -91,6 +96,15 @@ impl TerrainGen {
                 river = true;
                 let deep = river_distance < rp.half_width * 0.5;
                 h = (self.water_level - if deep { 2 } else { 1 }) as f32;
+                // Islands keep a channel of water on both sides.
+                if rp.islands && river_distance < rp.half_width - 3.0 {
+                    let n = fbm(fx / 9.0, fz / 9.0, s ^ 0x1515, 2) + fbm(fx / 31.0, fz / 31.0, s ^ 0x5151, 1) * 0.5;
+                    if n > 0.62 {
+                        let rock = hash3(x >> 3, 0, z >> 3, s ^ 0xB00) < 0.4;
+                        let top = self.water_level + 1 + if rock { ((n - 0.62) * 8.0) as i32 + 1 } else { 0 };
+                        island = Some((top.min(self.water_level + 4), rock));
+                    }
+                }
             } else if river_distance < bank {
                 // Banks slope down toward the water.
                 let t = smoothstep(rp.half_width, bank, river_distance);
@@ -99,9 +113,12 @@ impl TerrainGen {
             }
         }
 
+        if let Some((top, rock)) = island {
+            return Column { height: top, river: false, river_distance, beach: !rock, rock };
+        }
         let height = if river { h as i32 } else { (h.round() as i32).max(self.water_level) };
         let beach = river || river_distance < self.river.map_or(0.0, |r| r.half_width + 2.0);
-        Column { height, river, river_distance, beach }
+        Column { height, river, river_distance, beach, rock: false }
     }
 
     fn painted_column(&self, map: &BiomeMap, x: i32, z: i32) -> Column {
@@ -130,7 +147,7 @@ impl TerrainGen {
         let river = water > 0.5 && h < wl;
         let beach = river || water > 0.15 || w[Biome::Sand as usize] > 0.5;
         let height = if river { (h as i32).min(self.water_level - 1) } else { (h.round() as i32).max(self.water_level) };
-        Column { height, river, river_distance: if river { 0.0 } else { f32::INFINITY }, beach }
+        Column { height, river, river_distance: if river { 0.0 } else { f32::INFINITY }, beach, rock: false }
     }
 
     /// Chance (0..1) that a tree grows at this spot.
@@ -160,6 +177,8 @@ impl TerrainGen {
                     }
                     let block = if y > h {
                         pal.water
+                    } else if col.rock {
+                        pal.stone
                     } else if y == h {
                         if col.beach {
                             pal.sand

@@ -1,0 +1,21 @@
+# regenerate: UPDATE_GOLDEN_HASHES=1 cargo test --release -p vs-game --test determinism
+d7426beffc0e6530
+a91a50bdf42cb363
+9afd0f5d5aacfb00
+6a5f2a97442e7cf2
+ab26b272308046ef
+880728a4d78db95c
+517b9cc9584e6673
+9daf25249ded6607
+98e70a9198213495
+8d66be012ec4b8b4
+55e4c57ff1d7cd67
+18a3043997ca8327
+f7c4646455eb0fbf
+c6aef412ac339152
+108ce75d73b66eff
+e379fabe2371377c
+db32eef089d28271
+fb161ec904434efa
+a112f5c4ca5c40b7
+1df76959a0fbe7fa

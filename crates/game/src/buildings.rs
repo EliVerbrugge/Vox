@@ -77,6 +77,15 @@ impl BuildingKind {
         }
     }
 
+    /// Keep level needed before this can be built.
+    pub fn keep_level(self) -> u8 {
+        match self {
+            Self::Windmill => crate::keep::ELECTRICITY_LEVEL,
+            Self::Turret(k) if k.power_need() > 0.0 => crate::keep::ELECTRICITY_LEVEL,
+            _ => 1,
+        }
+    }
+
     /// Footprint in columns (x, z).
     pub fn footprint(self) -> IVec2 {
         match self {
@@ -241,8 +250,11 @@ pub fn footprints(world: &mut World) -> Vec<(IVec2, IVec2)> {
     q.iter(world).map(Building::footprint).collect()
 }
 
-/// Command handler: place a building blueprint if it fits and is affordable.
+/// Command handler: place a building blueprint if it's unlocked, fits and is affordable.
 pub fn place(world: &mut World, kind: BuildingKind, column: IVec2) {
+    if world.resource::<crate::keep::Keep>().level < kind.keep_level() {
+        return;
+    }
     let taken = footprints(world);
     let placement = crate::workers::with_planner(world, |p| plan(kind, column, p, &taken));
     let Ok(placement) = placement else { return };

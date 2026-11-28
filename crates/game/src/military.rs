@@ -35,12 +35,33 @@ pub struct Soldier {
     last_hp: f32,
     /// Enemy being fought, if any (for presentation).
     pub engaged: bool,
+    /// Defending this spot: fight anything within [`DEFEND_RADIUS`] of it, then return.
+    pub guard: Option<Vec3>,
 }
 
 impl Soldier {
     /// Walk this path (from a move order); fighting still takes priority when enemies are near.
+    /// A move order ends any guard duty.
     pub fn set_path(&mut self, path: Vec<Vec3>) {
         self.path = path;
+        self.guard = None;
+    }
+}
+
+/// How far around its post a defending soldier engages enemies.
+pub const DEFEND_RADIUS: f32 = 9.0;
+
+/// Command handler: soldiers walk to `at` and defend it.
+pub fn order_defend(world: &mut World, units: &[vs_core::NetId], at: vs_core::glam::IVec2) {
+    let Some(floor) = world.resource::<Navigation>().surface_at(at) else { return };
+    let post = floor.as_vec3() + Vec3::new(0.5, 0.0, 0.5);
+    // Walk there like a move order, then take up the post.
+    crate::workers::order_move(world, units, at);
+    let mut q = world.query::<(&vs_core::NetId, &mut Soldier)>();
+    for (id, mut s) in q.iter_mut(world) {
+        if units.contains(id) {
+            s.guard = Some(post);
+        }
     }
 }
 
@@ -121,11 +142,16 @@ fn soldier_ai(
         s.attack_cooldown -= dt;
 
         let center = body.aabb().center();
+        // Guards fight what comes near their post; others what comes near them.
+        let guard = s.guard;
         let target = enemies
             .iter_mut()
             .filter(|(_, h, _)| !h.dead())
+            .filter(|(p, ..)| match guard {
+                Some(post) => Vec2::new(p.0.x - post.x, p.0.z - post.z).length() < DEFEND_RADIUS,
+                None => p.0.distance(center) < AGGRO_RANGE,
+            })
             .map(|(p, h, id)| (p.0.distance(center), p.0, h, *id))
-            .filter(|(d, ..)| *d < AGGRO_RANGE)
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.3.cmp(&b.3)));
 
         let here = body.position;
@@ -149,6 +175,13 @@ fn soldier_ai(
                 }
                 wish = d.normalize() * SPEED;
                 break;
+            }
+            // Back to the post after a fight (straight there: fights stay close to it).
+            if let (true, Some(post)) = (s.path.is_empty(), guard) {
+                let d = Vec2::new(post.x - here.x, post.z - here.z);
+                if d.length() > 1.0 {
+                    wish = d.normalize() * SPEED;
+                }
             }
         }
 

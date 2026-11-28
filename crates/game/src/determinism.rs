@@ -63,7 +63,13 @@ pub fn sim_hash(world: &mut World) -> u64 {
             h.u32(stock.1.get(r));
         }
     }
-    h.f32(world.resource::<Keep>().hp);
+    {
+        let k = world.resource::<Keep>();
+        h.f32(k.hp);
+        h.f32(k.max_hp);
+        h.u32(k.level as u32);
+        h.f32(k.upgrading.unwrap_or(-1.0));
+    }
     {
         let w = world.resource::<Waves>();
         h.u32(w.wave);
@@ -94,14 +100,19 @@ pub fn sim_hash(world: &mut World) -> u64 {
             WorkJob::Chop(i) => h.u32(i as u32),
         }
     }
-    let mut q = world.query::<(&NetId, Option<&Position>, Option<&CharacterBody>, Option<&Health>)>();
+    let mut q = world.query::<(&NetId, Option<&Position>, Option<&CharacterBody>, Option<&Health>, Option<&crate::military::Soldier>)>();
     let mut ents: Vec<_> = q
         .iter(world)
-        .map(|(id, p, b, hp)| (*id, p.map(|p| p.0), b.map(|b| (b.position, b.velocity)), hp.map(|h| h.hp)))
+        .map(|(id, p, b, hp, s)| (*id, p.map(|p| p.0), b.map(|b| (b.position, b.velocity)), hp.map(|h| h.hp), s.and_then(|s| s.guard)))
         .collect();
     ents.sort_by_key(|e| e.0);
-    for (id, p, b, hp) in ents {
+    for (id, p, b, hp, guard) in ents {
         h.u32(id.0);
+        if let Some(g) = guard {
+            h.f32(g.x);
+            h.f32(g.y);
+            h.f32(g.z);
+        }
         if let Some(p) = p {
             h.f32(p.x);
             h.f32(p.y);
@@ -133,7 +144,62 @@ fn script(app: &mut App) -> Vec<(u64, PlayerCommand)> {
         (200, PlayerCommand::TrainWorker),
         (900, PlayerCommand::SetRecall(true)),
         (1200, PlayerCommand::SetRecall(false)),
+        // Commands that may or may not be affordable by then: either way the outcome must be
+        // the same everywhere.
+        (2400, PlayerCommand::UpgradeKeep),
+        (3000, PlayerCommand::RecruitSoldier),
+        (3300, PlayerCommand::MoveUnits { units: vec![NetId(2), NetId(3)], to: IVec2::new(10, 10) }),
+        (3600, PlayerCommand::DefendSpot { units: vec![NetId(4), NetId(5)], at: IVec2::new(-8, 8) }),
+        (4500, PlayerCommand::Designate { kind: DesignationKind::Deconstruct, min: IVec2::new(-6, -4), max: IVec2::new(-6, -2) }),
+        (6000, PlayerCommand::CallWave),
+        (9000, PlayerCommand::BuildWall { from: IVec2::new(-12, -6), to: IVec2::new(-12, 6), height: 2 }),
+        (12000, PlayerCommand::CallWave),
+        (15000, PlayerCommand::TrainWorker),
     ]
+}
+
+/// The standard check's game: default settings, but a keep that can't fall, so all ten minutes
+/// are spent playing (waves, fights, digging) instead of on a game-over screen.
+pub fn check_config() -> GameConfig {
+    let mut c = GameConfig::default();
+    c.world.keep_hp = 1.0e7;
+    c
+}
+
+/// The standard check: ten minutes of play, hashed every 30 seconds.
+pub const CHECK_TICKS: u64 = 18_000;
+pub const CHECK_EVERY: u64 = 900;
+
+/// The expected hash stream of the standard check (native build). Every platform must
+/// reproduce it exactly. Regenerate it only when the simulation changes on purpose:
+/// `UPDATE_GOLDEN_HASHES=1 cargo test --release -p vs-game --test determinism`.
+pub const GOLDEN: &str = include_str!("golden_hashes.txt");
+
+pub fn golden() -> Vec<u64> {
+    GOLDEN.lines().filter(|l| !l.starts_with('#')).flat_map(str::split_whitespace).filter_map(|h| u64::from_str_radix(h, 16).ok()).collect()
+}
+
+/// Run the standard check and compare it with [`GOLDEN`]. `Ok` carries the hash line.
+pub fn run_check() -> Result<String, String> {
+    let hashes = scripted_session(&check_config(), CHECK_TICKS, CHECK_EVERY, 0);
+    compare(&hashes, &golden()).map(|_| format_hashes(&hashes))
+}
+
+/// Where two hash streams first differ.
+pub fn compare(got: &[u64], want: &[u64]) -> Result<(), String> {
+    if got.len() != want.len() {
+        return Err(format!("expected {} hashes, got {}", want.len(), got.len()));
+    }
+    match got.iter().zip(want).position(|(a, b)| a != b) {
+        None => Ok(()),
+        Some(i) => Err(format!(
+            "DESYNC at hash {} (tick {}): got {:016x}, expected {:016x}",
+            i + 1,
+            (i as u64 + 1) * CHECK_EVERY,
+            got[i],
+            want[i]
+        )),
+    }
 }
 
 /// Run the scripted session for `ticks` ticks and return `sim_hash` every `every` ticks.

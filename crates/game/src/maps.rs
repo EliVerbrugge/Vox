@@ -21,6 +21,93 @@ pub enum MapChoice {
 pub struct GameConfig {
     pub map: MapChoice,
     pub enemies: EnemySettings,
+    pub world: WorldSettings,
+}
+
+/// The shape of the generated world. Part of the config (and of save games) so a saved game
+/// regenerates exactly the world it was played on, even after the defaults change.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorldSettings {
+    /// The world spans `2 * half_chunks` chunks (of 32 blocks) on each side.
+    pub half_chunks: i32,
+    /// River centre line at z = 0, meander amplitude and wavelength, and half its width.
+    pub river_x: f32,
+    pub river_amplitude: f32,
+    pub river_wavelength: f32,
+    pub river_half_width: f32,
+    /// Little sand islands and rocks in the river.
+    pub river_islands: bool,
+    /// Keep footprint is `2 * keep_half + 1` square; walls this tall.
+    pub keep_half: i32,
+    pub keep_height: i32,
+    pub keep_hp: f32,
+    /// Enemies appear on a ring this far from the keep.
+    pub spawn_radius: f32,
+}
+
+impl Default for WorldSettings {
+    fn default() -> Self {
+        Self {
+            half_chunks: 8,
+            river_x: 58.0,
+            river_amplitude: 26.0,
+            river_wavelength: 320.0,
+            river_half_width: 9.0,
+            river_islands: true,
+            keep_half: 2,
+            keep_height: 6,
+            keep_hp: 300.0,
+            spawn_radius: 160.0,
+        }
+    }
+}
+
+impl WorldSettings {
+    /// Every world before 0.2.0: 256 blocks across, a narrow river, a 3×3 keep.
+    pub const LEGACY: WorldSettings = WorldSettings {
+        half_chunks: 4,
+        river_x: 42.0,
+        river_amplitude: 16.0,
+        river_wavelength: 170.0,
+        river_half_width: 4.5,
+        river_islands: false,
+        keep_half: 1,
+        keep_height: 4,
+        keep_hp: 200.0,
+        spawn_radius: 105.0,
+    };
+
+    /// World size in blocks (square).
+    pub fn extent(&self) -> f32 {
+        (self.half_chunks * 2 * vs_voxel::CHUNK_SIZE) as f32
+    }
+
+    /// World x/z of the minimum corner.
+    pub fn origin(&self) -> (f32, f32) {
+        (-self.extent() / 2.0, -self.extent() / 2.0)
+    }
+
+    /// A painted map stretched over this world.
+    pub fn fit(&self, map: &BiomeMap) -> BiomeMap {
+        BiomeMap { origin: self.origin(), extent: self.extent(), ..map.clone() }
+    }
+
+    /// Clamp to values the game can handle (hand-edited save files).
+    pub fn sanitized(self) -> Self {
+        let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { lo };
+        Self {
+            half_chunks: self.half_chunks.clamp(2, 12),
+            river_x: f(self.river_x, -1000.0, 1000.0),
+            river_amplitude: f(self.river_amplitude, 0.0, 100.0),
+            river_wavelength: f(self.river_wavelength, 20.0, 2000.0),
+            river_half_width: f(self.river_half_width, 1.0, 30.0),
+            river_islands: self.river_islands,
+            keep_half: self.keep_half.clamp(1, 4),
+            keep_height: self.keep_height.clamp(3, 12),
+            keep_hp: f(self.keep_hp, 10.0, 100_000.0),
+            spawn_radius: f(self.spawn_radius, 30.0, self.half_chunks.clamp(2, 12) as f32 * 32.0 - 8.0),
+        }
+    }
 }
 
 /// How tough the waves are. Chosen in the survival menu; saved with the game.

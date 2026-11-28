@@ -23,6 +23,11 @@ pub enum DesignationKind {
 pub enum PlayerCommand {
     /// Send units to a world column. Their current jobs are dropped.
     MoveUnits { units: Vec<NetId>, to: IVec2 },
+    /// Soldiers walk to a column and defend it: they fight anything that comes within range
+    /// of the spot, then return to it. (Workers in the list just move.)
+    DefendSpot { units: Vec<NetId>, at: IVec2 },
+    /// Start the next keep upgrade (see [`crate::keep::Keep::next_upgrade`]).
+    UpgradeKeep,
     /// Mark work in the world-space column rectangle `min..=max` (x, z).
     Designate { kind: DesignationKind, min: IVec2, max: IVec2 },
     /// Excavate the rectangle down to height `floor`, leaving an access ramp for deep pits.
@@ -81,6 +86,8 @@ fn apply_commands(world: &mut World) {
     for cmd in cmds {
         match cmd {
             PlayerCommand::MoveUnits { units, to } => crate::workers::order_move(world, &units, to),
+            PlayerCommand::DefendSpot { units, at } => crate::military::order_defend(world, &units, at),
+            PlayerCommand::UpgradeKeep => crate::keep::upgrade(world),
             PlayerCommand::Designate { kind, min, max } => crate::workers::designate(world, kind, min, max),
             PlayerCommand::DigArea { min, max, floor } => crate::workers::dig_area(world, min, max, floor),
             PlayerCommand::Cancel { min, max } => crate::workers::cancel(world, min, max),

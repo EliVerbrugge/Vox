@@ -86,6 +86,18 @@ soldiers and trading. Single player keeps working and stays deterministic.
 ## 7. Roadmap
 
 0. **Determinism hardening, no networking.** Done when a scripted 10-minute command log gives identical hash streams natively, in wasm (node/wasmtime), and in Chrome and Firefox (in CI).
+   - **Status (0.2.0): done except running it in more places.** The 10-minute check
+     (`determinism::run_check`) compares against the committed golden stream
+     (`crates/game/src/golden_hashes.txt`) in three places: the native test
+     (`cargo test -p vs-game --test determinism`), the headless binary
+     (`cargo run -p vs-game --bin hashcheck`, exit code 1 on a desync), and the browser
+     (`?mode=hashcheck`, prints PASS/FAIL). Verified in Chromium (wasm32).
+   - **Still to run:** Firefox (not installed on the dev machine), and wasmtime/node via
+     `cargo build --target wasm32-wasip1 --bin hashcheck` (needs that target and a runtime).
+     There is no CI yet; when it exists, run the binary and the browser page there.
+   - **Instead of the `game-sim` crate split:** `vs-render`'s wgpu backend is now an optional
+     `gpu` feature, so `vs-game` (and anything built on it, like the server) builds without a GPU
+     stack. Split the crate later only if the presentation code gets in the server's way.
 1. **Two browser tabs in lockstep on a local server,** sharing one colony. Done when 30 minutes run without desync and a throttled tab doesn't stall the other.
 2. **Per-player state.** Players, keeps, waves and flow fields, ownership checks, multi-keep worldgen. Done when 4 bot clients survive independent waves.
 3. **Robustness.** Snapshot and rejoin, catch-up, desync resync. Done when snapshot → restore → continue gives identical hashes, and reconnecting mid-match works.

@@ -126,12 +126,12 @@ impl State {
             }
             (Some("play"), Some("preset"), Some(i)) => {
                 if let Some(p) = vs_game::maps::presets().into_iter().nth(i) {
-                    self.start_game(vs_game::maps::GameConfig { map: p.map, enemies: chosen_enemies(&d) });
+                    self.start_game(vs_game::maps::GameConfig { map: p.map, enemies: chosen_enemies(&d), ..Default::default() });
                 }
             }
             (Some("play"), Some("saved"), Some(i)) => {
                 if let Some(m) = self.saved.get(i).and_then(|(_, d)| vs_game::maps::painted_from_digits(d)) {
-                    self.start_game(vs_game::maps::GameConfig { map: vs_game::maps::MapChoice::Painted(m), enemies: chosen_enemies(&d) });
+                    self.start_game(vs_game::maps::GameConfig { map: vs_game::maps::MapChoice::Painted(m), enemies: chosen_enemies(&d), ..Default::default() });
                 }
             }
             (Some("edit"), Some("saved"), Some(i)) => {
@@ -246,9 +246,21 @@ async fn run() -> Result<(), String> {
     let window = web_sys::window().ok_or("no window")?;
     let document = window.document().ok_or("no document")?;
     if menus::hashcheck_requested() {
-        // Same scripted session as the native `determinism` test; compare the printed hashes.
-        let hashes = vs_game::determinism::scripted_session(&vs_game::maps::GameConfig::default(), 1800, 300, 0);
-        let text = format!("HASHES {}", vs_game::determinism::format_hashes(&hashes));
+        // The ten-minute standard check, compared with the golden hashes (same as the native
+        // test and the headless `hashcheck` binary).
+        show_overlay("Running the 10-minute determinism check…");
+        // Let the browser paint the message before the long synchronous run.
+        let _ = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::new(&mut |resolve, _| {
+            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 50);
+        }))
+        .await;
+        let start = now();
+        let result = vs_game::determinism::run_check();
+        let secs = (now() - start) / 1000.0;
+        let text = match result {
+            Ok(line) => format!("PASS: matches the golden hashes ({secs:.1}s)\nHASHES {line}"),
+            Err(e) => format!("FAIL: {e} ({secs:.1}s)"),
+        };
         log::info!("{text}");
         show_overlay(&text);
         return Ok(());
@@ -269,7 +281,7 @@ async fn run() -> Result<(), String> {
     let shortcut = menus::url_shortcut();
     let config = shortcut
         .and_then(|i| vs_game::maps::presets().into_iter().nth(i))
-        .map(|p| vs_game::maps::GameConfig { map: p.map, enemies: menus::load_enemy_settings() })
+        .map(|p| vs_game::maps::GameConfig { map: p.map, enemies: menus::load_enemy_settings(), ..Default::default() })
         .unwrap_or_default();
     let app = vs_game::build_app_with(&config);
 
@@ -455,6 +467,16 @@ fn frame(s: &mut State) {
                 set_text("bc-detail", if c.moving { "Click where to move it" } else { &c.detail });
                 if let Some(m) = element("bc-move") {
                     let _ = m.style().set_property("display", if c.can_move && !c.moving { "inline-block" } else { "none" });
+                }
+                if let Some(d) = element("bc-destroy") {
+                    let _ = d.style().set_property("display", if c.can_destroy { "inline-block" } else { "none" });
+                }
+                if let Some(u) = element("bc-upgrade") {
+                    let _ = u.style().set_property("display", if c.upgrade.is_some() { "inline-block" } else { "none" });
+                    if let Some((label, ok)) = &c.upgrade {
+                        u.set_inner_text(label);
+                        let _ = u.class_list().toggle_with_force("disabled", !ok);
+                    }
                 }
             }
             None => {

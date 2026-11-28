@@ -72,7 +72,18 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 
 /// Upgrades, oldest first: each one turns any older file into the format of its version.
 /// Never edit or remove an entry once released; add a new one instead.
-pub const MIGRATIONS: &[((u32, u32, u32), Migration)] = &[((0, 1, 0), migrate_to_0_1_0)];
+pub const MIGRATIONS: &[((u32, u32, u32), Migration)] = &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0)];
+
+/// 0.2.0: world shape and keep size became settings (new games: twice the size, wide rivers,
+/// a bigger keep), and the keep gained levels, with electricity behind level 2. Older games
+/// keep their small world and keep, and keep electricity.
+fn migrate_to_0_2_0(save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    let legacy = crate::maps::WorldSettings::LEGACY;
+    save.entry("world").or_insert(serde_json::to_value(legacy).map_err(|e| e.to_string())?);
+    save.entry("keep_level").or_insert(crate::keep::ELECTRICITY_LEVEL.into());
+    save.entry("keep_max_hp").or_insert(legacy.keep_hp.into());
+    Ok(())
+}
 
 /// 0.1.0: enemy settings became part of a game. Older games keep the enemies they had.
 fn migrate_to_0_1_0(save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
@@ -117,6 +128,11 @@ pub struct SaveGame {
     pub version: String,
     map: SavedMap,
     enemy_settings: crate::maps::EnemySettings,
+    world: crate::maps::WorldSettings,
+    keep_level: u8,
+    #[serde(default)]
+    keep_upgrading: Option<f32>,
+    keep_max_hp: f32,
     tick: u64,
     rng: u32,
     last_net_id: u32,
@@ -171,6 +187,9 @@ struct SavedUnit {
     carrying: Option<(u8, u32)>,
     #[serde(default)]
     sheltered: bool,
+    /// Soldiers: the spot they defend.
+    #[serde(default)]
+    guard: Option<F3>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -225,6 +244,10 @@ pub fn save(world: &mut World) -> SaveGame {
         version: VERSION.into(),
         map,
         enemy_settings: enemies,
+        world: world.resource::<GameConfig>().world,
+        keep_level: world.resource::<Keep>().level,
+        keep_upgrading: world.resource::<Keep>().upgrading,
+        keep_max_hp: world.resource::<Keep>().max_hp,
         tick: world.resource::<Time>().tick,
         rng: world.resource::<Rng>().state(),
         last_net_id: world.resource::<NetIds>().last(),
@@ -251,13 +274,14 @@ pub fn save(world: &mut World) -> SaveGame {
         max_hp: h.max,
         carrying: None,
         sheltered: false,
+        guard: None,
     };
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Worker)>();
     for (id, body, h, w) in q.iter(world) {
         save.workers.push(SavedUnit { carrying: w.carrying.map(|(r, n)| (r.0, n)), sheltered: w.sheltered, ..unit(id, body, h) });
     }
-    let mut q = world.query_filtered::<(&NetId, &CharacterBody, &Health), With<Soldier>>();
-    save.soldiers = q.iter(world).map(|(id, body, h)| unit(id, body, h)).collect();
+    let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Soldier)>();
+    save.soldiers = q.iter(world).map(|(id, body, h, s)| SavedUnit { guard: s.guard.map(f3), ..unit(id, body, h) }).collect();
     let mut q = world.query_filtered::<(&NetId, &CharacterBody, &Health), With<Enemy>>();
     save.enemies = q.iter(world).map(|(id, body, h)| unit(id, body, h)).collect();
     let mut q = world.query::<(&NetId, &Building, Option<&Farm>)>();
@@ -290,7 +314,7 @@ pub fn config_of(save: &SaveGame) -> Result<GameConfig, String> {
         SavedMap::RiverValley => MapChoice::RiverValley,
         SavedMap::Painted(d) => MapChoice::Painted(crate::maps::painted_from_digits(d).ok_or("damaged map in save file")?),
     };
-    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized() })
+    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized(), world: save.world.sanitized() })
 }
 
 /// Read a save file's JSON, upgrading it from older versions of the game.
@@ -331,7 +355,13 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
     world.insert_resource(Rng::from_state(save.rng));
     world.resource_mut::<NetIds>().resume_after(save.last_net_id);
     world.insert_resource(Stockpile::restore(&save.stock, &save.produced));
-    world.resource_mut::<Keep>().hp = save.keep_hp;
+    {
+        let mut keep = world.resource_mut::<Keep>();
+        keep.hp = save.keep_hp;
+        keep.max_hp = save.keep_max_hp.max(1.0);
+        keep.level = save.keep_level.clamp(1, crate::keep::MAX_LEVEL);
+        keep.upgrading = save.keep_upgrading;
+    }
     {
         let mut waves = world.resource_mut::<Waves>();
         waves.wave = save.wave;
@@ -370,6 +400,12 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
     }
     for u in &save.soldiers {
         crate::military::spawn_soldier(world, NetId(u.id), v3(u.pos), u.hp);
+        if let Some(post) = u.guard {
+            let mut q = world.query::<(&NetId, &mut Soldier)>();
+            if let Some((_, mut s)) = q.iter_mut(world).find(|(id, _)| id.0 == u.id) {
+                s.guard = Some(v3(post));
+            }
+        }
     }
     for u in &save.enemies {
         world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), Health { hp: u.hp, max: u.max_hp }));

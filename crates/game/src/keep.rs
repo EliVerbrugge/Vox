@@ -1,11 +1,22 @@
 //! The keep: the player's heart. Workers deliver resources to it; if it falls, the game is lost.
+//! It can be upgraded; each level unlocks more of the game (level 2: electricity).
 
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec3, Vec3};
-use vs_core::{App, Plugin, Position};
+use vs_core::{App, Plugin, Position, Time};
+use vs_economy::Cost;
 use vs_voxel::{BlockRegistry, VoxelWorld};
 
+use crate::SimSet;
+use crate::resources::{IRON, STONE, Stockpile, WOOD};
 use crate::world::{Blocks, WorldBounds};
+
+/// Highest keep level.
+pub const MAX_LEVEL: u8 = 2;
+/// Keep level that unlocks windmills and powered turrets.
+pub const ELECTRICITY_LEVEL: u8 = 2;
+const UPGRADE_SECS: f32 = 45.0;
+const UPGRADE_HP: f32 = 100.0;
 
 #[derive(Resource, Debug, Clone)]
 pub struct Keep {
@@ -16,6 +27,10 @@ pub struct Keep {
     pub height: i32,
     pub hp: f32,
     pub max_hp: f32,
+    /// 1 at the start; upgrades raise it.
+    pub level: u8,
+    /// Seconds left on an upgrade in progress.
+    pub upgrading: Option<f32>,
 }
 
 impl Keep {
@@ -34,6 +49,57 @@ impl Keep {
 
     pub fn destroyed(&self) -> bool {
         self.hp <= 0.0
+    }
+
+    /// Height of the corner towers above the walls.
+    fn tower(&self) -> i32 {
+        if self.half >= 2 { 2 } else { 1 }
+    }
+
+    /// What the next upgrade costs, what it unlocks (None at the top level).
+    pub fn next_upgrade(&self) -> Option<(Cost, &'static str)> {
+        match self.level {
+            1 => Some((Cost::of(&[(STONE, 40), (WOOD, 30), (IRON, 8)]), "Unlocks electricity: windmills and blast turrets")),
+            _ => None,
+        }
+    }
+
+    /// The keep's blocks for its current level (base structure plus upgrades).
+    pub fn blocks(&self, b: &Blocks) -> Vec<(IVec3, vs_voxel::BlockId)> {
+        let mut out = Vec::new();
+        let (h, t) = (self.half, self.tower());
+        for y in 0..self.height {
+            for z in -h..=h {
+                for x in -h..=h {
+                    out.push((IVec3::new(x, y, z), b.keep));
+                }
+            }
+        }
+        // Corner towers, and battlements along the walls on bigger keeps.
+        for (x, z) in [(-h, -h), (h, -h), (-h, h), (h, h)] {
+            for dy in 0..t {
+                out.push((IVec3::new(x, self.height + dy, z), b.keep));
+            }
+        }
+        if h >= 2 {
+            for i in -h + 1..h {
+                if i.rem_euclid(2) == 0 {
+                    for (x, z) in [(i, -h), (i, h), (-h, i), (h, i)] {
+                        out.push((IVec3::new(x, self.height, z), b.keep));
+                    }
+                }
+            }
+        }
+        if self.level >= ELECTRICITY_LEVEL {
+            // A copper spire: the keep now draws power.
+            for dy in 0..3 {
+                out.push((IVec3::new(0, self.height + dy, 0), b.copper));
+            }
+            for (x, z) in [(-h, -h), (h, -h), (-h, h), (h, h)] {
+                out.push((IVec3::new(x, self.height + t, z), b.copper));
+            }
+        }
+        out.into_iter().map(|(p, id)| (self.base + p, id)).collect()
     }
 }
 
@@ -72,6 +138,7 @@ pub struct KeepPlugin;
 
 impl Plugin for KeepPlugin {
     fn build(&self, app: &mut App) {
+        let settings = app.world.resource::<crate::maps::GameConfig>().world;
         let bounds = *app.world.resource::<WorldBounds>();
         let blocks = *app.world.resource::<Blocks>();
         let surface = {
@@ -79,19 +146,19 @@ impl Plugin for KeepPlugin {
             let world = app.world.resource::<VoxelWorld>();
             world.top_where(0, 0, bounds.min_block().y, bounds.max_block().y, |b| reg.is_solid(b)).unwrap_or(0)
         };
-        let keep = Keep { base: IVec3::new(0, surface + 1, 0), half: 1, height: 4, hp: 200.0, max_hp: 200.0 };
+        let keep = Keep {
+            base: IVec3::new(0, surface + 1, 0),
+            half: settings.keep_half,
+            height: settings.keep_height,
+            hp: settings.keep_hp,
+            max_hp: settings.keep_hp,
+            level: 1,
+            upgrading: None,
+        };
 
         let mut world = app.world.resource_mut::<VoxelWorld>();
-        for y in 0..keep.height {
-            for z in -keep.half..=keep.half {
-                for x in -keep.half..=keep.half {
-                    world.set(keep.base + IVec3::new(x, y, z), blocks.keep);
-                }
-            }
-        }
-        // Corner turrets on top, for silhouette.
-        for (x, z) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
-            world.set(keep.base + IVec3::new(x, keep.height, z), blocks.keep);
+        for (p, id) in keep.blocks(&blocks) {
+            world.set(p, id);
         }
         // Make sure the ground right around the keep is solid and level for workers.
         for z in -keep.half - 2..=keep.half + 2 {
@@ -113,5 +180,37 @@ impl Plugin for KeepPlugin {
             Position(keep.center()),
         ));
         app.world.insert_resource(keep);
+        app.fixed.add_systems(finish_upgrades.in_set(SimSet::Act));
     }
+}
+
+/// Command handler: start the next keep upgrade if affordable.
+pub fn upgrade(world: &mut World) {
+    let keep = world.resource::<Keep>();
+    if keep.upgrading.is_some() || keep.destroyed() {
+        return;
+    }
+    let Some((cost, _)) = keep.next_upgrade() else { return };
+    if world.resource_mut::<Stockpile>().0.spend(&cost) {
+        world.resource_mut::<Keep>().upgrading = Some(UPGRADE_SECS);
+    }
+}
+
+fn finish_upgrades(time: Res<Time>, blocks: Res<Blocks>, mut keep: ResMut<Keep>, mut world: ResMut<VoxelWorld>) {
+    let Some(left) = keep.upgrading else { return };
+    let left = left - time.fixed_dt;
+    if left > 0.0 {
+        keep.upgrading = Some(left);
+        return;
+    }
+    keep.upgrading = None;
+    keep.level = (keep.level + 1).min(MAX_LEVEL);
+    keep.max_hp += UPGRADE_HP;
+    keep.hp += UPGRADE_HP;
+    for (p, id) in keep.blocks(&blocks) {
+        if world.get(p) != id {
+            world.set(p, id);
+        }
+    }
+    log::info!("Keep upgraded to level {}", keep.level);
 }

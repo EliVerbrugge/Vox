@@ -117,8 +117,8 @@ fn every_preset_map_is_playable() {
         let home = Goal::Near { column: IVec2::new(keep.x, keep.z), radius: 3, level: None };
         assert!(nav.find_path(Vec3::new(8.5, nav.ground(8.5, 8.5).unwrap() as f32, 8.5), home).is_some(), "{}: keep reachable", p.name);
         if painted && p.name == "Lake Basin" {
-            // The painted lake at cell (48, 14) is world (64, -72): it should really be water.
-            assert!(nav.is_water(IVec2::new(66, -70)), "painted water becomes water");
+            // The painted lake at cell (48, 14) is world (132, -140) (cells are 8 blocks): it should really be water.
+            assert!(nav.is_water(IVec2::new(134, -138)), "painted water becomes water");
         }
     }
 }
@@ -215,4 +215,147 @@ fn losing_the_keep_ends_the_game() {
     let rows = app.world.resource::<HudState>().game_over.clone().expect("end screen data");
     assert!(rows.iter().any(|(k, _)| k == "Enemies killed"));
     assert!(rows.iter().any(|(k, _)| k == "Wood gathered"));
+}
+
+#[test]
+fn soldiers_defend_their_spot() {
+    use vs_game::military::{DEFEND_RADIUS, Soldier};
+    use vs_game::resources::{FOOD, IRON};
+    // A small, harmless wave: the keep survives and the game keeps running.
+    let enemies = vs_game::maps::EnemySettings { first_wave: 3, damage: 0.0, ..Default::default() };
+    let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { enemies, ..Default::default() });
+    {
+        let mut s = app.world.resource_mut::<Stockpile>();
+        s.0.add(IRON, 20);
+        s.0.add(FOOD, 100);
+    }
+    run(&mut app, 0.5);
+    for _ in 0..3 {
+        send(&mut app, PlayerCommand::RecruitSoldier);
+    }
+    run(&mut app, 0.5);
+    let ids: Vec<vs_core::NetId> = {
+        let mut q = app.world.query_filtered::<&vs_core::NetId, With<Soldier>>();
+        q.iter(&app.world).copied().collect()
+    };
+    let post = IVec2::new(-10, 6);
+    send(&mut app, PlayerCommand::DefendSpot { units: ids, at: post });
+    run(&mut app, 15.0);
+    let near_post = |app: &mut App, slack: f32| {
+        let mut q = app.world.query::<(&Soldier, &CharacterBody)>();
+        q.iter(&app.world).all(|(s, b)| {
+            let g = s.guard.expect("guarding");
+            vs_core::glam::Vec2::new(b.position.x - g.x, b.position.z - g.z).length() < slack
+        })
+    };
+    assert!(near_post(&mut app, 2.5), "soldiers took up their post");
+    send(&mut app, PlayerCommand::CallWave);
+    run(&mut app, 120.0);
+    assert!(near_post(&mut app, DEFEND_RADIUS + 3.0), "fighting stays around the post");
+    assert!(!app.world.resource::<GameStats>().over);
+    // A plain move order ends guard duty.
+    let ids: Vec<vs_core::NetId> = {
+        let mut q = app.world.query_filtered::<&vs_core::NetId, With<Soldier>>();
+        q.iter(&app.world).copied().collect()
+    };
+    send(&mut app, PlayerCommand::MoveUnits { units: ids, to: IVec2::new(4, 4) });
+    run(&mut app, 0.2);
+    let mut q = app.world.query::<&Soldier>();
+    assert!(q.iter(&app.world).all(|s| s.guard.is_none()));
+}
+
+#[test]
+fn keep_upgrade_unlocks_electricity() {
+    use vs_game::buildings::{Building, BuildingKind};
+    use vs_game::resources::{IRON, WOOD};
+    let mut app = vs_game::build_app();
+    {
+        let mut s = app.world.resource_mut::<Stockpile>();
+        s.0.add(STONE, 100);
+        s.0.add(WOOD, 100);
+        s.0.add(IRON, 20);
+    }
+    run(&mut app, 0.5);
+    let count = |app: &mut App| {
+        let mut q = app.world.query::<&Building>();
+        q.iter(&app.world).filter(|b| b.kind == BuildingKind::Windmill).count()
+    };
+    send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Windmill, column: IVec2::new(9, -9) });
+    run(&mut app, 0.5);
+    assert_eq!(count(&mut app), 0, "windmills are locked at level 1");
+
+    let max_hp = app.world.resource::<Keep>().max_hp;
+    send(&mut app, PlayerCommand::UpgradeKeep);
+    run(&mut app, 1.0);
+    assert!(app.world.resource::<Keep>().upgrading.is_some(), "upgrade started");
+    send(&mut app, PlayerCommand::UpgradeKeep);
+    run(&mut app, 50.0);
+    let keep = app.world.resource::<Keep>().clone();
+    assert_eq!(keep.level, 2);
+    assert!(keep.upgrading.is_none() && keep.max_hp > max_hp);
+    let copper = app.world.resource::<Blocks>().copper;
+    assert_eq!(app.world.resource::<VoxelWorld>().get(keep.base + IVec3::new(0, keep.height, 0)), copper, "spire built");
+    assert!(keep.next_upgrade().is_none(), "fully upgraded");
+
+    send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Windmill, column: IVec2::new(9, -9) });
+    run(&mut app, 0.5);
+    assert_eq!(count(&mut app), 1, "windmill placed after the upgrade");
+}
+
+#[test]
+fn big_world_with_wide_river_and_islands() {
+    use vs_game::maps::WorldSettings;
+    let app = vs_game::build_app();
+    let s = WorldSettings::default();
+    assert_eq!(app.world.resource::<vs_game::world::WorldBounds>().half_chunks, 8, "512 blocks across");
+    assert_eq!(s.river_half_width, WorldSettings::LEGACY.river_half_width * 2.0, "river twice as wide");
+    let terrain = vs_game::world::WorldPlugin::default().terrain;
+    let (mut islands, mut rocks, mut widest) = (0, 0, 0);
+    for z in -256..256 {
+        let mut run_len = 0;
+        for x in -60..200 {
+            let c = terrain.column(x, z);
+            if c.river {
+                run_len += 1;
+                widest = widest.max(run_len);
+            } else {
+                run_len = 0;
+            }
+            if c.river_distance < s.river_half_width && !c.river {
+                if c.rock { rocks += 1 } else { islands += 1 }
+            }
+        }
+    }
+    assert!(widest >= 16, "river channel is wide: {widest}");
+    assert!(islands > 10 && rocks > 5, "some islands ({islands}) and rocks ({rocks})");
+    assert!(islands + rocks < 1500, "only occasional: {}", islands + rocks);
+}
+
+#[test]
+fn clicking_the_keep_opens_its_upgrade_card() {
+    use vs_core::{Input, MouseButton};
+    use vs_game::controls::{Controls, world_to_screen};
+    let mut app = vs_game::build_app();
+    app.world.resource_mut::<Input>().viewport = vs_core::glam::Vec2::new(1280.0, 720.0);
+    run(&mut app, 0.5);
+    // Where the keep's middle is on screen.
+    let keep = app.world.resource::<Keep>().clone();
+    let at = {
+        let rq = app.world.resource::<vs_render::RenderQueue>();
+        let input = app.world.resource::<Input>();
+        let aspect = input.viewport.x / input.viewport.y;
+        world_to_screen(rq.camera.view_proj(aspect), input, keep.center()).expect("keep on screen")
+    };
+    {
+        let mut input = app.world.resource_mut::<Input>();
+        input.cursor = at;
+        input.press_button(MouseButton::Left);
+        input.release_button(MouseButton::Left);
+    }
+    app.run_frame(1.0 / 60.0, 0.0);
+    app.run_frame(1.0 / 60.0, 0.0);
+    assert!(app.world.resource::<Controls>().keep_selected, "keep selected");
+    let card = app.world.resource::<HudState>().building.clone().expect("card shown");
+    assert!(card.name.starts_with("Keep"), "{}", card.name);
+    assert!(card.upgrade.is_some() && !card.can_destroy && !card.can_move);
 }

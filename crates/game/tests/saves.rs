@@ -30,6 +30,7 @@ fn every_released_save_format_still_loads_and_plays() {
     let files = fixtures();
     assert!(files.iter().any(|(n, _)| n == "legacy-v1.json"));
     assert!(files.iter().any(|(n, _)| n == "0.1.0.json"));
+    assert!(files.iter().any(|(n, _)| n == "0.2.0.json"));
     for (name, json) in files {
         let parsed = save::parse(&json).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(parsed.version, save::VERSION, "{name}: upgraded to the current version");
@@ -67,7 +68,6 @@ fn versions_parse_as_semver() {
     assert_eq!(v("1.2.3-dev"), Some(Version { major: 1, minor: 2, patch: 3 }));
     assert!(v("1.2").is_none() && v("1.2.3.4").is_none() && v("a.b.c").is_none());
     assert!(v("0.1.9") < v("0.2.0") && v("0.10.0") > v("0.9.0"));
-    assert_eq!(save::MIGRATIONS.last().map(|m| m.0), Some((0, 1, 0)));
     let (a, b, c) = save::MIGRATIONS.last().unwrap().0;
     assert!(Version { major: a, minor: b, patch: c } <= Version::current(), "no migration beyond this build");
 }
@@ -136,4 +136,17 @@ fn enemies_smash_turrets_in_their_way() {
     app.world.resource_mut::<CommandQueue>().push(PlayerCommand::CallWave);
     run(&mut app, 150.0);
     assert_eq!(turrets(&mut app), 0, "enemies broke the turret's pillar");
+}
+
+#[test]
+fn saves_from_before_0_2_keep_their_small_world() {
+    use vs_game::maps::WorldSettings;
+    for name in ["legacy-v1.json", "0.1.0.json"] {
+        let json = std::fs::read_to_string(format!("{}/tests/saves/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let app = save::load_json(&json).unwrap();
+        assert_eq!(app.world.resource::<GameConfig>().world, WorldSettings::LEGACY, "{name}");
+        assert_eq!(app.world.resource::<vs_game::world::WorldBounds>().half_chunks, 4, "{name}");
+        let keep = app.world.resource::<vs_game::keep::Keep>();
+        assert_eq!((keep.half, keep.level), (1, vs_game::keep::ELECTRICITY_LEVEL), "{name}: small keep, electricity kept");
+    }
 }

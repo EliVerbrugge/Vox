@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 vs-core.workspace = true
 vs-game.workspace = true
-vs-render.workspace = true
+vs-render = { workspace = true, features = ["gpu"] }
 vs-voxel.workspace = true
 log.workspace = true
 wgpu.workspace = true

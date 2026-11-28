@@ -42,6 +42,31 @@ pub fn cube(rq: &mut RenderQueue, mesh: MeshId, center: Vec3, size: Vec3, rot: Q
     rq.draw(mesh, Instance::new(Mat4::from_scale_rotation_translation(size, rot, center), tint));
 }
 
+/// A dotted ring on the ground (turret range, a soldier's defended area).
+fn ground_ring(rq: &mut RenderQueue, m: MeshId, nav: &Navigation, center: Vec3, r: f32, tint: [f32; 4]) {
+    let n = (r * 5.0) as usize;
+    for i in 0..n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        let (x, z) = (center.x + a.cos() * r, center.z + a.sin() * r);
+        let y = nav.ground(x, z).map_or(center.y, |g| g as f32) + 0.05;
+        cube(rq, m, Vec3::new(x, y, z), Vec3::new(0.35, 0.08, 0.35), Quat::from_rotation_y(-a), tint);
+    }
+}
+
+/// A health bar floating at `top`, turned to face the camera.
+fn health_bar(rq: &mut RenderQueue, m: MeshId, top: Vec3, health: &Health) {
+    const W: f32 = 1.0;
+    let frac = (health.hp / health.max).clamp(0.0, 1.0);
+    let f = rq.camera.forward;
+    let yaw = Quat::from_rotation_y(f32::atan2(-f.z, f.x) - std::f32::consts::FRAC_PI_2);
+    let right = yaw * Vec3::X;
+    let pos = top + Vec3::Y * 0.45;
+    cube(rq, m, pos, Vec3::new(W + 0.08, 0.16, 0.08), yaw, [0.08, 0.08, 0.08, 1.0]);
+    let color = [1.0 - frac * 0.75, 0.25 + frac * 0.7, 0.2, 1.0];
+    let fill = pos - right * (W * (1.0 - frac) * 0.5) - f.normalize_or_zero() * 0.03;
+    cube(rq, m, fill, Vec3::new(W * frac.max(0.02), 0.11, 0.1), yaw, color);
+}
+
 fn resource_color(r: vs_economy::ResourceId) -> [f32; 4] {
     match r {
         r if r == WOOD => [0.55, 0.36, 0.18, 1.0],
@@ -56,6 +81,7 @@ fn resource_color(r: vs_economy::ResourceId) -> [f32; 4] {
 fn draw_units(
     mesh: Res<UnitMesh>,
     controls: Res<Controls>,
+    nav: Res<Navigation>,
     mut rq: ResMut<RenderQueue>,
     workers: Query<(Entity, &Worker, &CharacterBody, &Health)>,
     soldiers: Query<(Entity, &crate::military::Soldier, &CharacterBody, &Health)>,
@@ -73,6 +99,7 @@ fn draw_units(
         if controls.selection.contains(&e) {
             let ring = c - Vec3::Y * (body.half_extents.y - 0.03);
             cube(&mut rq, m, ring, Vec3::new(1.1, 0.06, 1.1), Quat::IDENTITY, [0.4, 1.0, 0.4, 1.0]);
+            health_bar(&mut rq, m, c + Vec3::Y * body.half_extents.y, h);
         }
     }
     for (e, s, body, h) in &soldiers {
@@ -87,6 +114,11 @@ fn draw_units(
         if controls.selection.contains(&e) {
             let ring = c - Vec3::Y * (body.half_extents.y - 0.03);
             cube(&mut rq, m, ring, Vec3::new(1.2, 0.06, 1.2), Quat::IDENTITY, [0.4, 1.0, 0.4, 1.0]);
+            health_bar(&mut rq, m, c + Vec3::Y * (body.half_extents.y + 0.25), h);
+            if let Some(post) = s.guard {
+                ground_ring(&mut rq, m, &nav, post, crate::military::DEFEND_RADIUS, [1.0, 0.8, 0.3, 1.0]);
+                cube(&mut rq, m, post + Vec3::Y * 0.1, Vec3::new(0.5, 0.2, 0.5), Quat::IDENTITY, [1.0, 0.8, 0.3, 1.0]);
+            }
         }
     }
     for (body, h, s) in &enemies {
@@ -98,7 +130,12 @@ fn draw_units(
         if s.poisoned() {
             tint[1] = 0.8;
         }
-        cube(&mut rq, m, body.aabb().center(), body.half_extents * 2.0, Quat::IDENTITY, tint);
+        let c = body.aabb().center();
+        cube(&mut rq, m, c, body.half_extents * 2.0, Quat::IDENTITY, tint);
+        // Hurt enemies show how much they have left.
+        if h.hp < h.max && !controls.selection.is_empty() {
+            health_bar(&mut rq, m, c + Vec3::Y * body.half_extents.y, h);
+        }
     }
 }
 
@@ -303,13 +340,6 @@ fn draw_selection(
         }
     }
     if let (Some(t), Some(p)) = (turret, pos) {
-        let r = t.stats.range;
-        let n = (r * 5.0) as usize;
-        for i in 0..n {
-            let a = i as f32 / n as f32 * std::f32::consts::TAU;
-            let (x, z) = (p.0.x + a.cos() * r, p.0.z + a.sin() * r);
-            let y = nav.ground(x, z).map_or(p.0.y - 2.5, |g| g as f32) + 0.05;
-            cube(&mut rq, m, Vec3::new(x, y, z), Vec3::new(0.35, 0.08, 0.35), Quat::from_rotation_y(-a), [0.55, 0.85, 1.0, 1.0]);
-        }
+        ground_ring(&mut rq, m, &nav, p.0 - Vec3::Y * 2.5, t.stats.range, [0.55, 0.85, 1.0, 1.0]);
     }
 }

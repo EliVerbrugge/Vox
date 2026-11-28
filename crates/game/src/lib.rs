@@ -62,9 +62,11 @@ pub fn build_app_with(config: &maps::GameConfig) -> App {
     app.fixed.configure_sets((SimSet::Commands, SimSet::Act, CombatSet, SimSet::Cleanup).chain());
     app.frame.configure_sets((FrameSet::Controls, FrameSet::Draw).chain());
 
+    // Plugins read the config while building (world size, keep size, …).
+    app.world.insert_resource(config.clone());
     app.add_plugin(rng::RngPlugin { seed: 0x5eed_1234 })
         .add_plugin(resources::ResourcesPlugin)
-        .add_plugin(world::WorldPlugin::for_map(&config.map))
+        .add_plugin(world::WorldPlugin::for_config(config))
         .add_plugin(keep::KeepPlugin)
         .add_plugin(nav::NavPlugin)
         .add_plugin(CombatPlugin)
@@ -81,7 +83,6 @@ pub fn build_app_with(config: &maps::GameConfig) -> App {
         .add_plugin(draw::DrawPlugin)
         .add_plugin(effects::EffectsPlugin)
         .add_plugin(hud::HudPlugin);
-    app.world.insert_resource(config.clone());
     // Everything generated so far is reproducible from the config; track edits from here on.
     app.world.resource_mut::<vs_voxel::VoxelWorld>().start_tracking();
     app

@@ -55,7 +55,6 @@ const KEEP_DAMAGE_FACTOR: f32 = 1.5;
 const TURRET_REACH: f32 = 1.8;
 /// Enemies this close (horizontally) to a turret leave their path and go for it.
 const TURRET_AGGRO: f32 = 6.0;
-const SPAWN_RADIUS: f32 = 105.0;
 const FIRST_INTERMISSION: f32 = 480.0;
 const INTERMISSION: f32 = 60.0;
 const SEPARATION_RADIUS: f32 = 0.9;
@@ -107,7 +106,7 @@ fn wave_director(
         WavePhase::Intermission { remaining } => WavePhase::Intermission { remaining: remaining - dt },
         WavePhase::Spawning { left: 0, .. } => WavePhase::Fighting,
         WavePhase::Spawning { left, timer } if timer <= 0.0 => {
-            spawn_enemy(&mut commands, &keep, &nav, &mut rng, settings.wave_hp(waves.wave), &mut fx, ids.allocate());
+            spawn_enemy(&mut commands, &keep, &nav, &mut rng, settings.wave_hp(waves.wave), config.world.spawn_radius, &mut fx, ids.allocate());
             WavePhase::Spawning { left: left - 1, timer: 0.5 }
         }
         WavePhase::Spawning { left, timer } => WavePhase::Spawning { left, timer: timer - dt },
@@ -116,11 +115,12 @@ fn wave_director(
     };
 }
 
-fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, fx: &mut Effects, id: NetId) {
+#[allow(clippy::too_many_arguments)]
+fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, radius: f32, fx: &mut Effects, id: NetId) {
     // Pick a reachable point on a ring around the keep.
     for _ in 0..16 {
         let a = rng.range(0.0, std::f32::consts::TAU);
-        let p = keep.center() + Vec3::new(dmath::cos(a), 0.0, dmath::sin(a)) * SPAWN_RADIUS;
+        let p = keep.center() + Vec3::new(dmath::cos(a), 0.0, dmath::sin(a)) * radius;
         let column = IVec2::new(p.x.floor() as i32, p.z.floor() as i32);
         let Some(pos) = nav.enemy_spawn(column) else { continue };
         commands.spawn(enemy_bundle(id, pos, Health::new(hp)));

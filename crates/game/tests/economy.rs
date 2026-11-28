@@ -42,6 +42,8 @@ fn camps_farms_and_power() {
         s.0.add(STONE, 100);
         s.0.add(IRON, 10);
     }
+    // Windmills and blast turrets need the electricity upgrade.
+    app.world.resource_mut::<vs_game::keep::Keep>().level = vs_game::keep::ELECTRICITY_LEVEL;
     run(&mut app, 0.5);
 
     let blast = BuildingKind::Turret(TurretKind::Blast);

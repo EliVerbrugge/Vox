@@ -12,8 +12,10 @@
 
 #![allow(clippy::disallowed_methods)] // rendering only: not simulation state
 
+#[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod scene;
 
+#[cfg(feature = "gpu")]
 pub use gpu::Renderer;
 pub use scene::{Camera, Instance, MeshData, MeshId, RenderQueue, Vertex};

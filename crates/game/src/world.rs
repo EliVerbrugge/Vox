@@ -27,6 +27,8 @@ pub struct Blocks {
     pub gold_ore: BlockId,
     pub log: BlockId,
     pub leaves: BlockId,
+    /// Keep upgrade trim (electricity spire).
+    pub copper: BlockId,
     pub wall: BlockId,
     pub keep: BlockId,
     pub turret_base: BlockId,
@@ -93,32 +95,36 @@ pub struct WorldPlugin {
 }
 
 impl WorldPlugin {
-    /// The world for a given map choice.
-    pub fn for_map(map: &crate::maps::MapChoice) -> Self {
-        let mut p = Self::default();
-        if let crate::maps::MapChoice::Painted(m) = map {
-            p.terrain.biomes = Some(std::sync::Arc::new(m.clone()));
-            p.terrain.river = None;
+    /// The world for a game's settings (size, river, map choice).
+    pub fn for_config(config: &crate::maps::GameConfig) -> Self {
+        let w = config.world;
+        let mut terrain = TerrainGen {
+            seed: 1337,
+            water_level: 22,
+            base_height: 26.0,
+            hill_amplitude: 7.0,
+            mountain_amplitude: 34.0,
+            river: Some(RiverParams {
+                x_offset: w.river_x,
+                amplitude: w.river_amplitude,
+                wavelength: w.river_wavelength,
+                half_width: w.river_half_width,
+                islands: w.river_islands,
+            }),
+            flat_area: Some((0.0, 0.0, 12.0)),
+            biomes: None,
+        };
+        if let crate::maps::MapChoice::Painted(m) = &config.map {
+            terrain.biomes = Some(std::sync::Arc::new(w.fit(m)));
+            terrain.river = None;
         }
-        p
+        Self { bounds: WorldBounds { half_chunks: w.half_chunks, height_chunks: 3 }, terrain }
     }
 }
 
 impl Default for WorldPlugin {
     fn default() -> Self {
-        Self {
-            bounds: WorldBounds { half_chunks: 4, height_chunks: 3 },
-            terrain: TerrainGen {
-                seed: 1337,
-                water_level: 22,
-                base_height: 26.0,
-                hill_amplitude: 7.0,
-                mountain_amplitude: 34.0,
-                river: Some(RiverParams { x_offset: 42.0, amplitude: 16.0, wavelength: 170.0, half_width: 4.5 }),
-                flat_area: Some((0.0, 0.0, 12.0)),
-                biomes: None,
-            },
-        }
+        Self::for_config(&crate::maps::GameConfig::default())
     }
 }
 
@@ -147,6 +153,8 @@ impl Plugin for WorldPlugin {
             water: def(BlockDef::liquid("water", [0.22, 0.52, 0.82])),
             // Foliage is drawn but not solid: units walk under canopies (keeps forests navigable).
             leaves: def(BlockDef { solid: false, ..BlockDef::solid("leaves", [0.28, 0.58, 0.23], 1) }),
+            // New blocks go last: saves store block ids, so existing ids must never shift.
+            copper: def(BlockDef::solid("copper", [0.80, 0.50, 0.30], 0)),
         };
         let palette = TerrainPalette {
             stone: blocks.stone,

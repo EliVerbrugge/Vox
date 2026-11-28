@@ -8,6 +8,12 @@ license.workspace = true
 [dependencies]
 vs-core.workspace = true
 bevy_ecs.workspace = true
-wgpu.workspace = true
+wgpu = { workspace = true, optional = true }
 bytemuck.workspace = true
 log.workspace = true
+
+[features]
+# The wgpu backend. Without it the crate is just the scene interface (render queue, meshes,
+# camera), so headless builds (server, tests, hash checks) need no GPU stack.
+default = ["gpu"]
+gpu = ["dep:wgpu"]

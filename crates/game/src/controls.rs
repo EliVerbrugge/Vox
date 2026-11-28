@@ -216,6 +216,12 @@ pub struct Controls {
     pub moving: Option<NetId>,
     /// Screen position for the selected building's card.
     pub selected_screen: Option<Vec2>,
+    /// Soldiers among the selected units.
+    pub selected_soldiers: usize,
+    /// Waiting for a click on the spot the selected soldiers should defend (G).
+    pub defending: bool,
+    /// The keep is selected (shows its card with the upgrade button).
+    pub keep_selected: bool,
 }
 
 const PAN_SPEED: f32 = 1.1;
@@ -245,6 +251,9 @@ impl Plugin for ControlsPlugin {
             selected_building: None,
             moving: None,
             selected_screen: None,
+            selected_soldiers: 0,
+            defending: false,
+            keep_selected: false,
         });
         app.frame.add_systems((camera_control, pick, tool_input, place_bubble).chain().in_set(FrameSet::Controls));
     }
@@ -351,6 +360,7 @@ fn make_order(
     stock: &Stockpile,
     taken: &[(IVec2, IVec2)],
     start_y: i32,
+    keep_level: u8,
 ) -> Option<PendingOrder> {
     if tool == Tool::Dig && !cancel {
         return dig_order(DigOrder { a, b, start_y, depth: 1 }, planner);
@@ -418,7 +428,8 @@ fn make_order(
             Tool::Building(kind) => {
                 let cost = kind.cost();
                 let price = cost_text(&cost);
-                let (text, ok) = match buildings::plan(kind, b, planner, taken) {
+                let plan = if keep_level < kind.keep_level() { Err("upgrade the keep first (electricity)") } else { buildings::plan(kind, b, planner, taken) };
+                let (text, ok) = match plan {
                     Err(why) => (format!("{}: {why}", kind.name()), false),
                     Ok(placement) => {
                         preview = placement.columns;
@@ -539,6 +550,8 @@ pub fn tool_input(
     waves: Res<Waves>,
     menu: Res<Menu>,
     workers: Query<(Entity, &Position, &CharacterBody, &NetId), With<crate::military::Selectable>>,
+    soldiers: Query<(), With<crate::military::Soldier>>,
+    keep: Res<Keep>,
     buildings_q: Query<(&Building, &NetId)>,
     orders: Res<crate::workers::WorkerOrders>,
 ) {
@@ -573,7 +586,11 @@ pub fn tool_input(
             c.pending = None;
         }
     } else if input.key_pressed(Key::Escape) {
-        if c.moving.take().is_some() || c.selected_building.take().is_some() {
+        if std::mem::take(&mut c.defending)
+            || std::mem::take(&mut c.keep_selected)
+            || c.moving.take().is_some()
+            || c.selected_building.take().is_some()
+        {
             // Esc first backs out of moving / deselects the building.
         } else {
             c.tool = Tool::Select;
@@ -615,6 +632,14 @@ pub fn tool_input(
             c.moving = None;
         }
     }
+    if c.keep_selected {
+        if input.key_pressed(Key::Ui(crate::hud::UI_KEEP_UPGRADE)) {
+            queue.push(PlayerCommand::UpgradeKeep);
+        }
+        if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_CLOSE)) {
+            c.keep_selected = false;
+        }
+    }
     for (i, &tool) in Tool::ALL.iter().enumerate() {
         let by_key = Tool::hotkey(i).is_some_and(|k| input.key_pressed(Key::Digit(k)));
         if by_key || input.key_pressed(Key::Ui(i as u8)) {
@@ -636,13 +661,27 @@ pub fn tool_input(
         queue.push(PlayerCommand::CallWave);
     }
     c.selection.retain(|e| workers.contains(*e));
+    c.selected_soldiers = c.selection.iter().filter(|e| soldiers.contains(**e)).count();
+    if c.selected_soldiers == 0 || c.tool != Tool::Select {
+        c.defending = false;
+    } else if input.key_pressed(Key::Char('G')) {
+        c.defending = !c.defending;
+    }
 
     let hover_col = c.hover.map(|h| IVec2::new(h.voxel.x, h.voxel.z));
 
     if input.button_pressed(MouseButton::Left) && !input.over_ui {
         // Starting something new discards an order that was never confirmed.
         c.pending = None;
-        c.drag = Some((input.cursor, c.hover.map(|h| h.voxel)));
+        if std::mem::take(&mut c.defending) {
+            // Defend mode: this click picks the spot.
+            if let Some(col) = hover_col.filter(|col| nav.surface_at(*col).is_some()) {
+                let units = c.selection.iter().filter(|e| soldiers.contains(**e)).filter_map(|e| workers.get(*e).ok().map(|(.., id)| *id)).collect();
+                queue.push(PlayerCommand::DefendSpot { units, at: col });
+            }
+        } else {
+            c.drag = Some((input.cursor, c.hover.map(|h| h.voxel)));
+        }
     }
 
     // --- Previews. -------------------------------------------------------------------------
@@ -721,6 +760,12 @@ pub fn tool_input(
                         .min_by(|a, b| a.0.total_cmp(&b.0))
                         .map(|(_, id)| id)
                 };
+                // Nothing else under the cursor: maybe the keep.
+                c.keep_selected = hit.is_none() && c.selected_building.is_none() && {
+                    let lo = (keep.base - IVec3::new(keep.half, 0, keep.half)).as_vec3();
+                    let hi = (keep.base + IVec3::new(keep.half + 1, keep.height + 3, keep.half + 1)).as_vec3();
+                    crate::draw::ray_aabb(origin, dir, &vs_core::Aabb::new(lo, hi)).is_some()
+                };
             } else {
                 let (lo, hi) = (start_px.min(input.cursor), start_px.max(input.cursor));
                 c.selection = workers
@@ -733,7 +778,7 @@ pub fn tool_input(
             let a = start_voxel.map_or(b, |v| IVec2::new(v.x, v.z));
             let a = if matches!(c.tool, Tool::Building(_)) { b } else { a };
             let start_y = start_voxel.or(c.hover.map(|h| h.voxel)).map_or(0, |v| v.y);
-            c.pending = make_order(c.tool, a, b, input.key_down(Key::Ctrl), &planner, &stock, &taken, start_y);
+            c.pending = make_order(c.tool, a, b, input.key_down(Key::Ctrl), &planner, &stock, &taken, start_y, keep.level);
         }
     }
 
@@ -742,6 +787,8 @@ pub fn tool_input(
             c.pending = None;
         } else if c.moving.is_some() {
             c.moving = None;
+        } else if std::mem::take(&mut c.defending) {
+            // Right-click backs out of defend mode.
         } else if c.tool != Tool::Select {
             c.tool = Tool::Select;
             c.drag = None;
@@ -755,13 +802,17 @@ pub fn tool_input(
 }
 
 /// Keep the approval bubble attached to its spot in the world as the camera moves.
-fn place_bubble(input: Res<Input>, rq: Res<RenderQueue>, mut controls: ResMut<Controls>, buildings: Query<(&Building, &NetId)>) {
+fn place_bubble(input: Res<Input>, rq: Res<RenderQueue>, keep: Res<Keep>, mut controls: ResMut<Controls>, buildings: Query<(&Building, &NetId)>) {
     let vp = view_proj(&rq, &input);
     controls.pending_screen = controls.pending.as_ref().and_then(|o| world_to_screen(vp, &input, o.anchor));
     let sel = controls.selected_building;
     controls.selected_screen = sel
         .and_then(|id| buildings.iter().find(|(_, n)| **n == id))
         .and_then(|(b, _)| world_to_screen(vp, &input, b.center() + Vec3::Y * 3.5));
+    if controls.keep_selected {
+        let top = keep.base.as_vec3() + Vec3::new(0.5, keep.height as f32 + 4.0, 0.5);
+        controls.selected_screen = world_to_screen(vp, &input, top);
+    }
 }
 
 /// Project a world point to screen pixels; `None` if behind the camera.

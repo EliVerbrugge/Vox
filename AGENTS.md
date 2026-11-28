@@ -154,6 +154,20 @@ them, and newer builds must keep loading older saves.
   write `crates/game/tests/saves/<version>.json`, and commit it. Never regenerate a fixture.
   Every fixture must keep loading (`tests/saves.rs`).
 - Saves from a newer major/minor version are refused with a message; newer patches load.
+- **Block ids are stored in saves.** Register new block types after all existing ones
+  (`world.rs`); never reorder or remove one.
+- **World generation is part of the format.** Anything that changes the generated world for a
+  given config (terrain, trees, keep shape) needs a setting in `GameConfig` with a legacy value
+  for older saves, as `WorldSettings::LEGACY` does.
+
+## Determinism check
+
+`crates/game/src/golden_hashes.txt` is the expected hash stream of the 10-minute scripted
+session. The native test, `cargo run -p vs-game --bin hashcheck` and `?mode=hashcheck` in the
+browser all compare against it. When the simulation changes on purpose (new rules, new
+defaults), regenerate it with
+`UPDATE_GOLDEN_HASHES=1 cargo test --release -p vs-game --test determinism`, then check the
+browser page still says PASS.
 
 ## Engineering conventions
 

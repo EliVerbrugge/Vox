@@ -59,6 +59,7 @@ pub const UI_RECRUIT_SOLDIER: u8 = 201;
 pub const UI_BUILDING_MOVE: u8 = 210;
 pub const UI_BUILDING_DESTROY: u8 = 211;
 pub const UI_BUILDING_CLOSE: u8 = 212;
+pub const UI_KEEP_UPGRADE: u8 = 213;
 
 /// The selected building's card.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +67,9 @@ pub struct BuildingView {
     pub name: String,
     pub detail: String,
     pub can_move: bool,
+    pub can_destroy: bool,
+    /// Keep only: the upgrade button label, and whether it can be pressed now.
+    pub upgrade: Option<(String, bool)>,
     /// Moving mode: waiting for the player to click the new spot.
     pub moving: bool,
     /// Screen position (CSS pixels); `None` if off-screen.
@@ -229,12 +233,37 @@ fn update_hud(
             name: b.kind.name().to_string(),
             detail,
             can_move: b.kind.footprint() == vs_core::glam::IVec2::ONE,
+            can_destroy: true,
+            upgrade: None,
             moving: controls.moving == Some(*id),
             at: controls.selected_screen.map(|p| [p.x, p.y]),
         }
     });
+    if controls.keep_selected {
+        let hp = format!("HP {:.0}/{:.0}", keep.hp, keep.max_hp);
+        let (detail, upgrade) = match (keep.upgrading, keep.next_upgrade()) {
+            (Some(left), _) => (format!("{hp} · upgrading… {:.0}s", left.ceil()), None),
+            (None, Some((cost, unlocks))) => {
+                (format!("{hp} · {unlocks}"), Some((format!("Upgrade ({})", cost_text(&cost)), stock.0.can_afford(&cost))))
+            }
+            (None, None) => (format!("{hp} · fully upgraded"), None),
+        };
+        h.building = Some(BuildingView {
+            name: format!("Keep · level {}", keep.level),
+            detail,
+            can_move: false,
+            can_destroy: false,
+            upgrade,
+            moving: false,
+            at: controls.selected_screen.map(|p| [p.x, p.y]),
+        });
+    }
     if controls.moving.is_some() {
         h.hint = "Click where to move it · Esc or right-click to cancel".into();
+    } else if controls.defending {
+        h.hint = "Click the spot to defend · Esc or right-click to cancel".into();
+    } else if controls.selected_soldiers > 0 {
+        h.hint = format!("{} soldier(s) selected · Right-click: move · G: defend a spot", controls.selected_soldiers);
     }
 
     let (wall_r, wall_n) = crate::workers::wall_cost();
@@ -249,6 +278,7 @@ fn update_hud(
                 Tool::Chop => ("Wood".into(), true),
                 Tool::Deconstruct => ("Refunds stone".into(), true),
                 Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge => (per_block.clone(), stock.0.get(wall_r) >= wall_n),
+                Tool::Building(k) if keep.level < k.keep_level() => (format!("🔒 Upgrade the keep to unlock · {}", k.description()), false),
                 Tool::Building(k) => (format!("{} · {}", cost_text(&k.cost()), k.description()), stock.0.can_afford(&k.cost())),
             };
             ToolView { index: i as u8, hotkey: Tool::hotkey(i), icon: t.icon(), name: t.name(), group: t.group(), detail, available }
