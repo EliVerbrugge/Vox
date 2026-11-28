@@ -46,3 +46,29 @@ fn culling_counts() {
     let n = app.world.resource::<vs_render::RenderQueue>().draw_count() - before;
     println!("draws per frame after load: {n}");
 }
+
+#[test]
+#[ignore]
+fn mesher_speed() {
+    use vs_mesh::{BinaryGreedyMesher, GreedyMesher, Mesher};
+    let app = vs_game::build_app();
+    let (world, reg) = (app.world.resource::<vs_voxel::VoxelWorld>(), app.world.resource::<vs_voxel::BlockRegistry>());
+    let chunks: Vec<_> = world.chunk_positions().map(|cp| vs_voxel_adapters::PaddedChunk::new(world, reg, cp)).collect();
+    let mut out = Vec::new();
+    for (name, m) in [("greedy", &GreedyMesher as &dyn Mesher), ("binary greedy", &BinaryGreedyMesher)] {
+        let t = Instant::now();
+        for _ in 0..5 {
+            for c in &chunks {
+                out.clear();
+                m.mesh(c, &mut out);
+            }
+        }
+        let per = t.elapsed() / (5 * chunks.len() as u32);
+        println!("{name}: {per:?} per chunk ({} chunks)", chunks.len());
+    }
+    let t = Instant::now();
+    for cp in world.chunk_positions() {
+        std::hint::black_box(vs_voxel_adapters::PaddedChunk::new(world, reg, cp));
+    }
+    println!("PaddedChunk::new: {:?} per chunk", t.elapsed() / chunks.len() as u32);
+}

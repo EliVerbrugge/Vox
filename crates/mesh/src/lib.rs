@@ -6,9 +6,11 @@
 //!
 //! Algorithms implement [`Mesher`] so they can be swapped and benchmarked against each other.
 
+mod binary;
 mod culled;
 mod greedy;
 
+pub use binary::BinaryGreedyMesher;
 pub use culled::CulledMesher;
 pub use greedy::GreedyMesher;
 
@@ -24,6 +26,13 @@ pub type Material = u16;
 pub trait Volume {
     fn size(&self) -> UVec3;
     fn get(&self, p: IVec3) -> Material;
+
+    /// Optional fast path: every cell including the one-cell border as one slice, x varying
+    /// fastest, then z, then y: index `(x+1) + (sx+2) * ((z+1) + (sz+2) * (y+1))`. Each entry
+    /// must equal `get` at that position. Meshers that can use it skip one call per cell.
+    fn padded_cells(&self) -> Option<&[Material]> {
+        None
+    }
 }
 
 /// One of the six axis-aligned face directions.
@@ -208,5 +217,82 @@ mod tests {
         assert_eq!(area(&a), expected);
         assert_eq!(area(&b), expected);
         assert_eq!(b.len(), 6, "a solid box greedy-meshes to one quad per side");
+    }
+}
+
+#[cfg(test)]
+mod binary_tests {
+    use super::*;
+
+    /// Random cells (a few materials, some empty) from a fixed seed. `get` answers for the
+    /// border like any volume (here: random too), including edge and corner cells.
+    struct Noise {
+        size: UVec3,
+        seed: u32,
+        fill: u32,
+    }
+    impl Volume for Noise {
+        fn size(&self) -> UVec3 {
+            self.size
+        }
+        fn get(&self, p: IVec3) -> Material {
+            let mut h = (p.x as u32).wrapping_mul(0x9E37_79B1) ^ (p.y as u32).wrapping_mul(0x85EB_CA77) ^ (p.z as u32).wrapping_mul(0xC2B2_AE3D) ^ self.seed;
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x2C1B_3C6D);
+            h ^= h >> 12;
+            if h % 100 < self.fill { (h >> 8) as Material % 3 + 1 } else { 0 }
+        }
+    }
+
+    /// Terrain-like: solid below a wavy surface, so there are big mergeable areas.
+    struct Hills(UVec3);
+    impl Volume for Hills {
+        fn size(&self) -> UVec3 {
+            self.0
+        }
+        fn get(&self, p: IVec3) -> Material {
+            let h = 10 + ((p.x / 3 + p.z / 5) % 4) + (p.x * p.z % 7 == 0) as i32;
+            if p.y < h - 3 { 2 } else if p.y < h { 1 } else { 0 }
+        }
+    }
+
+    fn both(vol: &dyn Volume) -> (Vec<Quad>, Vec<Quad>) {
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        GreedyMesher.mesh(vol, &mut a);
+        BinaryGreedyMesher.mesh(vol, &mut b);
+        (a, b)
+    }
+
+    #[test]
+    fn binary_greedy_matches_greedy_exactly() {
+        for &size in &[UVec3::new(1, 1, 1), UVec3::new(5, 7, 3), UVec3::new(32, 32, 32), UVec3::new(17, 32, 9), UVec3::new(62, 3, 40)] {
+            for seed in 0..6 {
+                for fill in [5, 30, 60, 95] {
+                    let (a, b) = both(&Noise { size, seed, fill });
+                    assert_eq!(a, b, "size {size:?} seed {seed} fill {fill}");
+                }
+            }
+            let (a, b) = both(&Hills(size));
+            assert_eq!(a, b, "hills {size:?}");
+        }
+        let (a, b) = both(&FloorAndBlockish);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn oversized_volumes_fall_back() {
+        let (a, b) = both(&Hills(UVec3::new(70, 12, 4)));
+        assert_eq!(a, b);
+    }
+
+    struct FloorAndBlockish;
+    impl Volume for FloorAndBlockish {
+        fn size(&self) -> UVec3 {
+            UVec3::new(3, 2, 3)
+        }
+        fn get(&self, p: IVec3) -> Material {
+            let inside = p.cmpge(IVec3::ZERO).all() && p.cmplt(IVec3::new(3, 2, 3)).all();
+            (inside && (p.y == 0 || p == IVec3::new(0, 1, 1))) as Material
+        }
     }
 }

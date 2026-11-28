@@ -20,42 +20,40 @@ impl PaddedChunk {
         let to_mat = |b: BlockId| if registry.is_opaque(b) { b.0 } else { 0 };
 
         if let Some(chunk) = world.chunk(cp) {
-            match chunk.is_uniform() {
-                Some(b) => {
-                    let m = to_mat(b);
-                    for y in 0..CHUNK_SIZE {
-                        for z in 0..CHUNK_SIZE {
-                            for x in 0..CHUNK_SIZE {
-                                cells[idx(IVec3::new(x, y, z))] = m;
-                            }
-                        }
-                    }
-                }
-                None => {
-                    for y in 0..CHUNK_SIZE {
-                        for z in 0..CHUNK_SIZE {
-                            for x in 0..CHUNK_SIZE {
-                                let p = IVec3::new(x, y, z);
-                                cells[idx(p)] = to_mat(chunk.get(p));
-                            }
-                        }
-                    }
+            // Decode the whole chunk at once and map palette entries to materials once each.
+            // Both layouts are x fastest, then z, then y, so each x-row copies straight across.
+            let mats: Vec<Material> = chunk.palette().iter().map(|&b| to_mat(b)).collect();
+            let mut indices = vec![0u16; (CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE) as usize];
+            chunk.decode_indices(&mut indices);
+            let n = CHUNK_SIZE as usize;
+            for (row, src) in indices.chunks_exact(n).enumerate() {
+                let (z, y) = ((row % n) as i32, (row / n) as i32);
+                let start = idx(IVec3::new(0, y, z));
+                for (dst, &i) in cells[start..start + n].iter_mut().zip(src) {
+                    *dst = mats[i as usize];
                 }
             }
         }
 
-        // Border: only the six face slabs matter for face culling.
-        for a in -1..=CHUNK_SIZE {
-            for b in -1..=CHUNK_SIZE {
-                for p in [
-                    IVec3::new(-1, a, b),
-                    IVec3::new(CHUNK_SIZE, a, b),
-                    IVec3::new(a, -1, b),
-                    IVec3::new(a, CHUNK_SIZE, b),
-                    IVec3::new(a, b, -1),
-                    IVec3::new(a, b, CHUNK_SIZE),
-                ] {
-                    cells[idx(p)] = to_mat(world.get(origin + p));
+        // Border: only the six face slabs matter for face culling. Consecutive cells are
+        // mostly in the same neighbour chunk, so remember the last lookup.
+        let mut cached: (ChunkPos, Option<&vs_voxel::Chunk>) = (cp, world.chunk(cp));
+        let mut block_at = |w: IVec3| {
+            let c = vs_voxel::chunk::chunk_of(w);
+            if c != cached.0 {
+                cached = (c, world.chunk(c));
+            }
+            cached.1.map_or(BlockId::AIR, |ch| ch.get(vs_voxel::chunk::local_of(w)))
+        };
+        // One slab at a time, so the cached neighbour chunk stays the same for long runs.
+        let slab = |k: i32, a: i32, b: i32| -> [IVec3; 6] {
+            [IVec3::new(k, a, b), IVec3::new(a, k, b), IVec3::new(a, b, k), IVec3::new(k, a, b), IVec3::new(a, k, b), IVec3::new(a, b, k)]
+        };
+        for (face, k) in [(0, -1), (1, -1), (2, -1), (3, CHUNK_SIZE), (4, CHUNK_SIZE), (5, CHUNK_SIZE)] {
+            for a in -1..=CHUNK_SIZE {
+                for b in -1..=CHUNK_SIZE {
+                    let p = slab(k, a, b)[face];
+                    cells[idx(p)] = to_mat(block_at(origin + p));
                 }
             }
         }
@@ -74,6 +72,10 @@ impl Volume for PaddedChunk {
     }
     fn get(&self, p: IVec3) -> Material {
         self.cells[idx(p)]
+    }
+    // Same layout as `idx`: x fastest, then z, then y.
+    fn padded_cells(&self) -> Option<&[Material]> {
+        Some(&self.cells)
     }
 }
 

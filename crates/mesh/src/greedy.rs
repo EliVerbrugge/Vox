@@ -5,7 +5,8 @@ use crate::{Face, FaceKey, Mesher, Quad, Volume, face_key, unpack_key};
 /// Classic greedy meshing: for each face direction and slice, merge visible faces with the same
 /// material and occlusion pattern into maximal rectangles.
 ///
-/// Next upgrade: binary greedy meshing (bitmask rows per slice) for a large constant-factor win.
+/// [`crate::BinaryGreedyMesher`] produces the same quads much faster; this one stays as the
+/// reference implementation.
 pub struct GreedyMesher;
 
 impl Mesher for GreedyMesher {

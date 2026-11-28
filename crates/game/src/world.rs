@@ -4,7 +4,7 @@ use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec3, Mat4, Vec3};
 use vs_core::{App, Plugin};
 use vs_economy::ResourceId;
-use vs_mesh::{GreedyMesher, Mesher, Quad};
+use vs_mesh::{BinaryGreedyMesher, Mesher, Quad};
 use vs_render::{Frustum, Instance, MeshId, RenderQueue};
 use vs_voxel::chunk::chunk_origin;
 use vs_voxel::features::{Tree, TreeParams, place_trees};
@@ -191,7 +191,8 @@ impl Plugin for WorldPlugin {
         app.world.insert_resource(b);
         app.world.insert_resource(world);
         app.world.insert_resource(Forest { trees });
-        app.world.insert_resource(ActiveMesher(Box::new(GreedyMesher)));
+        // Same quads as the classic GreedyMesher (tests/meshing.rs checks), several times faster.
+        app.world.insert_resource(ActiveMesher(Box::new(BinaryGreedyMesher)));
         app.world.insert_resource(ChunkMeshes::default());
         app.world.init_resource::<RenderQueue>();
         {

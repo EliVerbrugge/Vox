@@ -28,6 +28,16 @@ impl Chunk {
         self.blocks.set(index(local), id);
     }
 
+    /// The distinct blocks in this chunk; [`Chunk::decode_indices`] indexes into it.
+    pub fn palette(&self) -> &[BlockId] {
+        self.blocks.palette()
+    }
+
+    /// Palette index of every block, x fastest, then z, then y (`CHUNK_SIZE³` entries).
+    pub fn decode_indices(&self, out: &mut [u16]) {
+        self.blocks.decode_indices(out);
+    }
+
     pub fn is_uniform(&self) -> Option<BlockId> {
         self.blocks.is_uniform().then(|| self.blocks.palette()[0])
     }

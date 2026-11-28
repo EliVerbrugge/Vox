@@ -83,6 +83,25 @@ impl PalettedStorage {
         *self = fresh;
     }
 
+    /// Every entry's palette index, in order, into `out` (which must hold `len` entries). Much
+    /// faster than `get` per entry: whole words are unpacked at once.
+    pub fn decode_indices(&self, out: &mut [u16]) {
+        let out = &mut out[..self.len];
+        if self.bits == 0 {
+            out.fill(0);
+            return;
+        }
+        let per_word = 64 / self.bits as usize;
+        let m = mask(self.bits);
+        for (w, chunk) in out.chunks_mut(per_word).enumerate() {
+            let mut word = self.data[w];
+            for o in chunk {
+                *o = (word & m) as u16;
+                word >>= self.bits;
+            }
+        }
+    }
+
     fn read(&self, i: usize) -> u64 {
         let bit = i * self.bits as usize;
         let (word, off) = (bit / 64, bit % 64);
@@ -157,5 +176,25 @@ mod tests {
         s.compact();
         assert!(s.is_uniform());
         assert_eq!(s.get(10), BlockId(5));
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::*;
+
+    #[test]
+    fn decode_matches_get_at_every_width() {
+        for distinct in [1u16, 2, 3, 5, 17, 300] {
+            let mut s = PalettedStorage::new(1000, BlockId(0));
+            for i in 0..1000 {
+                s.set(i, BlockId((i as u16 * 7 + i as u16 / 3) % distinct));
+            }
+            let mut out = vec![0u16; 1000];
+            s.decode_indices(&mut out);
+            for (i, &p) in out.iter().enumerate() {
+                assert_eq!(s.palette()[p as usize], s.get(i), "distinct {distinct} at {i}");
+            }
+        }
     }
 }
