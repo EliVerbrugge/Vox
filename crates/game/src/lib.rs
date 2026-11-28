@@ -20,6 +20,7 @@ pub mod nav;
 pub mod orders;
 pub mod resources;
 pub mod rng;
+pub mod save;
 pub mod stats;
 pub mod turrets;
 pub mod workers;
@@ -80,5 +81,8 @@ pub fn build_app_with(config: &maps::GameConfig) -> App {
         .add_plugin(draw::DrawPlugin)
         .add_plugin(effects::EffectsPlugin)
         .add_plugin(hud::HudPlugin);
+    app.world.insert_resource(config.clone());
+    // Everything generated so far is reproducible from the config; track edits from here on.
+    app.world.resource_mut::<vs_voxel::VoxelWorld>().start_tracking();
     app
 }

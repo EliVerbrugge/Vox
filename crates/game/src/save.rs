@@ -1,0 +1,309 @@
+//! Save games: a snapshot of the simulation as JSON.
+//!
+//! The generated world is reproducible from the map choice, so a save stores the map plus every
+//! block changed since generation, then the units, buildings, jobs, orders and counters. Loading
+//! builds a fresh game on the same map and replaces its state with the saved one. Transient
+//! state (paths, the job a worker was halfway through, cooldowns) is not kept: units start
+//! idle and pick their work up again.
+
+use bevy_ecs::prelude::*;
+use serde::{Deserialize, Serialize};
+use vs_combat::Health;
+use vs_core::glam::{IVec3, Vec3};
+use vs_core::{App, NetId, NetIds, Position, Time};
+use vs_economy::ResourceId;
+use vs_jobs::JobBoard;
+use vs_physics::CharacterBody;
+use vs_voxel::{BlockId, VoxelWorld};
+
+use crate::buildings::{Building, BuildingKind, Farm};
+use crate::enemy::{Enemy, WavePhase, Waves};
+use crate::keep::Keep;
+use crate::maps::{GameConfig, MapChoice};
+use crate::military::{Friendly, Selectable, Soldier};
+use crate::orders::{Order, Orders};
+use crate::resources::Stockpile;
+use crate::rng::Rng;
+use crate::stats::GameStats;
+use crate::workers::{Jobs, WORKER_HALF, WORKER_HP, WorkJob, Worker, WorkerOrders};
+use crate::world::Forest;
+
+/// Bumped whenever the format changes incompatibly.
+pub const VERSION: u32 = 1;
+
+type P3 = [i32; 3];
+type F3 = [f32; 3];
+
+#[derive(Serialize, Deserialize)]
+pub struct SaveGame {
+    pub version: u32,
+    map: SavedMap,
+    tick: u64,
+    rng: u32,
+    last_net_id: u32,
+    stock: Vec<u32>,
+    produced: Vec<u32>,
+    keep_hp: f32,
+    wave: u32,
+    phase: WavePhase,
+    stats: GameStats,
+    recall: bool,
+    orders: Vec<Order>,
+    last_order_id: u32,
+    jobs: Vec<SavedJob>,
+    /// Every block changed since the world was generated: position and block id.
+    blocks: Vec<(P3, u16)>,
+    workers: Vec<SavedUnit>,
+    soldiers: Vec<SavedUnit>,
+    enemies: Vec<SavedUnit>,
+    buildings: Vec<SavedBuilding>,
+}
+
+#[derive(Serialize, Deserialize)]
+enum SavedMap {
+    RiverValley,
+    /// The painted biome map, as digits.
+    Painted(String),
+}
+
+#[derive(Serialize, Deserialize)]
+enum SavedWork {
+    Dig(P3),
+    Chop(usize),
+    Build(P3, u16),
+    Construct(P3, u16),
+    Harvest(P3),
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedJob {
+    group: u32,
+    work: SavedWork,
+    site: F3,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedUnit {
+    id: u32,
+    pos: F3,
+    hp: f32,
+    max_hp: f32,
+    #[serde(default)]
+    carrying: Option<(u8, u32)>,
+    #[serde(default)]
+    sheltered: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedBuilding {
+    id: u32,
+    kind: BuildingKind,
+    origin: P3,
+    blocks: Vec<(P3, u16)>,
+    complete: bool,
+    #[serde(default)]
+    farm: Option<(f32, bool)>,
+}
+
+fn p3(p: IVec3) -> P3 {
+    [p.x, p.y, p.z]
+}
+
+fn iv(p: P3) -> IVec3 {
+    IVec3::new(p[0], p[1], p[2])
+}
+
+fn f3(p: Vec3) -> F3 {
+    [p.x, p.y, p.z]
+}
+
+fn v3(p: F3) -> Vec3 {
+    Vec3::new(p[0], p[1], p[2])
+}
+
+/// Snapshot the running game.
+pub fn save(world: &mut World) -> SaveGame {
+    let map = match &world.resource::<GameConfig>().map {
+        MapChoice::RiverValley => SavedMap::RiverValley,
+        MapChoice::Painted(m) => SavedMap::Painted(m.to_digits()),
+    };
+    let (stock, produced) = world.resource::<Stockpile>().amounts();
+    let waves = world.resource::<Waves>();
+    let orders = world.resource::<Orders>();
+    let jobs = world.resource::<Jobs>().board.iter().map(|(_, j)| SavedJob {
+        group: j.group,
+        work: match j.data {
+            WorkJob::Dig(p) => SavedWork::Dig(p3(p)),
+            WorkJob::Chop(i) => SavedWork::Chop(i),
+            WorkJob::Build(p, b) => SavedWork::Build(p3(p), b.0),
+            WorkJob::Construct(p, b) => SavedWork::Construct(p3(p), b.0),
+            WorkJob::Harvest(p) => SavedWork::Harvest(p3(p)),
+        },
+        site: f3(j.site),
+    });
+    let mut save = SaveGame {
+        version: VERSION,
+        map,
+        tick: world.resource::<Time>().tick,
+        rng: world.resource::<Rng>().state(),
+        last_net_id: world.resource::<NetIds>().last(),
+        stock,
+        produced,
+        keep_hp: world.resource::<Keep>().hp,
+        wave: waves.wave,
+        phase: waves.phase,
+        stats: world.resource::<GameStats>().clone(),
+        recall: world.resource::<WorkerOrders>().recall,
+        orders: orders.list.clone(),
+        last_order_id: orders.last_id(),
+        jobs: jobs.collect(),
+        blocks: world.resource::<VoxelWorld>().changes().map(|(p, b)| (p3(p), b.0)).collect(),
+        workers: Vec::new(),
+        soldiers: Vec::new(),
+        enemies: Vec::new(),
+        buildings: Vec::new(),
+    };
+    let unit = |id: &NetId, body: &CharacterBody, h: &Health| SavedUnit {
+        id: id.0,
+        pos: f3(body.position),
+        hp: h.hp,
+        max_hp: h.max,
+        carrying: None,
+        sheltered: false,
+    };
+    let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Worker)>();
+    for (id, body, h, w) in q.iter(world) {
+        save.workers.push(SavedUnit { carrying: w.carrying.map(|(r, n)| (r.0 as u8, n)), sheltered: w.sheltered, ..unit(id, body, h) });
+    }
+    let mut q = world.query_filtered::<(&NetId, &CharacterBody, &Health), With<Soldier>>();
+    save.soldiers = q.iter(world).map(|(id, body, h)| unit(id, body, h)).collect();
+    let mut q = world.query_filtered::<(&NetId, &CharacterBody, &Health), With<Enemy>>();
+    save.enemies = q.iter(world).map(|(id, body, h)| unit(id, body, h)).collect();
+    let mut q = world.query::<(&NetId, &Building, Option<&Farm>)>();
+    save.buildings = q
+        .iter(world)
+        .map(|(id, b, farm)| SavedBuilding {
+            id: id.0,
+            kind: b.kind,
+            origin: p3(b.origin),
+            blocks: b.blocks.iter().map(|(p, blk)| (p3(*p), blk.0)).collect(),
+            complete: b.complete,
+            farm: farm.map(|f| (f.growth, f.harvest_posted)),
+        })
+        .collect();
+    // Query order is storage order; sort so equal games give equal files.
+    for list in [&mut save.workers, &mut save.soldiers, &mut save.enemies] {
+        list.sort_by_key(|u| u.id);
+    }
+    save.buildings.sort_by_key(|b| b.id);
+    save
+}
+
+pub fn to_json(world: &mut World) -> String {
+    serde_json::to_string(&save(world)).unwrap_or_default()
+}
+
+/// The map a save file was played on, without loading it.
+pub fn config_of(save: &SaveGame) -> Result<GameConfig, String> {
+    let map = match &save.map {
+        SavedMap::RiverValley => MapChoice::RiverValley,
+        SavedMap::Painted(d) => MapChoice::Painted(crate::maps::painted_from_digits(d).ok_or("damaged map in save file")?),
+    };
+    Ok(GameConfig { map })
+}
+
+/// Build a game from a save file's JSON.
+pub fn load_json(json: &str) -> Result<App, String> {
+    let save: SaveGame = serde_json::from_str(json).map_err(|e| format!("not a save file ({e})"))?;
+    load(&save)
+}
+
+pub fn load(save: &SaveGame) -> Result<App, String> {
+    if save.version != VERSION {
+        return Err(format!("save file version {} isn't supported (expected {VERSION})", save.version));
+    }
+    let mut app = crate::build_app_with(&config_of(save)?);
+    let world = &mut app.world;
+
+    // Start from an empty roster: the fresh game's starting workers go.
+    let fresh: Vec<Entity> = {
+        let mut q = world.query_filtered::<Entity, Or<(With<Worker>, With<Soldier>, With<Enemy>, With<Building>)>>();
+        q.iter(world).collect()
+    };
+    for e in fresh {
+        world.despawn(e);
+    }
+
+    {
+        let mut vw = world.resource_mut::<VoxelWorld>();
+        for &(p, b) in &save.blocks {
+            vw.set(iv(p), BlockId(b));
+        }
+    }
+    world.resource_mut::<Time>().tick = save.tick;
+    world.insert_resource(Rng::from_state(save.rng));
+    world.resource_mut::<NetIds>().resume_after(save.last_net_id);
+    world.insert_resource(Stockpile::restore(&save.stock, &save.produced));
+    world.resource_mut::<Keep>().hp = save.keep_hp;
+    {
+        let mut waves = world.resource_mut::<Waves>();
+        waves.wave = save.wave;
+        waves.phase = save.phase;
+    }
+    world.insert_resource(save.stats.clone());
+    world.resource_mut::<WorkerOrders>().recall = save.recall;
+    world.insert_resource(Orders::restore(save.orders.clone(), save.last_order_id));
+
+    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
+        let forest = world.resource::<Forest>();
+        let mut board = JobBoard::default();
+        for j in &save.jobs {
+            let work = match j.work {
+                SavedWork::Dig(p) => WorkJob::Dig(iv(p)),
+                SavedWork::Chop(i) if i < forest.trees.len() => WorkJob::Chop(i),
+                SavedWork::Chop(_) => continue,
+                SavedWork::Build(p, b) => WorkJob::Build(iv(p), BlockId(b)),
+                SavedWork::Construct(p, b) => WorkJob::Construct(iv(p), BlockId(b)),
+                SavedWork::Harvest(p) => WorkJob::Harvest(iv(p)),
+            };
+            board.post_in(j.group, work, v3(j.site));
+        }
+        jobs.board = board;
+        jobs.rebuild_reserved(forest);
+    });
+
+    for u in &save.workers {
+        let pos = v3(u.pos);
+        let mut w = Worker::new();
+        w.carrying = u.carrying.map(|(r, n)| (ResourceId(r as _), n));
+        w.sheltered = u.sheltered;
+        let mut health = Health::new(WORKER_HP);
+        health.hp = u.hp.min(WORKER_HP);
+        world.spawn((w, NetId(u.id), Friendly, Selectable, CharacterBody::new(pos, WORKER_HALF), Position(pos), health));
+    }
+    for u in &save.soldiers {
+        crate::military::spawn_soldier(world, NetId(u.id), v3(u.pos), u.hp);
+    }
+    for u in &save.enemies {
+        world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), Health { hp: u.hp, max: u.max_hp }));
+    }
+    for s in &save.buildings {
+        let b = Building {
+            kind: s.kind,
+            origin: iv(s.origin),
+            blocks: s.blocks.iter().map(|&(p, blk)| (iv(p), BlockId(blk))).collect(),
+            complete: s.complete,
+        };
+        let e = world.spawn((b.clone(), NetId(s.id), Position(b.center()))).id();
+        if b.complete {
+            let mut queue = bevy_ecs::world::CommandQueue::default();
+            crate::buildings::activate(&mut Commands::new(&mut queue, world), e, &b);
+            queue.apply(world);
+        }
+        if let (Some((growth, harvest_posted)), Some(mut farm)) = (s.farm, world.get_mut::<Farm>(e)) {
+            farm.growth = growth;
+            farm.harvest_posted = harvest_posted;
+        }
+    }
+    Ok(app)
+}

@@ -176,6 +176,35 @@ fn job_orders_have_priorities_caps_and_cancel() {
 }
 
 #[test]
+fn save_games_round_trip_and_keep_playing() {
+    use vs_game::buildings::{Building, BuildingKind};
+    use vs_game::resources::WOOD;
+    let mut app = vs_game::build_app();
+    app.world.resource_mut::<Stockpile>().0.add(STONE, 80);
+    app.world.resource_mut::<Stockpile>().0.add(WOOD, 80);
+    run(&mut app, 0.5);
+    let ground = app.world.resource::<Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(10, 0), floor: ground - 2 });
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(-8, -4), to: IVec2::new(-8, 4), height: 3 });
+    send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(vs_game::turrets::TurretKind::Frost), column: IVec2::new(-6, 8) });
+    send(&mut app, PlayerCommand::CallWave);
+    run(&mut app, 30.0);
+
+    let json = vs_game::save::to_json(&mut app.world);
+    let mut loaded = vs_game::save::load_json(&json).expect("loads");
+    assert_eq!(vs_game::save::to_json(&mut loaded.world), json, "saving a loaded game gives the same file");
+    assert!(vs_game::save::load_json("{\"nope\":1}").is_err());
+
+    // The loaded game carries on: the half-built work gets finished.
+    let dug = |app: &App| app.world.resource::<Navigation>().surface_at(IVec2::new(9, -1)).unwrap().y;
+    run(&mut loaded, 120.0);
+    assert!(dug(&loaded) <= ground - 2, "dig finished after loading");
+    let mut q = loaded.world.query::<&Building>();
+    assert!(q.iter(&loaded.world).any(|b| b.complete), "turret finished after loading");
+    assert!(workers(&mut loaded).len() >= 5, "workers restored");
+}
+
+#[test]
 fn losing_the_keep_ends_the_game() {
     let mut app = vs_game::build_app();
     run(&mut app, 1.0);

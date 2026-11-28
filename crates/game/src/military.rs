@@ -80,17 +80,24 @@ pub fn recruit(world: &mut World) {
     let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
     let pos = Vec3::new(near.x, ground + 0.05, near.z);
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
+    spawn_soldier(world, id, pos, SOLDIER_HP);
+    world.resource_mut::<Effects>().poof(pos + Vec3::Y * 0.8, [0.75, 0.8, 0.95, 1.0]);
+    world.resource_mut::<GameStats>().soldiers_recruited += 1;
+}
+
+/// A soldier standing at `pos` (recruited, or restored from a save game).
+pub(crate) fn spawn_soldier(world: &mut World, id: vs_core::NetId, pos: Vec3, hp: f32) {
+    let mut health = Health::new(SOLDIER_HP);
+    health.hp = hp.min(SOLDIER_HP);
     world.spawn((
-        Soldier { last_hp: SOLDIER_HP, ..Default::default() },
+        Soldier { last_hp: health.hp, ..Default::default() },
         id,
         Friendly,
         Selectable,
         CharacterBody::new(pos, SOLDIER_HALF),
         Position(pos),
-        Health::new(SOLDIER_HP),
+        health,
     ));
-    world.resource_mut::<Effects>().poof(pos + Vec3::Y * 0.8, [0.75, 0.8, 0.95, 1.0]);
-    world.resource_mut::<GameStats>().soldiers_recruited += 1;
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -8,7 +8,7 @@ use crate::enemy::Waves;
 use crate::keep::Keep;
 use crate::resources::{ALL, Stockpile};
 
-#[derive(Resource, Debug, Default, Clone)]
+#[derive(Resource, Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GameStats {
     pub workers_trained: u32,
     pub workers_lost: u32,

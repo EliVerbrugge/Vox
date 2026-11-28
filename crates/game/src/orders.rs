@@ -12,7 +12,7 @@ use crate::workers::Jobs;
 /// Harvesting is a standing order (farms post jobs into it as crops ripen).
 pub const HARVEST_ORDER: u32 = 1;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Order {
     pub id: u32,
     pub label: String,
@@ -48,6 +48,16 @@ impl Orders {
         let at = self.list.iter().take_while(|o| o.permanent).count();
         self.list.insert(at, Order { id: self.next, label: label.into(), cap: None, total: jobs, permanent: false });
         self.next
+    }
+
+    /// The last id handed out (for save games).
+    pub fn last_id(&self) -> u32 {
+        self.next
+    }
+
+    /// Restore a saved order list.
+    pub fn restore(list: Vec<Order>, last_id: u32) -> Self {
+        Self { list, next: last_id }
     }
 
     /// The id the next [`Orders::create`] will return.

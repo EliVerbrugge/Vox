@@ -16,8 +16,8 @@ pub enum MapChoice {
     Painted(BiomeMap),
 }
 
-/// Everything that varies between games.
-#[derive(Debug, Clone, Default)]
+/// Everything that varies between games. Kept as a resource so save games can record it.
+#[derive(Debug, Clone, Default, bevy_ecs::prelude::Resource)]
 pub struct GameConfig {
     pub map: MapChoice,
 }

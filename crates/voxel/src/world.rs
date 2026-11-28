@@ -17,6 +17,9 @@ pub struct VoxelWorld {
     edits: Vec<IVec3>,
     /// Rolling hash of every block change in order (for desync detection).
     edit_hash: u64,
+    /// Final block at every position changed since `start_tracking` (for save games).
+    changes: std::collections::BTreeMap<(i32, i32, i32), BlockId>,
+    tracking: bool,
 }
 
 impl VoxelWorld {
@@ -38,6 +41,9 @@ impl VoxelWorld {
         }
         chunk.set(local, id);
         self.edit_hash = mix(mix(mix(mix(self.edit_hash, p.x as u32 as u64), p.y as u32 as u64), p.z as u32 as u64), id.0 as u64);
+        if self.tracking {
+            self.changes.insert((p.x, p.y, p.z), id);
+        }
         self.dirty_chunks.insert(cp);
         for axis in 0..3 {
             if local[axis] == 0 {
@@ -80,6 +86,18 @@ impl VoxelWorld {
     /// Individual voxel positions edited since the last call.
     pub fn take_edits(&mut self) -> Vec<IVec3> {
         std::mem::take(&mut self.edits)
+    }
+
+    /// From now on, remember every changed position's final block. Call once the generated
+    /// world is complete; [`VoxelWorld::changes`] is then exactly what a save file needs.
+    pub fn start_tracking(&mut self) {
+        self.tracking = true;
+        self.changes.clear();
+    }
+
+    /// Positions changed since tracking started, with their current block, in a fixed order.
+    pub fn changes(&self) -> impl Iterator<Item = (IVec3, BlockId)> + '_ {
+        self.changes.iter().map(|(&(x, y, z), &b)| (IVec3::new(x, y, z), b))
     }
 
     /// Rolling hash of all block changes made through [`VoxelWorld::set`], in order. Two worlds

@@ -29,6 +29,16 @@ pub struct NetIds {
 }
 
 impl NetIds {
+    /// The last id handed out (for save games).
+    pub fn last(&self) -> u32 {
+        self.next
+    }
+
+    /// Continue allocating after `last` (when loading a save game).
+    pub fn resume_after(&mut self, last: u32) {
+        self.next = last;
+    }
+
     pub fn allocate(&mut self) -> NetId {
         self.next += 1;
         NetId(self.next)

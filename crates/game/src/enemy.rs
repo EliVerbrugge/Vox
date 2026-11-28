@@ -25,7 +25,7 @@ pub struct Enemy {
     attack_cooldown: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum WavePhase {
     /// Time to build before the next wave.
     Intermission { remaining: f32 },
@@ -124,18 +124,23 @@ fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut
         let p = keep.center() + Vec3::new(dmath::cos(a), 0.0, dmath::sin(a)) * SPAWN_RADIUS;
         let column = IVec2::new(p.x.floor() as i32, p.z.floor() as i32);
         let Some(pos) = nav.enemy_spawn(column) else { continue };
-        commands.spawn((
-            Enemy { stuck: 0.0, attack_cooldown: 0.0 },
-            id,
-            Hostile,
-            Health::new(hp),
-            Status::default(),
-            CharacterBody::new(pos, ENEMY_HALF),
-            Position(pos),
-        ));
+        commands.spawn(enemy_bundle(id, pos, Health::new(hp)));
         fx.poof(pos + Vec3::Y * 0.8, [0.55, 0.45, 0.5, 1.0]);
         return;
     }
+}
+
+/// Everything an enemy entity consists of (also used when loading a save game).
+pub(crate) fn enemy_bundle(id: NetId, pos: Vec3, health: Health) -> impl Bundle {
+    (
+        Enemy { stuck: 0.0, attack_cooldown: 0.0 },
+        id,
+        Hostile,
+        health,
+        Status::default(),
+        CharacterBody::new(pos, ENEMY_HALF),
+        Position(pos),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

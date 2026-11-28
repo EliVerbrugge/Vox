@@ -13,7 +13,7 @@ use crate::SimSet;
 use crate::resources::{IRON, STONE, WOOD};
 use crate::world::Blocks;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TurretKind {
     /// Fast single-target bolts that slow.
     Frost,

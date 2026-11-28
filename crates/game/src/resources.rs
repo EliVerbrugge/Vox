@@ -31,6 +31,21 @@ impl Produced {
 }
 
 impl Stockpile {
+    /// Saved amounts (stock, produced) per resource, in [`ALL`] order.
+    pub fn amounts(&self) -> (Vec<u32>, Vec<u32>) {
+        (ALL.iter().map(|(r, _)| self.0.get(*r)).collect(), ALL.iter().map(|(r, _)| self.1.get(*r)).collect())
+    }
+
+    /// Restore amounts saved by [`Stockpile::amounts`].
+    pub fn restore(stock: &[u32], produced: &[u32]) -> Self {
+        let (mut s, mut p) = (Stock::default(), Stock::default());
+        for (i, (r, _)) in ALL.iter().enumerate() {
+            s.add(*r, stock.get(i).copied().unwrap_or(0));
+            p.add(*r, produced.get(i).copied().unwrap_or(0));
+        }
+        Self(s, Produced(p))
+    }
+
     /// Goods gathered by workers arrive: counts toward the stock and the production total.
     pub fn deposit(&mut self, r: ResourceId, n: u32) {
         self.0.add(r, n);

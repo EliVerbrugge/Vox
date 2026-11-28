@@ -11,6 +11,11 @@ impl Rng {
         self.0
     }
 
+    /// Restore a saved stream.
+    pub fn from_state(state: u32) -> Self {
+        Self(state.max(1))
+    }
+
     pub fn next_u32(&mut self) -> u32 {
         let mut x = self.0;
         x ^= x << 13;

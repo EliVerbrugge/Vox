@@ -46,4 +46,10 @@ features = [
     "EventTarget",
     "Performance",
     "CssStyleDeclaration",
+    "Blob",
+    "BlobPropertyBag",
+    "Url",
+    "HtmlAnchorElement",
+    "File",
+    "FileList",
 ]

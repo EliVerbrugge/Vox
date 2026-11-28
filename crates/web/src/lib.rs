@@ -72,12 +72,40 @@ impl State {
         self.show(menus::Screen::None);
     }
 
+    /// Switch to a game loaded from a save file.
+    fn load_game(&mut self, app: App) {
+        self.config = app.world.resource::<vs_game::maps::GameConfig>().clone();
+        self.app = app;
+        self.renderer.clear_meshes();
+        self.last_tool = None;
+        self.last_resources.clear();
+        self.last_gameover.clear();
+        self.last_jobs.clear();
+        self.show(menus::Screen::None);
+    }
+
+    /// Download the running game as a save file.
+    fn save_game(&mut self) {
+        let json = vs_game::save::to_json(&mut self.app.world);
+        let wave = self.app.world.resource::<vs_game::enemy::Waves>().wave;
+        let mins = self.app.world.resource::<vs_core::Time>().tick / (vs_game::FIXED_HZ as u64 * 60);
+        if let Err(e) = download(&format!("voxel-siege-wave{wave}-{mins}min.json"), &json) {
+            alert(&format!("Could not save: {e}"));
+        }
+    }
+
     /// Clicks on menu elements carrying `data-ui="…"`.
     fn handle_ui(&mut self, action: &str) {
         let Some(d) = doc() else { return };
         let mut parts = action.split(':');
         match (parts.next(), parts.next(), parts.next().and_then(|n| n.parse::<usize>().ok())) {
             (Some("main-menu"), ..) => self.show(menus::Screen::Main),
+            (Some("save-game"), ..) => self.save_game(),
+            (Some("load-game"), ..) => {
+                if let Some(input) = d.get_element_by_id("load-file").and_then(|e| e.dyn_into::<HtmlElement>().ok()) {
+                    input.click();
+                }
+            }
             (Some("survival"), ..) => {
                 self.saved = menus::load_saved();
                 menus::render_survival(&d, &self.saved);
@@ -608,6 +636,27 @@ fn with_input(state: &Rc<RefCell<State>>, f: impl FnOnce(&mut Input)) {
     });
 }
 
+fn alert(text: &str) {
+    if let Some(w) = web_sys::window() {
+        let _ = w.alert_with_message(text);
+    }
+}
+
+/// Offer `text` to the user as a file download.
+fn download(name: &str, text: &str) -> Result<(), String> {
+    let parts = js_sys::Array::of1(&JsValue::from_str(text));
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type("application/json");
+    let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &opts).map_err(|_| "Blob failed")?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(|_| "createObjectURL failed")?;
+    let a: web_sys::HtmlAnchorElement = doc().ok_or("no document")?.create_element("a").map_err(|_| "no <a>")?.unchecked_into();
+    a.set_href(&url);
+    a.set_download(name);
+    a.click();
+    let _ = web_sys::Url::revoke_object_url(&url);
+    Ok(())
+}
+
 fn listen<E: JsCast + 'static>(target: &web_sys::EventTarget, name: &str, f: impl FnMut(E) + 'static) -> Result<(), String> {
     let mut f = f;
     let closure = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
@@ -766,6 +815,25 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             with_state(&s, |st| st.handle_ui(&a));
         }
     })?;
+
+    // Loading a save game: the hidden file picker that "Load game" opens.
+    if let Some(input) = document.get_element_by_id("load-file").and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+        let s = state.clone();
+        let picker = input.clone();
+        listen(input.as_ref(), "change", move |_: web_sys::Event| {
+            let Some(file) = picker.files().and_then(|f| f.get(0)) else { return };
+            picker.set_value(""); // so picking the same file again still fires
+            let s = s.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let text = wasm_bindgen_futures::JsFuture::from(file.text()).await.ok().and_then(|t| t.as_string());
+                let result = text.ok_or_else(|| "could not read the file".to_string()).and_then(|t| vs_game::save::load_json(&t));
+                with_state(&s, |st| match result {
+                    Ok(app) => st.load_game(app),
+                    Err(e) => alert(&format!("Could not load that save: {e}")),
+                });
+            });
+        })?;
+    }
 
     // Map maker painting.
     if let Some(c) = document.get_element_by_id("editor-canvas") {

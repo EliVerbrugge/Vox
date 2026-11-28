@@ -50,7 +50,7 @@ pub struct Jobs {
 }
 
 impl Jobs {
-    fn rebuild_reserved(&mut self, forest: &Forest) {
+    pub(crate) fn rebuild_reserved(&mut self, forest: &Forest) {
         self.reserved = self.board.iter().map(|(_, j)| job_key(&j.data, forest)).collect();
     }
 
@@ -149,7 +149,7 @@ pub struct Worker {
 }
 
 impl Worker {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             task: Task::Idle,
             carrying: None,

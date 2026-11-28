@@ -21,7 +21,7 @@ use crate::turrets::{TurretKind, TurretMount};
 use crate::workers::{Jobs, Planner, WorkJob};
 use crate::world::Blocks;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum BuildingKind {
     /// Drop-off for wood.
     LumberCamp,
@@ -373,7 +373,7 @@ fn update_buildings(
     }
 }
 
-fn activate(commands: &mut Commands, e: Entity, b: &Building) {
+pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building) {
     let center = b.center() + Vec3::Y * 1.0;
     let half = (b.kind.footprint().max_element() as f32) * 0.5;
     let mut ent = commands.entity(e);
