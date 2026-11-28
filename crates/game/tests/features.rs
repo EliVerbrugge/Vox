@@ -295,7 +295,7 @@ fn keep_upgrade_unlocks_electricity() {
     assert!(keep.upgrading.is_none() && keep.max_hp > max_hp);
     let copper = app.world.resource::<Blocks>().copper;
     assert_eq!(app.world.resource::<VoxelWorld>().get(keep.base + IVec3::new(0, keep.height, 0)), copper, "spire built");
-    assert!(keep.next_upgrade().is_none(), "fully upgraded");
+    assert!(keep.next_upgrade().is_some_and(|(_, unlocks)| unlocks.contains("logistics")), "next up: logistics");
 
     send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Windmill, column: IVec2::new(9, -9) });
     run(&mut app, 0.5);
@@ -439,4 +439,37 @@ fn sniper_towers_reach_far_but_fire_slowly() {
     send(&mut app, PlayerCommand::CallWave);
     run(&mut app, 120.0);
     assert!(app.world.resource::<GameStats>().enemies_killed >= 1, "the sniper got kills");
+}
+
+#[test]
+fn second_keep_upgrade_unlocks_logistics() {
+    use vs_game::buildings::{Building, BuildingKind};
+    use vs_game::keep::{LOGISTICS_LEVEL, MAX_LEVEL};
+    use vs_game::resources::{GOLD, IRON, WOOD};
+    let mut app = vs_game::build_app();
+    for (r, n) in [(STONE, 100), (WOOD, 120), (IRON, 30), (GOLD, 10)] {
+        vs_game::storage::add_to_keep(&mut app.world, r, n);
+    }
+    app.world.resource_mut::<Keep>().level = vs_game::keep::ELECTRICITY_LEVEL;
+    run(&mut app, 0.5);
+    let depots = |app: &mut App| {
+        let mut q = app.world.query::<&Building>();
+        q.iter(&app.world).filter(|b| b.kind == BuildingKind::CartDepot).count()
+    };
+    send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::CartDepot, column: IVec2::new(8, 8) });
+    run(&mut app, 0.5);
+    assert_eq!(depots(&mut app), 0, "cart depots are locked at level 2");
+
+    send(&mut app, PlayerCommand::UpgradeKeep);
+    run(&mut app, 50.0);
+    let keep = app.world.resource::<Keep>().clone();
+    assert_eq!(keep.level, LOGISTICS_LEVEL);
+    assert_eq!(keep.level, MAX_LEVEL);
+    assert!(keep.next_upgrade().is_none(), "fully upgraded");
+    let planks = app.world.resource::<Blocks>().planks;
+    assert_eq!(app.world.resource::<VoxelWorld>().get(keep.base + IVec3::new(0, keep.height + 1, keep.half)), planks, "lookout posts built");
+
+    send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::CartDepot, column: IVec2::new(8, 8) });
+    run(&mut app, 0.5);
+    assert_eq!(depots(&mut app), 1, "cart depot placed after the upgrade");
 }

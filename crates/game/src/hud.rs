@@ -302,7 +302,7 @@ fn update_hud(
                 Tool::Chop => ("Wood".into(), true),
                 Tool::Deconstruct => ("Refunds stone".into(), true),
                 Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge => (per_block.clone(), stock.0.get(wall_r) >= wall_n),
-                Tool::Building(k) if keep.level < k.keep_level() => (format!("🔒 Upgrade the keep to unlock · {}", k.description()), false),
+                Tool::Building(k) if keep.level < k.keep_level() => (format!("🔒 Needs keep level {} · {}", k.keep_level(), k.description()), false),
                 Tool::Building(k) => (format!("{} · {}", cost_text(&k.cost()), k.description()), stock.0.can_afford(&k.cost())),
             };
             ToolView { index: i as u8, hotkey: Tool::hotkey(i), icon: t.icon(), name: t.name(), group: t.group(), detail, available }

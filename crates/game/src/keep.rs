@@ -1,5 +1,6 @@
 //! The keep: the player's heart. Workers deliver resources to it; if it falls, the game is lost.
-//! It can be upgraded; each level unlocks more of the game (level 2: electricity).
+//! It can be upgraded; each level unlocks more of the game (level 2: electricity, level 3:
+//! logistics).
 
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec3, Vec3};
@@ -8,14 +9,16 @@ use vs_economy::Cost;
 use vs_voxel::{BlockRegistry, VoxelWorld};
 
 use crate::SimSet;
-use crate::resources::{IRON, STONE, WOOD};
+use crate::resources::{GOLD, IRON, STONE, WOOD};
 use crate::storage::{Demand, DemandAction, Store};
 use crate::world::{Blocks, WorldBounds};
 
 /// Highest keep level.
-pub const MAX_LEVEL: u8 = 2;
+pub const MAX_LEVEL: u8 = 3;
 /// Keep level that unlocks windmills and powered turrets.
 pub const ELECTRICITY_LEVEL: u8 = 2;
+/// Keep level that unlocks cart depots, docks and boats.
+pub const LOGISTICS_LEVEL: u8 = 3;
 const UPGRADE_SECS: f32 = 45.0;
 const UPGRADE_HP: f32 = 100.0;
 
@@ -61,6 +64,7 @@ impl Keep {
     pub fn next_upgrade(&self) -> Option<(Cost, &'static str)> {
         match self.level {
             1 => Some((Cost::of(&[(STONE, 40), (WOOD, 30), (IRON, 8)]), "Unlocks electricity: windmills and blast turrets")),
+            2 => Some((Cost::of(&[(STONE, 60), (WOOD, 60), (IRON, 12), (GOLD, 4)]), "Unlocks logistics: cart depots, docks and boats")),
             _ => None,
         }
     }
@@ -98,6 +102,14 @@ impl Keep {
             }
             for (x, z) in [(-h, -h), (h, -h), (-h, h), (h, h)] {
                 out.push((IVec3::new(x, self.height + t, z), b.copper));
+            }
+        }
+        if self.level >= LOGISTICS_LEVEL {
+            // Plank lookout posts over the middle of each wall: the keep runs the supply lines.
+            for (x, z) in [(0, -h), (0, h), (-h, 0), (h, 0)] {
+                for dy in 1..3 {
+                    out.push((IVec3::new(x, self.height + dy, z), b.planks));
+                }
             }
         }
         out.into_iter().map(|(p, id)| (self.base + p, id)).collect()

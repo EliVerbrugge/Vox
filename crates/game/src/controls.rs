@@ -432,7 +432,11 @@ fn make_order(
             Tool::Building(kind) => {
                 let cost = kind.cost();
                 let price = cost_text(&cost);
-                let plan = if keep_level < kind.keep_level() { Err("upgrade the keep first (electricity)") } else { buildings::plan(kind, b, planner, taken) };
+                let plan = match kind.keep_level() {
+                    need if keep_level >= need => buildings::plan(kind, b, planner, taken),
+                    2 => Err("upgrade the keep first (level 2: electricity)"),
+                    _ => Err("upgrade the keep first (level 3: logistics)"),
+                };
                 let (text, ok) = match plan {
                     Err(why) => (format!("{}: {why}", kind.name()), false),
                     Ok(placement) => {

@@ -102,6 +102,7 @@ impl BuildingKind {
         match self {
             Self::Windmill => crate::keep::ELECTRICITY_LEVEL,
             Self::Turret(k) if k.power_need() > 0.0 => crate::keep::ELECTRICITY_LEVEL,
+            Self::CartDepot | Self::Dock => crate::keep::LOGISTICS_LEVEL,
             _ => 1,
         }
     }
