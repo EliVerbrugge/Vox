@@ -139,6 +139,22 @@ Rust lives in `%USERPROFILE%\.cargo\bin` (it may not be on PATH in every shell).
 - Web compile check: `cargo check -p vs-web --target wasm32-unknown-unknown`
 - Version control: local git repo on `main`. Commit finished, tested pieces of work.
 
+## Save games and versions
+
+The game is versioned by semver through the workspace version in the root `Cargo.toml`
+(`vs_game::save::VERSION`, shown on the main menu). Save files record the version that wrote
+them, and newer builds must keep loading older saves.
+
+- **Patch release (0.1.0 → 0.1.1):** no change to the save format or its meaning.
+- **Format change:** bump the minor version (0.1 → 0.2; the major after 1.0) and add a
+  migration to `save::MIGRATIONS` that rewrites older JSON into the new shape. Fill new
+  fields with what older games actually had (e.g. `EnemySettings::LEGACY`), not new defaults.
+  Never edit a released migration.
+- **New fixture:** after the bump, run `cargo test -p vs-game --test saves -- --ignored` to
+  write `crates/game/tests/saves/<version>.json`, and commit it. Never regenerate a fixture.
+  Every fixture must keep loading (`tests/saves.rs`).
+- Saves from a newer major/minor version are refused with a message; newer patches load.
+
 ## Engineering conventions
 
 - Simulation runs on a fixed tick (30–60 Hz); rendering interpolates between ticks.

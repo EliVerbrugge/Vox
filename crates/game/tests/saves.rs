@@ -1,0 +1,139 @@
+//! Save-game compatibility: every file in `tests/saves/` (one per released format, plus the
+//! pre-semver legacy format) must keep loading in every later build.
+
+use vs_core::App;
+use vs_core::glam::IVec2;
+use vs_game::commands::{CommandQueue, PlayerCommand};
+use vs_game::maps::{EnemySettings, GameConfig};
+use vs_game::save::{self, Version};
+
+fn run(app: &mut App, seconds: f32) {
+    for _ in 0..(seconds * 60.0) as usize {
+        app.update(1.0 / 60.0);
+    }
+}
+
+fn fixtures() -> Vec<(String, String)> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/saves");
+    let mut out: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap()))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn every_released_save_format_still_loads_and_plays() {
+    let files = fixtures();
+    assert!(files.iter().any(|(n, _)| n == "legacy-v1.json"));
+    assert!(files.iter().any(|(n, _)| n == "0.1.0.json"));
+    for (name, json) in files {
+        let parsed = save::parse(&json).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(parsed.version, save::VERSION, "{name}: upgraded to the current version");
+        let mut app = save::load(&parsed).unwrap_or_else(|e| panic!("{name}: {e}"));
+        run(&mut app, 2.0);
+        let again = save::to_json(&mut app.world);
+        assert!(save::load_json(&again).is_ok(), "{name}: re-saves cleanly");
+    }
+}
+
+#[test]
+fn legacy_saves_keep_their_old_enemies() {
+    let json = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/saves/legacy-v1.json")).unwrap();
+    let app = save::load_json(&json).unwrap();
+    assert_eq!(app.world.resource::<GameConfig>().enemies, EnemySettings::LEGACY);
+}
+
+#[test]
+fn newer_formats_are_refused_but_patch_releases_load() {
+    let json = save::to_json(&mut vs_game::build_app().world);
+    let cur = Version::current();
+    let with = |v: String| json.replacen(&format!("\"version\":\"{}\"", save::VERSION), &format!("\"version\":\"{v}\""), 1);
+    let newer_minor = with(format!("{}.{}.0", cur.major, cur.minor + 1));
+    let err = save::load_json(&newer_minor).err().expect("newer minor refused");
+    assert!(err.contains("newer version"), "{err}");
+    assert!(save::load_json(&with(format!("{}.{}.{}", cur.major + 1, 0, 0))).is_err());
+    assert!(save::load_json(&with(format!("{}.{}.{}", cur.major, cur.minor, cur.patch + 9))).is_ok(), "patch releases share a format");
+    assert!(save::load_json(&with("banana".into())).is_err());
+}
+
+#[test]
+fn versions_parse_as_semver() {
+    let v = |s| Version::parse(s);
+    assert_eq!(v("0.1.0"), Some(Version { major: 0, minor: 1, patch: 0 }));
+    assert_eq!(v("1.2.3-dev"), Some(Version { major: 1, minor: 2, patch: 3 }));
+    assert!(v("1.2").is_none() && v("1.2.3.4").is_none() && v("a.b.c").is_none());
+    assert!(v("0.1.9") < v("0.2.0") && v("0.10.0") > v("0.9.0"));
+    assert_eq!(save::MIGRATIONS.last().map(|m| m.0), Some((0, 1, 0)));
+    let (a, b, c) = save::MIGRATIONS.last().unwrap().0;
+    assert!(Version { major: a, minor: b, patch: c } <= Version::current(), "no migration beyond this build");
+}
+
+#[test]
+fn enemy_settings_shape_the_waves() {
+    let enemies = EnemySettings { first_wave: 3, health: 11.0, ..Default::default() };
+    let mut app = vs_game::build_app_with(&GameConfig { enemies, ..Default::default() });
+    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::CallWave);
+    run(&mut app, 3.0);
+    let mut q = app.world.query_filtered::<&vs_combat::Health, bevy_ecs::query::With<vs_game::enemy::Enemy>>();
+    let hp: Vec<f32> = q.iter(&app.world).map(|h| h.max).collect();
+    assert_eq!(hp, vec![11.0; 3]);
+    assert_eq!(enemies.wave_size(3), 3 + 2 * enemies.per_wave);
+    // Saved with the game.
+    let back = save::load_json(&save::to_json(&mut app.world)).unwrap();
+    assert_eq!(back.world.resource::<GameConfig>().enemies, enemies);
+}
+
+/// Run with `cargo test -p vs-game --test saves -- --ignored` after a format change (minor bump)
+/// to add the new version's fixture. Commit it; never regenerate an existing one.
+#[test]
+#[ignore]
+fn write_fixture_for_this_version() {
+    let path = format!("{}/tests/saves/{}.json", env!("CARGO_MANIFEST_DIR"), save::VERSION);
+    assert!(!std::path::Path::new(&path).exists(), "{path} exists; fixtures are never regenerated");
+    let mut app = vs_game::build_app();
+    app.world.resource_mut::<vs_game::resources::Stockpile>().0.add(vs_game::resources::STONE, 80);
+    run(&mut app, 0.5);
+    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
+    {
+        let mut q = app.world.resource_mut::<CommandQueue>();
+        q.push(PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(10, 0), floor: ground - 2 });
+        q.push(PlayerCommand::BuildWall { from: IVec2::new(-8, -4), to: IVec2::new(-8, 4), height: 3 });
+        q.push(PlayerCommand::CallWave);
+    }
+    run(&mut app, 40.0);
+    std::fs::write(&path, save::to_json(&mut app.world)).unwrap();
+}
+
+#[test]
+fn enemies_smash_turrets_in_their_way() {
+    use vs_game::buildings::{Building, BuildingKind};
+    use vs_game::turrets::TurretKind;
+    // Unkillable enemies, so the turret can't win.
+    let enemies = EnemySettings { health: 500.0, first_wave: 12, ..Default::default() };
+    let mut app = vs_game::build_app_with(&GameConfig { enemies, ..Default::default() });
+    app.world.resource_mut::<vs_game::resources::Stockpile>().0.add(vs_game::resources::STONE, 50);
+    run(&mut app, 0.5);
+    for column in [IVec2::new(4, 4), IVec2::new(-4, 4), IVec2::new(4, -4), IVec2::new(-4, -4), IVec2::new(5, 2), IVec2::new(-6, 8)] {
+        app.world.resource_mut::<CommandQueue>().push(PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Frost), column });
+        run(&mut app, 0.2);
+        let mut q = app.world.query::<&Building>();
+        if q.iter(&app.world).count() > 0 {
+            break;
+        }
+    }
+    run(&mut app, 30.0);
+    let turrets = |app: &mut App| {
+        let mut q = app.world.query::<&vs_game::turrets::TurretMount>();
+        q.iter(&app.world).count()
+    };
+    let mut q = app.world.query::<&Building>();
+    assert!(q.iter(&app.world).any(|b| b.complete), "turret built");
+    assert_eq!(turrets(&mut app), 1);
+    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::CallWave);
+    run(&mut app, 150.0);
+    assert_eq!(turrets(&mut app), 0, "enemies broke the turret's pillar");
+}

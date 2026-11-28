@@ -20,6 +20,70 @@ pub enum MapChoice {
 #[derive(Debug, Clone, Default, bevy_ecs::prelude::Resource)]
 pub struct GameConfig {
     pub map: MapChoice,
+    pub enemies: EnemySettings,
+}
+
+/// How tough the waves are. Chosen in the survival menu; saved with the game.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EnemySettings {
+    /// Hit points of a wave-1 enemy.
+    pub health: f32,
+    /// Extra hit points per wave after the first.
+    pub health_per_wave: f32,
+    /// Walking speed, blocks per second.
+    pub speed: f32,
+    /// Enemies in the first wave.
+    pub first_wave: u32,
+    /// Extra enemies in each following wave.
+    pub per_wave: u32,
+    /// Damage per hit to workers and soldiers (the keep takes 1.5×).
+    pub damage: f32,
+    /// Hits a block takes per strike when enemies break walls and turrets.
+    pub structure_damage: u8,
+}
+
+impl Default for EnemySettings {
+    fn default() -> Self {
+        Self { health: 6.0, health_per_wave: 2.0, speed: 3.5, first_wave: 8, per_wave: 4, damage: 3.0, structure_damage: 2 }
+    }
+}
+
+impl EnemySettings {
+    /// The values every game used before enemy settings existed (save format < 0.1.0).
+    pub const LEGACY: EnemySettings =
+        EnemySettings { health: 4.0, health_per_wave: 1.0, speed: 3.0, first_wave: 8, per_wave: 4, damage: 2.0, structure_damage: 1 };
+
+    /// Named difficulty presets for the menu.
+    pub fn presets() -> [(&'static str, EnemySettings); 3] {
+        let normal = EnemySettings::default();
+        [
+            ("Easy", EnemySettings { health: 4.0, health_per_wave: 1.0, speed: 3.0, damage: 2.0, structure_damage: 1, first_wave: 6, per_wave: 3 }),
+            ("Normal", normal),
+            ("Hard", EnemySettings { health: 9.0, health_per_wave: 3.0, speed: 4.2, damage: 4.0, structure_damage: 3, first_wave: 10, per_wave: 6 }),
+        ]
+    }
+
+    /// Clamp to values the game can handle (menu input, hand-edited save files).
+    pub fn sanitized(self) -> Self {
+        let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { lo };
+        Self {
+            health: f(self.health, 1.0, 500.0),
+            health_per_wave: f(self.health_per_wave, 0.0, 100.0),
+            speed: f(self.speed, 0.5, 8.0),
+            first_wave: self.first_wave.clamp(1, 200),
+            per_wave: self.per_wave.min(100),
+            damage: f(self.damage, 0.0, 100.0),
+            structure_damage: self.structure_damage.clamp(1, 20),
+        }
+    }
+
+    pub fn wave_size(&self, wave: u32) -> u32 {
+        self.first_wave + self.per_wave * wave.saturating_sub(1)
+    }
+
+    pub fn wave_hp(&self, wave: u32) -> f32 {
+        self.health + self.health_per_wave * wave.saturating_sub(1) as f32
+    }
 }
 
 pub struct Preset {

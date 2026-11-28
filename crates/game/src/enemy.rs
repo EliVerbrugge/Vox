@@ -15,7 +15,9 @@ use crate::SimSet;
 use crate::keep::Keep;
 use crate::nav::Navigation;
 use crate::effects::Effects;
+use crate::maps::GameConfig;
 use crate::rng::Rng;
+use crate::turrets::TurretMount;
 use crate::workers::Worker;
 
 #[derive(Component, Debug)]
@@ -44,24 +46,19 @@ pub struct Waves {
 #[derive(Resource, Default)]
 struct BlockDamage(BTreeMap<(i32, i32, i32), u8>);
 
-const SPEED: f32 = 3.0;
 const JUMP_SPEED: f32 = 8.5;
 pub const ENEMY_HALF: Vec3 = Vec3::new(0.35, 0.8, 0.35);
 const ATTACK_INTERVAL: f32 = 0.8;
-const KEEP_DAMAGE: f32 = 3.0;
-const WORKER_DAMAGE: f32 = 2.0;
+/// The keep takes this much more than units per hit.
+const KEEP_DAMAGE_FACTOR: f32 = 1.5;
+/// Enemies passing this close to a turret's pillar stop and smash it.
+const TURRET_REACH: f32 = 1.8;
+/// Enemies this close (horizontally) to a turret leave their path and go for it.
+const TURRET_AGGRO: f32 = 6.0;
 const SPAWN_RADIUS: f32 = 105.0;
 const FIRST_INTERMISSION: f32 = 480.0;
 const INTERMISSION: f32 = 60.0;
 const SEPARATION_RADIUS: f32 = 0.9;
-
-pub fn wave_size(wave: u32) -> u32 {
-    4 + wave * 4
-}
-
-pub fn wave_hp(wave: u32) -> f32 {
-    3.0 + wave as f32 * 1.0
-}
 
 pub struct EnemyPlugin;
 
@@ -92,8 +89,10 @@ fn wave_director(
     mut rng: ResMut<Rng>,
     mut fx: ResMut<Effects>,
     mut ids: ResMut<vs_core::NetIds>,
+    config: Res<GameConfig>,
     enemies: Query<(), With<Enemy>>,
 ) {
+    let settings = &config.enemies;
     let dt = time.fixed_dt;
     if keep.destroyed() {
         waves.phase = WavePhase::GameOver;
@@ -103,12 +102,12 @@ fn wave_director(
         WavePhase::Intermission { remaining } if remaining - dt <= 0.0 => {
             waves.wave += 1;
             log::info!("Wave {} incoming", waves.wave);
-            WavePhase::Spawning { left: wave_size(waves.wave), timer: 0.0 }
+            WavePhase::Spawning { left: settings.wave_size(waves.wave), timer: 0.0 }
         }
         WavePhase::Intermission { remaining } => WavePhase::Intermission { remaining: remaining - dt },
         WavePhase::Spawning { left: 0, .. } => WavePhase::Fighting,
         WavePhase::Spawning { left, timer } if timer <= 0.0 => {
-            spawn_enemy(&mut commands, &keep, &nav, &mut rng, wave_hp(waves.wave), &mut fx, ids.allocate());
+            spawn_enemy(&mut commands, &keep, &nav, &mut rng, settings.wave_hp(waves.wave), &mut fx, ids.allocate());
             WavePhase::Spawning { left: left - 1, timer: 0.5 }
         }
         WavePhase::Spawning { left, timer } => WavePhase::Spawning { left, timer: timer - dt },
@@ -154,10 +153,16 @@ fn enemy_ai(
     mut damage: ResMut<BlockDamage>,
     mut q: Query<(&mut Enemy, &mut CharacterBody, &mut Position, &Status, &NetId), Without<Worker>>,
     mut workers: Query<(&Position, &mut Health, Option<&Worker>, &NetId), (With<crate::military::Friendly>, Without<Enemy>)>,
+    turrets: Query<(&TurretMount, &NetId)>,
+    config: Res<GameConfig>,
     mut scratch: Local<Vec<Aabb>>,
     mut buckets: Local<HashMap<IVec2, Vec<(NetId, Vec2)>>>,
 ) {
     let dt = time.fixed_dt;
+    let settings = &config.enemies;
+    // Turret pillar blocks, in NetId order so ties break the same way everywhere.
+    let mut pillars: Vec<(NetId, IVec3)> = turrets.iter().flat_map(|(m, id)| m.blocks.map(|b| (*id, b))).collect();
+    pillars.sort_by_key(|(id, b)| (*id, b.y));
 
     // Spatial hash of positions for cheap separation steering (lookups only, order-independent).
     buckets.values_mut().for_each(Vec::clear);
@@ -178,7 +183,7 @@ fn enemy_ai(
         let at_keep = keep.distance_xz(body.position) < 1.2 && (body.position.y - keep.base.y as f32).abs() < 3.0;
         if at_keep {
             if enemy.attack_cooldown <= 0.0 && !keep.destroyed() {
-                keep.hp = (keep.hp - KEEP_DAMAGE).max(0.0);
+                keep.hp = (keep.hp - settings.damage * KEEP_DAMAGE_FACTOR).max(0.0);
                 enemy.attack_cooldown = ATTACK_INTERVAL;
             }
         } else {
@@ -189,13 +194,34 @@ fn enemy_ai(
                 .iter_mut()
                 .filter(|(p, h, w, _)| !w.is_some_and(|w| w.sheltered) && !h.dead() && p.0.distance_squared(center) < 1.6 * 1.6)
                 .min_by(|a, b| a.0.0.distance_squared(center).total_cmp(&b.0.0.distance_squared(center)).then(a.3.cmp(b.3)));
+            // A turret pillar close by: smash it (the turret falls when its pillar breaks).
+            let standing: Vec<Vec3> =
+                pillars.iter().map(|(_, b)| *b).filter(|b| world.get(*b) != BlockId::AIR).map(|b| b.as_vec3() + Vec3::splat(0.5)).collect();
+            let pillar = standing.iter().copied().find(|b| b.distance_squared(center) < TURRET_REACH * TURRET_REACH);
+            // Nearest turret within aggro range (first in NetId order on ties).
+            let seek = standing
+                .iter()
+                .copied()
+                .filter(|b| (b.y - center.y).abs() < 4.0)
+                .map(|b| (Vec2::new(b.x, b.z).distance_squared(here), b))
+                .filter(|(d, _)| *d < TURRET_AGGRO * TURRET_AGGRO)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, b)| b);
             if let Some((_, mut h, _, _)) = victim {
                 if enemy.attack_cooldown <= 0.0 {
-                    h.damage(WORKER_DAMAGE);
+                    h.damage(settings.damage);
+                    enemy.attack_cooldown = ATTACK_INTERVAL;
+                }
+            } else if let Some(b) = pillar {
+                if enemy.attack_cooldown <= 0.0 {
+                    digs.push(b.floor().as_ivec3());
                     enemy.attack_cooldown = ATTACK_INTERVAL;
                 }
             } else {
-                let mut dir = nav.flow_step(body.position).map_or(Vec2::ZERO, |to| Navigation::heading(body.position, to));
+                let mut dir = match seek {
+                    Some(t) => (Vec2::new(t.x, t.z) - here).normalize_or_zero(),
+                    None => nav.flow_step(body.position).map_or(Vec2::ZERO, |to| Navigation::heading(body.position, to)),
+                };
                 if dir == Vec2::ZERO {
                     let k = keep.center();
                     dir = (Vec2::new(k.x, k.z) - here).normalize_or_zero();
@@ -213,7 +239,7 @@ fn enemy_ai(
                         }
                     }
                 }
-                wish = (dir + push * 1.5).normalize_or_zero() * SPEED * status.speed_multiplier();
+                wish = (dir + push * 1.5).normalize_or_zero() * settings.speed * status.speed_multiplier();
 
                 // Stuck against a wall: dig through whatever is in the way.
                 if enemy.stuck > 0.7 && enemy.attack_cooldown <= 0.0 {
@@ -251,7 +277,7 @@ fn enemy_ai(
             continue;
         }
         let hits = damage.0.entry((v.x, v.y, v.z)).or_default();
-        *hits += 1;
+        *hits = hits.saturating_add(settings.structure_damage);
         if *hits >= def.hardness {
             damage.0.remove(&(v.x, v.y, v.z));
             world.set(v, BlockId::AIR);

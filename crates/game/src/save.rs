@@ -28,16 +28,95 @@ use crate::stats::GameStats;
 use crate::workers::{Jobs, WORKER_HALF, WORKER_HP, WorkJob, Worker, WorkerOrders};
 use crate::world::Forest;
 
-/// Bumped whenever the format changes incompatibly.
-pub const VERSION: u32 = 1;
+/// The game version that writes save files (semver, from the `vs-game` crate version).
+///
+/// Rules (see `AGENTS.md`, "Save games"): a patch release never changes the save format. A
+/// release that does bumps the minor version (major after 1.0) and adds an entry to
+/// [`MIGRATIONS`] that upgrades older files. Saves from newer major/minor versions are refused.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// A `major.minor.patch` version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
+
+impl Version {
+    pub fn parse(s: &str) -> Option<Self> {
+        // Ignore pre-release/build suffixes ("0.2.0-dev", "1.0.0+abc").
+        let core = s.split(['-', '+']).next()?;
+        let mut it = core.split('.').map(|p| p.parse::<u32>().ok());
+        let v = Version { major: it.next()??, minor: it.next()??, patch: it.next()?? };
+        it.next().is_none().then_some(v)
+    }
+
+    pub fn current() -> Self {
+        Self::parse(VERSION).expect("crate version is semver")
+    }
+
+    /// Same format generation: only the patch number may differ.
+    fn format(self) -> (u32, u32) {
+        (self.major, self.minor)
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(), String>;
+
+/// Upgrades, oldest first: each one turns any older file into the format of its version.
+/// Never edit or remove an entry once released; add a new one instead.
+pub const MIGRATIONS: &[((u32, u32, u32), Migration)] = &[((0, 1, 0), migrate_to_0_1_0)];
+
+/// 0.1.0: enemy settings became part of a game. Older games keep the enemies they had.
+fn migrate_to_0_1_0(save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    let legacy = serde_json::to_value(crate::maps::EnemySettings::LEGACY).map_err(|e| e.to_string())?;
+    save.entry("enemy_settings").or_insert(legacy);
+    Ok(())
+}
+
+/// The version a save file was written by. Files from before versioning by semver carry a
+/// plain number `n`; they count as `0.0.n`.
+fn version_of(save: &serde_json::Value) -> Result<Version, String> {
+    match save.get("version") {
+        Some(serde_json::Value::String(s)) => Version::parse(s).ok_or_else(|| format!("unreadable version \"{s}\"")),
+        Some(serde_json::Value::Number(n)) => Ok(Version { major: 0, minor: 0, patch: n.as_u64().unwrap_or(0) as u32 }),
+        _ => Err("no version field".into()),
+    }
+}
+
+/// Bring a save file (as JSON) up to the current format.
+pub fn upgrade(mut save: serde_json::Value) -> Result<serde_json::Value, String> {
+    let from = version_of(&save)?;
+    let current = Version::current();
+    if from.format() > current.format() {
+        return Err(format!("it was made by a newer version of the game ({from}); this is {current}"));
+    }
+    let obj = save.as_object_mut().ok_or("not a save file")?;
+    for &((major, minor, patch), migrate) in MIGRATIONS {
+        let to = Version { major, minor, patch };
+        if from < to && to <= current {
+            migrate(obj).map_err(|e| format!("upgrading to {to} failed: {e}"))?;
+        }
+    }
+    obj.insert("version".into(), VERSION.into());
+    Ok(save)
+}
 
 type P3 = [i32; 3];
 type F3 = [f32; 3];
 
 #[derive(Serialize, Deserialize)]
 pub struct SaveGame {
-    pub version: u32,
+    pub version: String,
     map: SavedMap,
+    enemy_settings: crate::maps::EnemySettings,
     tick: u64,
     rng: u32,
     last_net_id: u32,
@@ -127,6 +206,7 @@ pub fn save(world: &mut World) -> SaveGame {
         MapChoice::RiverValley => SavedMap::RiverValley,
         MapChoice::Painted(m) => SavedMap::Painted(m.to_digits()),
     };
+    let enemies = world.resource::<GameConfig>().enemies;
     let (stock, produced) = world.resource::<Stockpile>().amounts();
     let waves = world.resource::<Waves>();
     let orders = world.resource::<Orders>();
@@ -142,8 +222,9 @@ pub fn save(world: &mut World) -> SaveGame {
         site: f3(j.site),
     });
     let mut save = SaveGame {
-        version: VERSION,
+        version: VERSION.into(),
         map,
+        enemy_settings: enemies,
         tick: world.resource::<Time>().tick,
         rng: world.resource::<Rng>().state(),
         last_net_id: world.resource::<NetIds>().last(),
@@ -173,7 +254,7 @@ pub fn save(world: &mut World) -> SaveGame {
     };
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Worker)>();
     for (id, body, h, w) in q.iter(world) {
-        save.workers.push(SavedUnit { carrying: w.carrying.map(|(r, n)| (r.0 as u8, n)), sheltered: w.sheltered, ..unit(id, body, h) });
+        save.workers.push(SavedUnit { carrying: w.carrying.map(|(r, n)| (r.0, n)), sheltered: w.sheltered, ..unit(id, body, h) });
     }
     let mut q = world.query_filtered::<(&NetId, &CharacterBody, &Health), With<Soldier>>();
     save.soldiers = q.iter(world).map(|(id, body, h)| unit(id, body, h)).collect();
@@ -209,18 +290,24 @@ pub fn config_of(save: &SaveGame) -> Result<GameConfig, String> {
         SavedMap::RiverValley => MapChoice::RiverValley,
         SavedMap::Painted(d) => MapChoice::Painted(crate::maps::painted_from_digits(d).ok_or("damaged map in save file")?),
     };
-    Ok(GameConfig { map })
+    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized() })
+}
+
+/// Read a save file's JSON, upgrading it from older versions of the game.
+pub fn parse(json: &str) -> Result<SaveGame, String> {
+    let raw: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("not a save file ({e})"))?;
+    serde_json::from_value(upgrade(raw)?).map_err(|e| format!("damaged save file ({e})"))
 }
 
 /// Build a game from a save file's JSON.
 pub fn load_json(json: &str) -> Result<App, String> {
-    let save: SaveGame = serde_json::from_str(json).map_err(|e| format!("not a save file ({e})"))?;
-    load(&save)
+    load(&parse(json)?)
 }
 
+/// Build a game from a save already in the current format (see [`parse`]).
 pub fn load(save: &SaveGame) -> Result<App, String> {
     if save.version != VERSION {
-        return Err(format!("save file version {} isn't supported (expected {VERSION})", save.version));
+        return Err(format!("save is version {}, expected {VERSION} (use save::parse to upgrade it)", save.version));
     }
     let mut app = crate::build_app_with(&config_of(save)?);
     let world = &mut app.world;

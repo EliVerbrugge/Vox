@@ -109,7 +109,13 @@ impl State {
             (Some("survival"), ..) => {
                 self.saved = menus::load_saved();
                 menus::render_survival(&d, &self.saved);
+                menus::render_enemy_settings(&d, &menus::load_enemy_settings());
                 self.show(menus::Screen::Survival);
+            }
+            (Some("enemies"), Some(n), _) => {
+                if let Some((_, s)) = n.parse::<usize>().ok().and_then(|i| vs_game::maps::EnemySettings::presets().get(i).copied()) {
+                    menus::render_enemy_settings(&d, &s);
+                }
             }
             (Some("editor"), ..) => {
                 let ed = menus::Editor::new(vs_game::maps::blank_map(), None);
@@ -120,12 +126,12 @@ impl State {
             }
             (Some("play"), Some("preset"), Some(i)) => {
                 if let Some(p) = vs_game::maps::presets().into_iter().nth(i) {
-                    self.start_game(vs_game::maps::GameConfig { map: p.map });
+                    self.start_game(vs_game::maps::GameConfig { map: p.map, enemies: chosen_enemies(&d) });
                 }
             }
             (Some("play"), Some("saved"), Some(i)) => {
                 if let Some(m) = self.saved.get(i).and_then(|(_, d)| vs_game::maps::painted_from_digits(d)) {
-                    self.start_game(vs_game::maps::GameConfig { map: vs_game::maps::MapChoice::Painted(m) });
+                    self.start_game(vs_game::maps::GameConfig { map: vs_game::maps::MapChoice::Painted(m), enemies: chosen_enemies(&d) });
                 }
             }
             (Some("edit"), Some("saved"), Some(i)) => {
@@ -263,7 +269,7 @@ async fn run() -> Result<(), String> {
     let shortcut = menus::url_shortcut();
     let config = shortcut
         .and_then(|i| vs_game::maps::presets().into_iter().nth(i))
-        .map(|p| vs_game::maps::GameConfig { map: p.map })
+        .map(|p| vs_game::maps::GameConfig { map: p.map, enemies: menus::load_enemy_settings() })
         .unwrap_or_default();
     let app = vs_game::build_app_with(&config);
 
@@ -284,6 +290,7 @@ async fn run() -> Result<(), String> {
         editor: None,
         saved: menus::load_saved(),
     }));
+    set_text("game-version", &format!("v{}", vs_game::save::VERSION));
     if shortcut.is_none() {
         state.borrow_mut().show(menus::Screen::Main);
     }
@@ -636,6 +643,13 @@ fn with_input(state: &Rc<RefCell<State>>, f: impl FnOnce(&mut Input)) {
     });
 }
 
+/// The enemy settings in the survival form; remembered for next time.
+fn chosen_enemies(d: &Document) -> vs_game::maps::EnemySettings {
+    let s = menus::read_enemy_settings(d, menus::load_enemy_settings());
+    menus::store_enemy_settings(&s);
+    s
+}
+
 fn alert(text: &str) {
     if let Some(w) = web_sys::window() {
         let _ = w.alert_with_message(text);
@@ -798,6 +812,16 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         listen(target, "click", move |e: MouseEvent| {
             let (x, y) = (e.client_x() as f32, e.client_y() as f32 - 160.0);
             with_state(&s, |st| st.open_radial(x, y));
+        })?;
+    }
+
+    // Enemy settings form: keep the difficulty highlight in step with what's typed.
+    if let Some(form) = document.get_element_by_id("enemy-settings") {
+        listen(form.as_ref(), "input", move |_: web_sys::Event| {
+            if let Some(d) = doc() {
+                let s = menus::read_enemy_settings(&d, menus::load_enemy_settings());
+                menus::highlight_enemy_preset(&d, &s);
+            }
         })?;
     }
 

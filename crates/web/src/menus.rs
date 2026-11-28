@@ -230,3 +230,75 @@ pub fn url_shortcut() -> Option<usize> {
     (params.get("mode").as_deref() == Some("survival")).then(|| params.get("map").and_then(|m| m.parse().ok()).unwrap_or(0))
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Enemy settings (survival screen)
+// ---------------------------------------------------------------------------------------------
+
+const ENEMY_KEY: &str = "voxel-siege.enemies";
+
+/// Input ids of the enemy settings fields.
+const ENEMY_FIELDS: [&str; 7] = ["es-health", "es-health-wave", "es-speed", "es-first", "es-per-wave", "es-damage", "es-structure"];
+
+/// The last enemy settings the player chose (defaults if none or unreadable).
+pub fn load_enemy_settings() -> maps::EnemySettings {
+    storage()
+        .and_then(|s| s.get_item(ENEMY_KEY).ok().flatten())
+        .and_then(|raw| serde_json::from_str::<maps::EnemySettings>(&raw).ok())
+        .map(maps::EnemySettings::sanitized)
+        .unwrap_or_default()
+}
+
+pub fn store_enemy_settings(s: &maps::EnemySettings) {
+    if let (Some(st), Ok(raw)) = (storage(), serde_json::to_string(s)) {
+        let _ = st.set_item(ENEMY_KEY, &raw);
+    }
+}
+
+fn input(doc: &Document, id: &str) -> Option<HtmlInputElement> {
+    doc.get_element_by_id(id)?.dyn_into::<HtmlInputElement>().ok()
+}
+
+/// Fill the settings form, and highlight the matching difficulty preset (if any).
+pub fn render_enemy_settings(doc: &Document, s: &maps::EnemySettings) {
+    let values = [
+        s.health.to_string(),
+        s.health_per_wave.to_string(),
+        s.speed.to_string(),
+        s.first_wave.to_string(),
+        s.per_wave.to_string(),
+        s.damage.to_string(),
+        s.structure_damage.to_string(),
+    ];
+    for (id, v) in ENEMY_FIELDS.iter().zip(values) {
+        if let Some(i) = input(doc, id) {
+            i.set_value(&v);
+        }
+    }
+    highlight_enemy_preset(doc, s);
+}
+
+/// Mark the difficulty preset button matching `s`, if any.
+pub fn highlight_enemy_preset(doc: &Document, s: &maps::EnemySettings) {
+    for (i, (_, p)) in maps::EnemySettings::presets().iter().enumerate() {
+        if let Some(b) = doc.query_selector(&format!("[data-ui=\"enemies:{i}\"]")).ok().flatten() {
+            let _ = b.class_list().toggle_with_force("active", p == s);
+        }
+    }
+}
+
+/// The settings as currently typed into the form (blank or invalid fields keep `fallback`).
+pub fn read_enemy_settings(doc: &Document, fallback: maps::EnemySettings) -> maps::EnemySettings {
+    let num = |id: &str| input(doc, id).and_then(|i| i.value().trim().parse::<f32>().ok());
+    let f = fallback;
+    maps::EnemySettings {
+        health: num("es-health").unwrap_or(f.health),
+        health_per_wave: num("es-health-wave").unwrap_or(f.health_per_wave),
+        speed: num("es-speed").unwrap_or(f.speed),
+        first_wave: num("es-first").map_or(f.first_wave, |v| v.max(0.0).round() as u32),
+        per_wave: num("es-per-wave").map_or(f.per_wave, |v| v.max(0.0).round() as u32),
+        damage: num("es-damage").unwrap_or(f.damage),
+        structure_damage: num("es-structure").map_or(f.structure_damage, |v| v.clamp(0.0, 255.0).round() as u8),
+    }
+    .sanitized()
+}

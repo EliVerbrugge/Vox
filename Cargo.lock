@@ -1531,6 +1531,7 @@ dependencies = [
  "console_log",
  "js-sys",
  "log",
+ "serde_json",
  "vs-core",
  "vs-game",
  "vs-render",

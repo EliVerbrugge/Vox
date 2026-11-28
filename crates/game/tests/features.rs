@@ -109,7 +109,7 @@ fn every_preset_map_is_playable() {
     use vs_game::maps::{GameConfig, MapChoice, presets};
     for p in presets() {
         let painted = matches!(p.map, MapChoice::Painted(_));
-        let mut app = vs_game::build_app_with(&GameConfig { map: p.map });
+        let mut app = vs_game::build_app_with(&GameConfig { map: p.map, ..Default::default() });
         run(&mut app, 2.0);
         assert_eq!(workers(&mut app).len(), 6, "{}: workers spawned", p.name);
         let nav = app.world.resource::<Navigation>();
@@ -177,7 +177,7 @@ fn job_orders_have_priorities_caps_and_cancel() {
 
 #[test]
 fn save_games_round_trip_and_keep_playing() {
-    use vs_game::buildings::{Building, BuildingKind};
+    use vs_game::buildings::BuildingKind;
     use vs_game::resources::WOOD;
     let mut app = vs_game::build_app();
     app.world.resource_mut::<Stockpile>().0.add(STONE, 80);
@@ -199,8 +199,8 @@ fn save_games_round_trip_and_keep_playing() {
     let dug = |app: &App| app.world.resource::<Navigation>().surface_at(IVec2::new(9, -1)).unwrap().y;
     run(&mut loaded, 120.0);
     assert!(dug(&loaded) <= ground - 2, "dig finished after loading");
-    let mut q = loaded.world.query::<&Building>();
-    assert!(q.iter(&loaded.world).any(|b| b.complete), "turret finished after loading");
+    // (Enemies from the early wave may smash it again afterwards, so count completions.)
+    assert!(loaded.world.resource::<GameStats>().buildings_built >= 1, "turret finished after loading");
     assert!(workers(&mut loaded).len() >= 5, "workers restored");
 }
 

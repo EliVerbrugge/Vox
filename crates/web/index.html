@@ -100,6 +100,7 @@
       <div class="screen-panel">
         <h1>Voxel Siege</h1>
         <p class="tagline">Build, gather, and hold the keep.</p>
+        <p class="version" id="game-version"></p>
         <div class="stack">
           <button class="primary big" data-ui="survival">⚔️ Survival</button>
           <button class="big" data-ui="load-game">📂 Load game</button>
@@ -111,6 +112,22 @@
     <div id="survival-menu" class="screen front">
       <div class="screen-panel wide">
         <h2>Choose a map</h2>
+        <div id="enemy-settings">
+          <div class="settings-head">
+            <b>Enemies</b>
+            <span class="grow"></span>
+            <button data-ui="enemies:0">Easy</button><button data-ui="enemies:1">Normal</button><button data-ui="enemies:2">Hard</button>
+          </div>
+          <div class="settings-grid">
+            <label title="Hit points of a wave-1 enemy">Health <input type="number" id="es-health" min="1" max="500" step="1" /></label>
+            <label title="Extra hit points each wave">+ Health / wave <input type="number" id="es-health-wave" min="0" max="100" step="0.5" /></label>
+            <label title="Blocks per second (workers walk at about 4)">Speed <input type="number" id="es-speed" min="0.5" max="8" step="0.1" /></label>
+            <label title="Damage per hit to units; the keep takes 1.5×">Damage <input type="number" id="es-damage" min="0" max="100" step="0.5" /></label>
+            <label title="Enemies in the first wave">First wave <input type="number" id="es-first" min="1" max="200" step="1" /></label>
+            <label title="Extra enemies each following wave">+ Enemies / wave <input type="number" id="es-per-wave" min="0" max="100" step="1" /></label>
+            <label title="Hits per strike on walls and turret pillars">Structure damage <input type="number" id="es-structure" min="1" max="20" step="1" /></label>
+          </div>
+        </div>
         <div id="survival-list"></div>
         <div class="stack"><button data-ui="main-menu">Back</button></div>
       </div>
