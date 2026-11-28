@@ -167,3 +167,31 @@ fn sniper_towers_outrange_archers() {
     let mut q = app.world.query::<&vs_game::turrets::TurretMount>();
     assert_eq!(q.iter(&app.world).count(), 1, "and still stands");
 }
+
+#[test]
+fn enemies_swim_across_a_flooded_moat() {
+    let enemies = EnemySettings { first_wave: 6, health: 500.0, archers_from: 0, ..Default::default() };
+    let mut app = vs_game::build_app_with(&GameConfig { enemies, ..Default::default() });
+    dig_moat(&mut app, 7, 9, 5);
+    // Fill it to two blocks below the rim.
+    let keep = app.world.resource::<Keep>().clone();
+    let water = app.world.resource::<vs_game::world::Blocks>().water;
+    {
+        let mut vw = app.world.resource_mut::<VoxelWorld>();
+        for z in -9..=9i32 {
+            for x in -9..=9i32 {
+                if x.abs().max(z.abs()) >= 7 {
+                    for y in keep.base.y - 5..keep.base.y - 2 {
+                        vw.set(IVec3::new(keep.base.x + x, y, keep.base.z + z), water);
+                    }
+                }
+            }
+        }
+    }
+    run(&mut app, 0.5);
+    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::CallWave);
+    let hp = app.world.resource::<Keep>().hp;
+    run(&mut app, 300.0);
+    let after = app.world.resource::<Keep>().hp;
+    assert!(after < hp, "enemies swam the moat and reached the keep (keep hp {hp} -> {after})");
+}

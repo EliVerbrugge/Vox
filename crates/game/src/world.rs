@@ -37,6 +37,8 @@ pub struct Blocks {
     pub crop_bed: BlockId,
     /// Workers walk through doors; enemies have to break them (a bit weaker than walls).
     pub door: BlockId,
+    /// Flowing (not source) water, from a trickle (level 1) to level 7; see `water.rs`.
+    pub flowing: [BlockId; 7],
 }
 
 impl Blocks {
@@ -202,6 +204,8 @@ impl Plugin for WorldPlugin {
             leaves: def(BlockDef { solid: false, ..BlockDef::solid("leaves", [0.28, 0.58, 0.23], 1) }),
             // New blocks go last: saves store block ids, so existing ids must never shift.
             copper: def(BlockDef::solid("copper", [0.80, 0.50, 0.30], 0)),
+            // A little lighter than source water, so you can see where it runs.
+            flowing: std::array::from_fn(|_| def(BlockDef::liquid("flowing water", [0.32, 0.62, 0.88]))),
         };
         let palette = TerrainPalette {
             stone: blocks.stone,

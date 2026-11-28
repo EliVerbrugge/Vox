@@ -200,6 +200,9 @@ pub struct SaveGame {
     carts: Vec<SavedCart>,
     #[serde(default)]
     boats: Vec<SavedBoat>,
+    /// Water cells waiting to flow (`water::WaterSim`).
+    #[serde(default)]
+    water: Vec<P3>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -374,6 +377,7 @@ pub fn save(world: &mut World) -> SaveGame {
         demands: Vec::new(),
         carts: Vec::new(),
         boats: Vec::new(),
+        water: world.resource::<crate::water::WaterSim>().active.iter().map(|&(x, y, z)| [x, y, z]).collect(),
     };
     let unit = |id: &NetId, body: &CharacterBody, h: &Health| SavedUnit {
         id: id.0,
@@ -588,6 +592,7 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
     for c in &save.carts {
         crate::transport::spawn_cart(world, NetId(c.id), v3(c.pos), c.cargo.map(|(r, n)| (ResourceId(r as _), n)));
     }
+    world.resource_mut::<crate::water::WaterSim>().active = save.water.iter().map(|&[x, y, z]| (x, y, z)).collect();
     for b in &save.boats {
         crate::transport::spawn_boat(world, NetId(b.id), vs_core::glam::Vec2::new(b.pos[0], b.pos[2]), items_stock(&b.cargo));
     }

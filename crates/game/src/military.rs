@@ -189,12 +189,20 @@ fn soldier_ai(
             }
         }
 
+        // In deep water: swim slowly, floating up to the surface.
+        let swimming = crate::water::swimming(&world, &reg, &body);
+        if swimming {
+            wish *= crate::water::SWIM_SPEED;
+        }
         body.velocity.x = wish.x;
         body.velocity.z = wish.y;
         body.velocity += physics.gravity * dt;
+        if swimming {
+            crate::water::float(&mut body, dt);
+        }
         let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
         let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
-        if (res.blocked[0] || res.blocked[2]) && body.grounded && wish != Vec2::ZERO {
+        if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO {
             body.velocity.y = JUMP_SPEED;
         }
         position.0 = body.aabb().center();

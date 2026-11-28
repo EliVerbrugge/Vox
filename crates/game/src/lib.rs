@@ -26,6 +26,7 @@ pub mod stats;
 pub mod transport;
 pub mod storage;
 pub mod turrets;
+pub mod water;
 pub mod workers;
 pub mod world;
 
@@ -72,6 +73,7 @@ pub fn build_app_with(config: &maps::GameConfig) -> App {
         .add_plugin(world::WorldPlugin::for_config(config))
         .add_plugin(keep::KeepPlugin)
         .add_plugin(nav::NavPlugin)
+        .add_plugin(water::WaterPlugin)
         .add_plugin(CombatPlugin)
         .add_plugin(orders::OrdersPlugin)
         .add_plugin(storage::StoragePlugin)

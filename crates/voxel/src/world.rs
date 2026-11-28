@@ -83,6 +83,11 @@ impl VoxelWorld {
         self.dirty_chunks.drain().filter(|c| self.chunks.contains_key(c)).collect()
     }
 
+    /// Positions edited since the last [`VoxelWorld::take_edits`], without taking them.
+    pub fn pending_edits(&self) -> &[IVec3] {
+        &self.edits
+    }
+
     /// Individual voxel positions edited since the last call.
     pub fn take_edits(&mut self) -> Vec<IVec3> {
         std::mem::take(&mut self.edits)

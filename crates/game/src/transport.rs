@@ -444,7 +444,14 @@ fn boat_ai(
     mut docks: Query<(&Dock, &mut Store, &NetId), Without<Boat>>,
     mut boats: Query<(&mut Boat, &mut Position), Without<Store>>,
     mut water_paths: Local<BTreeMap<((i32, i32), (i32, i32)), Option<Vec<Vec2>>>>,
+    water: Res<crate::water::WaterSim>,
+    mut water_seen: Local<Option<u32>>,
 ) {
+    // Routes go stale when the water changes (a canal dug, a river dammed).
+    if *water_seen != Some(water.revision) {
+        water_paths.clear();
+        *water_seen = Some(water.revision);
+    }
     let dt = time.fixed_dt;
     let plan_now = time.tick.is_multiple_of(PLAN_EVERY);
     let home_c = keep.center();

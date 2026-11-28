@@ -177,7 +177,7 @@ impl Plugin for NavPlugin {
 #[derive(Resource, Debug, Default)]
 pub struct Doors(pub BTreeSet<(i32, i32, i32)>);
 
-fn update_navigation(
+pub(crate) fn update_navigation(
     mut world: ResMut<VoxelWorld>,
     reg: Res<BlockRegistry>,
     blocks: Res<crate::world::Blocks>,

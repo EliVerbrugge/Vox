@@ -88,6 +88,11 @@ pub fn sim_hash(world: &mut World) -> u64 {
         }
     }
     h.u64(world.resource::<VoxelWorld>().edit_hash());
+    for &(x, y, z) in &world.resource::<crate::water::WaterSim>().active {
+        h.i32(x);
+        h.i32(y);
+        h.i32(z);
+    }
     for (id, job) in world.resource::<Jobs>().board.iter() {
         h.u32(id.0);
         h.u64(job.claimed_by.unwrap_or(u64::MAX));

@@ -305,12 +305,20 @@ fn enemy_ai(
         }
 
         let before = body.position;
+        // In deep water: swim (slowly), floating up to the surface.
+        let swimming = crate::water::swimming(&world, &registry, &body);
+        if swimming {
+            wish *= crate::water::SWIM_SPEED;
+        }
         body.velocity.x = wish.x;
         body.velocity.z = wish.y;
         body.velocity += physics.gravity * dt;
+        if swimming {
+            crate::water::float(&mut body, dt);
+        }
         let geo = VoxelGeometry { world: &world, registry: &registry, passable: &[] };
         let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
-        if (res.blocked[0] || res.blocked[2]) && body.grounded && wish != Vec2::ZERO {
+        if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO {
             body.velocity.y = JUMP_SPEED;
         }
         let progress = Vec2::new(body.position.x - before.x, body.position.z - before.z).length();
