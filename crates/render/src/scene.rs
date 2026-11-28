@@ -1,6 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use vs_core::bevy_ecs::prelude::*;
-use vs_core::glam::{Mat4, Vec3};
+use vs_core::glam::{Mat4, Vec3, Vec4};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -99,6 +99,33 @@ impl Camera {
     }
 }
 
+/// The six planes of a camera's view volume, for skipping draws that can't be seen.
+#[derive(Debug, Clone, Copy)]
+pub struct Frustum {
+    /// `(normal, d)`: a point `p` is inside when `normal · p + d >= 0` for every plane.
+    planes: [Vec4; 6],
+}
+
+impl Frustum {
+    /// From a view-projection matrix with WebGPU depth (0..1).
+    pub fn from_view_proj(m: Mat4) -> Self {
+        let (r0, r1, r2, r3) = (m.row(0), m.row(1), m.row(2), m.row(3));
+        let planes = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2].map(|p| p / p.truncate().length().max(1e-6));
+        Self { planes }
+    }
+
+    /// Does the box `min..max` touch the view volume? (Conservative: may say yes for boxes
+    /// just outside a corner, never no for a visible one.)
+    pub fn intersects_aabb(&self, min: Vec3, max: Vec3) -> bool {
+        self.planes.iter().all(|p| {
+            let n = p.truncate();
+            // The box corner furthest along the plane normal.
+            let far = Vec3::new(if n.x >= 0.0 { max.x } else { min.x }, if n.y >= 0.0 { max.y } else { min.y }, if n.z >= 0.0 { max.z } else { min.z });
+            n.dot(far) + p.w >= 0.0
+        })
+    }
+}
+
 pub enum MeshOp {
     Upload(MeshId, MeshData),
     Remove(MeshId),
@@ -166,5 +193,10 @@ impl RenderQueue {
     /// Draw `mesh` once this frame. Draw requests are cleared after every frame.
     pub fn draw(&mut self, mesh: MeshId, instance: Instance) {
         self.draws.push((mesh, instance));
+    }
+
+    /// Draws queued so far this frame (the renderer drains them).
+    pub fn draw_count(&self) -> usize {
+        self.draws.len()
     }
 }

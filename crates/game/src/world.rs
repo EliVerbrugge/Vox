@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
 use bevy_ecs::prelude::*;
-use vs_core::glam::{IVec3, Mat4};
+use vs_core::glam::{IVec3, Mat4, Vec3};
 use vs_core::{App, Plugin};
 use vs_economy::ResourceId;
 use vs_mesh::{GreedyMesher, Mesher, Quad};
-use vs_render::{Instance, MeshId, RenderQueue};
+use vs_render::{Frustum, Instance, MeshId, RenderQueue};
 use vs_voxel::chunk::chunk_origin;
 use vs_voxel::features::{Tree, TreeParams, place_trees};
 use vs_voxel::terrain::{RiverParams, TerrainGen, TerrainPalette};
@@ -211,27 +211,51 @@ fn remesh_dirty_chunks(
     mut meshes: ResMut<ChunkMeshes>,
     mut rq: ResMut<RenderQueue>,
     mut pending: Local<Vec<ChunkPos>>,
+    mut queued: Local<std::collections::HashSet<ChunkPos>>,
     mut quads: Local<Vec<Quad>>,
 ) {
     for cp in world.take_dirty_chunks() {
-        if !pending.contains(&cp) {
+        if queued.insert(cp) {
             pending.push(cp);
         }
     }
-    let n = pending.len().min(REMESH_BUDGET);
-    for cp in pending.drain(..n).collect::<Vec<_>>() {
+    if pending.is_empty() {
+        return;
+    }
+    // Nearest to what the camera looks at first, so the visible area fills in before the edges.
+    let focus = rq.shadow_focus;
+    let dist = |cp: &ChunkPos| (chunk_origin(*cp).as_vec3() + Vec3::splat(16.0) - focus).length_squared();
+    pending.sort_by(|a, b| dist(b).total_cmp(&dist(a)));
+    for _ in 0..REMESH_BUDGET {
+        let Some(cp) = pending.pop() else { break };
+        queued.remove(&cp);
         let volume = PaddedChunk::new(&world, &registry, cp);
         quads.clear();
         mesher.0.mesh(&volume, &mut quads);
+        if quads.is_empty() {
+            // Nothing visible (all air, or buried): no mesh, no draw call.
+            if let Some(id) = meshes.0.remove(&cp) {
+                rq.remove(id);
+            }
+            continue;
+        }
         let data = quads_to_mesh(&quads, &registry);
         let id = *meshes.0.entry(cp).or_insert_with(|| rq.alloc_mesh());
         rq.upload(id, data);
     }
 }
 
-fn draw_chunks(meshes: Res<ChunkMeshes>, mut rq: ResMut<RenderQueue>) {
+/// Draw the chunks the camera can see. Chunks just outside the view are kept (by widening the
+/// test box) so their shadows still fall into it.
+fn draw_chunks(meshes: Res<ChunkMeshes>, input: Res<vs_core::Input>, mut rq: ResMut<RenderQueue>) {
+    let aspect = if input.viewport.y > 0.0 { input.viewport.x / input.viewport.y } else { 16.0 / 9.0 };
+    let frustum = Frustum::from_view_proj(rq.camera.view_proj(aspect));
+    const MARGIN: f32 = 12.0;
     for (&cp, &id) in &meshes.0 {
         let origin = chunk_origin(cp).as_vec3();
-        rq.draw(id, Instance::new(Mat4::from_translation(origin), [1.0; 4]));
+        let size = vs_voxel::CHUNK_SIZE as f32;
+        if frustum.intersects_aabb(origin - Vec3::splat(MARGIN), origin + Vec3::splat(size + MARGIN)) {
+            rq.draw(id, Instance::new(Mat4::from_translation(origin), [1.0; 4]));
+        }
     }
 }
