@@ -8,7 +8,8 @@ use vs_economy::Cost;
 use vs_voxel::{BlockRegistry, VoxelWorld};
 
 use crate::SimSet;
-use crate::resources::{IRON, STONE, Stockpile, WOOD};
+use crate::resources::{IRON, STONE, WOOD};
+use crate::storage::{Demand, DemandAction, Store};
 use crate::world::{Blocks, WorldBounds};
 
 /// Highest keep level.
@@ -103,32 +104,6 @@ impl Keep {
     }
 }
 
-/// A building that accepts resource deliveries. `accepts` is a bitmask of resource ids.
-/// The building's [`Position`] is its footprint centre.
-#[derive(Component, Debug, Clone, Copy)]
-pub struct DropOff {
-    pub accepts: u32,
-    /// Half the footprint width, in blocks.
-    pub half_extent: f32,
-}
-
-impl DropOff {
-    pub fn accepts(&self, r: vs_economy::ResourceId) -> bool {
-        self.accepts & (1 << r.0) != 0
-    }
-
-    /// Can a worker standing at `worker` hand over goods to a drop-off at `at`?
-    pub fn in_reach(&self, at: Vec3, worker: Vec3) -> bool {
-        let d = (worker - at).abs();
-        d.x.max(d.z) - self.half_extent <= 2.0
-    }
-
-    /// Path-finding radius (in cells, from the centre column) of the ring right outside the
-    /// footprint, where workers should stand.
-    pub fn path_radius(&self) -> i32 {
-        (self.half_extent - 0.5).round() as i32 + 1
-    }
-}
 
 /// Marks the drop-off entity that represents the keep.
 #[derive(Component, Debug)]
@@ -173,26 +148,38 @@ impl Plugin for KeepPlugin {
         world.take_edits();
 
         let id = app.world.resource_mut::<vs_core::NetIds>().allocate();
-        app.world.spawn((
-            KeepBuilding,
-            id,
-            DropOff { accepts: u32::MAX, half_extent: keep.half as f32 + 0.5 },
-            Position(keep.center()),
-        ));
+        // The keep's cellar starts with the game's starting goods.
+        let mut cellar = Store::multi(u32::MAX, crate::storage::CELLAR_CAPACITY, keep.half as f32 + 0.5);
+        cellar.items = app.world.resource::<crate::resources::Stockpile>().0.clone();
+        app.world.spawn((KeepBuilding, id, cellar, Position(keep.center())));
         app.world.insert_resource(keep);
         app.fixed.add_systems(finish_upgrades.in_set(SimSet::Act));
     }
 }
 
-/// Command handler: start the next keep upgrade if affordable.
+/// Command handler: order the next keep upgrade if affordable. The goods are brought to the
+/// keep (instantly from its own cellar); the upgrade starts when they're all there.
 pub fn upgrade(world: &mut World) {
     let keep = world.resource::<Keep>();
     if keep.upgrading.is_some() || keep.destroyed() {
         return;
     }
     let Some((cost, _)) = keep.next_upgrade() else { return };
-    if world.resource_mut::<Stockpile>().0.spend(&cost) {
-        world.resource_mut::<Keep>().upgrading = Some(UPGRADE_SECS);
+    let pending = {
+        let mut q = world.query::<&Demand>();
+        q.iter(world).any(|d| d.action == DemandAction::UpgradeKeep)
+    };
+    if !pending {
+        let (site, radius) = crate::storage::keep_site(world);
+        crate::storage::request(world, &cost, site, radius, DemandAction::UpgradeKeep);
+    }
+}
+
+/// The upgrade's goods have arrived: start building it.
+pub fn start_upgrade(world: &mut World) {
+    let mut keep = world.resource_mut::<Keep>();
+    if keep.upgrading.is_none() && keep.next_upgrade().is_some() {
+        keep.upgrading = Some(UPGRADE_SECS);
     }
 }
 

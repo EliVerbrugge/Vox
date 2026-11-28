@@ -32,7 +32,7 @@ impl Plugin for DrawPlugin {
         let mesh = rq.alloc_mesh();
         rq.upload(mesh, MeshData::cube([255, 255, 255, 255]));
         app.world.insert_resource(UnitMesh(mesh));
-        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_selection).in_set(FrameSet::Draw));
+        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_selection, draw_pallets).in_set(FrameSet::Draw));
     }
 }
 
@@ -181,6 +181,8 @@ fn draw_jobs(mesh: Res<UnitMesh>, jobs: Res<Jobs>, forest: Res<Forest>, mut rq: 
                 let marker = t.top().as_vec3() + Vec3::new(0.5, t.leaf_radius as f32 + 2.5, 0.5);
                 cube(&mut rq, m, marker, Vec3::splat(0.5), Quat::IDENTITY, [1.0, 0.55, 0.15, 1.0]);
             }
+            // Supply trips show as goods in workers' hands.
+            WorkJob::Supply(..) => {}
         }
     }
 }
@@ -341,5 +343,25 @@ fn draw_selection(
     }
     if let (Some(t), Some(p)) = (turret, pos) {
         ground_ring(&mut rq, m, &nav, p.0 - Vec3::Y * 2.5, t.stats.range, [0.55, 0.85, 1.0, 1.0]);
+    }
+}
+
+/// Goods on pallets: a stack of crates in the resource's colour, one crate per 25 units, so a
+/// full pallet (200) stands eight crates tall.
+fn draw_pallets(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, pallets: Query<(&crate::storage::Store, &Position, &Building)>) {
+    let m = mesh.0;
+    for (store, pos, b) in &pallets {
+        if b.kind != crate::buildings::BuildingKind::Pallet {
+            continue;
+        }
+        let Some(r) = store.resource() else { continue };
+        let crates = store.total().div_ceil(25);
+        let color = resource_color(r);
+        for i in 0..crates {
+            // Alternate a little so the stack reads as separate crates.
+            let jog = if i % 2 == 0 { 0.03 } else { -0.03 };
+            let c = pos.0 + Vec3::new(jog, 0.38 + i as f32 * 0.78, -jog);
+            cube(&mut rq, m, c, Vec3::splat(0.74), Quat::IDENTITY, color);
+        }
     }
 }

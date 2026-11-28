@@ -117,6 +117,7 @@ pub fn cancel(world: &mut World, id: u32) {
         return;
     }
     crate::workers::cancel_group(world, id);
+    crate::storage::cancel_group(world, id);
     world.resource_mut::<Orders>().list.retain(|o| o.id != id);
 }
 

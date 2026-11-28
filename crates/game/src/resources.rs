@@ -46,7 +46,12 @@ impl Stockpile {
         Self(s, Produced(p))
     }
 
-    /// Goods gathered by workers arrive: counts toward the stock and the production total.
+    /// Goods gathered (dug, chopped, harvested): counts toward the end-of-game totals.
+    pub fn record_gathered(&mut self, r: ResourceId, n: u32) {
+        self.1.0.add(r, n);
+    }
+
+    /// Goods arrive straight into the stock (tests, old saves): counts as produced too.
     pub fn deposit(&mut self, r: ResourceId, n: u32) {
         self.0.add(r, n);
         self.1.0.add(r, n);

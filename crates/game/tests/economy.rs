@@ -6,7 +6,7 @@ use vs_core::App;
 use vs_core::glam::IVec2;
 use vs_game::buildings::{Building, BuildingKind};
 use vs_game::commands::{CommandQueue, PlayerCommand};
-use vs_game::keep::DropOff;
+use vs_game::storage::Store;
 use vs_game::resources::{FOOD, IRON, STONE, Stockpile, WOOD};
 use vs_game::turrets::TurretKind;
 
@@ -37,10 +37,10 @@ fn find(app: &mut App, kind: BuildingKind, near: IVec2) -> Option<(Entity, Build
 fn camps_farms_and_power() {
     let mut app = vs_game::build_app();
     {
-        let mut s = app.world.resource_mut::<Stockpile>();
-        s.0.add(WOOD, 200);
-        s.0.add(STONE, 100);
-        s.0.add(IRON, 10);
+        // Goods go into the keep's cellar.
+        vs_game::storage::add_to_keep(&mut app.world, WOOD, 200);
+        vs_game::storage::add_to_keep(&mut app.world, STONE, 100);
+        vs_game::storage::add_to_keep(&mut app.world, IRON, 10);
     }
     // Windmills and blast turrets need the electricity upgrade.
     app.world.resource_mut::<vs_game::keep::Keep>().level = vs_game::keep::ELECTRICITY_LEVEL;
@@ -60,17 +60,17 @@ fn camps_farms_and_power() {
     }
     run(&mut app, 0.5);
     assert_eq!(buildings(&mut app).len(), 5, "all five blueprints placed");
-    assert!(app.world.resource::<Stockpile>().0.get(WOOD) < wood_before, "paid up front");
+    assert!(app.world.resource::<Stockpile>().0.get(WOOD) < wood_before, "materials claimed up front");
 
     run(&mut app, 120.0);
     for (_, b) in buildings(&mut app) {
         assert!(b.complete, "{} should be finished", b.kind.name());
     }
 
-    // The lumber camp is a wood drop-off.
+    // The lumber camp stores wood (only).
     let (camp, _) = find(&mut app, BuildingKind::LumberCamp, IVec2::new(-7, 7)).unwrap();
-    let drop = *app.world.get::<DropOff>(camp).expect("camp accepts deliveries");
-    assert!(drop.accepts(WOOD) && !drop.accepts(STONE));
+    let store = app.world.get::<Store>(camp).expect("camp stores goods");
+    assert!(store.space_for(WOOD) > 0 && store.space_for(STONE) == 0);
 
     // Power: the turret near the windmill runs, the far one doesn't.
     let (near, _) = find(&mut app, blast, IVec2::new(9, -7)).unwrap();

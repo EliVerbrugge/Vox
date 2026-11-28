@@ -15,7 +15,7 @@ use vs_power::{PowerNode, PowerSet, Powered};
 use vs_voxel::{BlockId, VoxelWorld};
 
 use crate::SimSet;
-use crate::keep::DropOff;
+use crate::storage::Store;
 use crate::resources::{FOOD, GOLD, IRON, STONE, Stockpile, WOOD};
 use crate::turrets::{TurretKind, TurretMount};
 use crate::workers::{Jobs, Planner, WorkJob};
@@ -32,6 +32,8 @@ pub enum BuildingKind {
     /// Produces power for nearby turrets.
     Windmill,
     Turret(TurretKind),
+    /// Stores one resource, stacked tall.
+    Pallet,
 }
 
 impl BuildingKind {
@@ -42,6 +44,7 @@ impl BuildingKind {
             Self::Farm => "Farm",
             Self::Windmill => "Windmill",
             Self::Turret(k) => k.name(),
+            Self::Pallet => "Pallet",
         }
     }
 
@@ -53,6 +56,7 @@ impl BuildingKind {
             Self::Windmill => "🌬️",
             Self::Turret(TurretKind::Frost) => "❄️",
             Self::Turret(TurretKind::Blast) => "💥",
+            Self::Pallet => "📦",
         }
     }
 
@@ -64,6 +68,7 @@ impl BuildingKind {
             Self::Windmill => "Powers turrets within range",
             Self::Turret(TurretKind::Frost) => "Slows enemies",
             Self::Turret(TurretKind::Blast) => "Splash + poison; needs power",
+            Self::Pallet => "Stores up to 200 of one resource",
         }
     }
 
@@ -74,6 +79,7 @@ impl BuildingKind {
             Self::Farm => Cost::of(&[(WOOD, 20)]),
             Self::Windmill => Cost::of(&[(WOOD, 25), (STONE, 10)]),
             Self::Turret(k) => k.cost(),
+            Self::Pallet => Cost::of(&[(WOOD, 5)]),
         }
     }
 
@@ -91,7 +97,7 @@ impl BuildingKind {
         match self {
             Self::LumberCamp | Self::MiningCamp => IVec2::new(3, 3),
             Self::Farm => IVec2::new(4, 4),
-            Self::Windmill | Self::Turret(_) => IVec2::ONE,
+            Self::Windmill | Self::Turret(_) | Self::Pallet => IVec2::ONE,
         }
     }
 
@@ -119,6 +125,7 @@ impl BuildingKind {
                     }
                 }
             }
+            Self::Pallet => out.push((IVec3::ZERO, b.planks)),
             Self::Windmill => {
                 for y in 0..4 {
                     out.push((IVec3::new(0, y, 0), b.planks));
@@ -148,6 +155,8 @@ pub struct Building {
     /// Every block it consists of (foundation included), absolute.
     pub blocks: Vec<(IVec3, BlockId)>,
     pub complete: bool,
+    /// Its materials have all been delivered (construction can start).
+    pub supplied: bool,
 }
 
 impl Building {
@@ -184,6 +193,8 @@ const WINDMILL_POWER: f32 = 5.0;
 const WINDMILL_RANGE: f32 = 16.0;
 /// A finished building with less than this fraction of its blocks stops working.
 const RUIN_THRESHOLD: f32 = 0.6;
+/// What a camp stores, per resource it takes.
+pub const CAMP_CAPACITY: u32 = 100;
 
 pub fn resource_mask(rs: &[ResourceId]) -> u32 {
     rs.iter().fold(0, |m, r| m | 1 << r.0)
@@ -258,14 +269,30 @@ pub fn place(world: &mut World, kind: BuildingKind, column: IVec2) {
     let taken = footprints(world);
     let placement = crate::workers::with_planner(world, |p| plan(kind, column, p, &taken));
     let Ok(placement) = placement else { return };
-    if !world.resource_mut::<Stockpile>().0.spend(&kind.cost()) {
+    if !world.resource::<Stockpile>().0.can_afford(&kind.cost()) {
         return;
     }
-    spawn_blueprint(world, kind, placement);
+    // The blueprint waits for its materials; workers fetch them from storage.
+    let (site, radius) = (placement.origin, kind.footprint().max_element() / 2 + 1);
+    let id = spawn_blueprint(world, kind, placement, false);
+    crate::storage::request(world, &kind.cost(), site, radius, crate::storage::DemandAction::Building(id.0));
 }
 
-/// Put down an (already paid for) blueprint: clear foliage, post construction, spawn the entity.
-fn spawn_blueprint(world: &mut World, kind: BuildingKind, placement: Placement) {
+/// All of a blueprint's materials have arrived: workers can start building it.
+pub fn supplied(world: &mut World, id: NetId) {
+    let Some((e, b)) = find(world, id) else { return };
+    if b.supplied {
+        return;
+    }
+    crate::workers::post_construction(world, b.kind.name(), &b.blocks);
+    if let Some(mut b) = world.get_mut::<Building>(e) {
+        b.supplied = true;
+    }
+}
+
+/// Put down a blueprint: clear foliage and spawn the entity. Construction is posted now if
+/// it's already `supplied` (paid for), otherwise when its materials arrive.
+fn spawn_blueprint(world: &mut World, kind: BuildingKind, placement: Placement, supplied: bool) -> NetId {
     {
         // Clear foliage in the way.
         let leaves = world.resource::<Blocks>().leaves;
@@ -276,11 +303,14 @@ fn spawn_blueprint(world: &mut World, kind: BuildingKind, placement: Placement) 
             }
         }
     }
-    crate::workers::post_construction(world, kind.name(), &placement.blocks);
-    let building = Building { kind, origin: placement.origin, blocks: placement.blocks, complete: false };
+    if supplied {
+        crate::workers::post_construction(world, kind.name(), &placement.blocks);
+    }
+    let building = Building { kind, origin: placement.origin, blocks: placement.blocks, complete: false, supplied };
     let pos = building.center();
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
     world.spawn((building, id, Position(pos)));
+    id
 }
 
 /// The building entity with this id.
@@ -327,9 +357,16 @@ pub fn relocate(world: &mut World, id: NetId, column: IVec2) {
     let placement = crate::workers::with_planner(world, |p| plan(b.kind, column, p, &taken));
     world.despawn(entity);
     match placement {
-        Ok(pl) => spawn_blueprint(world, b.kind, pl),
-        // Couldn't fit there after all: refund it rather than lose it.
-        Err(_) => world.resource_mut::<Stockpile>().0.add_cost(&b.kind.cost()),
+        // Already paid for: workers just rebuild it.
+        Ok(pl) => {
+            spawn_blueprint(world, b.kind, pl, true);
+        }
+        // Couldn't fit there after all: its materials go back into storage.
+        Err(_) => {
+            for &(r, n) in &b.kind.cost().0 {
+                crate::storage::deposit_near(world, b.center(), r, n);
+            }
+        }
     }
 }
 
@@ -350,14 +387,22 @@ fn update_buildings(
     time: Res<Time>,
     world: Res<VoxelWorld>,
     jobs: Res<Jobs>,
-    mut stock: ResMut<Stockpile>,
     mut stats: ResMut<crate::stats::GameStats>,
-    mut q: Query<(Entity, &mut Building)>,
+    mut q: Query<(Entity, &mut Building, &NetId)>,
+    demands: Query<&crate::storage::Demand>,
 ) {
     if !time.tick.is_multiple_of(10) {
         return;
     }
-    for (e, mut b) in &mut q {
+    for (e, mut b, id) in &mut q {
+        if !b.complete && !b.supplied {
+            // Waiting for materials. If its demand is gone (cancelled), so is the blueprint;
+            // cancelling already returned what had been delivered.
+            if !demands.iter().any(|d| d.action == crate::storage::DemandAction::Building(id.0)) {
+                commands.entity(e).despawn();
+            }
+            continue;
+        }
         if b.complete {
             if b.intact_fraction(&world) < RUIN_THRESHOLD {
                 log::info!("{} ruined", b.kind.name());
@@ -376,10 +421,15 @@ fn update_buildings(
         let cells: BTreeSet<(i32, i32, i32)> = b.blocks.iter().map(|(p, _)| (p.x, p.y, p.z)).collect();
         let pending = jobs.board.contains_where(|j| matches!(j, WorkJob::Construct(p, _) if cells.contains(&(p.x, p.y, p.z))));
         if !pending {
+            // The unbuilt share of its materials goes back into storage nearby.
             let missing = (b.blocks.len() - placed) as u32;
-            for &(r, n) in &b.kind.cost().0 {
-                stock.0.add(r, n * missing / b.blocks.len() as u32);
-            }
+            let refund: Vec<(ResourceId, u32)> = b.kind.cost().0.iter().map(|&(r, n)| (r, n * missing / b.blocks.len() as u32)).collect();
+            let at = b.center();
+            commands.queue(move |world: &mut World| {
+                for (r, n) in refund {
+                    crate::storage::deposit_near(world, at, r, n);
+                }
+            });
             commands.entity(e).despawn();
         }
     }
@@ -391,10 +441,13 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building) {
     let mut ent = commands.entity(e);
     match b.kind {
         BuildingKind::LumberCamp => {
-            ent.insert((DropOff { accepts: resource_mask(&[WOOD]), half_extent: half }, Position(center)));
+            ent.insert((Store::multi(resource_mask(&[WOOD]), CAMP_CAPACITY, half), Position(center)));
         }
         BuildingKind::MiningCamp => {
-            ent.insert((DropOff { accepts: resource_mask(&[STONE, IRON, GOLD]), half_extent: half }, Position(center)));
+            ent.insert((Store::multi(resource_mask(&[STONE, IRON, GOLD]), CAMP_CAPACITY, half), Position(center)));
+        }
+        BuildingKind::Pallet => {
+            ent.insert((Store::pallet(), Position(b.origin.as_vec3() + Vec3::new(0.5, 1.0, 0.5))));
         }
         BuildingKind::Farm => {
             ent.insert(Farm::default());

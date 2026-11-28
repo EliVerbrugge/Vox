@@ -55,6 +55,11 @@ impl Stock {
         }
     }
 
+    /// Nothing at all.
+    pub fn is_empty(&self) -> bool {
+        self.amounts.iter().all(|&n| n == 0)
+    }
+
     /// Pay `cost` if affordable. All-or-nothing.
     pub fn spend(&mut self, cost: &Cost) -> bool {
         if !self.can_afford(cost) {

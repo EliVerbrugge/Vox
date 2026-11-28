@@ -95,7 +95,7 @@ fn write_fixture_for_this_version() {
     let path = format!("{}/tests/saves/{}.json", env!("CARGO_MANIFEST_DIR"), save::VERSION);
     assert!(!std::path::Path::new(&path).exists(), "{path} exists; fixtures are never regenerated");
     let mut app = vs_game::build_app();
-    app.world.resource_mut::<vs_game::resources::Stockpile>().0.add(vs_game::resources::STONE, 80);
+    vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 80);
     run(&mut app, 0.5);
     let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
     {
@@ -115,7 +115,7 @@ fn enemies_smash_turrets_in_their_way() {
     // Unkillable enemies, so the turret can't win.
     let enemies = EnemySettings { health: 500.0, first_wave: 12, ..Default::default() };
     let mut app = vs_game::build_app_with(&GameConfig { enemies, ..Default::default() });
-    app.world.resource_mut::<vs_game::resources::Stockpile>().0.add(vs_game::resources::STONE, 50);
+    vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 50);
     run(&mut app, 0.5);
     for column in [IVec2::new(4, 4), IVec2::new(-4, 4), IVec2::new(4, -4), IVec2::new(-4, -4), IVec2::new(5, 2), IVec2::new(-6, 8)] {
         app.world.resource_mut::<CommandQueue>().push(PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Frost), column });

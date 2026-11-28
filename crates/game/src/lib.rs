@@ -23,6 +23,7 @@ pub mod resources;
 pub mod rng;
 pub mod save;
 pub mod stats;
+pub mod storage;
 pub mod turrets;
 pub mod workers;
 pub mod world;
@@ -72,6 +73,7 @@ pub fn build_app_with(config: &maps::GameConfig) -> App {
         .add_plugin(nav::NavPlugin)
         .add_plugin(CombatPlugin)
         .add_plugin(orders::OrdersPlugin)
+        .add_plugin(storage::StoragePlugin)
         .add_plugin(workers::WorkersPlugin)
         .add_plugin(turrets::TurretsPlugin)
         .add_plugin(buildings::BuildingsPlugin)

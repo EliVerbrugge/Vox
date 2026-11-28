@@ -1,0 +1,312 @@
+//! Storage and logistics: resources live somewhere.
+//!
+//! - **Stores** hold goods: pallets (one resource each, stacked tall), the keep's cellar and
+//!   the camps. Workers carry what they gather to the nearest store with room.
+//! - **Demands** are how goods get spent. Placing a building, training a worker, recruiting a
+//!   soldier or upgrading the keep creates a demand at the site; supply jobs send workers to
+//!   fetch the goods from wherever they are stored and carry them there. When everything has
+//!   arrived the demand's action happens (construction starts, the unit appears, …).
+//! - [`Stockpile`] is kept up to date as "what can still be spent": everything stored (or
+//!   being carried to a demand) minus what demands still need.
+
+use bevy_ecs::prelude::*;
+use vs_core::glam::{IVec3, Vec3};
+use vs_core::{App, NetId, Plugin, Position};
+use vs_economy::{Cost, ResourceId, Stock};
+
+use crate::SimSet;
+use crate::orders::Orders;
+use crate::resources::{ALL, Stockpile};
+use crate::workers::{Jobs, Task, WorkJob, Worker};
+
+/// What one pallet holds (of a single resource).
+pub const PALLET_CAPACITY: u32 = 200;
+/// The keep's cellar: per resource.
+pub const CELLAR_CAPACITY: u32 = 150;
+/// What a worker carries per supply trip.
+pub const LOAD: u32 = 5;
+
+/// A place goods are kept. Its [`Position`] is where workers hand goods over.
+#[derive(Component, Debug, Clone)]
+pub struct Store {
+    pub items: Stock,
+    /// Single-resource stores (pallets): total capacity. Others: capacity per resource.
+    pub capacity: u32,
+    /// Holds one resource at a time.
+    pub single: bool,
+    /// Bitmask of resource ids it takes.
+    pub accepts: u32,
+    /// Half the footprint width, in blocks.
+    pub half_extent: f32,
+}
+
+impl Store {
+    pub fn pallet() -> Self {
+        Self { items: Stock::default(), capacity: PALLET_CAPACITY, single: true, accepts: u32::MAX, half_extent: 0.5 }
+    }
+
+    /// A store for several resources, `capacity` of each.
+    pub fn multi(accepts: u32, capacity: u32, half_extent: f32) -> Self {
+        Self { items: Stock::default(), capacity, single: false, accepts, half_extent }
+    }
+
+    pub fn total(&self) -> u32 {
+        ALL.iter().map(|(r, _)| self.items.get(*r)).sum()
+    }
+
+    /// The resource on a single-resource store, if any.
+    pub fn resource(&self) -> Option<ResourceId> {
+        ALL.iter().map(|(r, _)| *r).find(|r| self.items.get(*r) > 0)
+    }
+
+    pub fn space_for(&self, r: ResourceId) -> u32 {
+        if self.accepts & (1 << r.0) == 0 {
+            return 0;
+        }
+        if self.single {
+            match self.resource() {
+                Some(have) if have != r => 0,
+                _ => self.capacity.saturating_sub(self.total()),
+            }
+        } else {
+            self.capacity.saturating_sub(self.items.get(r))
+        }
+    }
+
+    /// Store up to `n`; returns how many fit.
+    pub fn put(&mut self, r: ResourceId, n: u32) -> u32 {
+        let n = n.min(self.space_for(r));
+        self.items.add(r, n);
+        n
+    }
+
+    pub fn take(&mut self, r: ResourceId, n: u32) -> u32 {
+        self.items.take(r, n)
+    }
+
+    /// Can a worker standing at `worker` hand goods to a store at `at`?
+    pub fn in_reach(&self, at: Vec3, worker: Vec3) -> bool {
+        let d = (worker - at).abs();
+        d.x.max(d.z) - self.half_extent <= 2.0
+    }
+
+    /// Path-finding radius of the ring right outside the footprint, where workers stand.
+    pub fn path_radius(&self) -> i32 {
+        (self.half_extent - 0.5).round() as i32 + 1
+    }
+}
+
+/// Goods wanted at a site, and what happens once they've all arrived.
+#[derive(Component, Debug, Clone)]
+pub struct Demand {
+    /// Workers bring goods to the ring around this column.
+    pub site: IVec3,
+    pub radius: i32,
+    /// Still to be delivered.
+    pub needs: Stock,
+    /// Everything it asked for (to refund what was delivered if it's cancelled).
+    pub total: Stock,
+    pub action: DemandAction,
+    /// The order its supply jobs belong to (0 = none).
+    pub group: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DemandAction {
+    /// The building blueprint with this id can be built.
+    Building(u32),
+    TrainWorker,
+    RecruitSoldier,
+    UpgradeKeep,
+}
+
+impl DemandAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            DemandAction::Building(_) => "Bring materials",
+            DemandAction::TrainWorker => "Train worker",
+            DemandAction::RecruitSoldier => "Recruit soldier",
+            DemandAction::UpgradeKeep => "Upgrade keep",
+        }
+    }
+}
+
+pub struct StoragePlugin;
+
+impl Plugin for StoragePlugin {
+    fn build(&self, app: &mut App) {
+        app.fixed.add_systems(refresh_stockpile.in_set(SimSet::Commands).before(crate::commands::apply_commands));
+        app.fixed.add_systems((fulfil_demands, refresh_stockpile).chain().in_set(SimSet::Cleanup));
+    }
+}
+
+/// Recompute what can still be spent.
+pub fn refresh_stockpile(
+    jobs: Res<Jobs>,
+    mut stock: ResMut<Stockpile>,
+    stores: Query<&Store>,
+    demands: Query<&Demand>,
+    workers: Query<&Worker>,
+) {
+    let mut have = Stock::default();
+    for s in &stores {
+        for (r, _) in ALL {
+            have.add(r, s.items.get(r));
+        }
+    }
+    // Goods on their way to a demand still count (the demand's needs include them).
+    for w in &workers {
+        if let (Task::Work(id), Some((r, n))) = (w.task, w.carrying)
+            && jobs.board.get(id).is_some_and(|j| matches!(j.data, WorkJob::Supply(..)))
+        {
+            have.add(r, n);
+        }
+    }
+    for d in &demands {
+        for (r, _) in ALL {
+            have.take(r, d.needs.get(r));
+        }
+    }
+    stock.0 = have;
+}
+
+/// Everything stored, ignoring demands (what supply jobs can actually pick up).
+pub fn stored(world: &mut World) -> Stock {
+    let mut have = Stock::default();
+    let mut q = world.query::<&Store>();
+    for s in q.iter(world) {
+        for (r, _) in ALL {
+            have.add(r, s.items.get(r));
+        }
+    }
+    have
+}
+
+/// Put goods into the store nearest `at` that has room (spilling over to the next nearest).
+/// Returns what didn't fit anywhere.
+pub fn deposit_near(world: &mut World, at: Vec3, r: ResourceId, mut n: u32) -> u32 {
+    let mut q = world.query::<(&mut Store, &Position, &NetId)>();
+    let mut stores: Vec<_> = q.iter_mut(world).filter(|(s, ..)| s.space_for(r) > 0).collect();
+    stores.sort_by(|a, b| a.1.0.distance_squared(at).total_cmp(&b.1.0.distance_squared(at)).then(a.2.cmp(b.2)));
+    for (mut s, ..) in stores {
+        n -= s.put(r, n);
+        if n == 0 {
+            break;
+        }
+    }
+    n
+}
+
+/// Add goods straight into the keep's cellar, ignoring its capacity (starting stock, tests).
+pub fn add_to_keep(world: &mut World, r: ResourceId, n: u32) {
+    let mut q = world.query_filtered::<&mut Store, With<crate::keep::KeepBuilding>>();
+    if let Some(mut s) = q.iter_mut(world).next() {
+        s.items.add(r, n);
+    }
+    world.resource_mut::<Stockpile>().0.add(r, n);
+}
+
+/// Start a demand: check the goods are there to be had, take what's already in the keep's
+/// cellar if the site is the keep, and post supply jobs for the rest. Returns false (and does
+/// nothing) if the goods can't be afforded.
+pub fn request(world: &mut World, cost: &Cost, site: IVec3, radius: i32, action: DemandAction) -> bool {
+    if !world.resource::<Stockpile>().0.can_afford(cost) {
+        return false;
+    }
+    // Reserve at once, so later commands this tick see the goods as spent.
+    {
+        let mut stock = world.resource_mut::<Stockpile>();
+        for &(r, n) in &cost.0 {
+            stock.0.take(r, n);
+        }
+    }
+    let mut needs = Stock::default();
+    needs.add_cost(cost);
+    let at_keep = !matches!(action, DemandAction::Building(_));
+    if at_keep {
+        // Goods already in the keep don't need carrying.
+        let mut q = world.query_filtered::<&mut Store, With<crate::keep::KeepBuilding>>();
+        if let Some(mut cellar) = q.iter_mut(world).next() {
+            for &(r, _) in &cost.0 {
+                let n = cellar.take(r, needs.get(r));
+                needs.take(r, n);
+            }
+        }
+    }
+    let loads: Vec<(ResourceId, u32)> = ALL
+        .iter()
+        .flat_map(|(r, _)| {
+            let mut left = needs.get(*r);
+            let mut out = Vec::new();
+            while left > 0 {
+                let n = left.min(LOAD);
+                out.push((*r, n));
+                left -= n;
+            }
+            out
+        })
+        .collect();
+    let group = if loads.is_empty() { 0 } else { world.resource_mut::<Orders>().create(action.label(), loads.len() as u32) };
+    let id = world.resource_mut::<vs_core::NetIds>().allocate();
+    {
+        let mut jobs = world.resource_mut::<Jobs>();
+        let spot = site.as_vec3() + Vec3::splat(0.5);
+        for (r, n) in loads {
+            jobs.board.post_in(group, WorkJob::Supply(id, r, n), spot);
+        }
+    }
+    let mut total = Stock::default();
+    total.add_cost(cost);
+    world.spawn((Demand { site, radius, needs, total, action, group }, id));
+    true
+}
+
+/// Drop a demand (e.g. its order was cancelled): goods already delivered go back into storage
+/// near the site.
+pub fn cancel_demand(world: &mut World, id: NetId) {
+    let mut q = world.query::<(Entity, &Demand, &NetId)>();
+    let Some((e, d)) = q.iter(world).find(|(_, _, n)| **n == id).map(|(e, d, _)| (e, d.clone())) else { return };
+    world.despawn(e);
+    let at = d.site.as_vec3() + Vec3::splat(0.5);
+    for (r, _) in ALL {
+        let delivered = d.total.get(r).saturating_sub(d.needs.get(r));
+        if delivered > 0 {
+            deposit_near(world, at, r, delivered);
+        }
+    }
+}
+
+/// Cancel every demand whose supply jobs belong to `group` (the order was cancelled).
+pub fn cancel_group(world: &mut World, group: u32) {
+    let ids: Vec<NetId> = {
+        let mut q = world.query::<(&Demand, &NetId)>();
+        q.iter(world).filter(|(d, _)| d.group == group && group != 0).map(|(_, n)| *n).collect()
+    };
+    for id in ids {
+        cancel_demand(world, id);
+    }
+}
+
+/// Demands whose goods have all arrived: do what they were for.
+fn fulfil_demands(world: &mut World) {
+    let done: Vec<(Entity, Demand)> = {
+        let mut q = world.query::<(Entity, &Demand)>();
+        q.iter(world).filter(|(_, d)| d.needs.is_empty()).map(|(e, d)| (e, d.clone())).collect()
+    };
+    for (e, d) in done {
+        world.despawn(e);
+        match d.action {
+            DemandAction::Building(id) => crate::buildings::supplied(world, NetId(id)),
+            DemandAction::TrainWorker => crate::workers::spawn_trained(world),
+            DemandAction::RecruitSoldier => crate::military::spawn_recruit(world),
+            DemandAction::UpgradeKeep => crate::keep::start_upgrade(world),
+        }
+    }
+}
+
+/// The ring around a keep-site demand.
+pub fn keep_site(world: &World) -> (IVec3, i32) {
+    let k = world.resource::<crate::keep::Keep>();
+    (k.base, k.half + 1)
+}
+

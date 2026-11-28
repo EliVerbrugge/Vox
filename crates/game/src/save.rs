@@ -23,6 +23,7 @@ use crate::maps::{GameConfig, MapChoice};
 use crate::military::{Friendly, Selectable, Soldier};
 use crate::orders::{Order, Orders};
 use crate::resources::Stockpile;
+use crate::storage::Store;
 use crate::rng::Rng;
 use crate::stats::GameStats;
 use crate::workers::{Jobs, WORKER_HALF, WORKER_HP, WorkJob, Worker, WorkerOrders};
@@ -75,10 +76,16 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
     &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0)];
 
-/// 0.3.0: surface ore deposits and pallets. Older worlds were generated without deposits.
+/// 0.3.0: surface ore deposits, and goods stored in places (keep cellar, camps, pallets).
+/// Older worlds were generated without deposits.
 fn migrate_to_0_3_0(save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
     let world = save.get_mut("world").and_then(|w| w.as_object_mut()).ok_or("save has no world settings")?;
     world.entry("ore_nodes").or_insert(false.into());
+    // Goods used to be one global stockpile: it all moves into the keep's cellar (over its
+    // capacity if need be; build pallets to make room). Nothing is waiting for delivery yet.
+    let stock = save.get("stock").cloned().unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+    save.entry("keep_store").or_insert(stock);
+    save.entry("demands").or_insert(serde_json::Value::Array(Vec::new()));
     Ok(())
 }
 
@@ -160,6 +167,40 @@ pub struct SaveGame {
     soldiers: Vec<SavedUnit>,
     enemies: Vec<SavedUnit>,
     buildings: Vec<SavedBuilding>,
+    /// Goods in the keep's cellar, per resource in `resources::ALL` order.
+    keep_store: Vec<u32>,
+    demands: Vec<SavedDemand>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedDemand {
+    id: u32,
+    site: P3,
+    radius: i32,
+    needs: Vec<u32>,
+    total: Vec<u32>,
+    action: crate::storage::DemandAction,
+    group: u32,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn store_items(s: &Store) -> Vec<u32> {
+    stock_items(&s.items)
+}
+
+fn stock_items(s: &vs_economy::Stock) -> Vec<u32> {
+    crate::resources::ALL.iter().map(|(r, _)| s.get(*r)).collect()
+}
+
+fn items_stock(v: &[u32]) -> vs_economy::Stock {
+    let mut s = vs_economy::Stock::default();
+    for (i, (r, _)) in crate::resources::ALL.iter().enumerate() {
+        s.add(*r, v.get(i).copied().unwrap_or(0));
+    }
+    s
 }
 
 #[derive(Serialize, Deserialize)]
@@ -176,6 +217,7 @@ enum SavedWork {
     Build(P3, u16),
     Construct(P3, u16),
     Harvest(P3),
+    Supply(u32, u8, u32),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -209,6 +251,12 @@ struct SavedBuilding {
     complete: bool,
     #[serde(default)]
     farm: Option<(f32, bool)>,
+    /// Materials delivered (older saves: always, materials were paid up front).
+    #[serde(default = "yes")]
+    supplied: bool,
+    /// Goods on it, per resource in `resources::ALL` order (camps and pallets).
+    #[serde(default)]
+    store: Option<Vec<u32>>,
 }
 
 fn p3(p: IVec3) -> P3 {
@@ -245,6 +293,7 @@ pub fn save(world: &mut World) -> SaveGame {
             WorkJob::Build(p, b) => SavedWork::Build(p3(p), b.0),
             WorkJob::Construct(p, b) => SavedWork::Construct(p3(p), b.0),
             WorkJob::Harvest(p) => SavedWork::Harvest(p3(p)),
+            WorkJob::Supply(d, r, n) => SavedWork::Supply(d.0, r.0, n),
         },
         site: f3(j.site),
     });
@@ -274,6 +323,8 @@ pub fn save(world: &mut World) -> SaveGame {
         soldiers: Vec::new(),
         enemies: Vec::new(),
         buildings: Vec::new(),
+        keep_store: Vec::new(),
+        demands: Vec::new(),
     };
     let unit = |id: &NetId, body: &CharacterBody, h: &Health| SavedUnit {
         id: id.0,
@@ -292,16 +343,18 @@ pub fn save(world: &mut World) -> SaveGame {
     save.soldiers = q.iter(world).map(|(id, body, h, s)| SavedUnit { guard: s.guard.map(f3), ..unit(id, body, h) }).collect();
     let mut q = world.query_filtered::<(&NetId, &CharacterBody, &Health), With<Enemy>>();
     save.enemies = q.iter(world).map(|(id, body, h)| unit(id, body, h)).collect();
-    let mut q = world.query::<(&NetId, &Building, Option<&Farm>)>();
+    let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>)>();
     save.buildings = q
         .iter(world)
-        .map(|(id, b, farm)| SavedBuilding {
+        .map(|(id, b, farm, store)| SavedBuilding {
             id: id.0,
             kind: b.kind,
             origin: p3(b.origin),
             blocks: b.blocks.iter().map(|(p, blk)| (p3(*p), blk.0)).collect(),
             complete: b.complete,
             farm: farm.map(|f| (f.growth, f.harvest_posted)),
+            supplied: b.supplied,
+            store: store.map(store_items),
         })
         .collect();
     // Query order is storage order; sort so equal games give equal files.
@@ -309,6 +362,22 @@ pub fn save(world: &mut World) -> SaveGame {
         list.sort_by_key(|u| u.id);
     }
     save.buildings.sort_by_key(|b| b.id);
+    let mut q = world.query_filtered::<&Store, With<crate::keep::KeepBuilding>>();
+    save.keep_store = q.iter(world).next().map(store_items).unwrap_or_default();
+    let mut q = world.query::<(&NetId, &crate::storage::Demand)>();
+    save.demands = q
+        .iter(world)
+        .map(|(id, d)| SavedDemand {
+            id: id.0,
+            site: p3(d.site),
+            radius: d.radius,
+            needs: stock_items(&d.needs),
+            total: stock_items(&d.total),
+            action: d.action,
+            group: d.group,
+        })
+        .collect();
+    save.demands.sort_by_key(|d| d.id);
     save
 }
 
@@ -390,6 +459,7 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
                 SavedWork::Build(p, b) => WorkJob::Build(iv(p), BlockId(b)),
                 SavedWork::Construct(p, b) => WorkJob::Construct(iv(p), BlockId(b)),
                 SavedWork::Harvest(p) => WorkJob::Harvest(iv(p)),
+                SavedWork::Supply(d, r, n) => WorkJob::Supply(NetId(d), ResourceId(r as _), n),
             };
             board.post_in(j.group, work, v3(j.site));
         }
@@ -424,6 +494,7 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
             origin: iv(s.origin),
             blocks: s.blocks.iter().map(|&(p, blk)| (iv(p), BlockId(blk))).collect(),
             complete: s.complete,
+            supplied: s.supplied,
         };
         let e = world.spawn((b.clone(), NetId(s.id), Position(b.center()))).id();
         if b.complete {
@@ -435,6 +506,28 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
             farm.growth = growth;
             farm.harvest_posted = harvest_posted;
         }
+        if let (Some(items), Some(mut store)) = (&s.store, world.get_mut::<Store>(e)) {
+            store.items = items_stock(items);
+        }
+    }
+    {
+        let mut q = world.query_filtered::<&mut Store, With<crate::keep::KeepBuilding>>();
+        if let Some(mut cellar) = q.iter_mut(world).next() {
+            cellar.items = items_stock(&save.keep_store);
+        }
+    }
+    for d in &save.demands {
+        world.spawn((
+            crate::storage::Demand {
+                site: iv(d.site),
+                radius: d.radius,
+                needs: items_stock(&d.needs),
+                total: items_stock(&d.total),
+                action: d.action,
+                group: d.group,
+            },
+            NetId(d.id),
+        ));
     }
     Ok(app)
 }

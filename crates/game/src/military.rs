@@ -15,7 +15,7 @@ use crate::effects::Effects;
 use crate::enemy::Enemy;
 use crate::keep::Keep;
 use crate::nav::Navigation;
-use crate::resources::{FOOD, IRON, Stockpile};
+use crate::resources::{FOOD, IRON};
 use crate::stats::GameStats;
 use crate::world::Blocks;
 
@@ -89,11 +89,15 @@ impl Plugin for MilitaryPlugin {
     }
 }
 
-/// Command handler: recruit a soldier at the keep if affordable.
+/// Command handler: recruit a soldier at the keep if affordable. The soldier appears once the
+/// goods are at the keep (at once if they're in its cellar).
 pub fn recruit(world: &mut World) {
-    if !world.resource_mut::<Stockpile>().0.spend(&recruit_cost()) {
-        return;
-    }
+    let (site, radius) = crate::storage::keep_site(world);
+    crate::storage::request(world, &recruit_cost(), site, radius, crate::storage::DemandAction::RecruitSoldier);
+}
+
+/// A recruit's goods have arrived: the soldier steps out of the keep.
+pub fn spawn_recruit(world: &mut World) {
     let keep = world.resource::<Keep>().clone();
     let tick = world.resource::<Time>().tick;
     let a = (tick % 360) as f32 * 0.53 + 1.0;

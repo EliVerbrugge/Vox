@@ -54,7 +54,7 @@ fn recall_shelters_and_heals() {
 #[test]
 fn doorways_let_workers_through() {
     let mut app = vs_game::build_app();
-    app.world.resource_mut::<Stockpile>().0.add(STONE, 60);
+    vs_game::storage::add_to_keep(&mut app.world, STONE, 60);
     run(&mut app, 0.5);
     send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -4), to: IVec2::new(6, -1), height: 3 });
     send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, 1), to: IVec2::new(6, 4), height: 3 });
@@ -128,9 +128,9 @@ fn soldiers_fight_off_enemies() {
     use vs_game::resources::{FOOD, IRON};
     let mut app = vs_game::build_app();
     {
-        let mut s = app.world.resource_mut::<Stockpile>();
-        s.0.add(IRON, 20);
-        s.0.add(FOOD, 100);
+        // Goods go into the keep's cellar.
+        vs_game::storage::add_to_keep(&mut app.world, IRON, 20);
+        vs_game::storage::add_to_keep(&mut app.world, FOOD, 100);
     }
     run(&mut app, 0.5);
     for _ in 0..4 {
@@ -180,8 +180,8 @@ fn save_games_round_trip_and_keep_playing() {
     use vs_game::buildings::BuildingKind;
     use vs_game::resources::WOOD;
     let mut app = vs_game::build_app();
-    app.world.resource_mut::<Stockpile>().0.add(STONE, 80);
-    app.world.resource_mut::<Stockpile>().0.add(WOOD, 80);
+    vs_game::storage::add_to_keep(&mut app.world, STONE, 80);
+    vs_game::storage::add_to_keep(&mut app.world, WOOD, 80);
     run(&mut app, 0.5);
     let ground = app.world.resource::<Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
     send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(10, 0), floor: ground - 2 });
@@ -225,9 +225,9 @@ fn soldiers_defend_their_spot() {
     let enemies = vs_game::maps::EnemySettings { first_wave: 3, damage: 0.0, ..Default::default() };
     let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { enemies, ..Default::default() });
     {
-        let mut s = app.world.resource_mut::<Stockpile>();
-        s.0.add(IRON, 20);
-        s.0.add(FOOD, 100);
+        // Goods go into the keep's cellar.
+        vs_game::storage::add_to_keep(&mut app.world, IRON, 20);
+        vs_game::storage::add_to_keep(&mut app.world, FOOD, 100);
     }
     run(&mut app, 0.5);
     for _ in 0..3 {
@@ -270,10 +270,10 @@ fn keep_upgrade_unlocks_electricity() {
     use vs_game::resources::{IRON, WOOD};
     let mut app = vs_game::build_app();
     {
-        let mut s = app.world.resource_mut::<Stockpile>();
-        s.0.add(STONE, 100);
-        s.0.add(WOOD, 100);
-        s.0.add(IRON, 20);
+        // Goods go into the keep's cellar.
+        vs_game::storage::add_to_keep(&mut app.world, STONE, 100);
+        vs_game::storage::add_to_keep(&mut app.world, WOOD, 100);
+        vs_game::storage::add_to_keep(&mut app.world, IRON, 20);
     }
     run(&mut app, 0.5);
     let count = |app: &mut App| {

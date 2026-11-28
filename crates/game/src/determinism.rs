@@ -98,6 +98,28 @@ pub fn sim_hash(world: &mut World) -> u64 {
                 h.i32(p.z);
             }
             WorkJob::Chop(i) => h.u32(i as u32),
+            WorkJob::Supply(d, r, n) => {
+                h.u32(d.0);
+                h.u32(r.0 as u32);
+                h.u32(n);
+            }
+        }
+    }
+    // Where goods are stored, and what demands still need.
+    {
+        let mut q = world.query::<(&NetId, &crate::storage::Store)>();
+        let mut stores: Vec<_> = q.iter(world).map(|(id, s)| (*id, ALL.map(|(r, _)| s.items.get(r)))).collect();
+        stores.sort_by_key(|s| s.0);
+        for (id, items) in stores {
+            h.u32(id.0);
+            items.iter().for_each(|&n| h.u32(n));
+        }
+        let mut q = world.query::<(&NetId, &crate::storage::Demand)>();
+        let mut demands: Vec<_> = q.iter(world).map(|(id, d)| (*id, ALL.map(|(r, _)| d.needs.get(r)))).collect();
+        demands.sort_by_key(|d| d.0);
+        for (id, needs) in demands {
+            h.u32(id.0);
+            needs.iter().for_each(|&n| h.u32(n));
         }
     }
     let mut q = world.query::<(&NetId, Option<&Position>, Option<&CharacterBody>, Option<&Health>, Option<&crate::military::Soldier>)>();

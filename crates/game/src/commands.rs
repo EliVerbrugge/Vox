@@ -81,7 +81,7 @@ impl Plugin for CommandsPlugin {
     }
 }
 
-fn apply_commands(world: &mut World) {
+pub fn apply_commands(world: &mut World) {
     let cmds = std::mem::take(&mut world.resource_mut::<CommandQueue>().0);
     for cmd in cmds {
         match cmd {

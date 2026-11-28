@@ -138,8 +138,10 @@ fn update_hud(
         Option<&vs_combat::Turret>,
         Option<&crate::buildings::Farm>,
         Option<&vs_power::Powered>,
+        Option<&crate::storage::Store>,
     )>,
-    workers: Query<(), With<Worker>>,
+    workers: Query<&Worker>,
+    stores: Query<(&crate::storage::Store, Has<crate::keep::KeepBuilding>)>,
     soldiers: Query<(), With<crate::military::Soldier>>,
     enemies: Query<(), With<Enemy>>,
 ) {
@@ -176,6 +178,16 @@ fn update_hud(
         WavePhase::GameOver => "The keep has fallen.".into(),
         _ => String::new(),
     };
+    // Goods workers are holding with no room for them anywhere.
+    let full: Vec<&str> = crate::resources::ALL
+        .iter()
+        .filter(|(r, _)| workers.iter().any(|w| w.carrying.is_some_and(|c| c.0 == *r)) && stores.iter().all(|(s, _)| s.space_for(*r) == 0))
+        .map(|(_, name)| *name)
+        .collect();
+    if !full.is_empty() {
+        let msg = format!("No room for {}: build pallets (📦)", full.join(", ").to_lowercase());
+        h.banner = if h.banner.is_empty() { msg } else { format!("{msg} · {}", h.banner) };
+    }
     h.recalled = orders.recall;
     if orders.recall {
         h.banner = format!("Workers are sheltering in the keep · R to send them out{}", if h.banner.is_empty() { String::new() } else { format!(" · {}", h.banner) });
@@ -214,7 +226,7 @@ fn update_hud(
             })
             .collect();
     }
-    h.building = controls.selected_building.and_then(|id| buildings.iter().find(|(_, n, ..)| **n == id)).map(|(b, id, turret, farm, powered)| {
+    h.building = controls.selected_building.and_then(|id| buildings.iter().find(|(_, n, ..)| **n == id)).map(|(b, id, turret, farm, powered, store)| {
         let detail = if !b.complete {
             "Under construction".to_string()
         } else if let Some(t) = turret {
@@ -224,6 +236,8 @@ fn update_hud(
                 None => "",
             };
             format!("Range {:.0} · damage {:.1} every {:.1}s{power}", t.stats.range, t.stats.damage, t.stats.fire_interval)
+        } else if let Some(s) = store {
+            store_text(s)
         } else if let Some(f) = farm {
             format!("Crops {:.0}% grown", f.growth * 100.0)
         } else {
@@ -240,7 +254,8 @@ fn update_hud(
         }
     });
     if controls.keep_selected {
-        let hp = format!("HP {:.0}/{:.0}", keep.hp, keep.max_hp);
+        let cellar = stores.iter().find(|(_, k)| *k).map_or(String::new(), |(s, _)| format!(" · cellar: {}", store_text(s)));
+        let hp = format!("HP {:.0}/{:.0}{cellar}", keep.hp, keep.max_hp);
         let (detail, upgrade) = match (keep.upgrading, keep.next_upgrade()) {
             (Some(left), _) => (format!("{hp} · upgrading… {:.0}s", left.ceil()), None),
             (None, Some((cost, unlocks))) => {
@@ -321,4 +336,20 @@ pub fn resource_icon(r: vs_economy::ResourceId) -> &'static str {
         r if r == FOOD => "🌾",
         _ => "•",
     }
+}
+
+/// What a store holds, e.g. "120/200 wood" or "Wood 40 · stone 12 (100 each)".
+fn store_text(s: &crate::storage::Store) -> String {
+    if s.single {
+        return match s.resource() {
+            Some(r) => format!("{}/{} {}", s.total(), s.capacity, crate::resources::name(r).to_lowercase()),
+            None => format!("Empty · holds {} of one resource", s.capacity),
+        };
+    }
+    let held: Vec<String> = crate::resources::ALL
+        .iter()
+        .filter(|(r, _)| s.items.get(*r) > 0)
+        .map(|(r, name)| format!("{name} {}", s.items.get(*r)))
+        .collect();
+    if held.is_empty() { format!("Empty · {} of each", s.capacity) } else { format!("{} ({} each)", held.join(" · "), s.capacity) }
 }

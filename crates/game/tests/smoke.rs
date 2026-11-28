@@ -98,7 +98,7 @@ fn digging_levels_an_area_and_leaves_a_ramp() {
 #[test]
 fn stairs_let_workers_walk_on_walls() {
     let mut app = vs_game::build_app();
-    app.world.resource_mut::<Stockpile>().0.add(STONE, 60);
+    vs_game::storage::add_to_keep(&mut app.world, STONE, 60);
     run(&mut app, 0.5);
 
     send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -3), to: IVec2::new(6, 3), height: 3 });

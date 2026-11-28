@@ -1,8 +1,9 @@
 //! Workers and their jobs: digging, felling trees, hauling to drop-offs, building blueprints.
 //!
 //! Player designations become jobs on a [`JobBoard`]. Idle workers claim the nearest job they
-//! can do, walk there (A*), work, and haul what they gathered to the nearest drop-off that
-//! accepts it. Building fetches material from a drop-off first.
+//! can do, walk there (A*), work, and carry what they gathered to the nearest store with room
+//! (see [`crate::storage`]). Building walls and supplying demands fetch goods from the nearest
+//! store that has them.
 
 use std::collections::{HashMap, HashSet};
 
@@ -22,7 +23,8 @@ use crate::effects::Effects;
 use crate::orders::Orders;
 use crate::military::{Friendly, Selectable, Soldier};
 use crate::stats::GameStats;
-use crate::keep::{DropOff, Keep};
+use crate::keep::Keep;
+use crate::storage::{Demand, Store};
 use crate::nav::{Goal, Navigation};
 use crate::buildings::{Building, Farm, harvest_yield};
 use crate::resources::{FOOD, STONE, Stockpile, WOOD};
@@ -39,6 +41,8 @@ pub enum WorkJob {
     Construct(IVec3, BlockId),
     /// Harvest the ripe farm whose footprint starts at this corner.
     Harvest(IVec3),
+    /// Carry this much of a resource from storage to the demand with this id.
+    Supply(NetId, ResourceId, u32),
 }
 
 /// The job board plus the set of voxels already designated (so designations don't duplicate).
@@ -63,6 +67,8 @@ fn job_key(job: &WorkJob, forest: &Forest) -> IVec3 {
     match *job {
         WorkJob::Dig(p) | WorkJob::Build(p, _) | WorkJob::Construct(p, _) | WorkJob::Harvest(p) => p,
         WorkJob::Chop(i) => forest.trees[i].base,
+        // Supply trips don't occupy a voxel.
+        WorkJob::Supply(..) => IVec3::MIN,
     }
 }
 
@@ -655,11 +661,14 @@ pub fn order_move(world: &mut World, units: &[NetId], to: IVec2) {
     });
 }
 
+/// Command handler: train a worker at the keep once its food is there.
 pub fn train(world: &mut World) {
-    let cost = train_cost();
-    if !world.resource_mut::<Stockpile>().0.spend(&cost) {
-        return;
-    }
+    let (site, radius) = crate::storage::keep_site(world);
+    crate::storage::request(world, &train_cost(), site, radius, crate::storage::DemandAction::TrainWorker);
+}
+
+/// A trainee's food has arrived: the worker steps out of the keep.
+pub fn spawn_trained(world: &mut World) {
     let keep = world.resource::<Keep>().clone();
     let tick = world.resource::<Time>().tick;
     let a = (tick % 360) as f32 * 0.37;
@@ -699,10 +708,11 @@ pub fn line(a: IVec2, b: IVec2) -> Vec<IVec2> {
 
 /// Standing orders, job priorities and effects, as one system parameter.
 #[derive(bevy_ecs::system::SystemParam)]
-pub struct WorkerContext<'w> {
+pub struct WorkerContext<'w, 's> {
     orders: Res<'w, WorkerOrders>,
     priorities: Res<'w, Orders>,
     fx: ResMut<'w, Effects>,
+    demands: Query<'w, 's, (&'static mut Demand, &'static NetId)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -716,7 +726,7 @@ fn worker_ai(
     nav: Res<Navigation>,
     mut jobs: ResMut<Jobs>,
     mut stock: ResMut<Stockpile>,
-    dropoffs: Query<(&DropOff, &Position), Without<Worker>>,
+    mut stores: StoreQuery,
     others: Query<&CharacterBody, Without<Worker>>,
     mut workers: Query<(&mut Worker, &mut CharacterBody, &mut Position, &mut Health, &NetId)>,
     mut farms: Query<(&Building, &mut Farm)>,
@@ -726,6 +736,14 @@ fn worker_ai(
     let dt = time.fixed_dt;
     let tick = time.tick;
     let orders = *ctx.orders;
+    // Everything in storage (what can actually be picked up), and where demands want goods.
+    let mut stored = vs_economy::Stock::default();
+    for (s, ..) in &stores {
+        for (r, _) in crate::resources::ALL {
+            stored.add(r, s.items.get(r));
+        }
+    }
+    let sites: std::collections::BTreeMap<NetId, (IVec3, i32)> = ctx.demands.iter().map(|(d, id)| (*id, (d.site, d.radius))).collect();
     // Workers currently on each order, for the per-order caps.
     let mut busy: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
     for (_, j) in jobs.board.iter() {
@@ -795,7 +813,7 @@ fn worker_ai(
         if w.stuck > 1.5 {
             w.stuck = 0.0;
             w.repaths += 1;
-            let goal = task_goal(w.task, w.carrying, &jobs, &forest, &dropoffs, pos);
+            let goal = task_goal(w.task, w.carrying, &jobs, &forest, &stores, &sites, pos);
             w.path = goal.and_then(|g| nav.find_path(pos, g)).unwrap_or_default();
             if w.repaths > 3 {
                 abandon(w, &mut jobs, tick);
@@ -836,19 +854,19 @@ fn worker_ai(
                         .iter()
                         .filter(|o| o.cap.is_none_or(|cap| busy.get(&o.id).copied().unwrap_or(0) < cap))
                         .find_map(|o| {
-                            jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, &world, &reg, &stock, &dig_tops))
+                            jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, &world, &reg, &stock, &stored, &dig_tops))
                         })
                         .or_else(|| {
                             jobs.board.find_nearest_where(pos, tick, |j| {
-                                !ctx.priorities.contains(j.group) && job_ready(&j.data, &world, &reg, &stock, &dig_tops)
+                                !ctx.priorities.contains(j.group) && job_ready(&j.data, &world, &reg, &stock, &stored, &dig_tops)
                             })
                         }),
                 };
                 if let Some(id) = job {
                     let data = jobs.board.get(id).unwrap().data;
-                    let fetch = matches!(data, WorkJob::Build(..)) && carrying.is_none();
+                    let fetch = matches!(data, WorkJob::Build(..) | WorkJob::Supply(..)) && carrying.is_none();
                     let task = if fetch { Task::Fetch(id) } else { Task::Work(id) };
-                    match task_goal(task, carrying, &jobs, &forest, &dropoffs, pos).and_then(|g| nav.find_path(pos, g)) {
+                    match task_goal(task, carrying, &jobs, &forest, &stores, &sites, pos).and_then(|g| nav.find_path(pos, g)) {
                         Some(path) => {
                             jobs.board.claim(id, agent);
                             *busy.entry(jobs.board.get(id).map_or(0, |j| j.group)).or_default() += 1;
@@ -858,7 +876,7 @@ fn worker_ai(
                         None => jobs.board.release(id, tick + RETRY_TICKS),
                     }
                 } else if carrying.is_some() {
-                    let path = task_goal(Task::Deliver, carrying, &jobs, &forest, &dropoffs, pos)
+                    let path = task_goal(Task::Deliver, carrying, &jobs, &forest, &stores, &sites, pos)
                         .and_then(|g| nav.find_path(pos, g))
                         .unwrap_or_default();
                     start(w, Task::Deliver, path);
@@ -870,9 +888,12 @@ fn worker_ai(
                 }
             }
             Task::Recall => {
-                if dropoffs.iter().any(|(d, p)| d.in_reach(p.0, pos)) && w.path.is_empty() {
+                if let Some((mut store, ..)) = stores.iter_mut().find(|(s, p, _)| s.in_reach(p.0, pos))
+                    && w.path.is_empty()
+                {
+                    // Whatever they carried goes into the store (what doesn't fit is dropped).
                     if let Some((r, n)) = w.carrying.take() {
-                        stock.deposit(r, n);
+                        store.put(r, n);
                     }
                     w.sheltered = true;
                     body.velocity = Vec3::ZERO;
@@ -885,11 +906,19 @@ fn worker_ai(
                 if !job_alive(id, &jobs) {
                     w.task = Task::Idle;
                 } else if w.path.is_empty() {
-                    let near = dropoffs.iter().any(|(d, p)| d.in_reach(p.0, pos));
-                    let (r, n) = wall_cost();
-                    if near && stock.0.take(r, n) == n {
-                        w.carrying = Some((r, n));
-                        let goal = task_goal(Task::Work(id), w.carrying, &jobs, &forest, &dropoffs, pos);
+                    // Walls need their whole block's worth; supply trips take what's there.
+                    let (r, n, partial) = match jobs.board.get(id).map(|j| j.data) {
+                        Some(WorkJob::Supply(_, r, n)) => (r, n, true),
+                        _ => (wall_cost().0, wall_cost().1, false),
+                    };
+                    let got = stores
+                        .iter_mut()
+                        .filter(|(s, p, _)| s.in_reach(p.0, pos) && s.items.get(r) >= if partial { 1 } else { n })
+                        .min_by_key(|(.., id)| **id)
+                        .map_or(0, |(mut s, ..)| s.take(r, n));
+                    if got > 0 {
+                        w.carrying = Some((r, got));
+                        let goal = task_goal(Task::Work(id), w.carrying, &jobs, &forest, &stores, &sites, pos);
                         let path = goal.and_then(|g| nav.find_path(pos, g)).unwrap_or_default();
                         start(w, Task::Work(id), path);
                     } else {
@@ -904,7 +933,8 @@ fn worker_ai(
                     let job = jobs.board.get(id).unwrap();
                     let (data, site) = (job.data, job.site);
                     let d = site - body.aabb().center();
-                    if Vec2::new(d.x, d.z).length() > REACH_XZ || d.y.abs() > REACH_Y {
+                    // (Supply trips stop at the ring around the site, further out.)
+                    if !matches!(data, WorkJob::Supply(..)) && (Vec2::new(d.x, d.z).length() > REACH_XZ || d.y.abs() > REACH_Y) {
                         abandon(w, &mut jobs, tick);
                         continue;
                     }
@@ -920,6 +950,7 @@ fn worker_ai(
                                 if let Some((r, n)) = blocks.dig_yield(b) {
                                     let have = w.carrying.map_or(0, |c| c.1);
                                     w.carrying = Some((r, have + n));
+                                    stock.record_gathered(r, n);
                                 }
                             }
                             jobs.board.complete(id);
@@ -931,6 +962,7 @@ fn worker_ai(
                             jobs.board.complete(id);
                             jobs.reserved.remove(&forest.trees[i].base);
                             w.carrying = Some((WOOD, logs * 2));
+                            stock.record_gathered(WOOD, logs * 2);
                             w.task = Task::Idle;
                         }
                         WorkJob::Build(p, block) => {
@@ -969,9 +1001,27 @@ fn worker_ai(
                                 farm.growth = 0.0;
                                 farm.harvest_posted = false;
                                 w.carrying = Some(harvest_yield());
+                                stock.record_gathered(harvest_yield().0, harvest_yield().1);
                             }
                             jobs.board.complete(id);
                             jobs.reserved.remove(&origin);
+                            w.task = Task::Idle;
+                        }
+                        WorkJob::Supply(demand, r, n) => {
+                            let carried = w.carrying.filter(|c| c.0 == r).map_or(0, |c| c.1);
+                            let group = jobs.board.get(id).map_or(0, |j| j.group);
+                            jobs.board.complete(id);
+                            if let Some((mut d, _)) = ctx.demands.iter_mut().find(|(_, i)| **i == demand) {
+                                let given = d.needs.take(r, carried);
+                                let left = carried - given;
+                                w.carrying = (left > 0).then_some((r, left));
+                                // Brought less than this trip was for (the store ran low): post the rest.
+                                let short = n.saturating_sub(given).min(d.needs.get(r));
+                                if short > 0 {
+                                    jobs.board.post_in(group, WorkJob::Supply(demand, r, short), site);
+                                }
+                            }
+                            // (Demand gone: the goods stay with the worker and go back to storage.)
                             w.task = Task::Idle;
                         }
                     }
@@ -982,12 +1032,25 @@ fn worker_ai(
                     w.task = Task::Idle;
                     continue;
                 };
-                if dropoffs.iter().any(|(d, p)| d.accepts(r) && d.in_reach(p.0, pos)) {
-                    stock.deposit(r, n);
-                    w.carrying = None;
+                // Fill the stores in reach (lowest id first); keep what doesn't fit and look on.
+                let mut left = n;
+                let mut reach: Vec<_> = stores.iter_mut().filter(|(s, p, _)| s.space_for(r) > 0 && s.in_reach(p.0, pos)).collect();
+                reach.sort_by_key(|(.., id)| **id);
+                for (mut s, ..) in reach {
+                    left -= s.put(r, left);
+                }
+                if left < n {
+                    w.carrying = (left > 0).then_some((r, left));
                     w.task = Task::Idle;
                 } else if w.path.is_empty() {
-                    let goal = task_goal(Task::Deliver, w.carrying, &jobs, &forest, &dropoffs, pos);
+                    let goal = task_goal(Task::Deliver, w.carrying, &jobs, &forest, &stores, &sites, pos);
+                    if goal.is_none() {
+                        // No room for it anywhere: drop it (it's lost) and get back to work.
+                        // The HUD tells the player to build pallets.
+                        w.carrying = None;
+                        w.task = Task::Idle;
+                        continue;
+                    }
                     w.path = goal.and_then(|g| nav.find_path(pos, g)).unwrap_or_default();
                     if w.path.is_empty() {
                         w.stuck += 0.5; // nowhere to go; the stuck logic will eventually reset us
@@ -1037,15 +1100,18 @@ impl DigTops {
     }
 }
 
-fn job_ready(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry, stock: &Stockpile, dig_tops: &DigTops) -> bool {
+/// Can this job be started now? `stock` is what's spendable, `stored` what's physically in
+/// storage (supply trips pick up goods demands have already claimed).
+fn job_ready(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry, stock: &Stockpile, stored: &vs_economy::Stock, dig_tops: &DigTops) -> bool {
     match *job {
         WorkJob::Dig(p) => dig_tops.ready(p),
         WorkJob::Chop(_) | WorkJob::Harvest(_) => true,
         WorkJob::Construct(p, _) => supported(world, reg, p),
         WorkJob::Build(p, _) => {
             let (r, n) = wall_cost();
-            supported(world, reg, p) && stock.0.get(r) >= n
+            supported(world, reg, p) && stock.0.get(r) >= n && stored.get(r) >= n
         }
+        WorkJob::Supply(_, r, _) => stored.get(r) > 0,
     }
 }
 
@@ -1054,8 +1120,11 @@ fn work_time(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry) -> f32 {
         WorkJob::Dig(p) => 0.3 + 0.3 * reg.get(world.get(p)).hardness as f32,
         WorkJob::Chop(_) | WorkJob::Harvest(_) => 3.0,
         WorkJob::Build(..) | WorkJob::Construct(..) => 1.0,
+        WorkJob::Supply(..) => 0.3,
     }
 }
+
+type StoreQuery<'w, 's> = Query<'w, 's, (&'static mut Store, &'static Position, &'static NetId), Without<Worker>>;
 
 /// Where a worker should walk for `task`.
 fn task_goal(
@@ -1063,30 +1132,38 @@ fn task_goal(
     carrying: Option<(ResourceId, u32)>,
     jobs: &Jobs,
     forest: &Forest,
-    dropoffs: &Query<(&DropOff, &Position), Without<Worker>>,
+    stores: &StoreQuery,
+    sites: &std::collections::BTreeMap<NetId, (IVec3, i32)>,
     from: Vec3,
 ) -> Option<Goal> {
-    let nearest_dropoff = |r: Option<ResourceId>| {
-        dropoffs
+    // The nearest store that passes `ok` (ties: lowest id).
+    let nearest = |ok: &dyn Fn(&Store) -> bool| {
+        stores
             .iter()
-            .filter(|(d, _)| r.is_none_or(|r| d.accepts(r)))
-            .min_by(|a, b| a.1.0.distance_squared(from).total_cmp(&b.1.0.distance_squared(from)))
-            .map(|(d, p)| Goal::Near {
-                column: IVec2::new(p.0.x.floor() as i32, p.0.z.floor() as i32),
-                radius: d.path_radius(),
-                level: None,
-            })
+            .filter(|(s, ..)| ok(s))
+            .min_by(|a, b| a.1.0.distance_squared(from).total_cmp(&b.1.0.distance_squared(from)).then(a.2.cmp(b.2)))
+            .map(|(s, p, _)| Goal::Near { column: IVec2::new(p.0.x.floor() as i32, p.0.z.floor() as i32), radius: s.path_radius(), level: None })
     };
     match task {
         Task::Idle | Task::Move | Task::Recall => None,
-        Task::Deliver => nearest_dropoff(carrying.map(|c| c.0)),
-        Task::Fetch(_) => nearest_dropoff(Some(wall_cost().0)),
+        Task::Deliver => {
+            let r = carrying?.0;
+            nearest(&|s| s.space_for(r) > 0)
+        }
+        Task::Fetch(id) => match jobs.board.get(id)?.data {
+            WorkJob::Supply(_, r, _) => nearest(&|s| s.items.get(r) > 0),
+            _ => {
+                let (r, n) = wall_cost();
+                nearest(&|s| s.items.get(r) >= n)
+            }
+        },
         Task::Work(id) => match jobs.board.get(id)?.data {
             WorkJob::Dig(p) => Some(Goal::Reach { block: p, beside: false }),
             WorkJob::Chop(i) => Some(Goal::Reach { block: forest.trees[i].base, beside: true }),
             WorkJob::Build(p, _) | WorkJob::Construct(p, _) => Some(Goal::Reach { block: p, beside: true }),
             // Stand on the crop beds.
             WorkJob::Harvest(origin) => Some(Goal::Reach { block: origin + IVec3::new(1, 0, 1), beside: false }),
+            WorkJob::Supply(d, ..) => sites.get(&d).map(|&(site, radius)| Goal::Near { column: IVec2::new(site.x, site.z), radius, level: None }),
         },
     }
 }
@@ -1100,6 +1177,7 @@ fn validate_jobs(
     forest: Res<Forest>,
     mut jobs: ResMut<Jobs>,
     farms: Query<&Building, With<Farm>>,
+    demands: Query<&NetId, With<Demand>>,
 ) {
     if !time.tick.is_multiple_of(15) {
         return;
@@ -1113,6 +1191,7 @@ fn validate_jobs(
         WorkJob::Chop(i) => forest.trees[i].standing(&world, blocks.log),
         WorkJob::Build(p, _) | WorkJob::Construct(p, _) => replaceable(&world, &reg, &blocks, p),
         WorkJob::Harvest(origin) => farms.iter().any(|b| b.origin == origin && b.complete),
+        WorkJob::Supply(d, ..) => demands.iter().any(|id| *id == d),
     });
     if jobs.board.len() != before {
         jobs.rebuild_reserved(&forest);
