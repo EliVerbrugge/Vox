@@ -47,6 +47,36 @@ pub struct TerrainGen {
     /// A painted biome map. When set it decides hills, mountains, water and forests (and the
     /// procedural river/mountain mask are not used).
     pub biomes: Option<Arc<BiomeMap>>,
+    /// Rich iron and gold deposits that poke out of the ground. When set, ore scattered
+    /// through the rock becomes much rarer.
+    pub ore_nodes: Option<OreParams>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OreKind {
+    Iron,
+    Gold,
+}
+
+/// Where deposits may appear: one candidate per `cell`×`cell` square.
+#[derive(Debug, Clone, Copy)]
+pub struct OreParams {
+    pub cell: i32,
+    /// Chance of a deposit in a cell on flat ground (hills and mountains get more).
+    pub chance: f32,
+    /// Share of deposits that are gold (more in the mountains).
+    pub gold_share: f32,
+    /// No deposits within this distance of the flat start area's centre.
+    pub keep_clear: f32,
+}
+
+/// One deposit: a mound of ore around (x, z), with more ore just below it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OreNode {
+    pub x: i32,
+    pub z: i32,
+    pub radius: i32,
+    pub kind: OreKind,
 }
 
 /// What occupies one (x, z) column.
@@ -62,10 +92,90 @@ pub struct Column {
     pub beach: bool,
     /// Bare rock poking out of the water: stone all the way up.
     pub rock: bool,
+    /// Part of an ore deposit: the top few blocks are this ore.
+    pub ore: Option<OreKind>,
 }
 
 impl TerrainGen {
     pub fn column(&self, x: i32, z: i32) -> Column {
+        let mut col = self.base_column(x, z);
+        if let Some(node) = self.node_at(x, z) {
+            let d = (((x - node.x).pow(2) + (z - node.z).pow(2)) as f32).sqrt();
+            if d <= node.radius as f32 {
+                // A mound, highest in the middle.
+                col.height += ((node.radius as f32 - d) * 0.7).round().min(3.0) as i32;
+                col.ore = Some(node.kind);
+                col.beach = false;
+            }
+        }
+        col
+    }
+
+    /// The deposit (if any) whose cell or a neighbouring cell could cover (x, z).
+    fn node_at(&self, x: i32, z: i32) -> Option<OreNode> {
+        let p = self.ore_nodes?;
+        let (cx, cz) = (x.div_euclid(p.cell), z.div_euclid(p.cell));
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if let Some(n) = self.node_in_cell(cx + dx, cz + dz)
+                    && (x - n.x).pow(2) + (z - n.z).pow(2) <= n.radius * n.radius
+                {
+                    return Some(n);
+                }
+            }
+        }
+        None
+    }
+
+    fn node_in_cell(&self, cx: i32, cz: i32) -> Option<OreNode> {
+        let p = self.ore_nodes?;
+        let s = self.seed ^ 0x0ae5;
+        let margin = 6;
+        let x = cx * p.cell + margin + (hash3(cx, 1, cz, s) * (p.cell - 2 * margin) as f32) as i32;
+        let z = cz * p.cell + margin + (hash3(cx, 2, cz, s) * (p.cell - 2 * margin) as f32) as i32;
+        if let Some((fx, fz, _)) = self.flat_area
+            && ((x as f32 - fx) * (x as f32 - fx) + (z as f32 - fz) * (z as f32 - fz)) < p.keep_clear * p.keep_clear
+        {
+            return None;
+        }
+        let base = self.base_column(x, z);
+        if base.river || base.rock || base.height <= self.water_level {
+            return None;
+        }
+        let rocky = self.base_height as i32 + (self.mountain_amplitude * 0.45) as i32;
+        let (chance, gold) = if base.height >= rocky - 4 {
+            (p.chance * 2.5, p.gold_share * 1.8)
+        } else if base.height >= self.base_height as i32 + 4 {
+            (p.chance * 1.8, p.gold_share)
+        } else {
+            (p.chance, p.gold_share * 0.6)
+        };
+        if hash3(cx, 3, cz, s) >= chance {
+            return None;
+        }
+        let kind = if hash3(cx, 4, cz, s) < gold { OreKind::Gold } else { OreKind::Iron };
+        let radius = 2 + (hash3(cx, 5, cz, s) * 2.0) as i32;
+        Some(OreNode { x, z, radius, kind })
+    }
+
+    /// Every deposit whose centre lies in `min..=max` (x, z), in a fixed order.
+    pub fn ore_nodes_in(&self, min: (i32, i32), max: (i32, i32)) -> Vec<OreNode> {
+        let Some(p) = self.ore_nodes else { return Vec::new() };
+        let mut out = Vec::new();
+        for cz in min.1.div_euclid(p.cell)..=max.1.div_euclid(p.cell) {
+            for cx in min.0.div_euclid(p.cell)..=max.0.div_euclid(p.cell) {
+                if let Some(n) = self.node_in_cell(cx, cz)
+                    && (min.0..=max.0).contains(&n.x)
+                    && (min.1..=max.1).contains(&n.z)
+                {
+                    out.push(n);
+                }
+            }
+        }
+        out
+    }
+
+    fn base_column(&self, x: i32, z: i32) -> Column {
         if let Some(map) = &self.biomes {
             return self.painted_column(map, x, z);
         }
@@ -114,11 +224,11 @@ impl TerrainGen {
         }
 
         if let Some((top, rock)) = island {
-            return Column { height: top, river: false, river_distance, beach: !rock, rock };
+            return Column { height: top, river: false, river_distance, beach: !rock, rock, ore: None };
         }
         let height = if river { h as i32 } else { (h.round() as i32).max(self.water_level) };
         let beach = river || river_distance < self.river.map_or(0.0, |r| r.half_width + 2.0);
-        Column { height, river, river_distance, beach, rock: false }
+        Column { height, river, river_distance, beach, rock: false, ore: None }
     }
 
     fn painted_column(&self, map: &BiomeMap, x: i32, z: i32) -> Column {
@@ -147,7 +257,7 @@ impl TerrainGen {
         let river = water > 0.5 && h < wl;
         let beach = river || water > 0.15 || w[Biome::Sand as usize] > 0.5;
         let height = if river { (h as i32).min(self.water_level - 1) } else { (h.round() as i32).max(self.water_level) };
-        Column { height, river, river_distance: if river { 0.0 } else { f32::INFINITY }, beach, rock: false }
+        Column { height, river, river_distance: if river { 0.0 } else { f32::INFINITY }, beach, rock: false, ore: None }
     }
 
     /// Chance (0..1) that a tree grows at this spot.
@@ -177,6 +287,10 @@ impl TerrainGen {
                     }
                     let block = if y > h {
                         pal.water
+                    } else if let Some(kind) = col.ore.filter(|_| y >= h - 4) {
+                        // The deposit: solid ore on top, mostly ore just below.
+                        let ore = if kind == OreKind::Gold { pal.gold_ore } else { pal.iron_ore };
+                        if y >= h - 1 || hash3(x, y, z, self.seed ^ 0x0e) < 0.85 { ore } else { pal.stone }
                     } else if col.rock {
                         pal.stone
                     } else if y == h {
@@ -192,9 +306,15 @@ impl TerrainGen {
                     } else {
                         let r = hash3(x, y, z, self.seed);
                         let mountain = h >= rocky - 6;
-                        if r < if mountain { 0.035 } else { 0.012 } {
+                        // With deposits, loose ore in the rock is much rarer. (Without them the
+                        // numbers stay exactly as they were: old worlds must not change.)
+                        let (iron, gold) = match self.ore_nodes {
+                            None => (if mountain { 0.035 } else { 0.012 }, 0.996),
+                            Some(_) => (if mountain { 0.008 } else { 0.003 }, 0.9992),
+                        };
+                        if r < iron {
                             pal.iron_ore
-                        } else if r > 0.996 && y < h - 6 {
+                        } else if r > gold && y < h - 6 {
                             pal.gold_ore
                         } else {
                             pal.stone

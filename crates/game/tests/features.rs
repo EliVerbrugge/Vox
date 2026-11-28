@@ -359,3 +359,23 @@ fn clicking_the_keep_opens_its_upgrade_card() {
     assert!(card.name.starts_with("Keep"), "{}", card.name);
     assert!(card.upgrade.is_some() && !card.can_destroy && !card.can_move);
 }
+
+#[test]
+fn iron_and_gold_deposits_poke_out_of_the_ground() {
+    use vs_game::world::OreDeposits;
+    let app = vs_game::build_app();
+    let deposits = app.world.resource::<OreDeposits>().0.clone();
+    let (world, blocks) = (app.world.resource::<VoxelWorld>(), app.world.resource::<Blocks>());
+    let gold = deposits.iter().filter(|d| d.gold).count();
+    println!("{} deposits, {gold} gold", deposits.len());
+    assert!(deposits.len() >= 12 && gold >= 4, "{} deposits, {gold} gold", deposits.len());
+    for d in &deposits {
+        let ore = if d.gold { blocks.gold_ore } else { blocks.iron_ore };
+        assert_eq!(world.get(d.center), ore, "ore on top of the mound at {:?}", d.center);
+        assert!(d.remaining(world, blocks) >= 15, "a rich deposit at {:?}", d.center);
+        assert!(d.center.x.abs().max(d.center.z.abs()) >= 20, "not on top of the keep");
+    }
+    // Old worlds stay as they were.
+    let legacy = vs_game::build_app_with(&vs_game::maps::GameConfig { world: vs_game::maps::WorldSettings::LEGACY, ..Default::default() });
+    assert!(legacy.world.resource::<OreDeposits>().0.is_empty());
+}

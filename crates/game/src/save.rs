@@ -72,7 +72,15 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 
 /// Upgrades, oldest first: each one turns any older file into the format of its version.
 /// Never edit or remove an entry once released; add a new one instead.
-pub const MIGRATIONS: &[((u32, u32, u32), Migration)] = &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0)];
+pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
+    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0)];
+
+/// 0.3.0: surface ore deposits and pallets. Older worlds were generated without deposits.
+fn migrate_to_0_3_0(save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    let world = save.get_mut("world").and_then(|w| w.as_object_mut()).ok_or("save has no world settings")?;
+    world.entry("ore_nodes").or_insert(false.into());
+    Ok(())
+}
 
 /// 0.2.0: world shape and keep size became settings (new games: twice the size, wide rivers,
 /// a bigger keep), and the keep gained levels, with electricity behind level 2. Older games

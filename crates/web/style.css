@@ -863,3 +863,19 @@ body.in-menu #building-card {
 
 #game-version { position: absolute; bottom: 10px; right: 14px; margin: 0; font-size: 11px; opacity: 0.5; }
 #main-menu .screen-panel { position: relative; }
+
+/* Minimap, top left. */
+#minimap {
+  position: fixed;
+  top: 10px;
+  left: 10px;
+  width: 200px;
+  height: 200px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  background: #1a1d22;
+  cursor: crosshair;
+  z-index: 5;
+}
+body.in-menu #minimap { display: none; }

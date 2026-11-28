@@ -8,7 +8,7 @@ use vs_mesh::{BinaryGreedyMesher, Mesher, Quad};
 use vs_render::{Frustum, Instance, MeshId, RenderQueue};
 use vs_voxel::chunk::chunk_origin;
 use vs_voxel::features::{Tree, TreeParams, place_trees};
-use vs_voxel::terrain::{RiverParams, TerrainGen, TerrainPalette};
+use vs_voxel::terrain::{OreKind, OreParams, RiverParams, TerrainGen, TerrainPalette};
 use vs_voxel::{BlockDef, BlockId, BlockRegistry, ChunkPos, VoxelWorld};
 use vs_voxel_adapters::{PaddedChunk, quads_to_mesh};
 
@@ -73,6 +73,36 @@ impl WorldBounds {
     }
 }
 
+/// Iron and gold deposits from world generation (for the minimap; mined ones stay listed
+/// until `deposit_left` says otherwise).
+#[derive(Resource, Debug, Default, Clone)]
+pub struct OreDeposits(pub Vec<OreDeposit>);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OreDeposit {
+    /// Centre column and the top of its mound.
+    pub center: IVec3,
+    pub radius: i32,
+    pub gold: bool,
+}
+
+impl OreDeposit {
+    /// Ore blocks still in the deposit (0 = mined out).
+    pub fn remaining(&self, world: &VoxelWorld, blocks: &Blocks) -> u32 {
+        let r = self.radius;
+        let ore = if self.gold { blocks.gold_ore } else { blocks.iron_ore };
+        let mut n = 0;
+        for z in -r..=r {
+            for x in -r..=r {
+                for y in -6..=1 {
+                    n += (world.get(self.center + IVec3::new(x, y, z)) == ore) as u32;
+                }
+            }
+        }
+        n
+    }
+}
+
 /// All trees, indexed by position in the list (the index is the tree's id).
 #[derive(Resource, Debug, Default)]
 pub struct Forest {
@@ -113,6 +143,7 @@ impl WorldPlugin {
             }),
             flat_area: Some((0.0, 0.0, 12.0)),
             biomes: None,
+            ore_nodes: w.ore_nodes.then_some(OreParams { cell: 44, chance: 0.22, gold_share: 0.34, keep_clear: 30.0 }),
         };
         if let crate::maps::MapChoice::Painted(m) = &config.map {
             terrain.biomes = Some(std::sync::Arc::new(w.fit(m)));
@@ -190,6 +221,18 @@ impl Plugin for WorldPlugin {
         app.world.insert_resource(blocks);
         app.world.insert_resource(b);
         app.world.insert_resource(world);
+        let (lo, hi) = (b.min_block(), b.max_block());
+        let deposits = self
+            .terrain
+            .ore_nodes_in((lo.x + 2, lo.z + 2), (hi.x - 2, hi.z - 2))
+            .into_iter()
+            .map(|n| OreDeposit {
+                center: IVec3::new(n.x, self.terrain.column(n.x, n.z).height, n.z),
+                radius: n.radius,
+                gold: n.kind == OreKind::Gold,
+            })
+            .collect();
+        app.world.insert_resource(OreDeposits(deposits));
         app.world.insert_resource(Forest { trees });
         // Same quads as the classic GreedyMesher (tests/meshing.rs checks), several times faster.
         app.world.insert_resource(ActiveMesher(Box::new(BinaryGreedyMesher)));

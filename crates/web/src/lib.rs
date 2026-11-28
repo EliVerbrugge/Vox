@@ -33,6 +33,9 @@ struct State {
     last_resources: String,
     last_gameover: String,
     last_jobs: String,
+    /// Minimap terrain version last uploaded, and the offscreen canvas holding it.
+    minimap_version: u32,
+    minimap_terrain: Option<HtmlCanvasElement>,
     /// Settings of the current game (reused by Restart).
     config: vs_game::maps::GameConfig,
     screen: menus::Screen,
@@ -297,6 +300,8 @@ async fn run() -> Result<(), String> {
         last_resources: String::new(),
         last_gameover: String::new(),
         last_jobs: String::new(),
+        minimap_version: u32::MAX,
+        minimap_terrain: None,
         config,
         screen: menus::Screen::None,
         editor: None,
@@ -451,6 +456,8 @@ fn frame(s: &mut State) {
             }
         }
     }
+
+    draw_minimap(s);
 
     // Selected building card (hidden while an order bubble is up, so they don't overlap).
     let card = s.app.world.resource::<HudState>().building.clone();
@@ -881,6 +888,34 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         })?;
     }
 
+    // Minimap: click or drag to look somewhere else.
+    if let Some(c) = document.get_element_by_id("minimap") {
+        let look = |st: &mut State, e: &MouseEvent| {
+            let Some(c) = e.target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) else { return };
+            let at = vs_core::glam::Vec2::new(
+                e.offset_x() as f32 / c.client_width().max(1) as f32,
+                e.offset_y() as f32 / c.client_height().max(1) as f32,
+            );
+            let world = st.app.world.resource::<vs_game::minimap::Minimap>().to_world(at);
+            let mut cam = st.app.world.resource_mut::<vs_game::controls::RtsCamera>();
+            cam.focus.x = world.x;
+            cam.focus.z = world.y;
+        };
+        let target: &web_sys::EventTarget = c.as_ref();
+        let s = state.clone();
+        listen(target, "mousedown", move |e: MouseEvent| {
+            e.prevent_default();
+            e.stop_propagation();
+            with_state(&s, |st| look(st, &e));
+        })?;
+        let s = state.clone();
+        listen(target, "mousemove", move |e: MouseEvent| {
+            if e.buttons() & 1 != 0 {
+                with_state(&s, |st| look(st, &e));
+            }
+        })?;
+    }
+
     // Map maker painting.
     if let Some(c) = document.get_element_by_id("editor-canvas") {
         let target: &web_sys::EventTarget = c.as_ref();
@@ -955,4 +990,70 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         }
     }
     Ok(())
+}
+
+/// Draw the minimap: the terrain picture (re-uploaded only when it changes) plus markers.
+fn draw_minimap(s: &mut State) {
+    use vs_game::minimap::{MarkerKind, Minimap, SIZE};
+    let Some(canvas) = doc().and_then(|d| d.get_element_by_id("minimap")).and_then(|e| e.dyn_into::<HtmlCanvasElement>().ok()) else {
+        return;
+    };
+    let ctx2d = |c: &HtmlCanvasElement| c.get_context("2d").ok().flatten().and_then(|c| c.dyn_into::<web_sys::CanvasRenderingContext2d>().ok());
+    let map = s.app.world.resource::<Minimap>();
+    if map.pixels.is_empty() {
+        return;
+    }
+    if s.minimap_version != map.version {
+        s.minimap_version = map.version;
+        let off = s.minimap_terrain.get_or_insert_with(|| {
+            let c: HtmlCanvasElement = doc().unwrap().create_element("canvas").unwrap().unchecked_into();
+            c.set_width(SIZE);
+            c.set_height(SIZE);
+            c
+        });
+        if let (Some(ctx), Ok(img)) = (ctx2d(off), web_sys::ImageData::new_with_u8_clamped_array_and_sh(wasm_bindgen::Clamped(&map.pixels), SIZE, SIZE)) {
+            let _ = ctx.put_image_data(&img, 0.0, 0.0);
+        }
+    }
+    let (Some(ctx), Some(terrain)) = (ctx2d(&canvas), s.minimap_terrain.as_ref()) else { return };
+    let (w, h) = (canvas.width() as f64, canvas.height() as f64);
+    ctx.set_image_smoothing_enabled(false);
+    let _ = ctx.draw_image_with_html_canvas_element_and_dw_and_dh(terrain, 0.0, 0.0, w, h);
+    // Units first, then the more important markers on top.
+    let style = |k: MarkerKind| match k {
+        MarkerKind::Worker => ("#ffe066", 2.0),
+        MarkerKind::Soldier => ("#7aa8ff", 2.5),
+        MarkerKind::Enemy => ("#ff4040", 2.5),
+        MarkerKind::Iron => ("#d9825b", 4.5),
+        MarkerKind::Gold => ("#ffd21f", 4.5),
+        MarkerKind::Keep => ("#ffffff", 5.0),
+    };
+    let order = [MarkerKind::Worker, MarkerKind::Soldier, MarkerKind::Enemy, MarkerKind::Iron, MarkerKind::Gold, MarkerKind::Keep];
+    for kind in order {
+        let (color, r) = style(kind);
+        ctx.set_fill_style_str(color);
+        ctx.set_stroke_style_str("rgba(0,0,0,0.75)");
+        for m in map.markers.iter().filter(|m| m.kind == kind) {
+            let (x, y) = (m.at[0] as f64 * w, m.at[1] as f64 * h);
+            ctx.begin_path();
+            if matches!(kind, MarkerKind::Iron | MarkerKind::Gold | MarkerKind::Keep) {
+                // Diamonds for places, dots for units.
+                ctx.move_to(x, y - r);
+                ctx.line_to(x + r, y);
+                ctx.line_to(x, y + r);
+                ctx.line_to(x - r, y);
+                ctx.close_path();
+                ctx.fill();
+                ctx.stroke();
+            } else {
+                let _ = ctx.arc(x, y, r, 0.0, std::f64::consts::TAU);
+                ctx.fill();
+            }
+        }
+    }
+    let [vx, vy, hw, hh] = map.view;
+    ctx.set_stroke_style_str("rgba(255,255,255,0.85)");
+    ctx.set_line_width(1.5);
+    ctx.stroke_rect((vx - hw) as f64 * w, (vy - hh) as f64 * h, (hw * 2.0) as f64 * w, (hh * 2.0) as f64 * h);
+    ctx.set_line_width(1.0);
 }

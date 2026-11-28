@@ -43,6 +43,8 @@ pub struct WorldSettings {
     pub keep_hp: f32,
     /// Enemies appear on a ring this far from the keep.
     pub spawn_radius: f32,
+    /// Iron and gold deposits on the surface (marked on the minimap).
+    pub ore_nodes: bool,
 }
 
 impl Default for WorldSettings {
@@ -58,6 +60,7 @@ impl Default for WorldSettings {
             keep_height: 6,
             keep_hp: 300.0,
             spawn_radius: 160.0,
+            ore_nodes: true,
         }
     }
 }
@@ -75,6 +78,7 @@ impl WorldSettings {
         keep_height: 4,
         keep_hp: 200.0,
         spawn_radius: 105.0,
+        ore_nodes: false,
     };
 
     /// World size in blocks (square).
@@ -106,6 +110,7 @@ impl WorldSettings {
             keep_height: self.keep_height.clamp(3, 12),
             keep_hp: f(self.keep_hp, 10.0, 100_000.0),
             spawn_radius: f(self.spawn_radius, 30.0, self.half_chunks.clamp(2, 12) as f32 * 32.0 - 8.0),
+            ore_nodes: self.ore_nodes,
         }
     }
 }

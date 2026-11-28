@@ -15,6 +15,7 @@ pub mod hud;
 pub mod keep;
 pub mod maps;
 pub mod menu;
+pub mod minimap;
 pub mod military;
 pub mod nav;
 pub mod orders;
@@ -82,7 +83,8 @@ pub fn build_app_with(config: &maps::GameConfig) -> App {
         .add_plugin(menu::MenuPlugin)
         .add_plugin(draw::DrawPlugin)
         .add_plugin(effects::EffectsPlugin)
-        .add_plugin(hud::HudPlugin);
+        .add_plugin(hud::HudPlugin)
+        .add_plugin(minimap::MinimapPlugin);
     // Everything generated so far is reproducible from the config; track edits from here on.
     app.world.resource_mut::<vs_voxel::VoxelWorld>().start_tracking();
     app
