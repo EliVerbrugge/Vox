@@ -55,6 +55,8 @@ const KEEP_DAMAGE_FACTOR: f32 = 1.5;
 const TURRET_REACH: f32 = 1.8;
 /// Enemies this close (horizontally) to a turret leave their path and go for it.
 const TURRET_AGGRO: f32 = 6.0;
+/// How far in from the map edge waves appear.
+const CORNER_INSET: i32 = 20;
 const FIRST_INTERMISSION: f32 = 480.0;
 const INTERMISSION: f32 = 60.0;
 const SEPARATION_RADIUS: f32 = 0.9;
@@ -89,6 +91,7 @@ fn wave_director(
     mut fx: ResMut<Effects>,
     mut ids: ResMut<vs_core::NetIds>,
     config: Res<GameConfig>,
+    bounds: Res<crate::world::WorldBounds>,
     enemies: Query<(), With<Enemy>>,
 ) {
     let settings = &config.enemies;
@@ -106,7 +109,9 @@ fn wave_director(
         WavePhase::Intermission { remaining } => WavePhase::Intermission { remaining: remaining - dt },
         WavePhase::Spawning { left: 0, .. } => WavePhase::Fighting,
         WavePhase::Spawning { left, timer } if timer <= 0.0 => {
-            spawn_enemy(&mut commands, &keep, &nav, &mut rng, settings.wave_hp(waves.wave), config.world.spawn_radius, &mut fx, ids.allocate());
+            // Each enemy comes from the next corner of the map in turn.
+            let corner = spawn_corners(&bounds)[(left % 4) as usize];
+            spawn_enemy(&mut commands, &keep, &nav, &mut rng, settings.wave_hp(waves.wave), corner, config.world.spawn_radius, &mut fx, ids.allocate());
             WavePhase::Spawning { left: left - 1, timer: 0.5 }
         }
         WavePhase::Spawning { left, timer } => WavePhase::Spawning { left, timer: timer - dt },
@@ -115,14 +120,33 @@ fn wave_director(
     };
 }
 
+/// Where waves come from: a point near each corner of the map, inset from the edge.
+pub fn spawn_corners(bounds: &crate::world::WorldBounds) -> [Vec2; 4] {
+    let (lo, hi) = (bounds.min_block(), bounds.max_block());
+    let inset = CORNER_INSET;
+    let (x0, x1) = ((lo.x + inset) as f32, (hi.x - inset) as f32);
+    let (z0, z1) = ((lo.z + inset) as f32, (hi.z - inset) as f32);
+    [Vec2::new(x0, z0), Vec2::new(x1, z0), Vec2::new(x1, z1), Vec2::new(x0, z1)]
+}
+
 #[allow(clippy::too_many_arguments)]
-fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, radius: f32, fx: &mut Effects, id: NetId) {
-    // Pick a reachable point on a ring around the keep.
-    for _ in 0..16 {
+fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, corner: Vec2, radius: f32, fx: &mut Effects, id: NetId) {
+    // A reachable spot near the corner (right at the corner may be water or a mountain), widening
+    // the search a little each try.
+    let mut spots: Vec<Vec2> = (0..24)
+        .map(|i| {
+            let spread = 6.0 + i as f32 * 2.0;
+            corner + Vec2::new(rng.range(-spread, spread), rng.range(-spread, spread))
+        })
+        .collect();
+    // Failing that (an odd painted map), somewhere on a ring around the keep.
+    let k = keep.center();
+    spots.extend((0..16).map(|_| {
         let a = rng.range(0.0, std::f32::consts::TAU);
-        let p = keep.center() + Vec3::new(dmath::cos(a), 0.0, dmath::sin(a)) * radius;
-        let column = IVec2::new(p.x.floor() as i32, p.z.floor() as i32);
-        let Some(pos) = nav.enemy_spawn(column) else { continue };
+        Vec2::new(k.x, k.z) + Vec2::new(dmath::cos(a), dmath::sin(a)) * radius
+    }));
+    for p in spots {
+        let Some(pos) = nav.enemy_spawn(IVec2::new(p.x.floor() as i32, p.y.floor() as i32)) else { continue };
         commands.spawn(enemy_bundle(id, pos, Health::new(hp)));
         fx.poof(pos + Vec3::Y * 0.8, [0.55, 0.45, 0.5, 1.0]);
         return;
@@ -218,9 +242,11 @@ fn enemy_ai(
                     enemy.attack_cooldown = ATTACK_INTERVAL;
                 }
             } else {
+                // Where the flow field says to go next (its height tells us whether to climb).
+                let step = if seek.is_some() { None } else { nav.flow_step(body.position) };
                 let mut dir = match seek {
                     Some(t) => (Vec2::new(t.x, t.z) - here).normalize_or_zero(),
-                    None => nav.flow_step(body.position).map_or(Vec2::ZERO, |to| Navigation::heading(body.position, to)),
+                    None => step.map_or(Vec2::ZERO, |to| Navigation::heading(body.position, to)),
                 };
                 if dir == Vec2::ZERO {
                     let k = keep.center();
@@ -243,14 +269,22 @@ fn enemy_ai(
 
                 // Stuck against a wall: dig through whatever is in the way.
                 if enemy.stuck > 0.7 && enemy.attack_cooldown <= 0.0 {
-                    let ahead = body.position + Vec3::new(dir.x, 0.0, dir.y) * (ENEMY_HALF.x + 0.45);
-                    for dy in [0.5, 1.5] {
-                        let v = (ahead + Vec3::Y * dy).floor().as_ivec3();
-                        if registry.is_solid(world.get(v)) {
-                            digs.push(v);
-                            enemy.attack_cooldown = ATTACK_INTERVAL;
-                            break;
-                        }
+                    let feet = body.position.floor().as_ivec3();
+                    let ahead = (body.position + Vec3::new(dir.x, 0.0, dir.y) * (ENEMY_HALF.x + 0.45)).floor().as_ivec3();
+                    let ahead = IVec3::new(ahead.x, feet.y, ahead.z);
+                    // The path leads up more than a jump (out of a trench, up a cliff): cut a
+                    // staircase. Leave the block ahead at foot level as the step, clear the two
+                    // above it to stand on it, and clear the space overhead to jump onto it.
+                    // Otherwise (a wall on the level, a door) dig straight through.
+                    let climb = step.is_some_and(|to| to.y - body.position.y >= 1.5);
+                    let order: &[IVec3] = if climb {
+                        &[feet + IVec3::new(0, 2, 0), ahead + IVec3::Y, ahead + IVec3::new(0, 2, 0)]
+                    } else {
+                        &[ahead, ahead + IVec3::Y]
+                    };
+                    if let Some(&v) = order.iter().find(|&&v| registry.is_solid(world.get(v))) {
+                        digs.push(v);
+                        enemy.attack_cooldown = ATTACK_INTERVAL;
                     }
                 }
             }

@@ -2063,7 +2063,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vs-combat"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bevy_ecs",
  "vs-core",
@@ -2071,7 +2071,7 @@ dependencies = [
 
 [[package]]
 name = "vs-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bevy_ecs",
  "glam 0.34.3",
@@ -2081,11 +2081,11 @@ dependencies = [
 
 [[package]]
 name = "vs-economy"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "vs-game"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bevy_ecs",
  "log",
@@ -2106,21 +2106,21 @@ dependencies = [
 
 [[package]]
 name = "vs-jobs"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "vs-core",
 ]
 
 [[package]]
 name = "vs-mesh"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "vs-core",
 ]
 
 [[package]]
 name = "vs-nav"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bevy_ecs",
  "vs-core",
@@ -2128,7 +2128,7 @@ dependencies = [
 
 [[package]]
 name = "vs-net-protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2138,7 +2138,7 @@ dependencies = [
 
 [[package]]
 name = "vs-physics"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bevy_ecs",
  "vs-core",
@@ -2146,7 +2146,7 @@ dependencies = [
 
 [[package]]
 name = "vs-power"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bevy_ecs",
  "vs-core",
@@ -2154,7 +2154,7 @@ dependencies = [
 
 [[package]]
 name = "vs-render"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bevy_ecs",
  "bytemuck",
@@ -2165,7 +2165,7 @@ dependencies = [
 
 [[package]]
 name = "vs-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -2180,7 +2180,7 @@ dependencies = [
 
 [[package]]
 name = "vs-voxel"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bevy_ecs",
  "vs-core",
@@ -2188,7 +2188,7 @@ dependencies = [
 
 [[package]]
 name = "vs-voxel-adapters"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bevy_ecs",
  "vs-core",
@@ -2201,7 +2201,7 @@ dependencies = [
 
 [[package]]
 name = "vs-web"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "console_error_panic_hook",
  "console_log",

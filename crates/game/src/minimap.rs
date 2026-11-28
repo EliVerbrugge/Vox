@@ -33,6 +33,7 @@ pub enum MarkerKind {
     Enemy,
     Cart,
     Boat,
+    Spawn,
 }
 
 /// A point on the minimap, in 0..1 map coordinates (x right, y down = +z).
@@ -92,6 +93,7 @@ fn update_minimap(
     blocks: Res<Blocks>,
     deposits: Res<OreDeposits>,
     keep: Res<Keep>,
+    bounds: Res<WorldBounds>,
     camera: Res<RtsCamera>,
     mut map: ResMut<Minimap>,
     units: Query<(&CharacterBody, Option<&Worker>, Option<&Soldier>, Option<&Enemy>, Option<&crate::transport::Cart>)>,
@@ -127,6 +129,9 @@ fn update_minimap(
     }
     for p in &boats {
         markers.push(Marker { kind: MarkerKind::Boat, at: m.to_map(p.0) });
+    }
+    for c in crate::enemy::spawn_corners(&bounds) {
+        markers.push(Marker { kind: MarkerKind::Spawn, at: m.to_map(Vec3::new(c.x, 0.0, c.y)) });
     }
     markers.push(Marker { kind: MarkerKind::Keep, at: m.to_map(keep.center()) });
     m.markers = markers;

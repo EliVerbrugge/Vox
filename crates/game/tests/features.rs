@@ -140,7 +140,8 @@ fn soldiers_fight_off_enemies() {
     let mut q = app.world.query_filtered::<(), With<vs_game::military::Soldier>>();
     assert_eq!(q.iter(&app.world).count(), 4, "recruited");
     send(&mut app, PlayerCommand::CallWave);
-    run(&mut app, 90.0);
+    // Enemies walk in from the corners of the map (~330 blocks) before the fight starts.
+    run(&mut app, 200.0);
     assert!(app.world.resource::<GameStats>().enemies_killed >= 3, "soldiers killed enemies: {}", app.world.resource::<GameStats>().enemies_killed);
 }
 
@@ -472,4 +473,46 @@ fn second_keep_upgrade_unlocks_logistics() {
     send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::CartDepot, column: IVec2::new(8, 8) });
     run(&mut app, 0.5);
     assert_eq!(depots(&mut app), 1, "cart depot placed after the upgrade");
+}
+
+#[test]
+fn maps_have_plateaus_caves_and_waterfalls() {
+    use vs_game::maps::{GameConfig, WorldSettings};
+    use vs_game::world::{TerrainFeatures, WorldPlugin};
+    let on = WorldPlugin::default().terrain;
+    let off = WorldPlugin::for_config(&GameConfig { world: WorldSettings { terrain_features: false, ..Default::default() }, ..Default::default() }).terrain;
+    // Plateaus: big areas raised well above the plain, with sheer cliffs.
+    let (mut raised, mut cliffs) = (0, 0);
+    for z in (-250..250).step_by(2) {
+        for x in (-250..250).step_by(2) {
+            let (a, b) = (on.column(x, z).height, off.column(x, z).height);
+            if a >= b + 6 {
+                raised += 1;
+                if a - on.column(x + 1, z).height >= 6 || a - on.column(x, z + 1).height >= 6 {
+                    cliffs += 1;
+                }
+            }
+            if x * x + z * z < 40 * 40 {
+                assert_eq!(a, b, "the start area is left alone ({x}, {z})");
+            }
+        }
+    }
+    assert!(raised > 2_000 && cliffs > 50, "plateaus: {raised} raised columns, {cliffs} cliff edges");
+
+    let app = vs_game::build_app();
+    let f = app.world.resource::<TerrainFeatures>().clone();
+    assert!(f.cave_entrances.len() >= 3 && f.waterfalls.len() >= 3, "{} cave entrances, {} waterfalls", f.cave_entrances.len(), f.waterfalls.len());
+    let (world, blocks) = (app.world.resource::<VoxelWorld>(), app.world.resource::<Blocks>());
+    for w in &f.waterfalls {
+        assert_eq!(world.get(*w), blocks.water, "water at the lip of {w:?}");
+    }
+    // Caves: hollow space well below the surface.
+    let mut hollow = 0;
+    for z in (-250..250).step_by(4) {
+        for x in (-250..250).step_by(4) {
+            let top = on.column(x, z).height;
+            hollow += (10..top - 4).filter(|&y| world.get(IVec3::new(x, y, z)).is_air()).count();
+        }
+    }
+    assert!(hollow > 500, "caves underground: {hollow} hollow blocks sampled");
 }

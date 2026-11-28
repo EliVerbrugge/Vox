@@ -52,6 +52,10 @@ pub struct TerrainGen {
     pub ore_nodes: Option<OreParams>,
     /// Extra deposits (cell x, cell z, kind) so every map has enough of each ore.
     pub ore_overrides: Vec<(i32, i32, OreKind)>,
+    /// Plateaus (procedural maps) and caves. Off for worlds from before they existed.
+    pub features: bool,
+    /// Every cell's deposit, worked out once (see [`TerrainGen::cache_ore_nodes`]).
+    pub ore_cache: Option<Arc<std::collections::BTreeMap<(i32, i32), Option<OreNode>>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -158,6 +162,9 @@ impl TerrainGen {
     }
 
     fn node_in_cell(&self, cx: i32, cz: i32) -> Option<OreNode> {
+        if let Some(cached) = self.ore_cache.as_ref().and_then(|c| c.get(&(cx, cz))) {
+            return *cached;
+        }
         let p = self.ore_nodes?;
         let s = self.seed ^ 0x0ae5;
         let (x, z, level) = self.node_spot(cx, cz)?;
@@ -221,6 +228,20 @@ impl TerrainGen {
         self.ore_overrides.extend(added);
     }
 
+    /// Work out every cell's deposit in `min..=max` once (after [`TerrainGen::guarantee_ores`]),
+    /// so terrain generation doesn't recompute them for every column. Doesn't change results.
+    pub fn cache_ore_nodes(&mut self, min: (i32, i32), max: (i32, i32)) {
+        let Some(p) = self.ore_nodes else { return };
+        self.ore_cache = None;
+        let mut cache = std::collections::BTreeMap::new();
+        for cz in min.1.div_euclid(p.cell) - 1..=max.1.div_euclid(p.cell) + 1 {
+            for cx in min.0.div_euclid(p.cell) - 1..=max.0.div_euclid(p.cell) + 1 {
+                cache.insert((cx, cz), self.node_in_cell(cx, cz));
+            }
+        }
+        self.ore_cache = Some(Arc::new(cache));
+    }
+
     /// Every deposit whose centre lies in `min..=max` (x, z), in a fixed order.
     pub fn ore_nodes_in(&self, min: (i32, i32), max: (i32, i32)) -> Vec<OreNode> {
         let Some(p) = self.ore_nodes else { return Vec::new() };
@@ -238,6 +259,57 @@ impl TerrainGen {
         out
     }
 
+    /// Flat-topped mesas, mostly with sheer cliffs (some sides ramp up gently). Kept away from
+    /// the start area.
+    fn plateau(&self, fx: f32, fz: f32, h: f32) -> f32 {
+        let s = self.seed;
+        let keep_d = self.flat_area.map_or(f32::INFINITY, |(cx, cz, _)| ((fx - cx) * (fx - cx) + (fz - cz) * (fz - cz)).sqrt());
+        let away = smoothstep(55.0, 80.0, keep_d);
+        if away <= 0.0 {
+            return h;
+        }
+        let p = fbm(fx / 120.0, fz / 120.0, s ^ 0x9A7E, 2);
+        let ramp = fbm(fx / 45.0, fz / 45.0, s ^ 0x7A39, 2) > 0.3;
+        let edge = if ramp { smoothstep(0.24, 0.40, p) } else if p > 0.32 { 1.0 } else { 0.0 };
+        let t = edge * away;
+        if t <= 0.0 {
+            return h;
+        }
+        let top = self.base_height + 10.0 + (fbm(fx / 400.0, fz / 400.0, s ^ 0x1111, 1) * 3.0).round();
+        h + (h.max(top) - h) * t
+    }
+
+    /// The band of heights caves may hollow out in this column (none near the keep or water).
+    fn cave_band(&self, x: i32, z: i32, col: &Column) -> Option<(i32, i32)> {
+        if !self.features || col.river || col.rock || col.beach {
+            return None;
+        }
+        if let Some(rp) = self.river
+            && col.river_distance < rp.half_width + 8.0
+        {
+            return None;
+        }
+        let (fx, fz) = (x as f32, z as f32);
+        if let Some((cx, cz, _)) = self.flat_area
+            && (fx - cx) * (fx - cx) + (fz - cz) * (fz - cz) < 45.0 * 45.0
+        {
+            return None;
+        }
+        if fbm(fx / 90.0, fz / 90.0, self.seed ^ 0xC0C0, 2) < -0.1 {
+            return None;
+        }
+        let (lo, hi) = ((self.water_level - 14).max(2), col.height - 3);
+        (hi > lo).then_some((lo, hi))
+    }
+
+    /// Is this (underground) block part of a cave tunnel? Two crossing noise fields: tunnels
+    /// wind where both are near zero.
+    pub fn cave_at(&self, x: i32, y: i32, z: i32) -> bool {
+        let (fx, fy, fz) = (x as f32 / 22.0, y as f32 / 9.0, z as f32 / 22.0);
+        // (The second field only matters where the first is near zero: most blocks stop here.)
+        value_noise3(fx, fy, fz, self.seed ^ 0xCA7E).abs() < 0.12 && value_noise3(fx, fy, fz, self.seed ^ 0x7EAC).abs() < 0.12
+    }
+
     fn base_column(&self, x: i32, z: i32) -> Column {
         if let Some(map) = &self.biomes {
             return self.painted_column(map, x, z);
@@ -250,6 +322,10 @@ impl TerrainGen {
         let mask = smoothstep(0.25, 0.65, fbm(fx / 260.0, fz / 260.0, s ^ 0xA5A5, 2));
         let ridge = 1.0 - fbm(fx / 55.0, fz / 55.0, s ^ 0x5A5A, 4).abs();
         h += mask * ridge * ridge * self.mountain_amplitude;
+
+        if self.features {
+            h = self.plateau(fx, fz, h);
+        }
 
         if let Some((cx, cz, r)) = self.flat_area {
             let d = ((fx - cx) * (fx - cx) + (fz - cz) * (fz - cz)).sqrt();
@@ -334,19 +410,42 @@ impl TerrainGen {
     }
 
     pub fn generate_chunk(&self, cp: ChunkPos, pal: &TerrainPalette) -> Chunk {
+        self.generate_chunk_with(cp, pal, &self.columns_for(cp))
+    }
+
+    /// The columns (and cave bands) of a chunk's x/z footprint, row-major. Shared by every chunk
+    /// stacked in that footprint: compute once, generate the whole stack with
+    /// [`TerrainGen::generate_chunk_with`].
+    pub fn columns_for(&self, cp: ChunkPos) -> Vec<(Column, Option<(i32, i32)>)> {
+        let origin = chunk_origin(cp);
+        let mut out = Vec::with_capacity((CHUNK_SIZE * CHUNK_SIZE) as usize);
+        for lz in 0..CHUNK_SIZE {
+            for lx in 0..CHUNK_SIZE {
+                let (x, z) = (origin.x + lx, origin.z + lz);
+                let col = self.column(x, z);
+                out.push((col, self.cave_band(x, z, &col)));
+            }
+        }
+        out
+    }
+
+    pub fn generate_chunk_with(&self, cp: ChunkPos, pal: &TerrainPalette, columns: &[(Column, Option<(i32, i32)>)]) -> Chunk {
         let origin = chunk_origin(cp);
         let mut chunk = Chunk::new(BlockId::AIR);
         let rocky = self.base_height as i32 + (self.mountain_amplitude * 0.45) as i32;
         for lz in 0..CHUNK_SIZE {
             for lx in 0..CHUNK_SIZE {
                 let (x, z) = (origin.x + lx, origin.z + lz);
-                let col = self.column(x, z);
+                let (col, caves) = columns[(lx + lz * CHUNK_SIZE) as usize];
                 let h = col.height;
                 let top_y = if col.river { self.water_level } else { h };
                 for ly in 0..CHUNK_SIZE {
                     let y = origin.y + ly;
                     if y > top_y {
                         break;
+                    }
+                    if caves.is_some_and(|(lo, hi)| (lo..hi).contains(&y)) && self.cave_at(x, y, z) {
+                        continue; // hollowed out (chunks start as air)
                     }
                     let block = if y > h {
                         pal.water
@@ -397,6 +496,17 @@ pub(crate) fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 }
 
 /// Fractal value noise in roughly [-1, 1].
+/// 3D value noise in roughly [-1, 1] (for caves).
+fn value_noise3(x: f32, y: f32, z: f32, seed: u32) -> f32 {
+    let (xi, yi, zi) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+    let s = |t: f32| t * t * (3.0 - 2.0 * t);
+    let (sx, sy, sz) = (s(x - xi as f32), s(y - yi as f32), s(z - zi as f32));
+    let c = |dx: i32, dy: i32, dz: i32| hash3(xi + dx, yi + dy, zi + dz, seed) * 2.0 - 1.0;
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let plane = |dy: i32| lerp(lerp(c(0, dy, 0), c(1, dy, 0), sx), lerp(c(0, dy, 1), c(1, dy, 1), sx), sz);
+    lerp(plane(0), plane(1), sy)
+}
+
 pub(crate) fn fbm(x: f32, z: f32, seed: u32, octaves: u32) -> f32 {
     let (mut sum, mut amp, mut freq, mut norm) = (0.0, 1.0, 1.0, 0.0);
     for o in 0..octaves {

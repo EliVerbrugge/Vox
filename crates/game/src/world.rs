@@ -57,6 +57,13 @@ impl Blocks {
     }
 }
 
+/// Where world generation put cave entrances (top of the ramp) and waterfalls (the lip).
+#[derive(Resource, Debug, Default, Clone)]
+pub struct TerrainFeatures {
+    pub cave_entrances: Vec<IVec3>,
+    pub waterfalls: Vec<IVec3>,
+}
+
 /// Height of water surfaces (rivers, lakes): the top water block is at this y.
 pub const WATER_LEVEL: i32 = 22;
 
@@ -152,6 +159,8 @@ impl WorldPlugin {
             biomes: None,
             ore_nodes: w.ore_nodes.then_some(OreParams { cell: 44, chance: 0.22, gold_share: 0.34, keep_clear: 30.0 }),
             ore_overrides: Vec::new(),
+            ore_cache: None,
+            features: w.terrain_features,
         };
         if let crate::maps::MapChoice::Painted(m) = &config.map {
             terrain.biomes = Some(std::sync::Arc::new(w.fit(m)));
@@ -161,6 +170,7 @@ impl WorldPlugin {
         // Every map gets enough iron and gold, painted or not.
         let (lo, hi) = (bounds.min_block(), bounds.max_block());
         terrain.guarantee_ores((lo.x + 2, lo.z + 2), (hi.x - 2, hi.z - 2), MIN_IRON_DEPOSITS, MIN_GOLD_DEPOSITS);
+        terrain.cache_ore_nodes((lo.x, lo.z), (hi.x, hi.z));
         Self { bounds, terrain }
     }
 }
@@ -210,14 +220,29 @@ impl Plugin for WorldPlugin {
         };
         let mut world = VoxelWorld::new();
         let b = self.bounds;
-        for cy in 0..b.height_chunks {
-            for cz in -b.half_chunks..b.half_chunks {
-                for cx in -b.half_chunks..b.half_chunks {
+        // Each footprint's columns are worked out once and shared by the chunks stacked on it.
+        for cz in -b.half_chunks..b.half_chunks {
+            for cx in -b.half_chunks..b.half_chunks {
+                let columns = self.terrain.columns_for(IVec3::new(cx, 0, cz));
+                for cy in 0..b.height_chunks {
                     let cp = IVec3::new(cx, cy, cz);
-                    world.insert_chunk(cp, self.terrain.generate_chunk(cp, &palette));
+                    world.insert_chunk(cp, self.terrain.generate_chunk_with(cp, &palette, &columns));
                 }
             }
         }
+        // Cave entrances and waterfalls cross chunk borders, so they go in afterwards (before
+        // trees, which then don't grow in them).
+        let (caves, falls) = if self.terrain.features {
+            let clear = Some((0, 0, 40));
+            (
+                vs_voxel::features::place_cave_entrances(&mut world, &self.terrain, b.min_block(), b.max_block(), clear),
+                vs_voxel::features::place_waterfalls(&mut world, &self.terrain, blocks.water, b.min_block(), b.max_block(), clear),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        log::info!("{} cave entrances, {} waterfalls", caves.len(), falls.len());
+        app.world.insert_resource(TerrainFeatures { cave_entrances: caves, waterfalls: falls });
         let trees = place_trees(
             &mut world,
             &self.terrain,
