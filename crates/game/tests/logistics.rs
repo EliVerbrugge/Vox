@@ -132,3 +132,19 @@ fn spending_more_than_is_stored_does_nothing() {
     run(&mut app, 0.5);
     assert_eq!(count::<Building>(&mut app), 2, "40 wood pays for two farms, not three");
 }
+
+#[test]
+fn rows_of_pallets_are_one_order() {
+    let mut app = vs_game::build_app();
+    vs_game::storage::add_to_keep(&mut app.world, WOOD, 60);
+    run(&mut app, 0.5);
+    let columns: Vec<IVec2> = (5..=9).map(|x| IVec2::new(x, 6)).collect();
+    send(&mut app, PlayerCommand::PlaceMany { kind: BuildingKind::Pallet, columns });
+    run(&mut app, 0.5);
+    let orders: Vec<String> = app.world.resource::<vs_game::orders::Orders>().list.iter().filter(|o| !o.permanent).map(|o| o.label.clone()).collect();
+    assert_eq!(orders, vec!["Pallet ×5".to_string()], "one entry in the job panel");
+    run(&mut app, 60.0);
+    assert_eq!(pallets(&mut app).len(), 5, "all five built");
+    let mut q = app.world.query::<&Building>();
+    assert!(q.iter(&app.world).all(|b| b.complete));
+}

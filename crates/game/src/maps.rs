@@ -45,17 +45,20 @@ pub struct WorldSettings {
     pub spawn_radius: f32,
     /// Iron and gold deposits on the surface (marked on the minimap).
     pub ore_nodes: bool,
-    /// Plateaus, caves and waterfalls.
-    pub terrain_features: bool,
+    /// Plateaus, caves and waterfalls, by generation (see `TerrainGen::features`): 0 none,
+    /// 1 as in 0.4.0, 2 current.
+    pub terrain_features: u8,
+    /// Rivers besides the main one (0 to 3), crossing it, so they connect.
+    pub extra_rivers: u8,
 }
 
 impl Default for WorldSettings {
     fn default() -> Self {
         Self {
-            half_chunks: 8,
-            river_x: 58.0,
-            river_amplitude: 26.0,
-            river_wavelength: 320.0,
+            half_chunks: 12,
+            river_x: 87.0,
+            river_amplitude: 39.0,
+            river_wavelength: 480.0,
             river_half_width: 9.0,
             river_islands: true,
             keep_half: 2,
@@ -63,7 +66,8 @@ impl Default for WorldSettings {
             keep_hp: 300.0,
             spawn_radius: 160.0,
             ore_nodes: true,
-            terrain_features: true,
+            terrain_features: 2,
+            extra_rivers: 2,
         }
     }
 }
@@ -82,7 +86,8 @@ impl WorldSettings {
         keep_hp: 200.0,
         spawn_radius: 105.0,
         ore_nodes: false,
-        terrain_features: false,
+        terrain_features: 0,
+        extra_rivers: 0,
     };
 
     /// World size in blocks (square).
@@ -115,7 +120,8 @@ impl WorldSettings {
             keep_hp: f(self.keep_hp, 10.0, 100_000.0),
             spawn_radius: f(self.spawn_radius, 30.0, self.half_chunks.clamp(2, 12) as f32 * 32.0 - 8.0),
             ore_nodes: self.ore_nodes,
-            terrain_features: self.terrain_features,
+            terrain_features: self.terrain_features.min(2),
+            extra_rivers: self.extra_rivers.min(3),
         }
     }
 }
@@ -200,10 +206,10 @@ pub fn painted_from_digits(digits: &str) -> Option<BiomeMap> {
 
 pub fn presets() -> Vec<Preset> {
     vec![
-        Preset { name: "River Valley", description: "Rolling hills, forests and a winding river", map: MapChoice::RiverValley },
-        Preset { name: "Highlands", description: "A grassy hollow ringed by hills and mountains", map: MapChoice::Painted(highlands()) },
-        Preset { name: "Lake Basin", description: "Open plains between two great lakes", map: MapChoice::Painted(lake_basin()) },
-        Preset { name: "Deep Woods", description: "A clearing in thick forest, split by a stream", map: MapChoice::Painted(deep_woods()) },
+        Preset { name: "River Valley", description: "Rolling hills, plateaus and three rivers that meet", map: MapChoice::RiverValley },
+        Preset { name: "Highlands", description: "A grassy hollow ringed by mountains, a river cutting through", map: MapChoice::Painted(highlands()) },
+        Preset { name: "Lake Basin", description: "Open plains between two great lakes joined by a river", map: MapChoice::Painted(lake_basin()) },
+        Preset { name: "Deep Woods", description: "A clearing in thick forest between two crossing streams", map: MapChoice::Painted(deep_woods()) },
     ]
 }
 
@@ -228,6 +234,9 @@ fn highlands() -> BiomeMap {
         m.paint(x, z, 3, Biome::Forest);
     }
     m.paint(42, 42, 2, Biome::Water);
+    // A river from the north edge down through a gap in the mountains to the tarn, and out
+    // to the south-east corner: a way through the ring for boats.
+    river(&mut m, &[(37, 0), (38, 14), (40, 30), (42, 42), (52, 52), (63, 60)]);
     m
 }
 
@@ -241,6 +250,8 @@ fn lake_basin() -> BiomeMap {
         m.paint(x, z, 5, Biome::Forest);
     }
     m.paint(56, 34, 4, Biome::Hills);
+    // The lakes joined by a river round the north-west, with outflows to the map edges.
+    river(&mut m, &[(63, 13), (48, 14), (30, 8), (16, 18), (14, 50), (14, 63)]);
     m
 }
 
@@ -252,7 +263,28 @@ fn deep_woods() -> BiomeMap {
     }
     m.paint(32, 32, 8, Biome::Plains);
     m.paint(10, 54, 4, Biome::Hills);
+    // A second stream crossing the first, south of the clearing.
+    river(&mut m, &[(0, 46), (20, 44), (40, 47), (63, 43)]);
     m
+}
+
+/// Paint a one-cell-wide river through `points` (edge to edge, never cutting corners, so it
+/// stays connected for boats).
+fn river(m: &mut BiomeMap, points: &[(i32, i32)]) {
+    for w in points.windows(2) {
+        let ((mut x, mut z), (x1, z1)) = (w[0], w[1]);
+        m.set(x, z, Biome::Water);
+        while (x, z) != (x1, z1) {
+            // Step along whichever axis is further behind the straight line.
+            let (dx, dz) = (x1 - x, z1 - z);
+            if dx.abs() * (z1 - w[0].1).abs() >= dz.abs() * (x1 - w[0].0).abs() && dx != 0 {
+                x += dx.signum();
+            } else {
+                z += dz.signum();
+            }
+            m.set(x, z, Biome::Water);
+        }
+    }
 }
 
 /// [`GameConfig`] in a form that serializes (for the network and files): painted maps as

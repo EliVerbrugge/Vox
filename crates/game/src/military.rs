@@ -4,7 +4,7 @@
 use bevy_ecs::prelude::*;
 use vs_combat::Health;
 use vs_core::glam::{Vec2, Vec3};
-use vs_core::{Aabb, App, Plugin, Position, Time, dmath};
+use vs_core::{Aabb, App, Plugin, Position, Time};
 use vs_economy::Cost;
 use vs_physics::{CharacterBody, PhysicsConfig, move_and_slide};
 use vs_voxel::{BlockRegistry, VoxelWorld};
@@ -101,7 +101,7 @@ pub fn spawn_recruit(world: &mut World) {
     let keep = world.resource::<Keep>().clone();
     let tick = world.resource::<Time>().tick;
     let a = (tick % 360) as f32 * 0.53 + 1.0;
-    let near = keep.base.as_vec3() + Vec3::new(0.5 + dmath::cos(a) * 3.0, 0.0, 0.5 + dmath::sin(a) * 3.0);
+    let near = keep.spawn_point(a);
     let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
     let pos = Vec3::new(near.x, ground + 0.05, near.z);
     let id = world.resource_mut::<vs_core::NetIds>().allocate();

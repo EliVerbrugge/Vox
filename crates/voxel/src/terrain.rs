@@ -32,6 +32,10 @@ pub struct RiverParams {
     pub half_width: f32,
     /// Scatter small sand islands and rocks along the middle of the channel.
     pub islands: bool,
+    /// Runs east-west (its centre line is a z for each x) instead of north-south.
+    pub along_x: bool,
+    /// Varies the meander noise between rivers (0 for the original river).
+    pub salt: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -41,7 +45,8 @@ pub struct TerrainGen {
     pub base_height: f32,
     pub hill_amplitude: f32,
     pub mountain_amplitude: f32,
-    pub river: Option<RiverParams>,
+    /// Rivers (none on painted maps, which paint their own water).
+    pub rivers: Vec<RiverParams>,
     /// Area flattened to `base_height` (e.g. the starting keep site): centre x, z and radius.
     pub flat_area: Option<(f32, f32, f32)>,
     /// A painted biome map. When set it decides hills, mountains, water and forests (and the
@@ -52,8 +57,10 @@ pub struct TerrainGen {
     pub ore_nodes: Option<OreParams>,
     /// Extra deposits (cell x, cell z, kind) so every map has enough of each ore.
     pub ore_overrides: Vec<(i32, i32, OreKind)>,
-    /// Plateaus (procedural maps) and caves. Off for worlds from before they existed.
-    pub features: bool,
+    /// Plateaus (procedural maps), caves and waterfalls, by generation: 0 none (worlds before
+    /// 0.4.0), 1 the 0.4.0 style (ramped cave entrances, many waterfalls), 2 caves mostly as
+    /// overhangs in mountainsides and fewer waterfalls.
+    pub features: u8,
     /// Every cell's deposit, worked out once (see [`TerrainGen::cache_ore_nodes`]).
     pub ore_cache: Option<Arc<std::collections::BTreeMap<(i32, i32), Option<OreNode>>>>,
 }
@@ -281,12 +288,11 @@ impl TerrainGen {
 
     /// The band of heights caves may hollow out in this column (none near the keep or water).
     fn cave_band(&self, x: i32, z: i32, col: &Column) -> Option<(i32, i32)> {
-        if !self.features || col.river || col.rock || col.beach {
+        if self.features == 0 || col.river || col.rock || col.beach {
             return None;
         }
-        if let Some(rp) = self.river
-            && col.river_distance < rp.half_width + 8.0
-        {
+        let widest = self.rivers.iter().map(|r| r.half_width).fold(0.0, f32::max);
+        if !self.rivers.is_empty() && col.river_distance < widest + 8.0 {
             return None;
         }
         let (fx, fz) = (x as f32, z as f32);
@@ -297,6 +303,14 @@ impl TerrainGen {
         }
         if fbm(fx / 90.0, fz / 90.0, self.seed ^ 0xC0C0, 2) < -0.1 {
             return None;
+        }
+        if self.features >= 2 {
+            // Caves live in the hills and mountains, where they break out of the slopes.
+            if col.height < self.base_height as i32 + 6 {
+                return None;
+            }
+            let (lo, hi) = (self.water_level + 1, col.height - 2);
+            return (hi > lo).then_some((lo, hi));
         }
         let (lo, hi) = ((self.water_level - 14).max(2), col.height - 3);
         (hi > lo).then_some((lo, hi))
@@ -323,7 +337,7 @@ impl TerrainGen {
         let ridge = 1.0 - fbm(fx / 55.0, fz / 55.0, s ^ 0x5A5A, 4).abs();
         h += mask * ridge * ridge * self.mountain_amplitude;
 
-        if self.features {
+        if self.features > 0 {
             h = self.plateau(fx, fz, h);
         }
 
@@ -336,10 +350,14 @@ impl TerrainGen {
         let mut river = false;
         let mut river_distance = f32::INFINITY;
         let mut island: Option<(i32, bool)> = None;
-        if let Some(rp) = self.river {
-            let wobble = fbm(fz / 40.0, 0.5, s ^ 0x1234, 2) * rp.amplitude * 0.3;
-            let center = rp.x_offset + vs_core::dmath::sin(fz / rp.wavelength * std::f32::consts::TAU) * rp.amplitude + wobble;
-            river_distance = (fx - center).abs();
+        // The river whose channel is nearest (with one river: just that one, as always).
+        let nearest = self
+            .rivers
+            .iter()
+            .map(|rp| (rp, self.river_distance(rp, fx, fz)))
+            .min_by(|a, b| (a.1 - a.0.half_width).total_cmp(&(b.1 - b.0.half_width)));
+        if let Some((&rp, distance)) = nearest {
+            river_distance = distance;
             let bank = rp.half_width + 7.0;
             if river_distance < rp.half_width {
                 river = true;
@@ -366,8 +384,16 @@ impl TerrainGen {
             return Column { height: top, river: false, river_distance, beach: !rock, rock, ore: None };
         }
         let height = if river { h as i32 } else { (h.round() as i32).max(self.water_level) };
-        let beach = river || river_distance < self.river.map_or(0.0, |r| r.half_width + 2.0);
+        let beach = river || nearest.is_some_and(|(rp, d)| d < rp.half_width + 2.0);
         Column { height, river, river_distance, beach, rock: false, ore: None }
+    }
+
+    /// Distance from (x, z) to a river's centre line. Rivers meander along z (or along x).
+    fn river_distance(&self, rp: &RiverParams, fx: f32, fz: f32) -> f32 {
+        let (along, across) = if rp.along_x { (fx, fz) } else { (fz, fx) };
+        let wobble = fbm(along / 40.0, 0.5, self.seed ^ 0x1234 ^ rp.salt, 2) * rp.amplitude * 0.3;
+        let center = rp.x_offset + vs_core::dmath::sin(along / rp.wavelength * std::f32::consts::TAU) * rp.amplitude + wobble;
+        (across - center).abs()
     }
 
     fn painted_column(&self, map: &BiomeMap, x: i32, z: i32) -> Column {

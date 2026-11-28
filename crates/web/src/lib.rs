@@ -543,13 +543,14 @@ fn frame(s: &mut State) {
         for o in &orders {
             let done = o.total.saturating_sub(o.remaining);
             let pct = if o.total > 0 { done as f32 / o.total as f32 * 100.0 } else { 0.0 };
-            let cap = o.cap.map_or("all".to_string(), |c| c.to_string());
+            // "all" only when every worker is on this job; otherwise real numbers.
+            let busy = if o.all_workers > 0 && o.workers >= o.all_workers { "all".to_string() } else { o.workers.to_string() };
+            let cap = o.limit;
             let cancel = if o.permanent { String::new() } else { format!(r#"<button class="x" data-ui="order:cancel:{}" title="Cancel">✕</button>"#, o.id) };
             jobs_html.push_str(&format!(
-                r#"<div class="job"><div class="job-head"><b>{}</b><span class="job-count">{done}/{}</span></div><div class="job-bar"><div style="width:{pct:.0}%"></div></div><div class="job-ctrl"><span title="Workers on it / allowed">👷 {} / {cap}</span><button data-ui="order:capdown:{id}" title="Fewer workers">−</button><button data-ui="order:capup:{id}" title="More workers">+</button><span class="grow"></span><button data-ui="order:up:{id}" title="Higher priority">▲</button><button data-ui="order:down:{id}" title="Lower priority">▼</button>{cancel}</div></div>"#,
+                r#"<div class="job"><div class="job-head"><b>{}</b><span class="job-count">{done}/{}</span></div><div class="job-bar"><div style="width:{pct:.0}%"></div></div><div class="job-ctrl"><span title="Workers on it / allowed (set a limit with − and +)">👷 {busy} / {cap}</span><button data-ui="order:capdown:{id}" title="Fewer workers">−</button><button data-ui="order:capup:{id}" title="More workers">+</button><span class="grow"></span><button data-ui="order:up:{id}" title="Higher priority">▲</button><button data-ui="order:down:{id}" title="Lower priority">▼</button>{cancel}</div></div>"#,
                 escape(&o.label),
                 o.total,
-                o.workers,
                 id = o.id,
             ));
         }

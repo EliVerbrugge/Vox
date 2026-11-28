@@ -33,6 +33,7 @@ fn every_released_save_format_still_loads_and_plays() {
     assert!(files.iter().any(|(n, _)| n == "0.2.0.json"));
     assert!(files.iter().any(|(n, _)| n == "0.3.0.json"));
     assert!(files.iter().any(|(n, _)| n == "0.4.0.json"));
+    assert!(files.iter().any(|(n, _)| n == "0.5.0.json"));
     for (name, json) in files {
         let parsed = save::parse(&json).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(parsed.version, save::VERSION, "{name}: upgraded to the current version");
@@ -136,7 +137,8 @@ fn enemies_smash_turrets_in_their_way() {
     assert!(q.iter(&app.world).any(|b| b.complete), "turret built");
     assert_eq!(turrets(&mut app), 1);
     app.world.resource_mut::<CommandQueue>().push(PlayerCommand::CallWave);
-    run(&mut app, 150.0);
+    // Enemies walk in from the map corners first (~500 blocks).
+    run(&mut app, 320.0);
     assert_eq!(turrets(&mut app), 0, "enemies broke the turret's pillar");
 }
 

@@ -5,7 +5,7 @@ use std::time::Instant;
 #[test]
 #[ignore]
 fn timing() {
-    for (name, world) in [("legacy 256", vs_game::maps::WorldSettings::LEGACY), ("new 512", vs_game::maps::WorldSettings::default())] {
+    for (name, world) in [("legacy 256", vs_game::maps::WorldSettings::LEGACY), ("default (768)", vs_game::maps::WorldSettings::default())] {
         let cfg = vs_game::maps::GameConfig { world, ..Default::default() };
         let t = Instant::now();
         let p = vs_game::world::WorldPlugin::for_config(&cfg);

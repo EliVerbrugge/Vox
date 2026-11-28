@@ -51,6 +51,16 @@ impl Keep {
         (dx * dx + dz * dz).sqrt()
     }
 
+    /// Where a unit leaving the keep appears: on a square ring just outside the footprint (never
+    /// on the roof), in direction `angle` (radians). The y is the keep's floor; callers put it on
+    /// the ground.
+    pub fn spawn_point(&self, angle: f32) -> Vec3 {
+        let (c, s) = (vs_core::dmath::cos(angle), vs_core::dmath::sin(angle));
+        let r = self.half as f32 + 2.0;
+        let scale = r / c.abs().max(s.abs()).max(1e-3);
+        self.base.as_vec3() + Vec3::new(0.5 + c * scale, 0.0, 0.5 + s * scale)
+    }
+
     pub fn destroyed(&self) -> bool {
         self.hp <= 0.0
     }

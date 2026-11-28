@@ -296,28 +296,49 @@ pub fn footprints(world: &mut World) -> Vec<(IVec2, IVec2)> {
 
 /// Command handler: place a building blueprint if it's unlocked, fits and is affordable.
 pub fn place(world: &mut World, kind: BuildingKind, column: IVec2) {
-    if world.resource::<crate::keep::Keep>().level < kind.keep_level() {
+    place_in(world, kind, column, None);
+}
+
+/// Command handler: place a 1×1 building (pallets) at each column, skipping the ones that
+/// don't fit or can't be afforded. They share one entry in the job panel.
+pub fn place_many(world: &mut World, kind: BuildingKind, columns: &[IVec2]) {
+    if kind.footprint() != IVec2::ONE || columns.is_empty() {
         return;
+    }
+    let label = if columns.len() == 1 { kind.name().to_string() } else { format!("{} ×{}", kind.name(), columns.len()) };
+    let group = world.resource_mut::<crate::orders::Orders>().create(label, 0);
+    let max = (crate::workers::MAX_AREA * crate::workers::MAX_AREA) as usize;
+    for &c in columns.iter().take(max) {
+        place_in(world, kind, c, Some(group));
+    }
+}
+
+/// Place one blueprint; its supply and construction go into order `group` (or a new one).
+fn place_in(world: &mut World, kind: BuildingKind, column: IVec2, group: Option<u32>) -> bool {
+    if world.resource::<crate::keep::Keep>().level < kind.keep_level() {
+        return false;
     }
     let taken = footprints(world);
     let placement = crate::workers::with_planner(world, |p| plan(kind, column, p, &taken));
-    let Ok(placement) = placement else { return };
+    let Ok(placement) = placement else { return false };
     if !world.resource::<Stockpile>().0.can_afford(&kind.cost()) {
-        return;
+        return false;
     }
     // The blueprint waits for its materials; workers fetch them from storage.
     let (site, radius) = (placement.origin, kind.footprint().max_element() / 2 + 1);
     let id = spawn_blueprint(world, kind, placement, false);
-    crate::storage::request(world, &kind.cost(), site, radius, crate::storage::DemandAction::Building(id.0));
+    let group = group.unwrap_or_else(|| world.resource_mut::<crate::orders::Orders>().create(kind.name(), 0));
+    crate::storage::request_in(world, &kind.cost(), site, radius, crate::storage::DemandAction::Building(id.0), Some(group))
 }
 
-/// All of a blueprint's materials have arrived: workers can start building it.
-pub fn supplied(world: &mut World, id: NetId) {
+/// All of a blueprint's materials have arrived: workers can start building it, in the same
+/// order that brought its materials.
+pub fn supplied(world: &mut World, id: NetId, group: u32) {
     let Some((e, b)) = find(world, id) else { return };
     if b.supplied {
         return;
     }
-    crate::workers::post_construction(world, b.kind.name(), &b.blocks);
+    crate::workers::post_construction_in(world, Some(group), b.kind.name(), &b.blocks);
     if let Some(mut b) = world.get_mut::<Building>(e) {
         b.supplied = true;
     }

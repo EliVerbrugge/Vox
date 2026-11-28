@@ -148,13 +148,7 @@ impl WorldPlugin {
             base_height: 26.0,
             hill_amplitude: 7.0,
             mountain_amplitude: 34.0,
-            river: Some(RiverParams {
-                x_offset: w.river_x,
-                amplitude: w.river_amplitude,
-                wavelength: w.river_wavelength,
-                half_width: w.river_half_width,
-                islands: w.river_islands,
-            }),
+            rivers: rivers(&w),
             flat_area: Some((0.0, 0.0, 12.0)),
             biomes: None,
             ore_nodes: w.ore_nodes.then_some(OreParams { cell: 44, chance: 0.22, gold_share: 0.34, keep_clear: 30.0 }),
@@ -164,7 +158,7 @@ impl WorldPlugin {
         };
         if let crate::maps::MapChoice::Painted(m) = &config.map {
             terrain.biomes = Some(std::sync::Arc::new(w.fit(m)));
-            terrain.river = None;
+            terrain.rivers.clear();
         }
         let bounds = WorldBounds { half_chunks: w.half_chunks, height_chunks: 3 };
         // Every map gets enough iron and gold, painted or not.
@@ -232,10 +226,16 @@ impl Plugin for WorldPlugin {
         }
         // Cave entrances and waterfalls cross chunk borders, so they go in afterwards (before
         // trees, which then don't grow in them).
-        let (caves, falls) = if self.terrain.features {
+        let (caves, falls) = if self.terrain.features > 0 {
             let clear = Some((0, 0, 40));
+            // 0.4.0 worlds had ramps down into the caves; now caves open as overhangs in slopes.
+            let caves = if self.terrain.features >= 2 {
+                vs_voxel::features::place_overhangs(&mut world, &self.terrain, b.min_block(), b.max_block(), clear)
+            } else {
+                vs_voxel::features::place_cave_entrances(&mut world, &self.terrain, b.min_block(), b.max_block(), clear)
+            };
             (
-                vs_voxel::features::place_cave_entrances(&mut world, &self.terrain, b.min_block(), b.max_block(), clear),
+                caves,
                 vs_voxel::features::place_waterfalls(&mut world, &self.terrain, blocks.water, b.min_block(), b.max_block(), clear),
             )
         } else {
@@ -339,4 +339,26 @@ fn draw_chunks(meshes: Res<ChunkMeshes>, input: Res<vs_core::Input>, mut rq: Res
             rq.draw(id, Instance::new(Mat4::from_translation(origin), [1.0; 4]));
         }
     }
+}
+
+/// The main river plus `extra_rivers` more, placed from the world size: an east-west river
+/// south of the keep and a north-south one to the west (each crossing the others, so boats can
+/// get between them), then one more north-east.
+fn rivers(w: &crate::maps::WorldSettings) -> Vec<RiverParams> {
+    let half = w.extent() / 2.0;
+    let main = RiverParams {
+        x_offset: w.river_x,
+        amplitude: w.river_amplitude,
+        wavelength: w.river_wavelength,
+        half_width: w.river_half_width,
+        islands: w.river_islands,
+        along_x: false,
+        salt: 0,
+    };
+    let extra = [
+        RiverParams { x_offset: -half * 0.42, amplitude: half * 0.08, wavelength: half * 1.1, half_width: 7.0, islands: true, along_x: true, salt: 0x51 },
+        RiverParams { x_offset: -half * 0.55, amplitude: half * 0.07, wavelength: half * 0.95, half_width: 6.0, islands: false, along_x: false, salt: 0x92 },
+        RiverParams { x_offset: half * 0.6, amplitude: half * 0.07, wavelength: half * 1.3, half_width: 6.0, islands: true, along_x: true, salt: 0xC3 },
+    ];
+    std::iter::once(main).chain(extra.into_iter().take(w.extra_rivers as usize)).collect()
 }

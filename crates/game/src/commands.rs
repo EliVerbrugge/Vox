@@ -30,6 +30,8 @@ pub enum PlayerCommand {
     UpgradeKeep,
     /// Build a cart at this cart depot, or a boat at this dock.
     BuildVehicle { at: NetId },
+    /// Place a 1×1 building (pallets) at each of these columns, as one order.
+    PlaceMany { kind: BuildingKind, columns: Vec<IVec2> },
     /// Mark work in the world-space column rectangle `min..=max` (x, z).
     Designate { kind: DesignationKind, min: IVec2, max: IVec2 },
     /// Excavate the rectangle down to height `floor`, leaving an access ramp for deep pits.
@@ -96,6 +98,7 @@ pub fn apply_commands(world: &mut World) {
             PlayerCommand::DefendSpot { units, at } => crate::military::order_defend(world, &units, at),
             PlayerCommand::UpgradeKeep => crate::keep::upgrade(world),
             PlayerCommand::BuildVehicle { at } => crate::transport::build_vehicle(world, at),
+            PlayerCommand::PlaceMany { kind, columns } => crate::buildings::place_many(world, kind, &columns),
             PlayerCommand::Designate { kind, min, max } => crate::workers::designate(world, kind, min, max),
             PlayerCommand::DigArea { min, max, floor } => crate::workers::dig_area(world, min, max, floor),
             PlayerCommand::Cancel { min, max } => crate::workers::cancel(world, min, max),

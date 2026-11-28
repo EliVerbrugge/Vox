@@ -188,21 +188,22 @@ pub fn place_cave_entrances(world: &mut VoxelWorld, terrain: &TerrainGen, min: I
 /// Waterfalls: where the ground drops away sharply (plateau and mountain cliffs), a spring on
 /// the edge, a curtain of water down the cliff, and a pool at its foot. Returns the lip of each.
 pub fn place_waterfalls(world: &mut VoxelWorld, terrain: &TerrainGen, water: BlockId, min: IVec3, max: IVec3, clear: Option<ClearArea>) -> Vec<IVec3> {
-    const CELL: i32 = 48;
+    // Feature style 2 has far fewer (one candidate per much bigger cell, and a lower chance).
+    let (cell, chance) = if terrain.features >= 2 { (128, 0.35) } else { (48, 0.7) };
     const MIN_DROP: i32 = 6;
     let seed = terrain.seed ^ 0xFA11;
     let mut out = Vec::new();
-    for cz in min.z.div_euclid(CELL)..=max.z.div_euclid(CELL) {
-        for cx in min.x.div_euclid(CELL)..=max.x.div_euclid(CELL) {
-            if hash2(cx, cz, seed) > 0.7 {
+    for cz in min.z.div_euclid(cell)..=max.z.div_euclid(cell) {
+        for cx in min.x.div_euclid(cell)..=max.x.div_euclid(cell) {
+            if hash2(cx, cz, seed) > chance {
                 continue;
             }
             // Look for a cliff edge in this cell: the first column (in a fixed scan order) whose
             // neighbour two blocks out is at least MIN_DROP lower.
             let mut found = None;
             'scan: for i in 0..96 {
-                let x = cx * CELL + (hash2(i, cz, seed ^ 5) * CELL as f32) as i32;
-                let z = cz * CELL + (hash2(cx, i, seed ^ 6) * CELL as f32) as i32;
+                let x = cx * cell + (hash2(i, cz, seed ^ 5) * cell as f32) as i32;
+                let z = cz * cell + (hash2(cx, i, seed ^ 6) * cell as f32) as i32;
                 if x < min.x + 6 || x > max.x - 6 || z < min.z + 6 || z > max.z - 6 || !clear_of(clear, x, z) {
                     continue;
                 }
@@ -250,6 +251,69 @@ pub fn place_waterfalls(world: &mut VoxelWorld, terrain: &TerrainGen, water: Blo
                 }
             }
             out.push(lip);
+        }
+    }
+    out
+}
+
+/// Overhangs: shallow caves cut into the foot of steep slopes (hills, mountains, plateau
+/// cliffs), with the hillside left above as a roof. Returns each mouth (floor level).
+pub fn place_overhangs(world: &mut VoxelWorld, terrain: &TerrainGen, min: IVec3, max: IVec3, clear: Option<ClearArea>) -> Vec<IVec3> {
+    const CELL: i32 = 40;
+    const MIN_RISE: i32 = 5;
+    let seed = terrain.seed ^ 0x0E4A;
+    let mut out = Vec::new();
+    for cz in min.z.div_euclid(CELL)..=max.z.div_euclid(CELL) {
+        for cx in min.x.div_euclid(CELL)..=max.x.div_euclid(CELL) {
+            if hash2(cx, cz, seed) > 0.6 {
+                continue;
+            }
+            // Find the foot of a steep slope in this cell: a column with ground rising sharply
+            // right beside it (scanned in a fixed pseudo-random order).
+            let mut found = None;
+            'scan: for i in 0..96 {
+                let x = cx * CELL + (hash2(i, cz, seed ^ 1) * CELL as f32) as i32;
+                let z = cz * CELL + (hash2(cx, i, seed ^ 2) * CELL as f32) as i32;
+                if x < min.x + 10 || x > max.x - 10 || z < min.z + 10 || z > max.z - 10 || !clear_of(clear, x, z) {
+                    continue;
+                }
+                let foot = terrain.column(x, z);
+                if foot.river || foot.beach || foot.height <= terrain.water_level + 1 {
+                    continue;
+                }
+                for d in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
+                    let wall = terrain.column(x + d.x, z + d.z);
+                    if wall.height - foot.height >= MIN_RISE && wall.ore.is_none() {
+                        found = Some((IVec3::new(x, foot.height, z), d));
+                        break 'scan;
+                    }
+                }
+            }
+            let Some((foot, d)) = found else { continue };
+            let side = IVec3::new(d.z, 0, d.x);
+            let depth = 3 + (hash2(cx, cz, seed ^ 3) * 4.0) as i32; // 3..=6 deep
+            let half = 1 + (hash2(cz, cx, seed ^ 4) * 2.0) as i32; // 3..=5 wide
+            let mut carved = false;
+            for i in 1..=depth {
+                // Narrower and lower further in.
+                let w = (half - i / 3).max(1);
+                let h = if i <= 2 { 4 } else { 3 };
+                for s in -w..=w {
+                    let c = foot + d * i + side * s;
+                    let ground = terrain.column(c.x, c.z).height;
+                    // Only where enough hillside stays above for a roof.
+                    if ground < foot.y + h + 1 {
+                        continue;
+                    }
+                    for y in foot.y + 1..=foot.y + h {
+                        world.set(IVec3::new(c.x, y, c.z), BlockId::AIR);
+                    }
+                    carved = true;
+                }
+            }
+            if carved {
+                out.push(foot + d);
+            }
         }
     }
     out

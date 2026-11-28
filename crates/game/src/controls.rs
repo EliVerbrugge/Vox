@@ -100,6 +100,7 @@ impl Tool {
             Tool::Block => "Click to place single blocks; click on top of one to stack",
             Tool::Bridge => "Drag from bank to bank: a deck at bank height with arched ends",
             Tool::Deconstruct => "Drag over walls, buildings or turrets to take them down",
+            Tool::Building(BuildingKind::Pallet) => "Click for one pallet, drag for a row, Shift+drag to fill an area",
             Tool::Building(_) => "Click to place the blueprint; workers build it",
         }
     }
@@ -331,7 +332,18 @@ fn pick(input: Res<Input>, rq: Res<RenderQueue>, world: Res<VoxelWorld>, reg: Re
 }
 
 /// Columns covered by a drag from `a` to `b` for `tool`.
-fn drag_columns(tool: Tool, a: IVec2, b: IVec2) -> Vec<IVec2> {
+/// Columns a drag from `a` to `b` covers with `tool`. `fill` (Shift held): pallets fill the
+/// rectangle instead of a line.
+fn drag_columns(tool: Tool, a: IVec2, b: IVec2, fill: bool) -> Vec<IVec2> {
+    if tool == Tool::Building(BuildingKind::Pallet) {
+        if fill {
+            let (lo, hi) = clamp_rect(a, b);
+            return (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z))).collect();
+        }
+        let mut l = grid_line(a, b);
+        l.truncate(MAX_AREA as usize);
+        return l;
+    }
     if tool.is_area() {
         let (lo, hi) = clamp_rect(a, b);
         (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z))).collect()
@@ -360,6 +372,7 @@ fn make_order(
     a: IVec2,
     b: IVec2,
     cancel: bool,
+    fill: bool,
     planner: &Planner,
     stock: &Stockpile,
     taken: &[(IVec2, IVec2)],
@@ -373,7 +386,7 @@ fn make_order(
         let height = if tool == Tool::Block { 1 } else { WALL_HEIGHT };
         return wall_order(WallOrder { a, b, height }, tool, planner, stock);
     }
-    let mut preview = drag_columns(tool, a, b);
+    let mut preview = drag_columns(tool, a, b, fill);
     let (command, summary, allowed) = if cancel && tool != Tool::Select {
         let n = planner.jobs_in(a, b);
         if n == 0 {
@@ -428,6 +441,30 @@ fn make_order(
                 let (r, per) = wall_cost();
                 let cmd = PlayerCommand::BuildStairs { from: a, to: b };
                 (cmd, format!("Build stairs: {} for {} {}?", plural(n, "block", "blocks"), n as u32 * per, resources::name(r).to_lowercase()), true)
+            }
+            Tool::Building(BuildingKind::Pallet) if preview.len() > 1 => {
+                // A row (or, with Shift, a rectangle) of pallets: one order for the lot.
+                let kind = BuildingKind::Pallet;
+                let mut spots = Vec::new();
+                for &c in &preview {
+                    if buildings::plan(kind, c, planner, taken).is_ok() {
+                        spots.push(c);
+                    }
+                }
+                let n = spots.len() as u32;
+                let cost = vs_economy::Cost(kind.cost().0.iter().map(|&(r, k)| (r, k * n)).collect());
+                let price = cost_text(&cost);
+                let skipped = preview.len() - spots.len();
+                let note = if skipped > 0 { format!(" ({skipped} spots blocked)") } else { String::new() };
+                let (text, ok) = if n == 0 {
+                    ("Pallets: nowhere here to put them".to_string(), false)
+                } else if stock.0.can_afford(&cost) {
+                    (format!("Build {} for {price}?{note}", plural(n as usize, "pallet", "pallets")), true)
+                } else {
+                    (format!("{} need {price} — not enough resources", plural(n as usize, "pallet", "pallets")), false)
+                };
+                preview.clone_from(&spots);
+                (PlayerCommand::PlaceMany { kind, columns: spots }, text, ok)
             }
             Tool::Building(kind) => {
                 let cost = kind.cost();
@@ -505,7 +542,7 @@ fn wall_order(w: WallOrder, tool: Tool, planner: &Planner, stock: &Stockpile) ->
         let short = if have < need { format!(" (have {have})") } else { String::new() };
         format!("{what} {} · {} high · {need} {}{short}", plural(n, "block", "blocks"), w.height, resources::name(r).to_lowercase())
     };
-    let preview = drag_columns(tool, w.a, w.b);
+    let preview = drag_columns(tool, w.a, w.b, false);
     let last = *preview.last()?;
     let anchor = planner.nav.surface_at(last).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 1.5, 0.5));
     Some(PendingOrder {
@@ -710,7 +747,7 @@ pub fn tool_input(
                 c.select_rect = Some((start_px.min(input.cursor), start_px.max(input.cursor)));
             }
         } else if let (Some(a), Some(b)) = (start_voxel, hover_col) {
-            c.preview = drag_columns(c.tool, IVec2::new(a.x, a.z), b);
+            c.preview = drag_columns(c.tool, IVec2::new(a.x, a.z), b, input.key_down(Key::Shift));
         }
     } else if let (Some(b), Some(col)) = (selected.as_ref().filter(|_| c.moving.is_some()), hover_col) {
         c.preview = vec![col];
@@ -787,9 +824,11 @@ pub fn tool_input(
             }
         } else if let Some(b) = hover_col {
             let a = start_voxel.map_or(b, |v| IVec2::new(v.x, v.z));
-            let a = if matches!(c.tool, Tool::Building(_)) { b } else { a };
+            // (Pallets can be dragged out in rows; other buildings go where you let go.)
+            let a = if matches!(c.tool, Tool::Building(k) if k != BuildingKind::Pallet) { b } else { a };
             let start_y = start_voxel.or(c.hover.map(|h| h.voxel)).map_or(0, |v| v.y);
-            c.pending = make_order(c.tool, a, b, input.key_down(Key::Ctrl), &planner, &stock, &taken, start_y, keep.level);
+            let fill = input.key_down(Key::Shift);
+            c.pending = make_order(c.tool, a, b, input.key_down(Key::Ctrl), fill, &planner, &stock, &taken, start_y, keep.level);
         }
     }
 

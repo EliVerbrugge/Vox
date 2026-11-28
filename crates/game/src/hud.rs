@@ -49,6 +49,10 @@ pub struct OrderView {
     pub total: u32,
     pub workers: u32,
     pub cap: Option<u32>,
+    /// How many workers may work on it: its cap, or every worker if it has none.
+    pub limit: u32,
+    /// Every worker there is (to show "all" only when they really are all on it).
+    pub all_workers: u32,
     pub permanent: bool,
 }
 
@@ -211,6 +215,7 @@ fn update_hud(
             e.0 += 1;
             e.1 += j.claimed_by.is_some() as u32;
         }
+        let worker_count = workers.iter().count() as u32;
         h.orders = priorities
             .list
             .iter()
@@ -224,6 +229,8 @@ fn update_hud(
                     total: o.total.max(left),
                     workers: busy,
                     cap: o.cap,
+                    limit: o.cap.unwrap_or(worker_count).min(worker_count),
+                    all_workers: worker_count,
                     permanent: o.permanent,
                 })
             })

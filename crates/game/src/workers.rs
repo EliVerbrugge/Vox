@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use bevy_ecs::prelude::*;
 use vs_combat::Health;
 use vs_core::glam::{IVec2, IVec3, Vec2, Vec3};
-use vs_core::{Aabb, App, NetId, NetIds, Plugin, Position, Time, dmath};
+use vs_core::{Aabb, App, NetId, NetIds, Plugin, Position, Time};
 use vs_economy::{Cost, ResourceId};
 use vs_jobs::{JobBoard, JobId};
 use vs_physics::{CharacterBody, PhysicsConfig, move_and_slide};
@@ -86,7 +86,19 @@ fn supported(world: &VoxelWorld, reg: &BlockRegistry, p: IVec3) -> bool {
 
 /// Post construction jobs for a building blueprint.
 pub fn post_construction(world: &mut World, label: &str, blocks: &[(IVec3, BlockId)]) {
-    let group = world.resource_mut::<Orders>().create(label, blocks.len() as u32);
+    post_construction_in(world, None, label, blocks);
+}
+
+/// Post construction jobs into order `group` (made again if it was retired meanwhile), or a
+/// new order.
+pub fn post_construction_in(world: &mut World, group: Option<u32>, label: &str, blocks: &[(IVec3, BlockId)]) {
+    let group = match group.filter(|g| *g != 0) {
+        Some(g) => {
+            world.resource_mut::<Orders>().ensure(g, label, blocks.len() as u32);
+            g
+        }
+        None => world.resource_mut::<Orders>().create(label, blocks.len() as u32),
+    };
     world.resource_scope(|world, mut jobs: Mut<Jobs>| {
         for &(p, b) in blocks {
             jobs.board.post_in(group, WorkJob::Construct(p, b), p.as_vec3() + Vec3::splat(0.5));
@@ -215,7 +227,7 @@ impl Plugin for WorkersPlugin {
         let keep = app.world.resource::<Keep>().clone();
         for i in 0..START_WORKERS {
             let a = i as f32 / START_WORKERS as f32 * std::f32::consts::TAU;
-            let p = keep.base.as_vec3() + Vec3::new(0.5 + dmath::cos(a) * 3.5, 0.0, 0.5 + dmath::sin(a) * 3.5);
+            let p = keep.spawn_point(a);
             spawn_worker(&mut app.world, p);
         }
         app.fixed.add_systems(worker_ai.in_set(SimSet::Act));
@@ -672,7 +684,7 @@ pub fn spawn_trained(world: &mut World) {
     let keep = world.resource::<Keep>().clone();
     let tick = world.resource::<Time>().tick;
     let a = (tick % 360) as f32 * 0.37;
-    let p = keep.base.as_vec3() + Vec3::new(0.5 + dmath::cos(a) * 3.0, 0.0, 0.5 + dmath::sin(a) * 3.0);
+    let p = keep.spawn_point(a);
     spawn_worker(world, p);
     world.resource_mut::<GameStats>().workers_trained += 1;
 }

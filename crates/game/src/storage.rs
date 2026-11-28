@@ -216,6 +216,12 @@ pub fn add_to_keep(world: &mut World, r: ResourceId, n: u32) {
 /// cellar if the site is the keep, and post supply jobs for the rest. Returns false (and does
 /// nothing) if the goods can't be afforded.
 pub fn request(world: &mut World, cost: &Cost, site: IVec3, radius: i32, action: DemandAction) -> bool {
+    request_in(world, cost, site, radius, action, None)
+}
+
+/// Like [`request`], with the supply trips going into an existing order (`group`) instead of a
+/// new one, e.g. so a row of pallets is one entry in the job panel.
+pub fn request_in(world: &mut World, cost: &Cost, site: IVec3, radius: i32, action: DemandAction, group: Option<u32>) -> bool {
     if !world.resource::<Stockpile>().0.can_afford(cost) {
         return false;
     }
@@ -252,7 +258,14 @@ pub fn request(world: &mut World, cost: &Cost, site: IVec3, radius: i32, action:
             out
         })
         .collect();
-    let group = if loads.is_empty() { 0 } else { world.resource_mut::<Orders>().create(action.label(), loads.len() as u32) };
+    let group = match group {
+        Some(g) => {
+            world.resource_mut::<Orders>().ensure(g, action.label(), loads.len() as u32);
+            g
+        }
+        None if loads.is_empty() => 0,
+        None => world.resource_mut::<Orders>().create(action.label(), loads.len() as u32),
+    };
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
     {
         let mut jobs = world.resource_mut::<Jobs>();
@@ -302,7 +315,7 @@ fn fulfil_demands(world: &mut World) {
     for (e, d) in done {
         world.despawn(e);
         match d.action {
-            DemandAction::Building(id) => crate::buildings::supplied(world, NetId(id)),
+            DemandAction::Building(id) => crate::buildings::supplied(world, NetId(id), d.group),
             DemandAction::TrainWorker => crate::workers::spawn_trained(world),
             DemandAction::RecruitSoldier => crate::military::spawn_recruit(world),
             DemandAction::UpgradeKeep => crate::keep::start_upgrade(world),

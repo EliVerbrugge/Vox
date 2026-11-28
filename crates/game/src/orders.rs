@@ -60,6 +60,18 @@ impl Orders {
         Self { list, next: last_id }
     }
 
+    /// Add `jobs` more to order `id`, or (if it finished and was retired meanwhile) bring it back
+    /// with that id, at the top like a new order.
+    pub fn ensure(&mut self, id: u32, label: impl Into<String>, jobs: u32) {
+        if let Some(o) = self.list.iter_mut().find(|o| o.id == id) {
+            o.total += jobs;
+            return;
+        }
+        let at = self.list.iter().take_while(|o| o.permanent).count();
+        self.list.insert(at, Order { id, label: label.into(), cap: None, total: jobs, permanent: false });
+        self.next = self.next.max(id);
+    }
+
     /// The id the next [`Orders::create`] will return.
     pub fn peek_next(&self) -> u32 {
         self.next + 1

@@ -117,8 +117,8 @@ fn every_preset_map_is_playable() {
         let home = Goal::Near { column: IVec2::new(keep.x, keep.z), radius: 3, level: None };
         assert!(nav.find_path(Vec3::new(8.5, nav.ground(8.5, 8.5).unwrap() as f32, 8.5), home).is_some(), "{}: keep reachable", p.name);
         if painted && p.name == "Lake Basin" {
-            // The painted lake at cell (48, 14) is world (132, -140) (cells are 8 blocks): it should really be water.
-            assert!(nav.is_water(IVec2::new(134, -138)), "painted water becomes water");
+            // The painted lake at cell (48, 14) is world (198, -210) (cells are 12 blocks): it should really be water.
+            assert!(nav.is_water(IVec2::new(200, -208)), "painted water becomes water");
         }
     }
 }
@@ -308,15 +308,16 @@ fn big_world_with_wide_river_and_islands() {
     use vs_game::maps::WorldSettings;
     let app = vs_game::build_app();
     let s = WorldSettings::default();
-    assert_eq!(app.world.resource::<vs_game::world::WorldBounds>().half_chunks, 8, "512 blocks across");
+    assert_eq!(app.world.resource::<vs_game::world::WorldBounds>().half_chunks, 12, "768 blocks across");
     assert_eq!(s.river_half_width, WorldSettings::LEGACY.river_half_width * 2.0, "river twice as wide");
     let terrain = vs_game::world::WorldPlugin::default().terrain;
-    let (mut islands, mut rocks, mut widest) = (0, 0, 0);
+    let (mut islands, mut rocks, mut widest, mut water) = (0, 0, 0, 0);
     for z in -256..256 {
         let mut run_len = 0;
         for x in -60..200 {
             let c = terrain.column(x, z);
             if c.river {
+                water += 1;
                 run_len += 1;
                 widest = widest.max(run_len);
             } else {
@@ -329,7 +330,8 @@ fn big_world_with_wide_river_and_islands() {
     }
     assert!(widest >= 16, "river channel is wide: {widest}");
     assert!(islands > 10 && rocks > 5, "some islands ({islands}) and rocks ({rocks})");
-    assert!(islands + rocks < 1500, "only occasional: {}", islands + rocks);
+    // (The scan also crosses the east-west river, so compare with how much river it saw.)
+    assert!((islands + rocks) * 6 < water, "only occasional: {} island and rock columns in {water} of river", islands + rocks);
 }
 
 #[test]
@@ -438,7 +440,8 @@ fn sniper_towers_reach_far_but_fire_slowly() {
     let mut q = app.world.query::<&Building>();
     assert!(q.iter(&app.world).any(|b| b.complete), "sniper tower built");
     send(&mut app, PlayerCommand::CallWave);
-    run(&mut app, 120.0);
+    // Enemies walk in from the map corners (~500 blocks on a 768 map).
+    run(&mut app, 260.0);
     assert!(app.world.resource::<GameStats>().enemies_killed >= 1, "the sniper got kills");
 }
 
@@ -480,7 +483,7 @@ fn maps_have_plateaus_caves_and_waterfalls() {
     use vs_game::maps::{GameConfig, WorldSettings};
     use vs_game::world::{TerrainFeatures, WorldPlugin};
     let on = WorldPlugin::default().terrain;
-    let off = WorldPlugin::for_config(&GameConfig { world: WorldSettings { terrain_features: false, ..Default::default() }, ..Default::default() }).terrain;
+    let off = WorldPlugin::for_config(&GameConfig { world: WorldSettings { terrain_features: 0, ..Default::default() }, ..Default::default() }).terrain;
     // Plateaus: big areas raised well above the plain, with sheer cliffs.
     let (mut raised, mut cliffs) = (0, 0);
     for z in (-250..250).step_by(2) {
@@ -515,4 +518,49 @@ fn maps_have_plateaus_caves_and_waterfalls() {
         }
     }
     assert!(hollow > 500, "caves underground: {hollow} hollow blocks sampled");
+}
+
+#[test]
+fn trained_workers_step_out_beside_the_keep_not_onto_it() {
+    use vs_game::resources::FOOD;
+    let mut app = vs_game::build_app();
+    vs_game::storage::add_to_keep(&mut app.world, FOOD, 400);
+    run(&mut app, 0.5);
+    // Train one at a time at different moments: each picks a different spot around the keep.
+    for _ in 0..16 {
+        send(&mut app, PlayerCommand::TrainWorker);
+        run(&mut app, 0.37);
+    }
+    let keep = app.world.resource::<Keep>().clone();
+    let mut q = app.world.query_filtered::<&CharacterBody, With<Worker>>();
+    let bodies: Vec<Vec3> = q.iter(&app.world).map(|b| b.position).collect();
+    assert_eq!(bodies.len(), 6 + 16);
+    for p in bodies {
+        assert!(keep.distance_xz(p) > 0.5, "worker at {p:?} is outside the keep's footprint");
+        assert!(p.y < keep.base.y as f32 + 1.5, "worker at {p:?} is on the ground, not the roof");
+    }
+}
+
+#[test]
+fn rivers_connect_across_the_map() {
+    // The default map's rivers form one network that reaches far: count water columns reachable
+    // from the main river, over water only.
+    let app = vs_game::build_app();
+    let nav = app.world.resource::<Navigation>();
+    let (origin, size) = nav.extent();
+    let start = (0..size.y as i32).map(|z| IVec2::new(87, origin.y + z)).find(|c| nav.is_water(*c)).expect("the main river");
+    let mut seen = std::collections::BTreeSet::from([(start.x, start.y)]);
+    let mut todo = vec![start];
+    while let Some(c) = todo.pop() {
+        for d in [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
+            let n = c + d;
+            if (n - origin).cmpge(IVec2::ZERO).all() && (n - origin).cmplt(size.as_ivec2()).all() && nav.is_water(n) && seen.insert((n.x, n.y)) {
+                todo.push(n);
+            }
+        }
+    }
+    let (xs, zs): (Vec<i32>, Vec<i32>) = seen.iter().copied().unzip();
+    let span_x = xs.iter().max().unwrap() - xs.iter().min().unwrap();
+    let span_z = zs.iter().max().unwrap() - zs.iter().min().unwrap();
+    assert!(span_x > 500 && span_z > 500, "one river network spans the map both ways: {span_x} x {span_z}");
 }

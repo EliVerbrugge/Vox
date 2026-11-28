@@ -162,7 +162,10 @@ them, and newer builds must keep loading older saves.
   (`world.rs`); never reorder or remove one.
 - **World generation is part of the format.** Anything that changes the generated world for a
   given config (terrain, trees, keep shape) needs a setting in `GameConfig` with a legacy value
-  for older saves, as `WorldSettings::LEGACY` does.
+  for older saves, as `WorldSettings::LEGACY` does. Bumping a generation (like
+  `terrain_features`) keeps the old one's code path; `tests/worldgen_compat.rs` pins a
+  fingerprint of every generated block for each released generation - add one for a new
+  generation, never change an existing one.
 
 ## Determinism check
 
