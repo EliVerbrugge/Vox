@@ -21,3 +21,10 @@ vs-voxel-adapters.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+# Per-system timings for the `stutter` benchmark (tests/stutter.rs).
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"], optional = true }
+
+[features]
+profile = ["dep:tracing", "dep:tracing-subscriber", "bevy_ecs/trace", "bevy_ecs/debug"]

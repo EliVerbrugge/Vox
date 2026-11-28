@@ -210,6 +210,9 @@ fn enemy_ai(
     // (float addition isn't associative).
     buckets.values_mut().for_each(|b| b.sort_by_key(|(id, _)| *id));
 
+    // Pillar blocks still standing (block edits are applied after the loop, so once per tick).
+    let standing: Vec<Vec3> =
+        pillars.iter().map(|(_, b)| *b).filter(|b| world.get(*b) != BlockId::AIR).map(|b| b.as_vec3() + Vec3::splat(0.5)).collect();
     let mut digs: Vec<IVec3> = Vec::new();
     for (mut enemy, mut body, mut position, status, _) in &mut q {
         let here = Vec2::new(body.position.x, body.position.z);
@@ -233,8 +236,6 @@ fn enemy_ai(
                 .filter(|(p, h, w, _)| !w.is_some_and(|w| w.sheltered) && !h.dead() && p.0.distance_squared(center) < 1.6 * 1.6)
                 .min_by(|a, b| a.0.0.distance_squared(center).total_cmp(&b.0.0.distance_squared(center)).then(a.3.cmp(b.3)));
             // A turret pillar close by: smash it (the turret falls when its pillar breaks).
-            let standing: Vec<Vec3> =
-                pillars.iter().map(|(_, b)| *b).filter(|b| world.get(*b) != BlockId::AIR).map(|b| b.as_vec3() + Vec3::splat(0.5)).collect();
             let pillar = standing.iter().copied().find(|b| b.distance_squared(center) < TURRET_REACH * TURRET_REACH);
             // Nearest turret within aggro range (first in NetId order on ties).
             let seek = standing

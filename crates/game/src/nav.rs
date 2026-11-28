@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec2, IVec3, UVec2, Vec2, Vec3};
 use vs_core::{App, Plugin, Time};
-use vs_nav::{FlowField, NavGraph, NodeId, astar};
+use vs_nav::{FlowField, FlowFieldJob, NavGraph, NodeId, astar};
 use vs_voxel::{BlockRegistry, VoxelWorld};
 use vs_voxel_adapters::VoxelNavGraph;
 
@@ -26,10 +26,17 @@ pub struct Navigation {
     keep_floor: i32,
     field_dirty: bool,
     cooldown: f32,
+    /// A field being computed a slice per tick on its own snapshot of `dig_graph`; replaces
+    /// `field` and `field_graph` when done.
+    pending: Option<(VoxelNavGraph, FlowFieldJob)>,
 }
 
 /// Minimum seconds between flow-field rebuilds while the world is being edited.
 const FIELD_REBUILD_INTERVAL: f32 = 1.0;
+/// Flow-field work per tick (nodes expanded, roughly). A rebuild of the default 768-block map is
+/// about 2M units, so it is spread over ~1.7 s of ticks instead of stalling one frame. Counted
+/// in work, not time, so every peer finishes on the same tick.
+const FIELD_WORK_PER_TICK: usize = 40_000;
 /// A* gives up after this many expansions (keeps worst-case cost per request bounded).
 const MAX_EXPANDED: usize = 40_000;
 
@@ -119,9 +126,9 @@ impl Navigation {
         Vec2::new(to.x - from.x, to.z - from.z).normalize_or_zero()
     }
 
-    fn rebuild_field(&mut self) {
-        self.field_graph = self.dig_graph.clone();
-        let g = &self.field_graph;
+    /// Start computing a field for the current world (enemies keep following the old one).
+    fn start_field(&mut self) -> (VoxelNavGraph, FlowFieldJob) {
+        let g = self.dig_graph.clone();
         let goals: Vec<NodeId> = self
             .goal_columns
             .iter()
@@ -129,7 +136,31 @@ impl Navigation {
             .filter(|&(_, y)| (y - self.keep_floor).abs() <= 1)
             .filter_map(|(c, y)| g.node_at(c, y))
             .collect();
-        self.field = FlowField::compute(&g.diggers(), &goals);
+        let job = FlowFieldJob::new(&g.diggers(), &goals);
+        (g, job)
+    }
+
+    /// Compute the field for the current world in one go (at startup).
+    fn rebuild_field(&mut self) {
+        let (g, mut job) = self.start_field();
+        while !job.step(&g.diggers(), usize::MAX) {}
+        self.field = job.finish();
+        self.field_graph = g;
+    }
+
+    /// Advance the field computation by one tick's worth of work.
+    fn step_field(&mut self) {
+        if self.pending.is_none() && self.field_dirty && self.cooldown <= 0.0 {
+            self.pending = Some(self.start_field());
+            self.field_dirty = false;
+            self.cooldown = FIELD_REBUILD_INTERVAL;
+        }
+        let Some((g, job)) = &mut self.pending else { return };
+        if job.step(&g.diggers(), FIELD_WORK_PER_TICK) {
+            let (g, job) = self.pending.take().unwrap();
+            self.field = job.finish();
+            self.field_graph = g;
+        }
     }
 }
 
@@ -165,6 +196,7 @@ impl Plugin for NavPlugin {
             keep_floor: keep.base.y,
             field_dirty: false,
             cooldown: 0.0,
+            pending: None,
         };
         nav.rebuild_field();
         app.world.insert_resource(nav);
@@ -202,9 +234,5 @@ fn update_navigation(
         nav.field_dirty = true;
     }
     nav.cooldown -= time.fixed_dt;
-    if nav.field_dirty && nav.cooldown <= 0.0 {
-        nav.rebuild_field();
-        nav.field_dirty = false;
-        nav.cooldown = FIELD_REBUILD_INTERVAL;
-    }
+    nav.step_field();
 }

@@ -204,6 +204,14 @@ impl RenderQueue {
         self.ghosts.push((mesh, instance));
     }
 
+    /// Drop this frame's draws and mesh uploads unseen, as the renderer would after drawing
+    /// them. For headless hosts (tests, benchmarks), whose queue would otherwise grow forever.
+    pub fn discard_frame(&mut self) {
+        self.mesh_ops.clear();
+        self.draws.clear();
+        self.ghosts.clear();
+    }
+
     /// Draws queued so far this frame, solid and see-through (the renderer drains them).
     pub fn draw_count(&self) -> usize {
         self.draws.len() + self.ghosts.len()

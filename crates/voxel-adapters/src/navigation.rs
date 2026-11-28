@@ -91,14 +91,72 @@ impl VoxelNavGraph {
     /// Re-scan the given columns (world x, z) after edits. Node ids change; anything holding
     /// node ids from before (paths, flow fields) must be rebuilt or mapped by position.
     pub fn update_columns(&mut self, world: &VoxelWorld, reg: &BlockRegistry, columns: &[IVec2]) {
-        let mut per_col: Vec<Vec<Surface>> = (0..self.col_start.len() - 1).map(|i| self.column_slice(i).to_vec()).collect();
         let mut scratch = Vec::new();
-        for &c in columns {
-            if let Some(i) = self.col_index(c - self.origin) {
-                per_col[i] = scan_column(world, reg, c.x, c.y, self.y_range, &self.passable, &mut scratch);
+        let mut changed: Vec<(usize, Vec<Surface>)> = columns
+            .iter()
+            .filter_map(|&c| {
+                let i = self.col_index(c - self.origin)?;
+                Some((i, scan_column(world, reg, c.x, c.y, self.y_range, &self.passable, &mut scratch)))
+            })
+            .collect();
+        changed.sort_by_key(|(i, _)| *i);
+        changed.dedup_by_key(|(i, _)| *i);
+
+        // Same number of surfaces everywhere (the usual dig or build): overwrite in place.
+        if changed.iter().all(|(i, s)| s.len() == self.column_nodes(*i).len()) {
+            for (i, s) in changed {
+                let start = self.col_start[i] as usize;
+                self.nodes[start..start + s.len()].copy_from_slice(&s);
             }
+            return;
         }
-        self.pack(per_col);
+
+        // A few columns gained or lost a level: shift the rest in place (no big allocations).
+        if changed.len() <= 8 {
+            for (i, s) in changed {
+                let r = self.column_nodes(i);
+                let (a, b) = (r.start as usize, r.end as usize);
+                let delta = s.len() as i64 - (b - a) as i64;
+                self.node_col.splice(a..b, std::iter::repeat_n(i as u32, s.len()));
+                self.nodes.splice(a..b, s);
+                if delta != 0 {
+                    for c in &mut self.col_start[i + 1..] {
+                        *c = (*c as i64 + delta) as u32;
+                    }
+                }
+            }
+            return;
+        }
+
+        // Many columns: copy the untouched runs of columns between the changed ones.
+        let grow: usize = changed.iter().map(|(_, s)| s.len()).sum();
+        let mut nodes = Vec::with_capacity(self.nodes.len() + grow);
+        let mut node_col = Vec::with_capacity(self.nodes.len() + grow);
+        let mut done = 0; // columns before this are in `nodes`
+        for (i, s) in changed {
+            let (a, b) = (self.col_start[done] as usize, self.col_start[i] as usize);
+            let shift = nodes.len() as i64 - a as i64;
+            nodes.extend_from_slice(&self.nodes[a..b]);
+            node_col.extend_from_slice(&self.node_col[a..b]);
+            for c in &mut self.col_start[done..i] {
+                *c = (*c as i64 + shift) as u32;
+            }
+            self.col_start[i] = nodes.len() as u32;
+            node_col.extend(std::iter::repeat_n(i as u32, s.len()));
+            nodes.extend(s);
+            done = i + 1;
+        }
+        let cols = self.col_start.len() - 1;
+        let (a, b) = (self.col_start[done] as usize, self.nodes.len());
+        let shift = nodes.len() as i64 - a as i64;
+        nodes.extend_from_slice(&self.nodes[a..b]);
+        node_col.extend_from_slice(&self.node_col[a..b]);
+        for c in &mut self.col_start[done..cols] {
+            *c = (*c as i64 + shift) as u32;
+        }
+        self.col_start[cols] = nodes.len() as u32;
+        self.nodes = nodes;
+        self.node_col = node_col;
     }
 
     fn col_index(&self, cell: IVec2) -> Option<usize> {

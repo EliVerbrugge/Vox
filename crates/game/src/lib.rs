@@ -29,6 +29,10 @@ pub mod turrets;
 pub mod workers;
 pub mod world;
 
+// Only the `stutter` benchmark uses these (to time systems); the library doesn't.
+#[cfg(feature = "profile")]
+use {tracing as _, tracing_subscriber as _};
+
 use bevy_ecs::prelude::*;
 use vs_combat::{CombatPlugin, CombatSet};
 use vs_core::App;
