@@ -625,3 +625,68 @@ fn jobs_keep_their_reserved_workers_and_respect_their_max() {
     let o = app.world.resource::<Orders>().get(dig).unwrap().clone();
     assert_eq!((o.reserved, o.cap), (3, Some(3)));
 }
+
+#[test]
+fn turrets_show_health_get_repaired_and_rebuilt_from_ruins() {
+    use vs_game::buildings::{Building, BuildingKind};
+    use vs_game::turrets::{Ruin, TurretKind, TurretMount};
+    let mut app = vs_game::build_app();
+    vs_game::storage::add_to_keep(&mut app.world, STONE, 80);
+    vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::WOOD, 40);
+    run(&mut app, 0.5);
+    for column in [IVec2::new(6, -6), IVec2::new(-6, 6), IVec2::new(6, 6)] {
+        send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Frost), column });
+        run(&mut app, 0.2);
+        if app.world.query::<&Building>().iter(&app.world).count() > 0 {
+            break;
+        }
+    }
+    run(&mut app, 40.0);
+    let (id, mount) = {
+        let mut q = app.world.query::<(&vs_core::NetId, &TurretMount)>();
+        let (id, m) = q.iter(&app.world).next().expect("turret built");
+        (*id, *m)
+    };
+    let health = |app: &App| {
+        vs_game::turrets::health(&mount, app.world.resource::<vs_game::enemy::BlockDamage>(), app.world.resource::<vs_voxel::BlockRegistry>(), app.world.resource::<Blocks>())
+    };
+    assert_eq!(health(&app), 1.0);
+    // Battered: health drops; workers bring stone and it's as good as new.
+    app.world.resource_mut::<vs_game::enemy::BlockDamage>().hit(mount.blocks[0], 4);
+    assert!(health(&app) < 1.0);
+    send(&mut app, PlayerCommand::RepairBuilding { id });
+    run(&mut app, 40.0);
+    assert_eq!(health(&app), 1.0, "repaired");
+
+    // The pillar breaks: a ruin is left, which can be rebuilt into a working turret.
+    app.world.resource_mut::<VoxelWorld>().set(mount.blocks[1], vs_voxel::BlockId::AIR);
+    run(&mut app, 1.0);
+    let ruins = |app: &mut App| app.world.query_filtered::<(), With<Ruin>>().iter(&app.world).count();
+    let turrets = |app: &mut App| app.world.query::<&TurretMount>().iter(&app.world).count();
+    assert_eq!((ruins(&mut app), turrets(&mut app)), (1, 0), "a ruin instead of a turret");
+    run(&mut app, 5.0);
+    assert_eq!(ruins(&mut app), 1, "the ruin stays until the player decides");
+    send(&mut app, PlayerCommand::RebuildBuilding { id });
+    run(&mut app, 60.0);
+    assert_eq!((ruins(&mut app), turrets(&mut app)), (0, 1), "rebuilt");
+}
+
+#[test]
+fn doorways_can_be_turned() {
+    use vs_game::workers::door_pair;
+    let app = vs_game::build_app();
+    let nav = app.world.resource::<Navigation>();
+    let at = IVec2::new(10, 10);
+    assert_eq!(door_pair(nav, at, Some(IVec2::X)), [at, at + IVec2::X]);
+    assert_eq!(door_pair(nav, at, Some(IVec2::Y)), [at, at + IVec2::Y]);
+    let auto = door_pair(nav, at, None);
+    assert_eq!((auto[1] - auto[0]).abs().element_sum(), 1, "two neighbouring columns");
+}
+
+#[test]
+fn every_map_template_uses_the_current_terrain() {
+    for p in vs_game::maps::presets() {
+        let config = vs_game::maps::GameConfig { map: p.map, ..Default::default() };
+        assert_eq!(config.world.terrain_features, 3, "{} uses terrain generation 3", p.name);
+    }
+}

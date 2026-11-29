@@ -61,8 +61,9 @@ impl TurretKind {
                 effects: vec![Effect::Poison { dps: 0.6, secs: 3.0 }],
             },
             TurretKind::Sniper => TurretStats {
-                // More than twice the range of the others, a shot every 4.5 s.
-                range: 36.0,
+                // Nearly three times the range of the others (and well beyond archers), a shot
+                // every 4.5 s.
+                range: 50.0,
                 fire_interval: 4.5,
                 damage: 9.0,
                 projectile_speed: 90.0,
@@ -104,15 +105,89 @@ impl Plugin for TurretsPlugin {
     }
 }
 
+/// A turret whose pillar was broken. Its blueprint stays, so it can be rebuilt (or cleared).
+#[derive(Component, Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub struct Ruin;
+
+/// A turret whose pillar lost a block falls: it becomes a ruin (its blueprint, waiting for the
+/// player to rebuild or clear it).
 fn destroy_unmounted(
     mut commands: Commands,
     world: Res<VoxelWorld>,
     blocks: Res<Blocks>,
-    q: Query<(Entity, &TurretMount)>,
+    mut q: Query<(Entity, &TurretMount, Option<&mut crate::buildings::Building>)>,
 ) {
-    for (e, m) in &q {
-        if m.blocks.iter().any(|&p| world.get(p) != blocks.turret_base) {
-            commands.entity(e).despawn();
+    for (e, m, building) in &mut q {
+        if m.blocks.iter().all(|&p| world.get(p) == blocks.turret_base) {
+            continue;
+        }
+        match building {
+            Some(mut b) => {
+                b.complete = false;
+                b.supplied = false;
+                commands
+                    .entity(e)
+                    .remove::<(vs_combat::Turret, TurretMount, vs_power::PowerNode, vs_power::Powered)>()
+                    .insert(Ruin);
+            }
+            None => {
+                commands.entity(e).despawn();
+            }
         }
     }
+}
+
+/// How sound a turret's pillar is, 0 to 1 (enemies batter it block by block).
+pub fn health(mount: &TurretMount, damage: &crate::enemy::BlockDamage, registry: &vs_voxel::BlockRegistry, blocks: &Blocks) -> f32 {
+    let full = registry.get(blocks.turret_base).hardness.max(1) as f32;
+    let left: f32 = mount.blocks.iter().map(|&p| (full - damage.hits(p) as f32).max(0.0)).sum();
+    left / (full * mount.blocks.len() as f32)
+}
+
+/// Stone it takes to repair a turret at `health`.
+pub fn repair_cost(health: f32) -> Cost {
+    Cost::of(&[(STONE, ((1.0 - health) * 6.0).ceil().max(1.0) as u32)])
+}
+
+/// Command handler: workers bring stone to the turret; then its damage is gone.
+pub fn repair(world: &mut World, id: vs_core::NetId) {
+    let Some((e, b)) = crate::buildings::find(world, id) else { return };
+    let Some(mount) = world.get::<TurretMount>(e).copied() else { return };
+    let health = health(&mount, world.resource::<crate::enemy::BlockDamage>(), world.resource::<vs_voxel::BlockRegistry>(), world.resource::<Blocks>());
+    let pending = {
+        let mut q = world.query::<&crate::storage::Demand>();
+        q.iter(world).any(|d| d.action == crate::storage::DemandAction::Repair(id.0))
+    };
+    if health >= 1.0 || pending {
+        return;
+    }
+    let cost = repair_cost(health);
+    crate::storage::request(world, &cost, b.origin, 2, crate::storage::DemandAction::Repair(id.0));
+}
+
+/// The stone for a repair arrived.
+pub fn repaired(world: &mut World, id: vs_core::NetId) {
+    let Some((e, _)) = crate::buildings::find(world, id) else { return };
+    let Some(mount) = world.get::<TurretMount>(e).copied() else { return };
+    let mut damage = world.resource_mut::<crate::enemy::BlockDamage>();
+    for p in mount.blocks {
+        damage.clear(p);
+    }
+}
+
+/// Command handler: rebuild a ruined turret, like a new blueprint (its materials are brought,
+/// then the missing blocks built).
+pub fn rebuild(world: &mut World, id: vs_core::NetId) {
+    let Some((e, b)) = crate::buildings::find(world, id) else { return };
+    if world.get::<Ruin>(e).is_none() {
+        return;
+    }
+    let kind = b.kind;
+    if !world.resource::<crate::resources::Stockpile>().0.can_afford(&kind.cost()) {
+        return;
+    }
+    world.entity_mut(e).remove::<Ruin>();
+    let group = world.resource_mut::<crate::orders::Orders>().create(format!("Rebuild {}", kind.name().to_lowercase()), 0);
+    let radius = kind.footprint().max_element() / 2 + 1;
+    crate::storage::request_in(world, &kind.cost(), b.origin, radius, crate::storage::DemandAction::Building(id.0), Some(group));
 }

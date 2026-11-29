@@ -122,6 +122,8 @@ pub enum DemandAction {
     BuildCart(u32),
     /// A boat at the dock with this id.
     BuildBoat(u32),
+    /// Repair the turret (building) with this id: its damage is cleared.
+    Repair(u32),
 }
 
 impl DemandAction {
@@ -133,6 +135,7 @@ impl DemandAction {
             DemandAction::UpgradeKeep => "Upgrade keep",
             DemandAction::BuildCart(_) => "Build cart",
             DemandAction::BuildBoat(_) => "Build boat",
+            DemandAction::Repair(_) => "Repair",
         }
     }
 }
@@ -321,6 +324,7 @@ fn fulfil_demands(world: &mut World) {
             DemandAction::UpgradeKeep => crate::keep::start_upgrade(world),
             DemandAction::BuildCart(depot) => crate::transport::cart_built(world, NetId(depot)),
             DemandAction::BuildBoat(dock) => crate::transport::boat_built(world, NetId(dock)),
+            DemandAction::Repair(id) => crate::turrets::repaired(world, NetId(id)),
         }
     }
 }

@@ -135,6 +135,7 @@ entity_records! {
         friendly: crate::military::Friendly,
         selectable: crate::military::Selectable,
         depot: crate::transport::Depot,
+        ruin: crate::turrets::Ruin,
     }
 }
 
@@ -175,6 +176,7 @@ replicated_resources! {
     5 => crate::workers::WorkerOrders,
     6 => crate::stats::GameStats,
     7 => vs_power::PowerStats,
+    8 => crate::enemy::BlockDamage,
 }
 
 /// The simulating side's memory of what it last sent.

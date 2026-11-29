@@ -1012,3 +1012,39 @@ body.in-menu #minimap { display: none; }
   0%, 85% { opacity: 1; }
   100% { opacity: 0; }
 }
+
+/* Keep upgrade in progress: a card on the left with a progress bar. */
+#upgrade-toast {
+  position: fixed;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: none;
+  width: min(220px, calc(100vw - 32px));
+  padding: 10px 12px;
+  background: var(--panel-solid);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  box-shadow: 0 6px 24px #0008;
+  font-size: 13px;
+  pointer-events: none;
+  z-index: 40;
+}
+body.in-menu #upgrade-toast {
+  display: none !important;
+}
+#upgrade-toast .ut-label {
+  margin-bottom: 6px;
+}
+#upgrade-toast .ut-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: #00000070;
+  overflow: hidden;
+}
+#upgrade-toast .ut-bar div {
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.25s linear;
+}

@@ -225,6 +225,7 @@ fn draw_cursor(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation
                 let c = s.as_vec3() + Vec3::new(0.5, 1.5, 0.5);
                 cube(&mut rq, m, c, Vec3::new(0.7, 3.0, 0.7), Quat::IDENTITY, tint);
             }
+            Tool::Door => door_ghost(&mut rq, m, &nav, col),
             Tool::Building(crate::buildings::BuildingKind::Turret(_)) => {
                 let c = s.as_vec3() + Vec3::new(0.5, 1.0, 0.5);
                 cube(&mut rq, m, c, Vec3::new(0.8, 2.0, 0.8), Quat::IDENTITY, tint);
@@ -239,9 +240,25 @@ fn draw_cursor(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation
         && controls.pending.is_none()
         && let Some(h) = controls.hover
     {
+        if controls.tool == Tool::Door {
+            // The doorway as it would go (R turns it): two door blocks in each of its two columns.
+            let at = vs_core::glam::IVec2::new(h.voxel.x, h.voxel.z);
+            for c in crate::workers::door_pair(&nav, at, controls.door_axis) {
+                door_ghost(&mut rq, m, &nav, c);
+            }
+            return;
+        }
         let top: IVec3 = h.voxel + IVec3::Y;
         let t = tint_for(controls.tool);
         cube(&mut rq, m, top.as_vec3() + Vec3::new(0.5, 0.03, 0.5), Vec3::new(1.02, 0.05, 1.02), Quat::IDENTITY, t);
+    }
+}
+
+/// A planned door: two see-through blocks standing on the ground of `column`.
+fn door_ghost(rq: &mut RenderQueue, mesh: MeshId, nav: &Navigation, column: vs_core::glam::IVec2) {
+    if let Some(s) = nav.surface_at(column) {
+        ghost(rq, mesh, s);
+        ghost(rq, mesh, s + IVec3::Y);
     }
 }
 
@@ -263,8 +280,17 @@ fn draw_buildings(
     farms: Query<(&Building, &Farm)>,
     mills: Query<&Building, With<Windmill>>,
     turrets: Query<(&Turret, &Position)>,
+    ruins: Query<&Building, With<crate::turrets::Ruin>>,
 ) {
     let m = mesh.0;
+    // Ruined turrets: a heap of rubble where the pillar stood.
+    for b in &ruins {
+        let c = b.origin.as_vec3() + Vec3::new(0.5, 0.15, 0.5);
+        for (i, d) in [Vec3::new(-0.25, 0.0, -0.15), Vec3::new(0.2, 0.0, 0.2), Vec3::new(0.1, 0.18, -0.2), Vec3::new(-0.15, 0.1, 0.25)].into_iter().enumerate() {
+            let s = 0.35 - i as f32 * 0.05;
+            cube(&mut rq, m, c + d, Vec3::splat(s), Quat::from_rotation_y(i as f32), [0.42, 0.40, 0.45, 1.0]);
+        }
+    }
     for (b, f) in &farms {
         // Young crops are short and green; ripe ones tall and golden.
         let g = f.growth;
@@ -322,9 +348,12 @@ fn draw_doors(
         };
         cube(&mut rq, m, pos, size, Quat::IDENTITY, wood);
         if lower && !open {
-            // Handles on both faces, near the free edge, at hand height.
+            // Handles on both faces at hand height, on the edge where the doorway's two doors
+            // meet (like double doors); a lone door gets them on its + side.
+            let along = if along_x { IVec3::X } else { IVec3::Z };
+            let toward = if doors.0.contains(&((p - along).x, (p - along).y, (p - along).z)) { -0.32 } else { 0.32 };
             for side in [-1.0, 1.0] {
-                let off = if along_x { Vec3::new(0.32, 0.45, side * 0.12) } else { Vec3::new(side * 0.12, 0.45, 0.32) };
+                let off = if along_x { Vec3::new(toward, 0.45, side * 0.12) } else { Vec3::new(side * 0.12, 0.45, toward) };
                 cube(&mut rq, m, base + Vec3::new(0.5, 0.0, 0.5) + off, Vec3::splat(0.12), Quat::IDENTITY, handle);
             }
         }

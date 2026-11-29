@@ -47,8 +47,26 @@ pub struct Waves {
 }
 
 /// Accumulated hits on blocks enemies are digging through.
-#[derive(Resource, Default)]
-struct BlockDamage(BTreeMap<(i32, i32, i32), u8>);
+#[derive(Resource, Default, Debug, serde::Serialize, serde::Deserialize)]
+pub struct BlockDamage(BTreeMap<(i32, i32, i32), u8>);
+
+impl BlockDamage {
+    /// Hits block `p` has taken so far.
+    pub fn hits(&self, p: IVec3) -> u8 {
+        self.0.get(&(p.x, p.y, p.z)).copied().unwrap_or(0)
+    }
+
+    /// Add `n` hits to block `p` (without breaking it; enemies do that themselves).
+    pub fn hit(&mut self, p: IVec3, n: u8) {
+        let h = self.0.entry((p.x, p.y, p.z)).or_default();
+        *h = h.saturating_add(n);
+    }
+
+    /// Forget the damage to block `p` (it was repaired).
+    pub fn clear(&mut self, p: IVec3) {
+        self.0.remove(&(p.x, p.y, p.z));
+    }
+}
 
 const JUMP_SPEED: f32 = 8.5;
 pub const ENEMY_HALF: Vec3 = Vec3::new(0.35, 0.8, 0.35);

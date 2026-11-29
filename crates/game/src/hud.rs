@@ -41,6 +41,8 @@ pub struct HudState {
     pub orders: Vec<OrderView>,
     /// Workers no job has (they help wherever there's work).
     pub free_workers: u32,
+    /// A keep upgrade in progress: the level it leads to, progress (0..1), seconds left.
+    pub keep_upgrade: Option<(u8, f32, f32)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,6 +73,8 @@ pub const UI_BUILDING_DESTROY: u8 = 211;
 pub const UI_BUILDING_CLOSE: u8 = 212;
 pub const UI_KEEP_UPGRADE: u8 = 213;
 pub const UI_BUILD_VEHICLE: u8 = 214;
+pub const UI_BUILDING_REPAIR: u8 = 215;
+pub const UI_BUILDING_REBUILD: u8 = 216;
 
 /// The selected building's card.
 #[derive(Debug, Clone, PartialEq)]
@@ -83,6 +87,10 @@ pub struct BuildingView {
     pub upgrade: Option<(String, bool)>,
     /// Cart depots and docks: the build cart/boat button label, and whether it can be pressed.
     pub vehicle: Option<(String, bool)>,
+    /// Turrets: the repair button label (when damaged), and whether it can be pressed.
+    pub repair: Option<(String, bool)>,
+    /// Ruined turrets: the rebuild button label, and whether it can be pressed.
+    pub rebuild: Option<(String, bool)>,
     /// Moving mode: waiting for the player to click the new spot.
     pub moving: bool,
     /// Screen position (CSS pixels); `None` if off-screen.
@@ -133,6 +141,16 @@ impl Plugin for HudPlugin {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// More of what the HUD reads (bundled: a system takes at most 16 parameters).
+#[derive(bevy_ecs::system::SystemParam)]
+struct HudExtra<'w> {
+    power: Res<'w, vs_power::PowerStats>,
+    damage: Res<'w, crate::enemy::BlockDamage>,
+    registry: Res<'w, vs_voxel::BlockRegistry>,
+    blocks: Res<'w, crate::world::Blocks>,
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_hud(
     mut hud: ResMut<HudState>,
     waves: Res<Waves>,
@@ -141,7 +159,7 @@ fn update_hud(
     jobs: Res<Jobs>,
     controls: Res<Controls>,
     menu: Res<Menu>,
-    power: Res<vs_power::PowerStats>,
+    extra: HudExtra,
     orders: Res<crate::workers::WorkerOrders>,
     stats: Res<crate::stats::GameStats>,
     priorities: Res<crate::orders::Orders>,
@@ -152,6 +170,8 @@ fn update_hud(
         Option<&crate::buildings::Farm>,
         Option<&vs_power::Powered>,
         Option<&crate::storage::Store>,
+        Option<&crate::turrets::TurretMount>,
+        Has<crate::turrets::Ruin>,
     )>,
     workers: Query<&Worker>,
     stores: Query<(&crate::storage::Store, Has<crate::keep::KeepBuilding>)>,
@@ -178,8 +198,8 @@ fn update_hud(
     h.resources.push(ResourceView {
         icon: "⚡",
         name: "Power (supply / demand)",
-        value: format!("{:.0}/{:.0}", power.supply, power.demand),
-        warn: power.unmet > 0.0,
+        value: format!("{:.0}/{:.0}", extra.power.supply, extra.power.demand),
+        warn: extra.power.unmet > 0.0,
     });
     h.game_over = stats.over.then(|| crate::stats::summary(&stats, &waves, &stock, workers.iter().count()));
 
@@ -228,6 +248,7 @@ fn update_hud(
         }
         let worker_count = workers.iter().count() as u32;
         h.free_workers = priorities.free();
+        h.keep_upgrade = keep.upgrading.map(|left| (keep.level + 1, (1.0 - left / crate::keep::UPGRADE_SECS).clamp(0.0, 1.0), left));
         h.orders = priorities
             .list
             .iter()
@@ -250,8 +271,16 @@ fn update_hud(
             })
             .collect();
     }
-    h.building = controls.selected_building.and_then(|id| buildings.iter().find(|(_, n, ..)| **n == id)).map(|(b, id, turret, farm, powered, store)| {
-        let detail = if !b.complete {
+    h.building = controls.selected_building.and_then(|id| buildings.iter().find(|(_, n, ..)| **n == id)).map(|(b, id, turret, farm, powered, store, mount, ruined)| {
+        let health = mount.map(|m| crate::turrets::health(m, &extra.damage, &extra.registry, &extra.blocks));
+        let repair = health.filter(|h| *h < 1.0).map(|h| {
+            let cost = crate::turrets::repair_cost(h);
+            (format!("Repair ({})", cost_text(&cost)), stock.0.can_afford(&cost))
+        });
+        let rebuild = ruined.then(|| (format!("Rebuild ({})", cost_text(&b.kind.cost())), stock.0.can_afford(&b.kind.cost())));
+        let detail = if ruined {
+            "Ruined: its pillar was broken".to_string()
+        } else if !b.complete {
             "Under construction".to_string()
         } else if let Some(t) = turret {
             let power = match powered {
@@ -259,7 +288,8 @@ fn update_hud(
                 Some(_) => " · powered",
                 None => "",
             };
-            format!("Range {:.0} · damage {:.1} every {:.1}s{power}", t.stats.range, t.stats.damage, t.stats.fire_interval)
+            let health = health.map_or(String::new(), |h| format!("Health {:.0}% · ", h * 100.0));
+            format!("{health}Range {:.0} · damage {:.1} every {:.1}s{power}", t.stats.range, t.stats.damage, t.stats.fire_interval)
         } else if let Some(s) = store {
             store_text(s)
         } else if let Some(f) = farm {
@@ -270,7 +300,9 @@ fn update_hud(
         BuildingView {
             name: b.kind.name().to_string(),
             detail,
-            can_move: b.kind.footprint() == vs_core::glam::IVec2::ONE,
+            can_move: b.kind.footprint() == vs_core::glam::IVec2::ONE && !ruined,
+            repair,
+            rebuild,
             can_destroy: true,
             upgrade: None,
             vehicle: match b.kind {
@@ -286,7 +318,10 @@ fn update_hud(
         let cellar = stores.iter().find(|(_, k)| *k).map_or(String::new(), |(s, _)| format!(" · cellar: {}", store_text(s)));
         let hp = format!("HP {:.0}/{:.0}{cellar}", keep.hp, keep.max_hp);
         let (detail, upgrade) = match (keep.upgrading, keep.next_upgrade()) {
-            (Some(left), _) => (format!("{hp} · upgrading… {:.0}s", left.ceil()), None),
+            (Some(left), _) => {
+                let done = 1.0 - left / crate::keep::UPGRADE_SECS;
+                (format!("{hp} · upgrading to level {}… {:.0}s", keep.level + 1, left.ceil()), Some((format!("Upgrading… {:.0}%", done * 100.0), false)))
+            }
             (None, Some((cost, unlocks))) => {
                 (format!("{hp} · {unlocks}"), Some((format!("Upgrade ({})", cost_text(&cost)), stock.0.can_afford(&cost))))
             }
@@ -299,6 +334,8 @@ fn update_hud(
             can_destroy: false,
             upgrade,
             vehicle: None,
+            repair: None,
+            rebuild: None,
             moving: false,
             at: controls.selected_screen.map(|p| [p.x, p.y]),
         });

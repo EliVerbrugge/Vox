@@ -80,7 +80,8 @@ fn camps_farms_and_power() {
 
     // The farm ripens, gets harvested, and food reaches the stockpile.
     let food_before = app.world.resource::<Stockpile>().0.get(FOOD);
-    run(&mut app, 70.0);
+    // (Crops take FARM_GROW_SECS to ripen, then the harvest has to be carried in.)
+    run(&mut app, vs_game::buildings::FARM_GROW_SECS + 40.0);
     let food_after = app.world.resource::<Stockpile>().0.get(FOOD);
     assert!(food_after > food_before, "harvest delivered food: {food_before} -> {food_after}");
 

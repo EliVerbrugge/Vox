@@ -63,6 +63,8 @@ struct State {
     mp_waiting: bool,
     /// Waiting for the simulation worker to send the world of a game it started or loaded.
     awaiting_world: bool,
+    /// The level a keep upgrade in progress leads to (to say when it's done).
+    upgrading_to: Option<u8>,
 }
 
 impl State {
@@ -532,6 +534,7 @@ async fn run() -> Result<(), String> {
         multiplayer: false,
         mp_waiting: false,
         awaiting_world: false,
+        upgrading_to: None,
     }));
     state.borrow_mut().me = Rc::downgrade(&state);
     set_text("game-version", &format!("v{}", vs_game::save::VERSION));
@@ -758,6 +761,17 @@ fn frame(s: &mut State) {
                         let _ = v.class_list().toggle_with_force("disabled", !ok);
                     }
                 }
+                for (id, button) in [("bc-repair", &c.repair), ("bc-rebuild", &c.rebuild)] {
+                    if let Some(el) = element(id) {
+                        let _ = el.style().set_property("display", if button.is_some() { "inline-block" } else { "none" });
+                        if let Some((label, ok)) = button {
+                            if el.inner_text() != *label {
+                                el.set_inner_text(label);
+                            }
+                            let _ = el.class_list().toggle_with_force("disabled", !ok);
+                        }
+                    }
+                }
                 if let Some(u) = element("bc-upgrade") {
                     let _ = u.style().set_property("display", if c.upgrade.is_some() { "inline-block" } else { "none" });
                     if let Some((label, ok)) = &c.upgrade {
@@ -771,6 +785,28 @@ fn frame(s: &mut State) {
             }
         }
     }
+
+    // Keep upgrade in progress: the card on the left; a toast when it's done.
+    let upgrade = s.app.world.resource::<HudState>().keep_upgrade;
+    if let Some(el) = element("upgrade-toast") {
+        let _ = el.style().set_property("display", if upgrade.is_some() { "block" } else { "none" });
+        if let Some((level, done, left)) = upgrade {
+            if let Some(label) = el.query_selector(".ut-label").ok().flatten() {
+                let text = format!("Upgrading the keep to level {level} · {:.0}s", left.ceil());
+                if label.text_content().as_deref() != Some(text.as_str()) {
+                    label.set_text_content(Some(&text));
+                }
+            }
+            if let Some(bar) = el.query_selector(".ut-bar div").ok().flatten().and_then(|b| b.dyn_into::<HtmlElement>().ok()) {
+                let _ = bar.style().set_property("width", &format!("{:.1}%", done * 100.0));
+            }
+        }
+    }
+    match (s.upgrading_to, upgrade) {
+        (Some(level), None) if s.app.world.resource::<vs_game::keep::Keep>().level >= level => toast(&format!("The keep is now level {level}")),
+        _ => {}
+    }
+    s.upgrading_to = upgrade.map(|(level, ..)| level);
 
     s.hud_timer -= dt;
     if s.hud_timer <= 0.0 {

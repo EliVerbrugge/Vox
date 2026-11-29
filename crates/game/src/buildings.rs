@@ -215,7 +215,7 @@ pub struct Farm {
 #[derive(Component, Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Windmill;
 
-pub const FARM_GROW_SECS: f32 = 40.0;
+pub const FARM_GROW_SECS: f32 = 80.0;
 pub const FARM_YIELD: u32 = 10;
 const WINDMILL_POWER: f32 = 5.0;
 const WINDMILL_RANGE: f32 = 16.0;
@@ -376,10 +376,14 @@ pub fn find(world: &mut World, id: NetId) -> Option<(Entity, Building)> {
 /// Command handler: take a building down. Finished ones are deconstructed by workers (block
 /// refunds); unfinished blueprints are cancelled (unbuilt part refunded).
 pub fn destroy(world: &mut World, id: NetId) {
-    let Some((_, b)) = find(world, id) else { return };
+    let Some((e, b)) = find(world, id) else { return };
     let cells: Vec<IVec3> = b.blocks.iter().map(|(p, _)| *p).collect();
     crate::workers::cancel_blocks(world, &cells);
-    if b.complete {
+    let ruined = world.get::<crate::turrets::Ruin>(e).is_some();
+    if ruined {
+        world.despawn(e);
+    }
+    if b.complete || ruined {
         let built: Vec<IVec3> = {
             let (vw, blocks) = (world.resource::<VoxelWorld>(), world.resource::<Blocks>());
             b.blocks.iter().map(|(p, _)| *p).filter(|p| blocks.is_player_built(vw.get(*p))).collect()
@@ -442,13 +446,17 @@ fn update_buildings(
     world: Res<VoxelWorld>,
     jobs: Res<Jobs>,
     mut stats: ResMut<crate::stats::GameStats>,
-    mut q: Query<(Entity, &mut Building, &NetId)>,
+    mut q: Query<(Entity, &mut Building, &NetId, Has<crate::turrets::Ruin>)>,
     demands: Query<&crate::storage::Demand>,
 ) {
     if !time.tick.is_multiple_of(10) {
         return;
     }
-    for (e, mut b, id) in &mut q {
+    for (e, mut b, id, ruined) in &mut q {
+        // A ruined turret waits for the player to rebuild or clear it.
+        if ruined {
+            continue;
+        }
         if !b.complete && !b.supplied {
             // Waiting for materials. If its demand is gone (cancelled), so is the blueprint;
             // cancelling already returned what had been delivered.
@@ -458,7 +466,8 @@ fn update_buildings(
             continue;
         }
         if b.complete {
-            if b.intact_fraction(&world) < RUIN_THRESHOLD {
+            // (Turrets fall into ruins of their own when their pillar breaks: see `turrets`.)
+            if !matches!(b.kind, BuildingKind::Turret(_)) && b.intact_fraction(&world) < RUIN_THRESHOLD {
                 log::info!("{} ruined", b.kind.name());
                 commands.entity(e).despawn();
             }

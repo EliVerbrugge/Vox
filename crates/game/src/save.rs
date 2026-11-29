@@ -307,6 +307,9 @@ struct SavedBuilding {
     /// Goods on it, per resource in `resources::ALL` order (camps and pallets).
     #[serde(default)]
     store: Option<Vec<u32>>,
+    /// A turret ruin waiting to be rebuilt or cleared.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ruined: bool,
 }
 
 fn p3(p: IVec3) -> P3 {
@@ -397,10 +400,10 @@ pub fn save(world: &mut World) -> SaveGame {
     save.soldiers = q.iter(world).map(|(id, body, h, s)| SavedUnit { guard: s.guard.map(f3), ..unit(id, body, h) }).collect();
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Enemy)>();
     save.enemies = q.iter(world).map(|(id, body, h, e)| SavedUnit { archer: e.ranged, ..unit(id, body, h) }).collect();
-    let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>)>();
+    let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>, Has<crate::turrets::Ruin>)>();
     save.buildings = q
         .iter(world)
-        .map(|(id, b, farm, store)| SavedBuilding {
+        .map(|(id, b, farm, store, ruined)| SavedBuilding {
             id: id.0,
             kind: b.kind,
             origin: p3(b.origin),
@@ -409,6 +412,7 @@ pub fn save(world: &mut World) -> SaveGame {
             farm: farm.map(|f| (f.growth, f.harvest_posted)),
             supplied: b.supplied,
             store: store.map(store_items),
+            ruined,
         })
         .collect();
     // Query order is storage order; sort so equal games give equal files.
@@ -557,6 +561,9 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
             supplied: s.supplied,
         };
         let e = world.spawn((b.clone(), NetId(s.id), Position(b.center()))).id();
+        if s.ruined {
+            world.entity_mut(e).insert(crate::turrets::Ruin);
+        }
         if b.complete {
             let mut queue = bevy_ecs::world::CommandQueue::default();
             crate::buildings::activate(&mut Commands::new(&mut queue, world), e, &b);

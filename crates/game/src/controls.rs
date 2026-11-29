@@ -96,7 +96,7 @@ impl Tool {
             Tool::Chop => "Drag over trees to fell them for wood · Ctrl+drag cancels orders",
             Tool::Wall => "Drag a line for a stone wall (3 high; ↑/↓ change height before confirming)",
             Tool::Stairs => "Drag from the ground toward a wall to build stairs up onto it",
-            Tool::Door => "Click for a 2-wide doorway (or drag a line): workers pass, enemies must break it",
+            Tool::Door => "Click for a 2-wide doorway (R turns it, or drag a line): workers pass, enemies must break it",
             Tool::Block => "Click to place single blocks; click on top of one to stack",
             Tool::Bridge => "Drag from bank to bank: a paved stone bridge with parapets, piers and arches",
             Tool::Deconstruct => "Drag over walls, buildings or turrets to take them down",
@@ -199,6 +199,8 @@ pub const MAX_WALL_HEIGHT: i32 = 8;
 #[derive(Resource, Debug)]
 pub struct Controls {
     pub tool: Tool,
+    /// Doorway direction the player picked with R (`None`: along the wall it's put in).
+    pub door_axis: Option<IVec2>,
     pub selection: Vec<Entity>,
     /// Voxel under the cursor.
     pub hover: Option<RayHit>,
@@ -251,6 +253,7 @@ impl Plugin for ControlsPlugin {
             preview: Vec::new(),
             preview_tool: Tool::Select,
             preview_floors: Vec::new(),
+            door_axis: None,
             pending: None,
             pending_screen: None,
             selected_building: None,
@@ -672,6 +675,12 @@ pub fn tool_input(
                 floors: Vec::new(),
             });
         }
+        if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_REPAIR)) {
+            queue.push(PlayerCommand::RepairBuilding { id });
+        }
+        if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_REBUILD)) {
+            queue.push(PlayerCommand::RebuildBuilding { id });
+        }
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILD_VEHICLE)) {
             queue.push(PlayerCommand::BuildVehicle { at: id });
         }
@@ -703,7 +712,18 @@ pub fn tool_input(
         queue.push(PlayerCommand::RecruitSoldier);
     }
     if input.key_pressed(Key::Char('R')) {
-        queue.push(PlayerCommand::SetRecall(!orders.recall));
+        if c.tool == Tool::Door {
+            // Turn the doorway: from whichever way it'd go by itself at the cursor.
+            let at = c.hover.map(|h| IVec2::new(h.voxel.x, h.voxel.z)).unwrap_or_default();
+            let [a, b] = crate::workers::door_pair(planner.nav, at, c.door_axis);
+            c.door_axis = Some(if (b - a).x != 0 { IVec2::Y } else { IVec2::X });
+            c.pending = None;
+        } else {
+            queue.push(PlayerCommand::SetRecall(!orders.recall));
+        }
+    }
+    if c.tool != Tool::Door {
+        c.door_axis = None;
     }
     if input.key_pressed(Key::Char('N')) && matches!(waves.phase, WavePhase::Intermission { .. }) {
         queue.push(PlayerCommand::CallWave);
@@ -828,6 +848,8 @@ pub fn tool_input(
             let a = if matches!(c.tool, Tool::Building(k) if k != BuildingKind::Pallet) { b } else { a };
             let start_y = start_voxel.or(c.hover.map(|h| h.voxel)).map_or(0, |v| v.y);
             let fill = input.key_down(Key::Shift);
+            // A single-click doorway the player rotated: the two columns it covers.
+            let b = if c.tool == Tool::Door && a == b && c.door_axis.is_some() { crate::workers::door_pair(planner.nav, a, c.door_axis)[1] } else { b };
             c.pending = make_order(c.tool, a, b, input.key_down(Key::Ctrl), fill, &planner, &stock, &taken, start_y, keep.level);
         }
     }

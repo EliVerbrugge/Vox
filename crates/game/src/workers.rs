@@ -538,12 +538,7 @@ impl Planner<'_> {
         if from != to {
             return line(from, to).into_iter().take(MAX_AREA as usize).collect();
         }
-        let h = |c: IVec2| self.nav.surface_at(c).map_or(i32::MIN, |s| s.y);
-        let here = h(from);
-        let taller = |c: IVec2| h(c) > here + 1;
-        let axis = if taller(from + IVec2::X) || taller(from - IVec2::X) { IVec2::X } else { IVec2::Y };
-        let second = if taller(from + axis) { from - axis } else { from + axis };
-        vec![from, second]
+        door_pair(self.nav, from, None).to_vec()
     }
 
     pub fn door_targets(&self, from: IVec2, to: IVec2) -> Vec<(IVec3, BlockId)> {
@@ -1473,4 +1468,16 @@ fn dig_step_out(world: &mut VoxelWorld, reg: &BlockRegistry, blocks: &Blocks, na
             return;
         }
     }
+}
+
+/// The two columns of a doorway clicked at `at`: along `axis` if given (the player rotated it),
+/// otherwise along the wall it sits in (the direction where the neighbouring columns are
+/// taller), extending away from the wall's end.
+pub fn door_pair(nav: &Navigation, at: IVec2, axis: Option<IVec2>) -> [IVec2; 2] {
+    let h = |c: IVec2| nav.surface_at(c).map_or(i32::MIN, |s| s.y);
+    let here = h(at);
+    let taller = |c: IVec2| h(c) > here + 1;
+    let axis = axis.unwrap_or(if taller(at + IVec2::X) || taller(at - IVec2::X) { IVec2::X } else { IVec2::Y });
+    let second = if taller(at + axis) { at - axis } else { at + axis };
+    [at, second]
 }

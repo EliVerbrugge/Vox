@@ -60,6 +60,10 @@ pub enum PlayerCommand {
     StaffOrder { order: u32, reserved: u32, max: Option<u32> },
     /// Assign this many workers to an order (the job panel slider; others give way by priority).
     AssignWorkers { order: u32, workers: u32 },
+    /// Have workers bring stone to repair a damaged turret.
+    RepairBuilding { id: NetId },
+    /// Rebuild a ruined turret (like a new blueprint).
+    RebuildBuilding { id: NetId },
     /// Drop an order and its remaining jobs.
     CancelOrder { order: u32 },
     TrainWorker,
@@ -120,6 +124,8 @@ pub fn apply_commands(world: &mut World) {
             }
             PlayerCommand::StaffOrder { order, reserved, max } => world.resource_mut::<crate::orders::Orders>().set_staff(order, reserved, max),
             PlayerCommand::AssignWorkers { order, workers } => world.resource_mut::<crate::orders::Orders>().assign(order, workers),
+            PlayerCommand::RepairBuilding { id } => crate::turrets::repair(world, id),
+            PlayerCommand::RebuildBuilding { id } => crate::turrets::rebuild(world, id),
             PlayerCommand::CancelOrder { order } => crate::orders::cancel(world, order),
             PlayerCommand::TrainWorker => crate::workers::train(world),
             PlayerCommand::RecruitSoldier => crate::military::recruit(world),

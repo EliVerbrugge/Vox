@@ -19,7 +19,7 @@ pub const MAX_LEVEL: u8 = 3;
 pub const ELECTRICITY_LEVEL: u8 = 2;
 /// Keep level that unlocks cart depots, docks and boats.
 pub const LOGISTICS_LEVEL: u8 = 3;
-const UPGRADE_SECS: f32 = 45.0;
+pub const UPGRADE_SECS: f32 = 45.0;
 const UPGRADE_HP: f32 = 100.0;
 
 #[derive(Resource, Debug, Clone, serde::Serialize, serde::Deserialize)]
