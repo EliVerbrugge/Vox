@@ -127,8 +127,8 @@ impl State {
     /// locked; the next one with its upgrade button (or the upgrade's progress).
     fn render_tech(&mut self) {
         let world = &self.app.world;
-        let keep = world.resource::<vs_game::keep::Keep>();
-        let stock = world.resource::<vs_game::resources::Stockpile>();
+        let keep = vs_game::players::mine::<vs_game::keep::Keep>(world);
+        let stock = vs_game::players::mine::<vs_game::resources::Stockpile>(world);
         let mut html = String::from(r#"<div class="tech-tiers">"#);
         for (i, t) in vs_game::tech::tiers().iter().enumerate() {
             if i > 0 {
@@ -920,7 +920,7 @@ fn frame(s: &mut State) {
         }
     }
     match (s.upgrading_to, upgrade) {
-        (Some(level), None) if s.app.world.resource::<vs_game::keep::Keep>().level >= level => toast(&format!("The keep is now level {level}")),
+        (Some(level), None) if vs_game::players::mine::<vs_game::keep::Keep>(&s.app.world).level >= level => toast(&format!("The keep is now level {level}")),
         _ => {}
     }
     s.upgrading_to = upgrade.map(|(level, ..)| level);

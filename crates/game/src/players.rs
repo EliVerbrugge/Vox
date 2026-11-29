@@ -94,6 +94,11 @@ impl<T: Send + Sync + 'static> Mine<'_, T> {
     }
 }
 
+/// The local player's `T` (presentation code outside systems).
+pub fn mine<T: Send + Sync + 'static>(world: &World) -> &T {
+    &world.resource::<PerPlayer<T>>()[world.resource::<LocalPlayer>().0]
+}
+
 /// Who owns the entity with this id (`None`: nobody, or no such entity).
 pub fn owner_of(world: &mut World, id: vs_core::NetId) -> Option<PlayerId> {
     let mut q = world.query::<(&vs_core::NetId, &Owner)>();

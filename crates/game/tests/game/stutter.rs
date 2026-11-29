@@ -158,7 +158,7 @@ fn busy_game_spikes() {
     }
     let enemies = app.world.query_filtered::<(), bevy_ecs::query::With<vs_game::enemy::Enemy>>().iter(&app.world).count();
     let workers = app.world.query_filtered::<(), bevy_ecs::query::With<vs_game::workers::Worker>>().iter(&app.world).count();
-    let jobs = app.world.resource::<vs_game::workers::Jobs>().board.len();
+    let jobs = p0::<vs_game::workers::Jobs>(&app.world).board.len();
     println!("{seconds} s simulated in {:?}; {workers} workers, {enemies} enemies alive, {jobs} jobs left", start.elapsed());
     ticks.report("fixed tick", 30);
     frames.report("frame", 60);
@@ -216,7 +216,7 @@ fn huge_orders() {
     send(&mut app, PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-380, -380), max: IVec2::new(380, 380) });
     let t = Instant::now();
     app.run_tick();
-    println!("posting the orders: {:.0} ms, {} jobs", ms(t.elapsed()), app.world.resource::<vs_game::workers::Jobs>().board.len());
+    println!("posting the orders: {:.0} ms, {} jobs", ms(t.elapsed()), p0::<vs_game::workers::Jobs>(&app.world).board.len());
     drain();
     let (mut ticks, mut frames) = (Stats::default(), Stats::default());
     let seconds = std::env::var("STUTTER_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);

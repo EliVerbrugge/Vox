@@ -145,7 +145,7 @@ fn saves_from_before_0_2_keep_their_small_world() {
         let app = save::load_json(&json).unwrap();
         assert_eq!(app.world.resource::<GameConfig>().world, WorldSettings::LEGACY, "{name}");
         assert_eq!(app.world.resource::<vs_game::world::WorldBounds>().half_chunks, 4, "{name}");
-        let keep = app.world.resource::<vs_game::keep::Keep>();
+        let keep = p0::<vs_game::keep::Keep>(&app.world);
         assert_eq!((keep.half, keep.level), (1, vs_game::keep::ELECTRICITY_LEVEL), "{name}: small keep, electricity kept");
     }
 }

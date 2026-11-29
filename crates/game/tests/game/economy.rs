@@ -33,7 +33,7 @@ fn camps_farms_and_power() {
         vs_game::storage::add_to_keep(&mut app.world, IRON, 10);
     }
     // Windmills and blast turrets need the electricity upgrade.
-    app.world.resource_mut::<vs_game::keep::Keep>().level = vs_game::keep::ELECTRICITY_LEVEL;
+    p0_mut::<vs_game::keep::Keep>(&mut app.world).level = vs_game::keep::ELECTRICITY_LEVEL;
     run(&mut app, 0.5);
 
     let blast = BuildingKind::Turret(TurretKind::Blast);
@@ -44,13 +44,13 @@ fn camps_farms_and_power() {
         (blast, IVec2::new(9, -7)),  // in range of the windmill
         (blast, IVec2::new(-12, 7)), // far from it
     ];
-    let wood_before = app.world.resource::<Stockpile>().0.get(WOOD);
+    let wood_before = p0::<Stockpile>(&app.world).0.get(WOOD);
     for (kind, column) in orders {
         send(&mut app, PlayerCommand::PlaceBuilding { kind, column });
     }
     run(&mut app, 0.5);
     assert_eq!(buildings(&mut app).len(), 5, "all five blueprints placed");
-    assert!(app.world.resource::<Stockpile>().0.get(WOOD) < wood_before, "materials claimed up front");
+    assert!(p0::<Stockpile>(&app.world).0.get(WOOD) < wood_before, "materials claimed up front");
 
     run(&mut app, 120.0);
     for (_, b) in buildings(&mut app) {
@@ -69,10 +69,10 @@ fn camps_farms_and_power() {
     assert!(!app.world.get::<Turret>(far).unwrap().enabled, "out of range: no power");
 
     // The farm ripens, gets harvested, and food reaches the stockpile.
-    let food_before = app.world.resource::<Stockpile>().0.get(FOOD);
+    let food_before = p0::<Stockpile>(&app.world).0.get(FOOD);
     // (Crops take FARM_GROW_SECS to ripen, then the harvest has to be carried in.)
     run(&mut app, vs_game::buildings::FARM_GROW_SECS + 40.0);
-    let food_after = app.world.resource::<Stockpile>().0.get(FOOD);
+    let food_after = p0::<Stockpile>(&app.world).0.get(FOOD);
     assert!(food_after > food_before, "harvest delivered food: {food_before} -> {food_after}");
 
     // Food pays for new workers.
@@ -84,7 +84,7 @@ fn camps_farms_and_power() {
     run(&mut app, 0.5);
     let mut q = app.world.query_filtered::<(), bevy_ecs::query::With<vs_game::workers::Worker>>();
     assert_eq!(q.iter(&app.world).count(), workers_before + 1);
-    assert!(app.world.resource::<Stockpile>().0.get(FOOD) < food_after);
+    assert!(p0::<Stockpile>(&app.world).0.get(FOOD) < food_after);
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn trading_posts_swap_goods_for_gold_at_prices_that_shift_and_recover() {
     hold_off_waves(&mut app);
     vs_game::storage::add_to_keep(&mut app.world, WOOD, 200);
     vs_game::storage::add_to_keep(&mut app.world, STONE, 40);
-    let have = |app: &App, r| app.world.resource::<Stockpile>().0.get(r);
+    let have = |app: &App, r| p0::<Stockpile>(&app.world).0.get(r);
     run(&mut app, 0.5);
     // No trading post, no trade.
     let gold = have(&app, GOLD);
@@ -105,7 +105,7 @@ fn trading_posts_swap_goods_for_gold_at_prices_that_shift_and_recover() {
     assert_eq!(have(&app, GOLD), gold, "nothing to trade at");
 
     // Trading posts come with the electricity upgrade.
-    app.world.resource_mut::<vs_game::keep::Keep>().level = vs_game::keep::ELECTRICITY_LEVEL;
+    p0_mut::<vs_game::keep::Keep>(&mut app.world).level = vs_game::keep::ELECTRICITY_LEVEL;
     let post = place_somewhere(&mut app, BuildingKind::TradingPost, ring(8).into_iter().chain(ring(10))).expect("trading post placed");
     for _ in 0..40 {
         run(&mut app, 3.0);
@@ -164,7 +164,7 @@ fn the_workshop_sells_turret_upgrades_for_gold_that_improve_every_turret() {
     let bolt = place_somewhere(&mut app, BuildingKind::Turret(TurretKind::Bolt), ring(6)).expect("bolt turret placed");
     // The workshop needs the electricity upgrade.
     assert!(place_somewhere(&mut app, BuildingKind::Workshop, ring(9)).is_none(), "locked at keep level 1");
-    app.world.resource_mut::<vs_game::keep::Keep>().level = vs_game::keep::ELECTRICITY_LEVEL;
+    p0_mut::<vs_game::keep::Keep>(&mut app.world).level = vs_game::keep::ELECTRICITY_LEVEL;
     let shop = place_somewhere(&mut app, BuildingKind::Workshop, ring(9).into_iter().chain(ring(11))).expect("workshop placed");
     for _ in 0..40 {
         run(&mut app, 3.0);
@@ -184,13 +184,13 @@ fn the_workshop_sells_turret_upgrades_for_gold_that_improve_every_turret() {
     send(&mut app, PlayerCommand::Research { workshop: shop, upgrade: Upgrade::Damage });
     send(&mut app, PlayerCommand::Research { workshop: shop, upgrade: Upgrade::Damage });
     run(&mut app, 0.2);
-    assert_eq!(app.world.resource::<TurretUpgrades>().damage, 2);
-    assert_eq!(app.world.resource::<Stockpile>().0.get(GOLD), 3);
+    assert_eq!(p0::<TurretUpgrades>(&app.world).damage, 2);
+    assert_eq!(p0::<Stockpile>(&app.world).0.get(GOLD), 3);
     assert!((turret_damage(&mut app).1 - before * 1.5).abs() < 1e-4, "the built turret hits harder");
     // Not enough gold for the third.
     send(&mut app, PlayerCommand::Research { workshop: shop, upgrade: Upgrade::Damage });
     run(&mut app, 0.2);
-    assert_eq!(app.world.resource::<TurretUpgrades>().damage, 2, "refused: not enough gold");
+    assert_eq!(p0::<TurretUpgrades>(&app.world).damage, 2, "refused: not enough gold");
     // Its card offers the next level of each track.
     app.world.resource_mut::<vs_game::controls::Controls>().selected_building = Some(shop);
     run_with_frames(&mut app, 0.1);

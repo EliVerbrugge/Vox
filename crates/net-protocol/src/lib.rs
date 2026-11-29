@@ -116,8 +116,10 @@ impl Lockstep {
             let Some((_, cmds)) = self.turns.pop_front() else { break };
             {
                 let mut queue = app.world.resource_mut::<CommandQueue>();
+                // Everyone still shares player 0's colony (one keep); per-player colonies come
+                // with multi-keep maps.
                 for (_, c) in cmds {
-                    queue.push(c);
+                    queue.push_as(vs_game::players::PlayerId(0), c);
                 }
             }
             for _ in 0..self.turn_ticks {

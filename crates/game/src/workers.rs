@@ -130,7 +130,7 @@ pub fn with_planner<R>(world: &mut World, player: PlayerId, f: impl FnOnce(&Plan
             nav: world.resource::<Navigation>(),
             forest: world.resource::<Forest>(),
             keep: &world.resource::<PerPlayer<Keep>>()[player],
-            jobs: &jobs,
+            jobs,
         })
     })
 }
@@ -637,7 +637,7 @@ fn plan_and_post(world: &mut World, player: PlayerId, label: &str, before: impl 
             nav: world.resource::<Navigation>(),
             forest,
             keep: &world.resource::<PerPlayer<Keep>>()[player],
-            jobs: &jobs,
+            jobs,
         });
         let n = new_jobs.len() as u32;
         let group = (n > 0).then(|| world.resource::<PerPlayer<Orders>>()[player].peek_next());
@@ -873,7 +873,7 @@ pub(crate) fn worker_ai(
     // Each player's workers work from that player's job board, stores and orders.
     for pi in 0..all_jobs.len() {
     let player = PlayerId(pi as u8);
-    let mut jobs = &mut all_jobs[player];
+    let jobs = &mut all_jobs[player];
     let stock = &mut all_stock[player];
     let orders = ctx.orders[player];
     // Everything in storage (what can actually be picked up).
@@ -924,7 +924,7 @@ pub(crate) fn worker_ai(
                 continue;
             }
             if w.task != Task::Recall {
-                abandon(w, &mut jobs, tick);
+                abandon(w, jobs, tick);
                 w.task = Task::Recall;
                 w.path = nav.find_path(body.position, keep_goal).unwrap_or_default();
             }
@@ -971,10 +971,10 @@ pub(crate) fn worker_ai(
         if w.stuck > 1.5 {
             w.stuck = 0.0;
             w.repaths += 1;
-            let goal = task_goal(w.task, w.carrying, &jobs, &forest, &stores, &sites, &blocks, player, pos);
+            let goal = task_goal(w.task, w.carrying, jobs, &forest, &stores, &sites, &blocks, player, pos);
             w.path = goal.and_then(|g| nav.find_path(pos, g)).unwrap_or_default();
             if w.repaths > 3 {
-                abandon(w, &mut jobs, tick);
+                abandon(w, jobs, tick);
             }
             continue;
         }
@@ -1038,14 +1038,14 @@ pub(crate) fn worker_ai(
                     None => {
                         let on = |o: &crate::orders::Order| busy.get(&o.id).copied().unwrap_or(0);
                         let take = |o: &crate::orders::Order| {
-                            jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, dig_tops, &blocks))
+                            jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, j.group, &world, &reg, stock, &stored, dig_tops, &blocks))
                         };
                         let list = &ctx.priorities[player].list;
                         list.iter().filter(|o| on(o) < o.reserved.min(o.cap.unwrap_or(u32::MAX))).find_map(take).or_else(|| list.iter().filter(|o| o.cap.is_none_or(|cap| on(o) < cap)).find_map(take))
                     }
                         .or_else(|| {
                             jobs.board.find_nearest_where(pos, tick, |j| {
-                                !ctx.priorities[player].contains(j.group) && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, dig_tops, &blocks)
+                                !ctx.priorities[player].contains(j.group) && job_ready(&j.data, j.group, &world, &reg, stock, &stored, dig_tops, &blocks)
                             })
                         }),
                 };
@@ -1056,7 +1056,7 @@ pub(crate) fn worker_ai(
                     let data = jobs.board.get(id).unwrap().data;
                     let fetch = matches!(data, WorkJob::Build(..) | WorkJob::Supply(..)) && carrying.is_none();
                     let task = if fetch { Task::Fetch(id) } else { Task::Work(id) };
-                    match task_goal(task, carrying, &jobs, &forest, &stores, &sites, &blocks, player, pos).and_then(|g| nav.find_path(pos, g)) {
+                    match task_goal(task, carrying, jobs, &forest, &stores, &sites, &blocks, player, pos).and_then(|g| nav.find_path(pos, g)) {
                         Some(path) => {
                             jobs.board.claim(id, agent);
                             *busy.entry(jobs.board.get(id).map_or(0, |j| j.group)).or_default() += 1;
@@ -1082,7 +1082,7 @@ pub(crate) fn worker_ai(
                         }
                     }
                 } else if carrying.is_some() {
-                    let path = task_goal(Task::Deliver, carrying, &jobs, &forest, &stores, &sites, &blocks, player, pos)
+                    let path = task_goal(Task::Deliver, carrying, jobs, &forest, &stores, &sites, &blocks, player, pos)
                         .and_then(|g| nav.find_path(pos, g))
                         .unwrap_or_default();
                     start(w, Task::Deliver, path);
@@ -1109,7 +1109,7 @@ pub(crate) fn worker_ai(
                 }
             }
             Task::Fetch(id) => {
-                if !job_alive(id, &jobs) {
+                if !job_alive(id, jobs) {
                     w.task = Task::Idle;
                 } else if w.path.is_empty() {
                     // Walls need their whole block's worth; supply trips take what's there.
@@ -1128,16 +1128,16 @@ pub(crate) fn worker_ai(
                         .map_or(0, |(mut s, ..)| s.take(r, n));
                     if got > 0 {
                         w.carrying = Some((r, got));
-                        let goal = task_goal(Task::Work(id), w.carrying, &jobs, &forest, &stores, &sites, &blocks, player, pos);
+                        let goal = task_goal(Task::Work(id), w.carrying, jobs, &forest, &stores, &sites, &blocks, player, pos);
                         let path = goal.and_then(|g| nav.find_path(pos, g)).unwrap_or_default();
                         start(w, Task::Work(id), path);
                     } else {
-                        abandon(w, &mut jobs, tick);
+                        abandon(w, jobs, tick);
                     }
                 }
             }
             Task::Work(id) => {
-                if !job_alive(id, &jobs) {
+                if !job_alive(id, jobs) {
                     w.task = Task::Idle;
                 } else if w.path.is_empty() {
                     let job = jobs.board.get(id).unwrap();
@@ -1145,7 +1145,7 @@ pub(crate) fn worker_ai(
                     let d = site - body.aabb().center();
                     // (Supply trips stop at the ring around the site, further out.)
                     if !matches!(data, WorkJob::Supply(..)) && (Vec2::new(d.x, d.z).length() > REACH_XZ || d.y.abs() > REACH_Y) {
-                        abandon(w, &mut jobs, tick);
+                        abandon(w, jobs, tick);
                         continue;
                     }
                     w.work_left -= dt;
@@ -1188,7 +1188,7 @@ pub(crate) fn worker_ai(
                                     // Probably in its own way (or two builders in each other's):
                                     // give the job back and step aside.
                                     w.blocked = 0.0;
-                                    abandon(w, &mut jobs, tick);
+                                    abandon(w, jobs, tick);
                                 }
                             } else {
                                 world.set(p, block);
@@ -1219,7 +1219,7 @@ pub(crate) fn worker_ai(
                                 if w.blocked > BLOCKED_GIVE_UP {
                                     // Probably in its own way: give the job back and step aside.
                                     w.blocked = 0.0;
-                                    abandon(w, &mut jobs, tick);
+                                    abandon(w, jobs, tick);
                                 }
                             } else {
                                 world.set(p, block);
@@ -1276,7 +1276,7 @@ pub(crate) fn worker_ai(
                     w.carrying = (left > 0).then_some((r, left));
                     w.task = Task::Idle;
                 } else if w.path.is_empty() {
-                    let goal = task_goal(Task::Deliver, w.carrying, &jobs, &forest, &stores, &sites, &blocks, player, pos);
+                    let goal = task_goal(Task::Deliver, w.carrying, jobs, &forest, &stores, &sites, &blocks, player, pos);
                     if goal.is_none() {
                         // No room for it anywhere: drop it (it's lost) and get back to work.
                         // The HUD tells the player to build pallets.

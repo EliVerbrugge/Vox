@@ -10,7 +10,7 @@ use vs_voxel::{BlockId, VoxelWorld};
 
 /// A moat `depth` deep around the keep, between square radii `inner..=outer`.
 fn dig_moat(app: &mut App, inner: i32, outer: i32, depth: i32) {
-    let keep = app.world.resource::<Keep>().clone();
+    let keep = p0::<Keep>(&app.world).clone();
     let ground = keep.base.y - 1;
     let mut vw = app.world.resource_mut::<VoxelWorld>();
     for z in -outer..=outer {
@@ -33,9 +33,9 @@ fn enemies_climb_out_of_a_moat_around_the_keep() {
     dig_moat(&mut app, 7, 9, 5);
     run(&mut app, 0.5);
     app.world.resource_mut::<CommandQueue>().push(PlayerCommand::CallWave);
-    let hp = app.world.resource::<Keep>().hp;
+    let hp = p0::<Keep>(&app.world).hp;
     run(&mut app, 300.0);
-    let after = app.world.resource::<Keep>().hp;
+    let after = p0::<Keep>(&app.world).hp;
     assert!(after < hp, "enemies got out of the moat and reached the keep (keep hp {hp} -> {after})");
 }
 
@@ -102,7 +102,7 @@ fn archers_shoot_from_a_distance() {
     let enemies = EnemySettings { first_wave: 3, archers_from: 1, health: 500.0, ..Default::default() };
     let mut app = vs_game::build_app_with(&GameConfig { enemies, ..Default::default() });
     let friendly_hp = |app: &mut App| {
-        let keep = app.world.resource::<Keep>().hp;
+        let keep = p0::<Keep>(&app.world).hp;
         let mut q = app.world.query_filtered::<&vs_combat::Health, With<vs_game::military::Friendly>>();
         keep + q.iter(&app.world).map(|h| h.hp).sum::<f32>()
     };
@@ -111,7 +111,7 @@ fn archers_shoot_from_a_distance() {
     let mut closest = f32::MAX;
     for _ in 0..300 {
         run(&mut app, 1.0);
-        let keep = app.world.resource::<Keep>().clone();
+        let keep = p0::<Keep>(&app.world).clone();
         let mut q = app.world.query_filtered::<&CharacterBody, With<Enemy>>();
         for b in q.iter(&app.world) {
             closest = closest.min(keep.distance_xz(b.position));
@@ -163,7 +163,7 @@ fn enemies_swim_across_a_flooded_moat() {
     let mut app = vs_game::build_app_with(&GameConfig { enemies, ..Default::default() });
     dig_moat(&mut app, 7, 9, 5);
     // Fill it to two blocks below the rim.
-    let keep = app.world.resource::<Keep>().clone();
+    let keep = p0::<Keep>(&app.world).clone();
     let water = app.world.resource::<vs_game::world::Blocks>().water;
     {
         let mut vw = app.world.resource_mut::<VoxelWorld>();
@@ -179,8 +179,8 @@ fn enemies_swim_across_a_flooded_moat() {
     }
     run(&mut app, 0.5);
     app.world.resource_mut::<CommandQueue>().push(PlayerCommand::CallWave);
-    let hp = app.world.resource::<Keep>().hp;
+    let hp = p0::<Keep>(&app.world).hp;
     run(&mut app, 300.0);
-    let after = app.world.resource::<Keep>().hp;
+    let after = p0::<Keep>(&app.world).hp;
     assert!(after < hp, "enemies swam the moat and reached the keep (keep hp {hp} -> {after})");
 }

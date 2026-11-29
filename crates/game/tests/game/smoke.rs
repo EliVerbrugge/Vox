@@ -19,7 +19,7 @@ use vs_voxel::VoxelWorld;
 fn workers_gather_and_build() {
     let mut app = vs_game::build_app();
     run(&mut app, 1.0);
-    let stock = |app: &App, r| app.world.resource::<Stockpile>().0.get(r);
+    let stock = |app: &App, r| p0::<Stockpile>(&app.world).0.get(r);
     let (wood0, stone0) = (stock(&app, WOOD), stock(&app, STONE));
 
     send(&mut app, PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-40, -40), max: IVec2::new(23, 23) });
@@ -94,7 +94,7 @@ fn stairs_let_workers_walk_on_walls() {
     send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -3), to: IVec2::new(6, 3), height: 3, material: vs_game::materials::Material::StoneWall });
     send(&mut app, PlayerCommand::BuildStairs { from: IVec2::new(10, 0), to: IVec2::new(6, 0) });
     run(&mut app, 90.0);
-    assert_eq!(app.world.resource::<vs_game::workers::Jobs>().board.len(), 0, "wall and stairs finished");
+    assert_eq!(p0::<vs_game::workers::Jobs>(&app.world).board.len(), 0, "wall and stairs finished");
 
     let wall_top = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(6, 2)).unwrap().y;
     let worker = {
@@ -121,7 +121,7 @@ fn waves_attack_and_turrets_fight() {
     run(&mut app, 8.0);
     assert_eq!(app.world.resource::<Waves>().wave, 1);
 
-    let keep = app.world.resource::<Keep>().center();
+    let keep = p0::<Keep>(&app.world).center();
     let mean_dist = |app: &mut App| -> (usize, f32) {
         let mut q = app.world.query_filtered::<&CharacterBody, With<Enemy>>();
         let d: Vec<f32> = q.iter(&app.world).map(|b| (b.position - keep).length()).collect();

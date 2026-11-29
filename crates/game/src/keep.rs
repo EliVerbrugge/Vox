@@ -199,7 +199,6 @@ pub fn upgrade(world: &mut World, player: PlayerId) {
     }
     let Some((cost, _)) = keep.next_upgrade() else { return };
     let pending = {
-        let mut q = world.query::<&Demand>();
         let mut q = world.query::<(&Demand, &Owner)>();
         q.iter(world).any(|(d, o)| d.action == DemandAction::UpgradeKeep && o.0 == player)
     };

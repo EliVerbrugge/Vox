@@ -82,7 +82,7 @@ fn deep_digs_go_layer_by_layer() {
         }
     }
     // Nobody is stuck at the bottom of a hole: every worker can walk back to the keep.
-    let keep = app.world.resource::<Keep>().base;
+    let keep = p0::<Keep>(&app.world).base;
     let bodies: Vec<Vec3> = {
         let mut q = app.world.query_filtered::<&CharacterBody, With<Worker>>();
         q.iter(&app.world).map(|b| b.position).collect()
@@ -103,7 +103,7 @@ fn every_preset_map_is_playable() {
         run(&mut app, 2.0);
         assert_eq!(workers(&mut app).len(), 6, "{}: workers spawned", p.name);
         let nav = app.world.resource::<Navigation>();
-        let keep = app.world.resource::<Keep>().base;
+        let keep = p0::<Keep>(&app.world).base;
         let home = Goal::Near { column: IVec2::new(keep.x, keep.z), radius: 3, level: None };
         assert!(nav.find_path(Vec3::new(8.5, nav.ground(8.5, 8.5).unwrap() as f32, 8.5), home).is_some(), "{}: keep reachable", p.name);
         if painted && p.name == "Lake Basin" {
@@ -132,7 +132,7 @@ fn soldiers_fight_off_enemies() {
     send(&mut app, PlayerCommand::CallWave);
     // Enemies walk in from the corners of the map (~330 blocks) before the fight starts.
     run(&mut app, 200.0);
-    assert!(app.world.resource::<GameStats>().enemies_killed >= 3, "soldiers killed enemies: {}", app.world.resource::<GameStats>().enemies_killed);
+    assert!(p0::<GameStats>(&app.world).enemies_killed >= 3, "soldiers killed enemies: {}", p0::<GameStats>(&app.world).enemies_killed);
 }
 
 #[test]
@@ -144,7 +144,7 @@ fn job_orders_have_priorities_caps_and_cancel() {
     send(&mut app, PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: IVec2::new(-40, -40), max: IVec2::new(23, 23) });
     send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(9, -1), floor: 0 });
     run(&mut app, 0.2);
-    let ids: Vec<u32> = app.world.resource::<Orders>().list.iter().filter(|o| !o.permanent).map(|o| o.id).collect();
+    let ids: Vec<u32> = p0::<Orders>(&app.world).list.iter().filter(|o| !o.permanent).map(|o| o.id).collect();
     assert_eq!(ids.len(), 2, "one order per command");
     let (dig, chop) = (ids[0], ids[1]); // newest first
 
@@ -153,17 +153,17 @@ fn job_orders_have_priorities_caps_and_cancel() {
     send(&mut app, PlayerCommand::ShiftOrder { order: dig, delta: 10 });
     // Wood already being carried may still arrive; after that, nothing more.
     run(&mut app, 15.0);
-    let wood = app.world.resource::<Stockpile>().0.get(vs_game::resources::WOOD);
+    let wood = p0::<Stockpile>(&app.world).0.get(vs_game::resources::WOOD);
     run(&mut app, 30.0);
-    assert_eq!(app.world.resource::<Orders>().list.last().map(|o| o.id), Some(dig), "dig moved to the bottom");
-    assert_eq!(app.world.resource::<Stockpile>().0.get(vs_game::resources::WOOD), wood, "paused order: no chopping");
-    let busy_on_chop = app.world.resource::<Jobs>().board.iter().filter(|(_, j)| j.group == chop && j.claimed_by.is_some()).count();
+    assert_eq!(p0::<Orders>(&app.world).list.last().map(|o| o.id), Some(dig), "dig moved to the bottom");
+    assert_eq!(p0::<Stockpile>(&app.world).0.get(vs_game::resources::WOOD), wood, "paused order: no chopping");
+    let busy_on_chop = p0::<Jobs>(&app.world).board.iter().filter(|(_, j)| j.group == chop && j.claimed_by.is_some()).count();
     assert_eq!(busy_on_chop, 0);
 
     send(&mut app, PlayerCommand::CancelOrder { order: chop });
     run(&mut app, 0.2);
-    assert!(!app.world.resource::<Jobs>().board.iter().any(|(_, j)| j.group == chop), "cancelled order's jobs are gone");
-    assert!(app.world.resource::<Orders>().get(chop).is_none());
+    assert!(!p0::<Jobs>(&app.world).board.iter().any(|(_, j)| j.group == chop), "cancelled order's jobs are gone");
+    assert!(p0::<Orders>(&app.world).get(chop).is_none());
 }
 
 #[test]
@@ -191,7 +191,7 @@ fn save_games_round_trip_and_keep_playing() {
     run(&mut loaded, 120.0);
     assert!(dug(&loaded) <= ground - 2, "dig finished after loading");
     // (Enemies from the early wave may smash it again afterwards, so count completions.)
-    assert!(loaded.world.resource::<GameStats>().buildings_built >= 1, "turret finished after loading");
+    assert!(p0::<GameStats>(&loaded.world).buildings_built >= 1, "turret finished after loading");
     assert!(workers(&mut loaded).len() >= 5, "workers restored");
 }
 
@@ -199,9 +199,9 @@ fn save_games_round_trip_and_keep_playing() {
 fn losing_the_keep_ends_the_game() {
     let mut app = vs_game::build_app();
     run_with_frames(&mut app, 1.0);
-    app.world.resource_mut::<Keep>().hp = 0.0;
+    p0_mut::<Keep>(&mut app.world).hp = 0.0;
     run_with_frames(&mut app, 1.0);
-    assert!(app.world.resource::<GameStats>().over);
+    assert!(p0::<GameStats>(&app.world).over);
     assert!(app.world.resource::<SimControl>().paused, "simulation stops");
     let rows = app.world.resource::<HudState>().game_over.clone().expect("end screen data");
     assert!(rows.iter().any(|(k, _)| k == "Enemies killed"));
@@ -243,7 +243,7 @@ fn soldiers_defend_their_spot() {
     send(&mut app, PlayerCommand::CallWave);
     run(&mut app, 120.0);
     assert!(near_post(&mut app, DEFEND_RADIUS + 3.0), "fighting stays around the post");
-    assert!(!app.world.resource::<GameStats>().over);
+    assert!(!p0::<GameStats>(&app.world).over);
     // A plain move order ends guard duty.
     let ids: Vec<vs_core::NetId> = {
         let mut q = app.world.query_filtered::<&vs_core::NetId, With<Soldier>>();
@@ -275,13 +275,13 @@ fn keep_upgrade_unlocks_electricity() {
     run(&mut app, 0.5);
     assert_eq!(count(&mut app), 0, "windmills are locked at level 1");
 
-    let max_hp = app.world.resource::<Keep>().max_hp;
+    let max_hp = p0::<Keep>(&app.world).max_hp;
     send(&mut app, PlayerCommand::UpgradeKeep);
     run(&mut app, 1.0);
-    assert!(app.world.resource::<Keep>().upgrading.is_some(), "upgrade started");
+    assert!(p0::<Keep>(&app.world).upgrading.is_some(), "upgrade started");
     send(&mut app, PlayerCommand::UpgradeKeep);
     run(&mut app, 50.0);
-    let keep = app.world.resource::<Keep>().clone();
+    let keep = p0::<Keep>(&app.world).clone();
     assert_eq!(keep.level, 2);
     assert!(keep.upgrading.is_none() && keep.max_hp > max_hp);
     let copper = app.world.resource::<Blocks>().copper;
@@ -332,7 +332,7 @@ fn clicking_the_keep_opens_its_upgrade_card() {
     app.world.resource_mut::<Input>().viewport = vs_core::glam::Vec2::new(1280.0, 720.0);
     run_with_frames(&mut app, 0.5);
     // Where the keep's middle is on screen.
-    let keep = app.world.resource::<Keep>().clone();
+    let keep = p0::<Keep>(&app.world).clone();
     let at = {
         let rq = app.world.resource::<vs_render::RenderQueue>();
         let input = app.world.resource::<Input>();
@@ -426,7 +426,7 @@ fn sniper_towers_reach_far_but_fire_slowly() {
     send(&mut app, PlayerCommand::CallWave);
     // Enemies walk in from the map corners (~500 blocks on a 768 map).
     run(&mut app, 260.0);
-    assert!(app.world.resource::<GameStats>().enemies_killed >= 1, "the sniper got kills");
+    assert!(p0::<GameStats>(&app.world).enemies_killed >= 1, "the sniper got kills");
 }
 
 #[test]
@@ -438,7 +438,7 @@ fn second_keep_upgrade_unlocks_logistics() {
     for (r, n) in [(STONE, 100), (WOOD, 120), (IRON, 30), (GOLD, 10)] {
         vs_game::storage::add_to_keep(&mut app.world, r, n);
     }
-    app.world.resource_mut::<Keep>().level = vs_game::keep::ELECTRICITY_LEVEL;
+    p0_mut::<Keep>(&mut app.world).level = vs_game::keep::ELECTRICITY_LEVEL;
     run(&mut app, 0.5);
     let depots = |app: &mut App| {
         let mut q = app.world.query::<&Building>();
@@ -450,7 +450,7 @@ fn second_keep_upgrade_unlocks_logistics() {
 
     send(&mut app, PlayerCommand::UpgradeKeep);
     run(&mut app, 50.0);
-    let keep = app.world.resource::<Keep>().clone();
+    let keep = p0::<Keep>(&app.world).clone();
     assert_eq!(keep.level, LOGISTICS_LEVEL);
     assert_eq!(keep.level, MAX_LEVEL);
     assert!(keep.next_upgrade().is_none(), "fully upgraded");
@@ -516,7 +516,7 @@ fn trained_workers_step_out_beside_the_keep_not_onto_it() {
         send(&mut app, PlayerCommand::TrainWorker);
         run(&mut app, 0.37);
     }
-    let keep = app.world.resource::<Keep>().clone();
+    let keep = p0::<Keep>(&app.world).clone();
     let mut q = app.world.query_filtered::<&CharacterBody, With<Worker>>();
     let bodies: Vec<Vec3> = q.iter(&app.world).map(|b| b.position).collect();
     assert_eq!(bodies.len(), 6 + 4);
@@ -562,7 +562,7 @@ fn digs_finish_each_layer_before_going_deeper() {
     for _ in 0..240 {
         run(&mut app, 0.5);
         // The layer being worked: the highest block still to dig.
-        let Some(layer) = app.world.resource::<Jobs>().board.iter().filter_map(|(_, j)| if let WorkJob::Dig(p) = j.data { Some(p.y) } else { None }).max() else { break };
+        let Some(layer) = p0::<Jobs>(&app.world).board.iter().filter_map(|(_, j)| if let WorkJob::Dig(p) = j.data { Some(p.y) } else { None }).max() else { break };
         layers_seen.insert(layer);
         let nav = app.world.resource::<Navigation>();
         for z in -3..=3 {
@@ -584,9 +584,9 @@ fn jobs_keep_their_reserved_workers_and_respect_their_max() {
     send(&mut app, PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: IVec2::new(-60, -60), max: IVec2::new(60, 60) });
     send(&mut app, PlayerCommand::DigArea { min: IVec2::new(6, -6), max: IVec2::new(12, 6), floor: 0 });
     run(&mut app, 0.2);
-    let ids: Vec<u32> = app.world.resource::<Orders>().list.iter().filter(|o| !o.permanent).map(|o| o.id).collect();
+    let ids: Vec<u32> = p0::<Orders>(&app.world).list.iter().filter(|o| !o.permanent).map(|o| o.id).collect();
     let (dig, chop) = (ids[0], ids[1]); // newest (digging) on top
-    let on = |app: &App, order: u32| app.world.resource::<Jobs>().board.iter().filter(|(_, j)| j.group == order && j.claimed_by.is_some()).count() as u32;
+    let on = |app: &App, order: u32| p0::<Jobs>(&app.world).board.iter().filter(|(_, j)| j.group == order && j.claimed_by.is_some()).count() as u32;
     let mut q = app.world.query_filtered::<(), With<Worker>>();
     let workers = q.iter(&app.world).count() as u32;
     assert!(workers >= 4, "enough workers to share ({workers})");
@@ -607,7 +607,7 @@ fn jobs_keep_their_reserved_workers_and_respect_their_max() {
     // Workers above the max: the max goes up with it.
     send(&mut app, PlayerCommand::StaffOrder { order: dig, reserved: 3, max: Some(1) });
     run(&mut app, 0.2);
-    let o = app.world.resource::<Orders>().get(dig).unwrap().clone();
+    let o = p0::<Orders>(&app.world).get(dig).unwrap().clone();
     assert_eq!((o.reserved, o.cap), (3, Some(3)));
 }
 
@@ -685,7 +685,7 @@ fn the_keep_houses_ten_and_houses_make_room_for_more() {
     vs_game::storage::add_to_keep(&mut app.world, WOOD, 40);
     vs_game::storage::add_to_keep(&mut app.world, STONE, 20);
     run(&mut app, 0.5);
-    let pop = |app: &mut App| vs_game::population::of(&mut app.world);
+    let pop = |app: &mut App| vs_game::population::of(&mut app.world, vs_game::players::PlayerId(0));
     assert_eq!(pop(&mut app).cap, 10, "the keep has room for 10");
     // Asking for six more than the six there are: only four fit.
     for _ in 0..6 {
@@ -739,7 +739,7 @@ fn wooden_walls_cost_wood_and_are_built_from_the_chosen_planks() {
     hold_off_waves(&mut app);
     vs_game::storage::add_to_keep(&mut app.world, WOOD, 40);
     run(&mut app, 0.5);
-    let have = |app: &App, r| app.world.resource::<Stockpile>().0.get(r);
+    let have = |app: &App, r| p0::<Stockpile>(&app.world).0.get(r);
     let (stone, wood) = (have(&app, STONE), have(&app, WOOD));
     send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -3), to: IVec2::new(6, 3), height: 2, material: Material::DarkPlanks });
     let planks = app.world.resource::<Blocks>().dark_planks;
@@ -749,7 +749,7 @@ fn wooden_walls_cost_wood_and_are_built_from_the_chosen_planks() {
     };
     for _ in 0..30 {
         run(&mut app, 2.0);
-        if placed(&app) >= 14 && app.world.resource::<vs_game::workers::Jobs>().board.is_empty() {
+        if placed(&app) >= 14 && p0::<vs_game::workers::Jobs>(&app.world).board.is_empty() {
             break;
         }
     }

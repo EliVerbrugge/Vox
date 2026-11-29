@@ -216,7 +216,7 @@ fn cart_ai(
     // Each player's carts work for that player: their keep, stores and supply jobs.
     for pi in 0..all_jobs.len() {
     let player = PlayerId(pi as u8);
-    let mut jobs = &mut all_jobs[player];
+    let jobs = &mut all_jobs[player];
     let home = keeps[player].center();
     let is_home = |p: Vec3| Vec2::new(p.x - home.x, p.z - home.z).length() <= HOME_RADIUS;
     for (mut cart, mut body, mut position, id, owner) in &mut carts {
@@ -252,7 +252,7 @@ fn cart_ai(
         let pos = body.position;
         if cart.stuck > 3.0 {
             // Give up on this leg; goods stay aboard and get dropped off somewhere.
-            release(cart, &mut jobs);
+            release(cart, jobs);
             cart.leg = Leg::Idle;
             cart.path.clear();
             cart.stuck = 0.0;
@@ -282,7 +282,7 @@ fn cart_ai(
                     }
                     continue;
                 }
-                if let Some(leg) = plan_supply(cart, agent, pos, player, &mut jobs, &stores, &demands) {
+                if let Some(leg) = plan_supply(cart, agent, pos, player, jobs, &stores, &demands) {
                     let s = match leg {
                         Leg::Pickup { store, .. } => store,
                         _ => unreachable!(),
@@ -305,7 +305,7 @@ fn cart_ai(
                     .find(|(s, p, i, _)| **i == store && s.in_reach(p.0, pos))
                     .map_or(0, |(mut s, ..)| s.take(r, n));
                 if took == 0 {
-                    release(cart, &mut jobs);
+                    release(cart, jobs);
                     cart.leg = Leg::Idle;
                     continue;
                 }
@@ -315,7 +315,7 @@ fn cart_ai(
                     Drop::Store(s) => store_at(&stores, s),
                 };
                 if target.is_none() {
-                    release(cart, &mut jobs);
+                    release(cart, jobs);
                     cart.leg = Leg::Idle;
                     continue;
                 }
@@ -326,7 +326,7 @@ fn cart_ai(
                     continue;
                 }
                 let Some((r, n)) = cart.cargo else {
-                    release(cart, &mut jobs);
+                    release(cart, jobs);
                     cart.leg = Leg::Idle;
                     continue;
                 };
@@ -357,7 +357,7 @@ fn cart_ai(
                         }
                     }
                 }
-                release(cart, &mut jobs);
+                release(cart, jobs);
                 cart.cargo = (left > 0).then_some((r, left));
                 cart.leg = Leg::Idle;
             }

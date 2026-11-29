@@ -60,7 +60,7 @@ pub fn place_somewhere(app: &mut App, kind: BuildingKind, columns: impl IntoIter
 /// the windmill. Returns the turret's id.
 pub fn place_powered_turret(app: &mut App, kind: vs_game::turrets::TurretKind, columns: impl IntoIterator<Item = IVec2>) -> Option<NetId> {
     {
-        let mut keep = app.world.resource_mut::<vs_game::keep::Keep>();
+        let mut keep = p0_mut::<vs_game::keep::Keep>(&mut app.world);
         keep.level = keep.level.max(vs_game::keep::ELECTRICITY_LEVEL);
     }
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::WOOD, 30);
@@ -96,4 +96,14 @@ pub fn ring(r: i32) -> Vec<IVec2> {
 /// No waves for the rest of the test (an undefended keep falls to the first one).
 pub fn hold_off_waves(app: &mut App) {
     app.world.resource_mut::<vs_game::enemy::Waves>().phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+}
+
+/// Player 0's share of a per-player resource (`PerPlayer<T>`): the single player's keep,
+/// stockpile, job board, …
+pub fn p0<T: Send + Sync + 'static>(world: &bevy_ecs::world::World) -> &T {
+    &world.resource::<vs_game::players::PerPlayer<T>>()[vs_game::players::PlayerId(0)]
+}
+
+pub fn p0_mut<T: Send + Sync + 'static>(world: &mut bevy_ecs::world::World) -> bevy_ecs::change_detection::Mut<'_, T> {
+    world.resource_mut::<vs_game::players::PerPlayer<T>>().map_unchanged(|p| &mut p[vs_game::players::PlayerId(0)])
 }

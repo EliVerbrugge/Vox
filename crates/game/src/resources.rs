@@ -1,6 +1,5 @@
 //! The game's resource types and the shared stockpile.
 
-use bevy_ecs::prelude::*;
 use vs_core::{App, Plugin};
 use vs_economy::{ResourceId, Stock};
 

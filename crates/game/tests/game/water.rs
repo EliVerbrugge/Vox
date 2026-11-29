@@ -22,7 +22,7 @@ fn dig(app: &mut App, x: i32, z: i32, floor: i32) {
 
 /// The river column nearest the keep along its row, and the direction from it to the keep.
 fn river_bank(app: &App) -> (IVec2, i32) {
-    let keep = app.world.resource::<Keep>().base;
+    let keep = p0::<Keep>(&app.world).base;
     let nav = app.world.resource::<Navigation>();
     for d in 1..400 {
         for dir in [1, -1] {
@@ -74,7 +74,7 @@ fn runoff_spreads_downhill_and_dries_up_behind_a_dam() {
     let mut app = vs_game::build_app();
     run(&mut app, 0.5);
     let blocks = *app.world.resource::<Blocks>();
-    let keep = app.world.resource::<Keep>().clone();
+    let keep = p0::<Keep>(&app.world).clone();
     // A spring on top of a tall pillar beside the keep.
     let spring = keep.base + IVec3::new(keep.half + 6, 6, 0);
     {
@@ -138,13 +138,13 @@ fn bridges_have_a_deck_parapets_and_piers_and_get_built() {
     };
     let span = (far.x - near.x).abs();
     assert!(span > 10, "a wide enough river to need piers ({span})");
-    let planned = app.world.resource::<vs_game::workers::Jobs>().board.iter().count();
+    let planned = p0::<vs_game::workers::Jobs>(&app.world).board.iter().count();
     app.world.resource_mut::<CommandQueue>().push(PlayerCommand::BuildBridge { from: near, to: far });
     run(&mut app, 0.2);
-    let jobs = app.world.resource::<vs_game::workers::Jobs>().board.iter().count() - planned;
+    let jobs = p0::<vs_game::workers::Jobs>(&app.world).board.iter().count() - planned;
     assert!(jobs as i32 > span * 5, "deck, parapets and piers ({jobs} blocks for a span of {span})");
 
-    let left = |app: &App| app.world.resource::<vs_game::workers::Jobs>().board.iter().filter(|(_, j)| matches!(j.data, vs_game::workers::WorkJob::Build(..))).count();
+    let left = |app: &App| p0::<vs_game::workers::Jobs>(&app.world).board.iter().filter(|(_, j)| matches!(j.data, vs_game::workers::WorkJob::Build(..))).count();
     for _ in 0..180 {
         run(&mut app, 10.0);
         if left(&app) == 0 {

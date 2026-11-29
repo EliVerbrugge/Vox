@@ -29,7 +29,7 @@ fn carts_haul_far_goods_home_and_take_big_supply_runs() {
     add_to_keep(&mut app.world, WOOD, 100);
     add_to_keep(&mut app.world, STONE, 40);
     // Cart depots need the logistics upgrade.
-    app.world.resource_mut::<vs_game::keep::Keep>().level = vs_game::keep::LOGISTICS_LEVEL;
+    p0_mut::<vs_game::keep::Keep>(&mut app.world).level = vs_game::keep::LOGISTICS_LEVEL;
     run(&mut app, 0.5);
     let depot = place_somewhere(&mut app, BuildingKind::CartDepot, ring(7).into_iter().chain(ring(9))).expect("depot placed");
     // A pallet far from the keep, filled with stone (as if miners had brought it there).
@@ -88,7 +88,7 @@ fn boats_ferry_goods_between_docks() {
     add_to_keep(&mut app.world, WOOD, 150);
     add_to_keep(&mut app.world, STONE, 60);
     // Docks need the logistics upgrade.
-    app.world.resource_mut::<vs_game::keep::Keep>().level = vs_game::keep::LOGISTICS_LEVEL;
+    p0_mut::<vs_game::keep::Keep>(&mut app.world).level = vs_game::keep::LOGISTICS_LEVEL;
     run(&mut app, 0.5);
     let near = shore_spots(&app, IVec2::ZERO);
     let home = place_somewhere(&mut app, BuildingKind::Dock, near.iter().copied().take(80)).expect("home dock placed");

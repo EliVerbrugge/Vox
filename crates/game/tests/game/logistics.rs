@@ -33,7 +33,7 @@ fn starting_goods_are_in_the_keep_cellar() {
     run(&mut app, 0.2);
     let c = cellar(&mut app);
     assert_eq!(c.items.get(WOOD), 40);
-    assert_eq!(app.world.resource::<Stockpile>().0.get(WOOD), 40, "the HUD total counts the cellar");
+    assert_eq!(p0::<Stockpile>(&app.world).0.get(WOOD), 40, "the HUD total counts the cellar");
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn materials_are_carried_to_blueprints() {
     let b = farm(&mut app).expect("blueprint placed");
     assert!(!b.supplied, "waiting for its wood");
     assert_eq!(count::<Demand>(&mut app), 1);
-    assert_eq!(app.world.resource::<Stockpile>().0.get(WOOD), 20, "its 20 wood are claimed at once");
+    assert_eq!(p0::<Stockpile>(&app.world).0.get(WOOD), 20, "its 20 wood are claimed at once");
     run(&mut app, 60.0);
     let b = farm(&mut app).unwrap();
     assert!(b.supplied && b.complete, "wood arrived, farm built");
@@ -93,13 +93,13 @@ fn cancelling_returns_delivered_goods() {
     send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::LumberCamp, column: IVec2::new(-9, 8) });
     // Cancel while the wood is still being carried over.
     run(&mut app, 1.0);
-    let orders: Vec<u32> = app.world.resource::<vs_game::orders::Orders>().list.iter().filter(|o| !o.permanent).map(|o| o.id).collect();
+    let orders: Vec<u32> = p0::<vs_game::orders::Orders>(&app.world).list.iter().filter(|o| !o.permanent).map(|o| o.id).collect();
     assert_eq!(orders.len(), 1, "one order bringing materials");
     send(&mut app, PlayerCommand::CancelOrder { order: orders[0] });
     run(&mut app, 20.0);
     assert_eq!(count::<Demand>(&mut app), 0);
     assert_eq!(count::<Building>(&mut app), 0, "blueprint gone");
-    assert_eq!(app.world.resource::<Stockpile>().0.get(WOOD), 40, "every bit of wood is back in storage");
+    assert_eq!(p0::<Stockpile>(&app.world).0.get(WOOD), 40, "every bit of wood is back in storage");
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn rows_of_pallets_are_one_order() {
     let columns: Vec<IVec2> = (5..=9).map(|x| IVec2::new(x, 6)).collect();
     send(&mut app, PlayerCommand::PlaceMany { kind: BuildingKind::Pallet, columns });
     run(&mut app, 0.5);
-    let orders: Vec<String> = app.world.resource::<vs_game::orders::Orders>().list.iter().filter(|o| !o.permanent).map(|o| o.label.clone()).collect();
+    let orders: Vec<String> = p0::<vs_game::orders::Orders>(&app.world).list.iter().filter(|o| !o.permanent).map(|o| o.label.clone()).collect();
     assert_eq!(orders, vec!["Pallet ×5".to_string()], "one entry in the job panel");
     run(&mut app, 60.0);
     assert_eq!(pallets(&mut app).len(), 5, "all five built");
