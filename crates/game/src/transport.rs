@@ -20,6 +20,7 @@ use vs_voxel_adapters::VoxelGeometry;
 use crate::SimSet;
 use crate::buildings::Building;
 use crate::keep::Keep;
+use crate::players::{Owner, PerPlayer, PlayerId};
 use crate::nav::{Goal, Navigation};
 use crate::resources::{ALL, WOOD};
 use crate::storage::{Demand, DemandAction, Store};
@@ -123,44 +124,45 @@ impl Plugin for TransportPlugin {
 }
 
 /// Command handler: build a cart at a depot, or a boat at a dock (goods brought there first).
-pub fn build_vehicle(world: &mut World, at: NetId) {
+pub fn build_vehicle(world: &mut World, player: PlayerId, at: NetId) {
     let mut q = world.query::<(&Building, &NetId, Option<&Depot>, Option<&Dock>)>();
     let Some((b, depot, dock)) = q.iter(world).find(|(_, n, ..)| **n == at).map(|(b, _, d, k)| (b.clone(), d.is_some(), k.copied())) else {
         return;
     };
     let radius = b.kind.footprint().max_element() / 2 + 1;
     if depot {
-        crate::storage::request(world, &cart_cost(), b.origin, radius, DemandAction::BuildCart(at.0));
+        crate::storage::request(world, player, &cart_cost(), b.origin, radius, DemandAction::BuildCart(at.0));
     } else if dock.is_some_and(|d| d.berth.is_some()) {
-        crate::storage::request(world, &boat_cost(), b.origin, radius, DemandAction::BuildBoat(at.0));
+        crate::storage::request(world, player, &boat_cost(), b.origin, radius, DemandAction::BuildBoat(at.0));
     }
 }
 
 /// Put a cart in the world (built, or loaded from a save).
-pub fn spawn_cart(world: &mut World, id: NetId, pos: Vec3, cargo: Option<(ResourceId, u32)>) {
-    world.spawn((Cart::new(cargo), id, CharacterBody::new(pos, CART_HALF), Position(pos)));
+pub fn spawn_cart(world: &mut World, owner: PlayerId, id: NetId, pos: Vec3, cargo: Option<(ResourceId, u32)>) {
+    world.spawn((Cart::new(cargo), id, Owner(owner), CharacterBody::new(pos, CART_HALF), Position(pos)));
 }
 
 /// Put a boat on the water (built, or loaded from a save).
-pub fn spawn_boat(world: &mut World, id: NetId, at: Vec2, cargo: Stock) {
-    world.spawn((Boat::new(cargo), id, Position(Vec3::new(at.x, WATER_LEVEL as f32 + 1.0, at.y))));
+pub fn spawn_boat(world: &mut World, owner: PlayerId, id: NetId, at: Vec2, cargo: Stock) {
+    world.spawn((Boat::new(cargo), id, Owner(owner), Position(Vec3::new(at.x, WATER_LEVEL as f32 + 1.0, at.y))));
 }
 
 /// A cart's goods have arrived at the depot: roll it out beside it.
 pub fn cart_built(world: &mut World, depot: NetId) {
-    let Some((_, b)) = crate::buildings::find(world, depot) else { return };
+    let Some((e, b)) = crate::buildings::find(world, depot) else { return };
+    let owner = world.get::<Owner>(e).map_or(PlayerId(0), |o| o.0);
     let c = b.center();
     let ground = world.resource::<Navigation>().ground(c.x + 1.6, c.z).unwrap_or(c.y as i32) as f32;
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
-    spawn_cart(world, id, Vec3::new(c.x + 1.6, ground + 0.05, c.z), None);
+    spawn_cart(world, owner, id, Vec3::new(c.x + 1.6, ground + 0.05, c.z), None);
 }
 
 /// A boat's goods have arrived at the dock: launch it at the berth.
 pub fn boat_built(world: &mut World, dock: NetId) {
-    let mut q = world.query::<(&Dock, &NetId)>();
-    let Some(berth) = q.iter(world).find(|(_, n)| **n == dock).and_then(|(d, _)| d.berth) else { return };
+    let mut q = world.query::<(&Dock, &NetId, &Owner)>();
+    let Some((berth, owner)) = q.iter(world).find(|(_, n, _)| **n == dock).and_then(|(d, _, o)| d.berth.map(|b| (b, o.0))) else { return };
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
-    spawn_boat(world, id, berth.as_vec2() + Vec2::splat(0.5), Stock::default());
+    spawn_boat(world, owner, id, berth.as_vec2() + Vec2::splat(0.5), Stock::default());
 }
 
 /// The water column nearest a dock's footprint (within 3 blocks), where boats moor.
@@ -192,7 +194,7 @@ fn assign_berths(time: Res<Time>, nav: Res<Navigation>, mut docks: Query<(&mut D
     }
 }
 
-type StoreQuery<'w, 's> = Query<'w, 's, (&'static mut Store, &'static Position, &'static NetId), (Without<Cart>, Without<Boat>)>;
+type StoreQuery<'w, 's> = Query<'w, 's, (&'static mut Store, &'static Position, &'static NetId, &'static Owner), (Without<Cart>, Without<Boat>)>;
 
 #[allow(clippy::too_many_arguments)]
 fn cart_ai(
@@ -202,18 +204,25 @@ fn cart_ai(
     reg: Res<BlockRegistry>,
     blocks: Res<Blocks>,
     nav: Res<Navigation>,
-    keep: Res<Keep>,
-    mut jobs: ResMut<Jobs>,
+    keeps: Res<PerPlayer<Keep>>,
+    mut all_jobs: ResMut<PerPlayer<Jobs>>,
     mut stores: StoreQuery,
     mut demands: Query<(&mut Demand, &NetId)>,
-    mut carts: Query<(&mut Cart, &mut CharacterBody, &mut Position, &NetId), Without<Store>>,
+    mut carts: Query<(&mut Cart, &mut CharacterBody, &mut Position, &NetId, &Owner), Without<Store>>,
     mut scratch: Local<Vec<Aabb>>,
 ) {
     let dt = time.fixed_dt;
     let plan_now = time.tick.is_multiple_of(PLAN_EVERY);
-    let home = keep.center();
+    // Each player's carts work for that player: their keep, stores and supply jobs.
+    for pi in 0..all_jobs.len() {
+    let player = PlayerId(pi as u8);
+    let mut jobs = &mut all_jobs[player];
+    let home = keeps[player].center();
     let is_home = |p: Vec3| Vec2::new(p.x - home.x, p.z - home.z).length() <= HOME_RADIUS;
-    for (mut cart, mut body, mut position, id) in &mut carts {
+    for (mut cart, mut body, mut position, id, owner) in &mut carts {
+        if owner.0 != player {
+            continue;
+        }
         let cart = &mut *cart;
         let agent = id.0 as u64;
 
@@ -250,7 +259,7 @@ fn cart_ai(
         }
 
         // --- Legs. ---------------------------------------------------------------------------
-        let store_at = |stores: &StoreQuery, s: NetId| stores.iter().find(|(.., n)| **n == s).map(|(st, p, _)| (st.path_radius(), p.0, st.in_reach(p.0, pos)));
+        let store_at = |stores: &StoreQuery, s: NetId| stores.iter().find(|(_, _, n, _)| **n == s).map(|(st, p, ..)| (st.path_radius(), p.0, st.in_reach(p.0, pos)));
         match cart.leg {
             Leg::Idle => {
                 if !plan_now {
@@ -260,26 +269,26 @@ fn cart_ai(
                     // Unload at the nearest home store with room (or any, if home is full).
                     let dest = stores
                         .iter()
-                        .filter(|(s, ..)| s.space_for(r) > 0)
+                        .filter(|(s, .., o)| o.0 == player && s.space_for(r) > 0)
                         .min_by(|a, b| {
                             let key = |p: Vec3| (!is_home(p), p.distance_squared(pos));
                             let (ka, kb) = (key(a.1.0), key(b.1.0));
                             ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1)).then(a.2.cmp(b.2))
                         })
-                        .map(|(.., n)| *n);
+                        .map(|(_, _, n, _)| *n);
                     match dest {
                         Some(s) => go(cart, &nav, pos, Leg::Drop(Drop::Store(s)), store_at(&stores, s)),
                         None => cart.cargo = None, // nowhere at all: it's lost
                     }
                     continue;
                 }
-                if let Some(leg) = plan_supply(cart, agent, pos, &mut jobs, &stores, &demands) {
+                if let Some(leg) = plan_supply(cart, agent, pos, player, &mut jobs, &stores, &demands) {
                     let s = match leg {
                         Leg::Pickup { store, .. } => store,
                         _ => unreachable!(),
                     };
                     go(cart, &nav, pos, leg, store_at(&stores, s));
-                } else if let Some(leg) = plan_haul_home(pos, &stores, &is_home) {
+                } else if let Some(leg) = plan_haul_home(pos, player, &stores, &is_home) {
                     let s = match leg {
                         Leg::Pickup { store, .. } => store,
                         _ => unreachable!(),
@@ -293,7 +302,7 @@ fn cart_ai(
                 }
                 let took = stores
                     .iter_mut()
-                    .find(|(s, p, i)| **i == store && s.in_reach(p.0, pos))
+                    .find(|(s, p, i, _)| **i == store && s.in_reach(p.0, pos))
                     .map_or(0, |(mut s, ..)| s.take(r, n));
                 if took == 0 {
                     release(cart, &mut jobs);
@@ -343,7 +352,7 @@ fn cart_ai(
                         }
                     }
                     Drop::Store(s) => {
-                        if let Some((mut st, ..)) = stores.iter_mut().find(|(st, p, i)| **i == s && st.in_reach(p.0, pos)) {
+                        if let Some((mut st, ..)) = stores.iter_mut().find(|(st, p, i, _)| **i == s && st.in_reach(p.0, pos)) {
                             left -= st.put(r, left);
                         }
                     }
@@ -353,6 +362,7 @@ fn cart_ai(
                 cart.leg = Leg::Idle;
             }
         }
+    }
     }
 }
 
@@ -380,7 +390,7 @@ fn release(cart: &mut Cart, jobs: &mut Jobs) {
 }
 
 /// Take over a big supply run: the demand/resource with the most unclaimed supply trips.
-fn plan_supply(cart: &mut Cart, agent: u64, pos: Vec3, jobs: &mut Jobs, stores: &StoreQuery, demands: &Query<(&mut Demand, &NetId)>) -> Option<Leg> {
+fn plan_supply(cart: &mut Cart, agent: u64, pos: Vec3, player: PlayerId, jobs: &mut Jobs, stores: &StoreQuery, demands: &Query<(&mut Demand, &NetId)>) -> Option<Leg> {
     let mut groups: BTreeMap<(NetId, u8), (u32, Vec<JobId>)> = BTreeMap::new();
     for (id, j) in jobs.board.iter() {
         if let WorkJob::Supply(d, r, n) = j.data
@@ -393,16 +403,16 @@ fn plan_supply(cart: &mut Cart, agent: u64, pos: Vec3, jobs: &mut Jobs, stores: 
     }
     let ((demand, r), (_, ids)) = groups
         .into_iter()
-        .filter(|((_, r), (n, _))| *n >= MIN_CART_LOAD && stores.iter().any(|(s, ..)| s.items.get(ResourceId(*r)) > 0))
+        .filter(|((_, r), (n, _))| *n >= MIN_CART_LOAD && stores.iter().any(|(s, .., o)| o.0 == player && s.items.get(ResourceId(*r)) > 0))
         .filter(|((d, _), _)| demands.iter().any(|(_, i)| i == d))
         .max_by_key(|((d, _), (n, _))| (*n, std::cmp::Reverse(*d)))?;
     let r = ResourceId(r);
     // The store with the most of it, nearest first on ties.
     let (store, have) = stores
         .iter()
-        .filter(|(s, ..)| s.items.get(r) > 0)
+        .filter(|(s, .., o)| o.0 == player && s.items.get(r) > 0)
         .min_by(|a, b| b.0.items.get(r).min(CART_CAPACITY).cmp(&a.0.items.get(r).min(CART_CAPACITY)).then(a.1.0.distance_squared(pos).total_cmp(&b.1.0.distance_squared(pos))).then(a.2.cmp(b.2)))
-        .map(|(s, _, n)| (*n, s.items.get(r)))?;
+        .map(|(s, _, n, _)| (*n, s.items.get(r)))?;
     let mut n = 0;
     for id in ids {
         let Some(WorkJob::Supply(_, _, jn)) = jobs.board.get(id).map(|j| j.data) else { continue };
@@ -418,10 +428,10 @@ fn plan_supply(cart: &mut Cart, agent: u64, pos: Vec3, jobs: &mut Jobs, stores: 
 }
 
 /// Bring goods from a store far from the keep to the nearest home store with room.
-fn plan_haul_home(pos: Vec3, stores: &StoreQuery, is_home: &dyn Fn(Vec3) -> bool) -> Option<Leg> {
+fn plan_haul_home(pos: Vec3, player: PlayerId, stores: &StoreQuery, is_home: &dyn Fn(Vec3) -> bool) -> Option<Leg> {
     let mut best: Option<(u32, NetId, ResourceId, Vec3)> = None;
-    for (s, p, id) in stores.iter() {
-        if is_home(p.0) {
+    for (s, p, id, o) in stores.iter() {
+        if o.0 != player || is_home(p.0) {
             continue;
         }
         for (r, _) in ALL {
@@ -434,9 +444,9 @@ fn plan_haul_home(pos: Vec3, stores: &StoreQuery, is_home: &dyn Fn(Vec3) -> bool
     let (n, from, r, at) = best?;
     let to = stores
         .iter()
-        .filter(|(s, p, _)| is_home(p.0) && s.space_for(r) > 0)
+        .filter(|(s, p, _, o)| o.0 == player && is_home(p.0) && s.space_for(r) > 0)
         .min_by(|a, b| a.1.0.distance_squared(at).total_cmp(&b.1.0.distance_squared(at)).then(a.2.cmp(b.2)))
-        .map(|(.., id)| *id)?;
+        .map(|(_, _, id, _)| *id)?;
     let _ = pos;
     Some(Leg::Pickup { store: from, r, n, then: Drop::Store(to) })
 }
@@ -445,9 +455,9 @@ fn plan_haul_home(pos: Vec3, stores: &StoreQuery, is_home: &dyn Fn(Vec3) -> bool
 fn boat_ai(
     time: Res<Time>,
     nav: Res<Navigation>,
-    keep: Res<Keep>,
-    mut docks: Query<(&Dock, &mut Store, &NetId), Without<Boat>>,
-    mut boats: Query<(&mut Boat, &mut Position), Without<Store>>,
+    keeps: Res<PerPlayer<Keep>>,
+    mut docks: Query<(&Dock, &mut Store, &NetId, &Owner), Without<Boat>>,
+    mut boats: Query<(&mut Boat, &mut Position, &Owner), Without<Store>>,
     mut water_paths: Local<BTreeMap<((i32, i32), (i32, i32)), Option<Vec<Vec2>>>>,
     water: Res<crate::water::WaterSim>,
     mut water_seen: Local<Option<u32>>,
@@ -459,10 +469,12 @@ fn boat_ai(
     }
     let dt = time.fixed_dt;
     let plan_now = time.tick.is_multiple_of(PLAN_EVERY);
+    // Each player's boats sail between that player's docks.
+    for (player, keep) in keeps.iter() {
     let home_c = keep.center();
     // The home dock: nearest the keep.
     let berths: Vec<(NetId, IVec2)> = {
-        let mut v: Vec<(NetId, IVec2)> = docks.iter().filter_map(|(d, _, id)| d.berth.map(|b| (*id, b))).collect();
+        let mut v: Vec<(NetId, IVec2)> = docks.iter().filter(|(.., o)| o.0 == player).filter_map(|(d, _, id, _)| d.berth.map(|b| (*id, b))).collect();
         v.sort_by_key(|(id, _)| *id);
         v
     };
@@ -473,7 +485,10 @@ fn boat_ai(
             d(a.1).total_cmp(&d(b.1)).then(a.0.cmp(&b.0))
         })
         .copied();
-    for (mut boat, mut position) in &mut boats {
+    for (mut boat, mut position, owner) in &mut boats {
+        if owner.0 != player {
+            continue;
+        }
         let boat = &mut *boat;
         // --- Sail. ---------------------------------------------------------------------------
         let here = Vec2::new(position.0.x, position.0.z);
@@ -495,7 +510,7 @@ fn boat_ai(
         let at = IVec2::new(position.0.x.floor() as i32, position.0.z.floor() as i32);
         // --- Arrived: load or unload. -------------------------------------------------------
         if let Some(target) = boat.target.take() {
-            if let Some((_, mut store, _)) = docks.iter_mut().find(|(_, _, id)| **id == target) {
+            if let Some((_, mut store, ..)) = docks.iter_mut().find(|(_, _, id, _)| **id == target) {
                 if Some(target) == home.map(|h| h.0) {
                     for (r, _) in ALL {
                         let n = boat.cargo.get(r);
@@ -525,7 +540,7 @@ fn boat_ai(
             berths
                 .iter()
                 .filter(|(id, _)| *id != home_id)
-                .filter_map(|(id, b)| docks.iter().find(|(_, _, i)| *i == id).map(|(_, s, _)| (s.total(), *id, *b)))
+                .filter_map(|(id, b)| docks.iter().find(|(_, _, i, _)| *i == id).map(|(_, s, ..)| (s.total(), *id, *b)))
                 .filter(|(n, ..)| *n >= MIN_BOAT_LOAD)
                 .max_by_key(|(n, id, _)| (*n, std::cmp::Reverse(*id)))
                 .map(|(_, id, b)| (id, b))
@@ -537,6 +552,7 @@ fn boat_ai(
             boat.path = route.into_iter().collect();
             boat.target = Some(dest_id);
         }
+    }
     }
 }
 
