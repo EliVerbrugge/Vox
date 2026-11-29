@@ -38,53 +38,9 @@ pub struct FlowField {
 
 impl FlowField {
     pub fn compute(graph: &dyn NavGraph, goals: &[NodeId]) -> Self {
-        let n = graph.node_count();
-
-        // Reverse adjacency (CSR): Dijkstra runs outward from the goals along incoming edges.
-        let mut buf = Vec::new();
-        let mut counts = vec![0u32; n + 1];
-        let mut edges: Vec<(NodeId, NodeId, f32)> = Vec::new();
-        for from in 0..n as NodeId {
-            buf.clear();
-            graph.neighbors(from, &mut buf);
-            for &(to, c) in &buf {
-                counts[to as usize + 1] += 1;
-                edges.push((from, to, c));
-            }
-        }
-        for i in 0..n {
-            counts[i + 1] += counts[i];
-        }
-        let mut fill = counts.clone();
-        let mut rev: Vec<(NodeId, f32)> = vec![(0, 0.0); edges.len()];
-        for (from, to, c) in edges {
-            let slot = &mut fill[to as usize];
-            rev[*slot as usize] = (from, c);
-            *slot += 1;
-        }
-
-        let mut distance = vec![f32::INFINITY; n];
-        let mut next = vec![NO_NODE; n];
-        let mut heap = BinaryHeap::new();
-        for &g in goals.iter().filter(|&&g| (g as usize) < n) {
-            distance[g as usize] = 0.0;
-            heap.push(Entry { cost: 0.0, node: g });
-        }
-        while let Some(Entry { cost, node }) = heap.pop() {
-            if cost > distance[node as usize] {
-                continue;
-            }
-            let (a, b) = (counts[node as usize] as usize, counts[node as usize + 1] as usize);
-            for &(from, c) in &rev[a..b] {
-                let d = cost + c;
-                if d < distance[from as usize] {
-                    distance[from as usize] = d;
-                    next[from as usize] = node;
-                    heap.push(Entry { cost: d, node: from });
-                }
-            }
-        }
-        Self { distance, next }
+        let mut job = FlowFieldJob::new(graph, goals);
+        while !job.step(graph, usize::MAX) {}
+        job.finish()
     }
 
     pub fn next(&self, node: NodeId) -> Option<NodeId> {
@@ -93,6 +49,141 @@ impl FlowField {
 
     pub fn distance(&self, node: NodeId) -> f32 {
         self.distance.get(node as usize).copied().unwrap_or(f32::INFINITY)
+    }
+}
+
+/// A [`FlowField`] computed a slice at a time, so a big graph doesn't stall one frame.
+///
+/// [`step`](Self::step) does a fixed amount of work (counted in nodes and edges, never in
+/// wall-clock time), so the same graph and budgets give the same result after the same number
+/// of steps on every machine. The graph must not change between steps.
+#[derive(Debug, Clone)]
+pub struct FlowFieldJob {
+    phase: Phase,
+    /// Next node (Edges) or edge (Reverse) to process.
+    cursor: usize,
+    /// Forward edges `(from, to, cost)` collected in the first phase.
+    edges: Vec<(NodeId, NodeId, f32)>,
+    /// Reverse adjacency (CSR): incoming edges of node `i` are `rev[start[i]..start[i + 1]]`.
+    start: Vec<u32>,
+    fill: Vec<u32>,
+    rev: Vec<(NodeId, f32)>,
+    /// Cost-to-goal and next node, side by side (one cache miss per relaxation, not two).
+    best: Vec<(f32, NodeId)>,
+    heap: BinaryHeap<Entry>,
+    goals: Vec<NodeId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Gather every node's outgoing edges.
+    Edges,
+    /// Bucket them by target node.
+    Reverse,
+    /// Dijkstra outward from the goals along incoming edges.
+    Search,
+    Done,
+}
+
+/// Work units are balanced so one costs about the same in every phase: gathering one node's
+/// edges is a unit, bucketing this many edges is a unit, and a search pop is this many units.
+const EDGES_PER_UNIT: usize = 16;
+const SEARCH_UNITS_PER_POP: usize = 2;
+
+impl FlowFieldJob {
+    pub fn new(graph: &dyn NavGraph, goals: &[NodeId]) -> Self {
+        let n = graph.node_count();
+        Self {
+            phase: Phase::Edges,
+            cursor: 0,
+            edges: Vec::with_capacity(n * 8),
+            start: vec![0; n + 1],
+            fill: Vec::new(),
+            rev: Vec::new(),
+            best: Vec::new(),
+            heap: BinaryHeap::new(),
+            goals: goals.iter().copied().filter(|&g| (g as usize) < n).collect(),
+        }
+    }
+
+    /// Do up to `budget` units of work (roughly: nodes expanded). Returns true once the field is
+    /// complete.
+    pub fn step(&mut self, graph: &dyn NavGraph, budget: usize) -> bool {
+        let n = self.start.len() - 1;
+        let mut left = budget;
+        let mut buf = Vec::new();
+        while left > 0 {
+            match self.phase {
+                Phase::Edges => {
+                    let end = n.min(self.cursor.saturating_add(left));
+                    for from in self.cursor..end {
+                        buf.clear();
+                        graph.neighbors(from as NodeId, &mut buf);
+                        for &(to, c) in &buf {
+                            self.start[to as usize + 1] += 1;
+                            self.edges.push((from as NodeId, to, c));
+                        }
+                    }
+                    left -= end - self.cursor;
+                    self.cursor = end;
+                    if end == n {
+                        for i in 0..n {
+                            self.start[i + 1] += self.start[i];
+                        }
+                        self.fill = self.start[..n].to_vec();
+                        self.rev = vec![(0, 0.0); self.edges.len()];
+                        (self.phase, self.cursor) = (Phase::Reverse, 0);
+                    }
+                }
+                Phase::Reverse => {
+                    let end = self.edges.len().min(self.cursor.saturating_add(left.saturating_mul(EDGES_PER_UNIT)));
+                    for &(from, to, c) in &self.edges[self.cursor..end] {
+                        let slot = &mut self.fill[to as usize];
+                        self.rev[*slot as usize] = (from, c);
+                        *slot += 1;
+                    }
+                    left = left.saturating_sub((end - self.cursor).div_ceil(EDGES_PER_UNIT).max(1));
+                    self.cursor = end;
+                    if end == self.edges.len() {
+                        self.edges = Vec::new();
+                        self.fill = Vec::new();
+                        self.best = vec![(f32::INFINITY, NO_NODE); n];
+                        for &g in &self.goals {
+                            self.best[g as usize].0 = 0.0;
+                            self.heap.push(Entry { cost: 0.0, node: g });
+                        }
+                        self.phase = Phase::Search;
+                    }
+                }
+                Phase::Search => {
+                    let Some(Entry { cost, node }) = self.heap.pop() else {
+                        self.phase = Phase::Done;
+                        continue;
+                    };
+                    left = left.saturating_sub(SEARCH_UNITS_PER_POP);
+                    if cost > self.best[node as usize].0 {
+                        continue;
+                    }
+                    let (a, b) = (self.start[node as usize] as usize, self.start[node as usize + 1] as usize);
+                    for &(from, c) in &self.rev[a..b] {
+                        let d = cost + c;
+                        let b = &mut self.best[from as usize];
+                        if d < b.0 {
+                            *b = (d, node);
+                            self.heap.push(Entry { cost: d, node: from });
+                        }
+                    }
+                }
+                Phase::Done => return true,
+            }
+        }
+        self.phase == Phase::Done
+    }
+
+    /// The finished field. Call after [`step`](Self::step) returned true.
+    pub fn finish(self) -> FlowField {
+        debug_assert_eq!(self.phase, Phase::Done);
+        FlowField { distance: self.best.iter().map(|b| b.0).collect(), next: self.best.iter().map(|b| b.1).collect() }
     }
 }
 
@@ -213,6 +304,24 @@ mod tests {
         let next = f.next(Walls::id(4, 0).unwrap()).unwrap();
         assert_eq!(next, Walls::id(4, 1).unwrap(), "next to the wall, head toward the gap");
         assert!(f.next(goal).is_none());
+    }
+
+    #[test]
+    fn sliced_job_matches_one_shot() {
+        let goals = [Walls::id(9, 0).unwrap(), Walls::id(0, 9).unwrap()];
+        let whole = FlowField::compute(&Walls, &goals);
+        for budget in [1, 3, 17] {
+            let mut job = FlowFieldJob::new(&Walls, &goals);
+            let mut steps = 0;
+            while !job.step(&Walls, budget) {
+                steps += 1;
+                assert!(steps < 10_000);
+            }
+            assert!(steps > 1 || budget > 1);
+            let f = job.finish();
+            assert_eq!(f.next, whole.next);
+            assert_eq!(f.distance, whole.distance);
+        }
     }
 
     #[test]

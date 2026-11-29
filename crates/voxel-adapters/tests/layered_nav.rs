@@ -84,3 +84,42 @@ fn edits_update_columns() {
     let ys: Vec<i32> = g.surfaces(IVec2::new(6, 5)).iter().map(|s| s.y).collect();
     assert_eq!(ys, vec![2]);
 }
+
+/// Edits that add and remove levels in several columns (first, last, neighbours) leave the same
+/// graph as building from scratch.
+#[test]
+fn update_columns_matches_rebuild() {
+    let (mut w, reg) = world_with_wall(true);
+    let stone = w.get(IVec3::new(0, 0, 0));
+    let mut g = graph(&w, &reg);
+    let row: Vec<(IVec3, bool)> = (0..12).map(|x| (IVec3::new(x, 8, 7), true)).chain((0..12).step_by(3).map(|x| (IVec3::new(x, 8, 7), false))).collect();
+    let edits: [&[(IVec3, bool)]; 5] = [
+        // Same surface count: just lower a wall column.
+        &[(IVec3::new(6, 3, 2), false)],
+        // Slabs in the air add a level; first and last column of the map.
+        &[(IVec3::new(0, 5, 0), true), (IVec3::new(11, 6, 11), true), (IVec3::new(4, 7, 4), true), (IVec3::new(5, 7, 4), true)],
+        // Remove one again, add another, dig through the wall.
+        &[(IVec3::new(4, 7, 4), false), (IVec3::new(9, 4, 0), true), (IVec3::new(6, 1, 8), false)],
+        &[(IVec3::new(0, 5, 0), false), (IVec3::new(11, 6, 11), false)],
+        // Many columns at once (the bulk path), some set and cleared again in the same batch.
+        &row,
+    ];
+    for batch in edits {
+        let mut cols = Vec::new();
+        for &(p, solid) in batch {
+            w.set(p, if solid { stone } else { vs_voxel::BlockId::AIR });
+            cols.push(IVec2::new(p.x, p.z));
+        }
+        g.update_columns(&w, &reg, &cols);
+        let fresh = graph(&w, &reg);
+        assert_eq!(g.node_count(), fresh.node_count());
+        for z in 0..12 {
+            for x in 0..12 {
+                assert_eq!(g.surfaces(IVec2::new(x, z)), fresh.surfaces(IVec2::new(x, z)), "column ({x}, {z})");
+            }
+        }
+        for n in 0..g.node_count() as u32 {
+            assert_eq!(g.node_column(n), fresh.node_column(n));
+        }
+    }
+}
