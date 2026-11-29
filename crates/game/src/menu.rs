@@ -63,7 +63,7 @@ impl Plugin for MenuPlugin {
 fn toggle_menu(
     input: Res<Input>,
     controls: Res<Controls>,
-    stats: Res<crate::stats::GameStats>,
+    stats: crate::players::Mine<crate::stats::GameStats>,
     mut menu: ResMut<Menu>,
     mut sim: ResMut<SimControl>,
 ) {

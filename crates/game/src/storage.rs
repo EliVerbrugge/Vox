@@ -16,6 +16,7 @@ use vs_economy::{Cost, ResourceId, Stock};
 
 use crate::SimSet;
 use crate::orders::Orders;
+use crate::players::{Owner, PerPlayer, PlayerId};
 use crate::resources::{ALL, Stockpile};
 use crate::workers::{Jobs, Task, WorkJob, Worker};
 
@@ -149,41 +150,43 @@ impl Plugin for StoragePlugin {
     }
 }
 
-/// Recompute what can still be spent.
+/// Recompute what each player can still spend.
 pub fn refresh_stockpile(
-    jobs: Res<Jobs>,
-    mut stock: ResMut<Stockpile>,
-    stores: Query<&Store>,
-    demands: Query<&Demand>,
-    workers: Query<&Worker>,
+    jobs: Res<PerPlayer<Jobs>>,
+    mut stock: ResMut<PerPlayer<Stockpile>>,
+    stores: Query<(&Store, &Owner)>,
+    demands: Query<(&Demand, &Owner)>,
+    workers: Query<(&Worker, &Owner)>,
 ) {
-    let mut have = Stock::default();
-    for s in &stores {
-        for (r, _) in ALL {
-            have.add(r, s.items.get(r));
+    for (p, stock) in stock.iter_mut() {
+        let mut have = Stock::default();
+        for (s, _) in stores.iter().filter(|(_, o)| o.0 == p) {
+            for (r, _) in ALL {
+                have.add(r, s.items.get(r));
+            }
         }
-    }
-    // Goods on their way to a demand still count (the demand's needs include them).
-    for w in &workers {
-        if let (Task::Work(id), Some((r, n))) = (w.task, w.carrying)
-            && jobs.board.get(id).is_some_and(|j| matches!(j.data, WorkJob::Supply(..)))
-        {
-            have.add(r, n);
+        // Goods on their way to a demand still count (the demand's needs include them).
+        for (w, _) in workers.iter().filter(|(_, o)| o.0 == p) {
+            if let (Task::Work(id), Some((r, n))) = (w.task, w.carrying)
+                && jobs[p].board.get(id).is_some_and(|j| matches!(j.data, WorkJob::Supply(..)))
+            {
+                have.add(r, n);
+            }
         }
-    }
-    for d in &demands {
-        for (r, _) in ALL {
-            have.take(r, d.needs.get(r));
+        for (d, _) in demands.iter().filter(|(_, o)| o.0 == p) {
+            for (r, _) in ALL {
+                have.take(r, d.needs.get(r));
+            }
         }
+        stock.0 = have;
     }
-    stock.0 = have;
 }
 
-/// Everything stored, ignoring demands (what supply jobs can actually pick up).
-pub fn stored(world: &mut World) -> Stock {
+/// Everything `player` has stored, ignoring demands (what supply jobs can actually pick up).
+pub fn stored(world: &mut World, player: PlayerId) -> Stock {
     let mut have = Stock::default();
-    let mut q = world.query::<&Store>();
-    for s in q.iter(world) {
+    let mut q = world.query::<(&Store, &Owner)>();
+    for (s, _) in q.iter(world).filter(|(_, o)| o.0 == player) {
         for (r, _) in ALL {
             have.add(r, s.items.get(r));
         }
@@ -191,11 +194,11 @@ pub fn stored(world: &mut World) -> Stock {
     have
 }
 
-/// Put goods into the store nearest `at` that has room (spilling over to the next nearest).
-/// Returns what didn't fit anywhere.
-pub fn deposit_near(world: &mut World, at: Vec3, r: ResourceId, mut n: u32) -> u32 {
-    let mut q = world.query::<(&mut Store, &Position, &NetId)>();
-    let mut stores: Vec<_> = q.iter_mut(world).filter(|(s, ..)| s.space_for(r) > 0).collect();
+/// Put goods into the player's store nearest `at` that has room (spilling over to the next
+/// nearest). Returns what didn't fit anywhere.
+pub fn deposit_near(world: &mut World, player: PlayerId, at: Vec3, r: ResourceId, mut n: u32) -> u32 {
+    let mut q = world.query::<(&mut Store, &Position, &NetId, &Owner)>();
+    let mut stores: Vec<_> = q.iter_mut(world).filter(|(s, _, _, o)| o.0 == player && s.space_for(r) > 0).collect();
     stores.sort_by(|a, b| a.1.0.distance_squared(at).total_cmp(&b.1.0.distance_squared(at)).then(a.2.cmp(b.2)));
     for (mut s, ..) in stores {
         n -= s.put(r, n);
@@ -206,33 +209,40 @@ pub fn deposit_near(world: &mut World, at: Vec3, r: ResourceId, mut n: u32) -> u
     n
 }
 
-/// Add goods straight into the keep's cellar, ignoring its capacity (starting stock, tests).
-pub fn add_to_keep(world: &mut World, r: ResourceId, n: u32) {
-    let mut q = world.query_filtered::<&mut Store, With<crate::keep::KeepBuilding>>();
-    if let Some(mut s) = q.iter_mut(world).next() {
+/// Add goods straight into a player's keep cellar, ignoring its capacity (starting stock, tests).
+pub fn add_to_keep_of(world: &mut World, player: PlayerId, r: ResourceId, n: u32) {
+    let mut q = world.query_filtered::<(&mut Store, &Owner), With<crate::keep::KeepBuilding>>();
+    if let Some((mut s, _)) = q.iter_mut(world).find(|(_, o)| o.0 == player) {
         s.items.add(r, n);
     }
-    world.resource_mut::<Stockpile>().0.add(r, n);
+    if let Some(stock) = world.resource_mut::<PerPlayer<Stockpile>>().get_mut(player) {
+        stock.0.add(r, n);
+    }
 }
 
-/// Start a demand: check the goods are there to be had, take what's already in the keep's
-/// cellar if the site is the keep, and post supply jobs for the rest. Returns false (and does
-/// nothing) if the goods can't be afforded.
-pub fn request(world: &mut World, cost: &Cost, site: IVec3, radius: i32, action: DemandAction) -> bool {
-    request_in(world, cost, site, radius, action, None)
+/// [`add_to_keep_of`] for player 0 (single player, tests).
+pub fn add_to_keep(world: &mut World, r: ResourceId, n: u32) {
+    add_to_keep_of(world, PlayerId(0), r, n);
+}
+
+/// Start a demand: check the player has the goods, take what's already in their keep's cellar
+/// if the site is the keep, and post supply jobs for the rest. Returns false (and does nothing)
+/// if the goods can't be afforded.
+pub fn request(world: &mut World, player: PlayerId, cost: &Cost, site: IVec3, radius: i32, action: DemandAction) -> bool {
+    request_in(world, player, cost, site, radius, action, None)
 }
 
 /// Like [`request`], with the supply trips going into an existing order (`group`) instead of a
 /// new one, e.g. so a row of pallets is one entry in the job panel.
-pub fn request_in(world: &mut World, cost: &Cost, site: IVec3, radius: i32, action: DemandAction, group: Option<u32>) -> bool {
-    if !world.resource::<Stockpile>().0.can_afford(cost) {
+pub fn request_in(world: &mut World, player: PlayerId, cost: &Cost, site: IVec3, radius: i32, action: DemandAction, group: Option<u32>) -> bool {
+    if !world.resource::<PerPlayer<Stockpile>>().get(player).is_some_and(|s| s.0.can_afford(cost)) {
         return false;
     }
     // Reserve at once, so later commands this tick see the goods as spent.
     {
-        let mut stock = world.resource_mut::<Stockpile>();
+        let mut stock = world.resource_mut::<PerPlayer<Stockpile>>();
         for &(r, n) in &cost.0 {
-            stock.0.take(r, n);
+            stock[player].0.take(r, n);
         }
     }
     let mut needs = Stock::default();
@@ -240,8 +250,8 @@ pub fn request_in(world: &mut World, cost: &Cost, site: IVec3, radius: i32, acti
     let at_keep = matches!(action, DemandAction::TrainWorker | DemandAction::RecruitSoldier | DemandAction::UpgradeKeep);
     if at_keep {
         // Goods already in the keep don't need carrying.
-        let mut q = world.query_filtered::<&mut Store, With<crate::keep::KeepBuilding>>();
-        if let Some(mut cellar) = q.iter_mut(world).next() {
+        let mut q = world.query_filtered::<(&mut Store, &Owner), With<crate::keep::KeepBuilding>>();
+        if let Some((mut cellar, _)) = q.iter_mut(world).find(|(_, o)| o.0 == player) {
             for &(r, _) in &cost.0 {
                 let n = cellar.take(r, needs.get(r));
                 needs.take(r, n);
@@ -263,46 +273,46 @@ pub fn request_in(world: &mut World, cost: &Cost, site: IVec3, radius: i32, acti
         .collect();
     let group = match group {
         Some(g) => {
-            world.resource_mut::<Orders>().ensure(g, action.label(), loads.len() as u32);
+            world.resource_mut::<PerPlayer<Orders>>()[player].ensure(g, action.label(), loads.len() as u32);
             g
         }
         None if loads.is_empty() => 0,
-        None => world.resource_mut::<Orders>().create(action.label(), loads.len() as u32),
+        None => world.resource_mut::<PerPlayer<Orders>>()[player].create(action.label(), loads.len() as u32),
     };
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
     {
-        let mut jobs = world.resource_mut::<Jobs>();
+        let mut jobs = world.resource_mut::<PerPlayer<Jobs>>();
         let spot = site.as_vec3() + Vec3::splat(0.5);
         for (r, n) in loads {
-            jobs.board.post_in(group, WorkJob::Supply(id, r, n), spot);
+            jobs[player].board.post_in(group, WorkJob::Supply(id, r, n), spot);
         }
     }
     let mut total = Stock::default();
     total.add_cost(cost);
-    world.spawn((Demand { site, radius, needs, total, action, group }, id));
+    world.spawn((Demand { site, radius, needs, total, action, group }, id, Owner(player)));
     true
 }
 
-/// Drop a demand (e.g. its order was cancelled): goods already delivered go back into storage
-/// near the site.
+/// Drop a demand (e.g. its order was cancelled): goods already delivered go back into its
+/// owner's storage near the site.
 pub fn cancel_demand(world: &mut World, id: NetId) {
-    let mut q = world.query::<(Entity, &Demand, &NetId)>();
-    let Some((e, d)) = q.iter(world).find(|(_, _, n)| **n == id).map(|(e, d, _)| (e, d.clone())) else { return };
+    let mut q = world.query::<(Entity, &Demand, &NetId, &Owner)>();
+    let Some((e, d, owner)) = q.iter(world).find(|(_, _, n, _)| **n == id).map(|(e, d, _, o)| (e, d.clone(), o.0)) else { return };
     world.despawn(e);
     let at = d.site.as_vec3() + Vec3::splat(0.5);
     for (r, _) in ALL {
         let delivered = d.total.get(r).saturating_sub(d.needs.get(r));
         if delivered > 0 {
-            deposit_near(world, at, r, delivered);
+            deposit_near(world, owner, at, r, delivered);
         }
     }
 }
 
-/// Cancel every demand whose supply jobs belong to `group` (the order was cancelled).
-pub fn cancel_group(world: &mut World, group: u32) {
+/// Cancel every demand of `player` whose supply jobs belong to `group` (the order was cancelled).
+pub fn cancel_group(world: &mut World, player: PlayerId, group: u32) {
     let ids: Vec<NetId> = {
-        let mut q = world.query::<(&Demand, &NetId)>();
-        q.iter(world).filter(|(d, _)| d.group == group && group != 0).map(|(_, n)| *n).collect()
+        let mut q = world.query::<(&Demand, &NetId, &Owner)>();
+        q.iter(world).filter(|(d, _, o)| o.0 == player && d.group == group && group != 0).map(|(_, n, _)| *n).collect()
     };
     for id in ids {
         cancel_demand(world, id);
@@ -311,17 +321,17 @@ pub fn cancel_group(world: &mut World, group: u32) {
 
 /// Demands whose goods have all arrived: do what they were for.
 fn fulfil_demands(world: &mut World) {
-    let done: Vec<(Entity, Demand)> = {
-        let mut q = world.query::<(Entity, &Demand)>();
-        q.iter(world).filter(|(_, d)| d.needs.is_empty()).map(|(e, d)| (e, d.clone())).collect()
+    let done: Vec<(Entity, Demand, PlayerId)> = {
+        let mut q = world.query::<(Entity, &Demand, &Owner)>();
+        q.iter(world).filter(|(_, d, _)| d.needs.is_empty()).map(|(e, d, o)| (e, d.clone(), o.0)).collect()
     };
-    for (e, d) in done {
+    for (e, d, p) in done {
         world.despawn(e);
         match d.action {
             DemandAction::Building(id) => crate::buildings::supplied(world, NetId(id), d.group),
-            DemandAction::TrainWorker => crate::workers::spawn_trained(world),
-            DemandAction::RecruitSoldier => crate::military::spawn_recruit(world),
-            DemandAction::UpgradeKeep => crate::keep::start_upgrade(world),
+            DemandAction::TrainWorker => crate::workers::spawn_trained(world, p),
+            DemandAction::RecruitSoldier => crate::military::spawn_recruit(world, p),
+            DemandAction::UpgradeKeep => crate::keep::start_upgrade(world, p),
             DemandAction::BuildCart(depot) => crate::transport::cart_built(world, NetId(depot)),
             DemandAction::BuildBoat(dock) => crate::transport::boat_built(world, NetId(dock)),
             DemandAction::Repair(id) => crate::turrets::repaired(world, NetId(id)),
@@ -329,9 +339,8 @@ fn fulfil_demands(world: &mut World) {
     }
 }
 
-/// The ring around a keep-site demand.
-pub fn keep_site(world: &World) -> (IVec3, i32) {
-    let k = world.resource::<crate::keep::Keep>();
+/// The ring around a player's keep-site demands.
+pub fn keep_site(world: &World, player: PlayerId) -> (IVec3, i32) {
+    let k = &world.resource::<PerPlayer<crate::keep::Keep>>()[player];
     (k.base, k.half + 1)
 }
-

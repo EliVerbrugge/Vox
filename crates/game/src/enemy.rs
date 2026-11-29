@@ -452,13 +452,15 @@ fn line_clear(world: &VoxelWorld, registry: &BlockRegistry, from: Vec3, to: Vec3
 
 fn enemy_deaths(
     mut commands: Commands,
-    mut stats: ResMut<crate::stats::GameStats>,
+    mut stats: ResMut<PerPlayer<crate::stats::GameStats>>,
+    keeps: Res<PerPlayer<Keep>>,
     q: Query<(Entity, &Health, &CharacterBody), With<Enemy>>,
 ) {
     for (e, h, body) in &q {
         if h.dead() || body.position.y < -20.0 {
+            // Credit goes to the player whose keep it was going for.
             if h.dead() {
-                stats.enemies_killed += 1;
+                stats[target_keep(&keeps, body.position)].enemies_killed += 1;
             }
             commands.entity(e).despawn();
         }

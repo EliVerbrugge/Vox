@@ -173,7 +173,8 @@ pub struct NavPlugin;
 impl Plugin for NavPlugin {
     fn build(&self, app: &mut App) {
         let bounds = *app.world.resource::<WorldBounds>();
-        let keep = app.world.resource::<Keep>().clone();
+        // (One field, to the first keep, for now; a field per keep comes with per-player waves.)
+        let keep = app.world.resource::<crate::players::PerPlayer<Keep>>()[crate::players::PlayerId(0)].clone();
         let (min, max) = (bounds.min_block(), bounds.max_block());
         let size = UVec2::new((max.x - min.x + 1) as u32, (max.z - min.z + 1) as u32);
         let door = app.world.resource::<crate::world::Blocks>().door;

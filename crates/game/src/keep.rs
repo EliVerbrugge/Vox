@@ -184,7 +184,7 @@ impl Plugin for KeepPlugin {
         let id = app.world.resource_mut::<vs_core::NetIds>().allocate();
         // The keep's cellar starts with the game's starting goods.
         let mut cellar = Store::multi(u32::MAX, crate::storage::CELLAR_CAPACITY, keep.half as f32 + 0.5);
-        cellar.items = app.world.resource::<crate::resources::Stockpile>().0.clone();
+        cellar.items = app.world.resource::<PerPlayer<crate::resources::Stockpile>>()[PlayerId(0)].0.clone();
         app.world.spawn((KeepBuilding, id, cellar, Position(keep.center()), Owner(PlayerId(0))));
         app.world.insert_resource(PerPlayer(vec![keep]));
     }

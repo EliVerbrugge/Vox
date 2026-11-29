@@ -6,6 +6,7 @@ use vs_core::{App, Plugin, SimControl, Time};
 use crate::SimSet;
 use crate::enemy::Waves;
 use crate::keep::Keep;
+use crate::players::PerPlayer;
 use crate::resources::{ALL, Stockpile};
 
 /// A player's game so far (in `PerPlayer<GameStats>`).
@@ -33,15 +34,23 @@ impl Plugin for StatsPlugin {
     }
 }
 
-fn end_game(time: Res<Time>, keep: Res<Keep>, mut stats: ResMut<GameStats>, mut sim: ResMut<SimControl>) {
-    if stats.over {
-        return;
+/// A player is out when their keep falls; the game stops once every player is out.
+fn end_game(time: Res<Time>, keeps: Res<PerPlayer<Keep>>, mut stats: ResMut<PerPlayer<GameStats>>, mut sim: ResMut<SimControl>) {
+    let mut changed = false;
+    for (p, s) in stats.iter_mut() {
+        if s.over {
+            continue;
+        }
+        s.survived_secs = time.tick as f32 * time.fixed_dt;
+        if keeps.get(p).is_none_or(Keep::destroyed) {
+            s.over = true;
+            changed = true;
+            log::info!("Player {} is out after {:.0}s", p.0, s.survived_secs);
+        }
     }
-    stats.survived_secs = time.tick as f32 * time.fixed_dt;
-    if keep.destroyed() {
-        stats.over = true;
+    if changed && stats.0.iter().all(|s| s.over) {
         sim.paused = true;
-        log::info!("Game over after {:.0}s", stats.survived_secs);
+        log::info!("Game over");
     }
 }
 

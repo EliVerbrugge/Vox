@@ -94,6 +94,31 @@ impl<T: Send + Sync + 'static> Mine<'_, T> {
     }
 }
 
+/// Who owns the entity with this id (`None`: nobody, or no such entity).
+pub fn owner_of(world: &mut World, id: vs_core::NetId) -> Option<PlayerId> {
+    let mut q = world.query::<(&vs_core::NetId, &Owner)>();
+    q.iter(world).find(|(n, _)| **n == id).map(|(_, o)| o.0)
+}
+
+/// The ids in `ids` that `player` owns, in the same order.
+pub fn owned(world: &mut World, player: PlayerId, ids: &[vs_core::NetId]) -> Vec<vs_core::NetId> {
+    let mut q = world.query::<(&vs_core::NetId, &Owner)>();
+    let mine: std::collections::BTreeSet<vs_core::NetId> = q.iter(world).filter(|(_, o)| o.0 == player).map(|(n, _)| *n).collect();
+    ids.iter().copied().filter(|id| mine.contains(id)).collect()
+}
+
+/// How many entities with component `C` the player owns.
+pub fn count_owned<C: Component>(world: &mut World, player: PlayerId) -> u32 {
+    let mut q = world.query_filtered::<&Owner, With<C>>();
+    q.iter(world).filter(|o| o.0 == player).count() as u32
+}
+
+/// Make `player` the one this client controls (input, HUD, camera).
+pub fn set_local(world: &mut World, player: PlayerId) {
+    world.insert_resource(LocalPlayer(player));
+    world.resource_mut::<crate::commands::CommandQueue>().local = player;
+}
+
 /// How many players the game has (from its config).
 pub fn count(world: &World) -> usize {
     world.resource::<crate::maps::GameConfig>().players.max(1) as usize

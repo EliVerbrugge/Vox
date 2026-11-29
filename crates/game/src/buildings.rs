@@ -15,6 +15,7 @@ use vs_power::{PowerNode, PowerSet, Powered};
 use vs_voxel::{BlockId, VoxelWorld};
 
 use crate::SimSet;
+use crate::players::{Owner, PerPlayer, PlayerId};
 use crate::storage::Store;
 use crate::resources::{FOOD, GOLD, IRON, STONE, Stockpile, WOOD};
 use crate::turrets::{TurretKind, TurretMount};
@@ -350,40 +351,40 @@ pub fn footprints(world: &mut World) -> Vec<(IVec2, IVec2)> {
 }
 
 /// Command handler: place a building blueprint if it's unlocked, fits and is affordable.
-pub fn place(world: &mut World, kind: BuildingKind, column: IVec2) {
-    place_in(world, kind, column, None);
+pub fn place(world: &mut World, player: PlayerId, kind: BuildingKind, column: IVec2) {
+    place_in(world, player, kind, column, None);
 }
 
 /// Command handler: place a 1×1 building (pallets) at each column, skipping the ones that
 /// don't fit or can't be afforded. They share one entry in the job panel.
-pub fn place_many(world: &mut World, kind: BuildingKind, columns: &[IVec2]) {
+pub fn place_many(world: &mut World, player: PlayerId, kind: BuildingKind, columns: &[IVec2]) {
     if kind.footprint() != IVec2::ONE || columns.is_empty() {
         return;
     }
     let label = if columns.len() == 1 { kind.name().to_string() } else { format!("{} ×{}", kind.name(), columns.len()) };
-    let group = world.resource_mut::<crate::orders::Orders>().create(label, 0);
+    let group = world.resource_mut::<PerPlayer<crate::orders::Orders>>()[player].create(label, 0);
     let max = (crate::workers::MAX_AREA * crate::workers::MAX_AREA) as usize;
     for &c in columns.iter().take(max) {
-        place_in(world, kind, c, Some(group));
+        place_in(world, player, kind, c, Some(group));
     }
 }
 
 /// Place one blueprint; its supply and construction go into order `group` (or a new one).
-fn place_in(world: &mut World, kind: BuildingKind, column: IVec2, group: Option<u32>) -> bool {
-    if world.resource::<crate::keep::Keep>().level < kind.keep_level() {
+fn place_in(world: &mut World, player: PlayerId, kind: BuildingKind, column: IVec2, group: Option<u32>) -> bool {
+    if world.resource::<PerPlayer<crate::keep::Keep>>()[player].level < kind.keep_level() {
         return false;
     }
     let taken = footprints(world);
-    let placement = crate::workers::with_planner(world, |p| plan(kind, column, p, &taken));
+    let placement = crate::workers::with_planner(world, player, |p| plan(kind, column, p, &taken));
     let Ok(placement) = placement else { return false };
-    if !world.resource::<Stockpile>().0.can_afford(&kind.cost()) {
+    if !world.resource::<PerPlayer<Stockpile>>()[player].0.can_afford(&kind.cost()) {
         return false;
     }
     // The blueprint waits for its materials; workers fetch them from storage.
     let (site, radius) = (placement.origin, kind.footprint().max_element() / 2 + 1);
-    let id = spawn_blueprint(world, kind, placement, false);
-    let group = group.unwrap_or_else(|| world.resource_mut::<crate::orders::Orders>().create(kind.name(), 0));
-    crate::storage::request_in(world, &kind.cost(), site, radius, crate::storage::DemandAction::Building(id.0), Some(group))
+    let id = spawn_blueprint(world, player, kind, placement, false);
+    let group = group.unwrap_or_else(|| world.resource_mut::<PerPlayer<crate::orders::Orders>>()[player].create(kind.name(), 0));
+    crate::storage::request_in(world, player, &kind.cost(), site, radius, crate::storage::DemandAction::Building(id.0), Some(group))
 }
 
 /// All of a blueprint's materials have arrived: workers can start building it, in the same
@@ -393,7 +394,8 @@ pub fn supplied(world: &mut World, id: NetId, group: u32) {
     if b.supplied {
         return;
     }
-    crate::workers::post_construction_in(world, Some(group), b.kind.name(), &b.blocks);
+    let owner = world.get::<Owner>(e).map_or(PlayerId(0), |o| o.0);
+    crate::workers::post_construction_in(world, owner, Some(group), b.kind.name(), &b.blocks);
     if let Some(mut b) = world.get_mut::<Building>(e) {
         b.supplied = true;
     }
@@ -401,7 +403,7 @@ pub fn supplied(world: &mut World, id: NetId, group: u32) {
 
 /// Put down a blueprint: clear foliage and spawn the entity. Construction is posted now if
 /// it's already `supplied` (paid for), otherwise when its materials arrive.
-fn spawn_blueprint(world: &mut World, kind: BuildingKind, placement: Placement, supplied: bool) -> NetId {
+fn spawn_blueprint(world: &mut World, owner: PlayerId, kind: BuildingKind, placement: Placement, supplied: bool) -> NetId {
     {
         // Clear foliage in the way.
         let leaves = world.resource::<Blocks>().leaves;
@@ -413,12 +415,12 @@ fn spawn_blueprint(world: &mut World, kind: BuildingKind, placement: Placement, 
         }
     }
     if supplied {
-        crate::workers::post_construction(world, kind.name(), &placement.blocks);
+        crate::workers::post_construction(world, owner, kind.name(), &placement.blocks);
     }
     let building = Building { kind, origin: placement.origin, blocks: placement.blocks, complete: false, supplied };
     let pos = building.center();
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
-    world.spawn((building, id, Position(pos)));
+    world.spawn((building, id, Position(pos), Owner(owner)));
     id
 }
 
@@ -432,8 +434,9 @@ pub fn find(world: &mut World, id: NetId) -> Option<(Entity, Building)> {
 /// refunds); unfinished blueprints are cancelled (unbuilt part refunded).
 pub fn destroy(world: &mut World, id: NetId) {
     let Some((e, b)) = find(world, id) else { return };
+    let owner = world.get::<Owner>(e).map_or(PlayerId(0), |o| o.0);
     let cells: Vec<IVec3> = b.blocks.iter().map(|(p, _)| *p).collect();
-    crate::workers::cancel_blocks(world, &cells);
+    crate::workers::cancel_blocks(world, owner, &cells);
     let ruined = world.get::<crate::turrets::Ruin>(e).is_some();
     if ruined {
         world.despawn(e);
@@ -443,7 +446,7 @@ pub fn destroy(world: &mut World, id: NetId) {
             let (vw, blocks) = (world.resource::<VoxelWorld>(), world.resource::<Blocks>());
             b.blocks.iter().map(|(p, _)| *p).filter(|p| blocks.is_player_built(vw.get(*p))).collect()
         };
-        crate::workers::dig_blocks(world, &format!("Take down {}", b.kind.name()), built);
+        crate::workers::dig_blocks(world, owner, &format!("Take down {}", b.kind.name()), built);
     }
 }
 
@@ -454,10 +457,11 @@ pub fn relocate(world: &mut World, id: NetId, column: IVec2) {
     if b.kind.footprint() != IVec2::ONE {
         return;
     }
+    let owner = world.get::<Owner>(entity).map_or(PlayerId(0), |o| o.0);
     let mut q = world.query::<(&Building, &NetId)>();
     let taken: Vec<(IVec2, IVec2)> = q.iter(world).filter(|(_, n)| **n != id).map(|(b, _)| b.footprint()).collect();
     let cells: Vec<IVec3> = b.blocks.iter().map(|(p, _)| *p).collect();
-    crate::workers::cancel_blocks(world, &cells);
+    crate::workers::cancel_blocks(world, owner, &cells);
     {
         let blocks = *world.resource::<Blocks>();
         let mut vw = world.resource_mut::<VoxelWorld>();
@@ -467,17 +471,17 @@ pub fn relocate(world: &mut World, id: NetId, column: IVec2) {
             }
         }
     }
-    let placement = crate::workers::with_planner(world, |p| plan(b.kind, column, p, &taken));
+    let placement = crate::workers::with_planner(world, owner, |p| plan(b.kind, column, p, &taken));
     world.despawn(entity);
     match placement {
         // Already paid for: workers just rebuild it.
         Ok(pl) => {
-            spawn_blueprint(world, b.kind, pl, true);
+            spawn_blueprint(world, owner, b.kind, pl, true);
         }
         // Couldn't fit there after all: its materials go back into storage.
         Err(_) => {
             for &(r, n) in &b.kind.cost().0 {
-                crate::storage::deposit_near(world, b.center(), r, n);
+                crate::storage::deposit_near(world, owner, b.center(), r, n);
             }
         }
     }
@@ -499,15 +503,16 @@ fn update_buildings(
     mut commands: Commands,
     time: Res<Time>,
     world: Res<VoxelWorld>,
-    jobs: Res<Jobs>,
-    mut stats: ResMut<crate::stats::GameStats>,
-    mut q: Query<(Entity, &mut Building, &NetId, Has<crate::turrets::Ruin>)>,
+    jobs: Res<PerPlayer<Jobs>>,
+    mut stats: ResMut<PerPlayer<crate::stats::GameStats>>,
+    mut q: Query<(Entity, &mut Building, &NetId, Has<crate::turrets::Ruin>, &Owner)>,
     demands: Query<&crate::storage::Demand>,
 ) {
     if !time.tick.is_multiple_of(10) {
         return;
     }
-    for (e, mut b, id, ruined) in &mut q {
+    for (e, mut b, id, ruined, owner) in &mut q {
+        let owner = owner.0;
         // A ruined turret waits for the player to rebuild or clear it.
         if ruined {
             continue;
@@ -531,13 +536,13 @@ fn update_buildings(
         let placed = b.blocks.iter().filter(|(p, blk)| world.get(*p) == *blk).count();
         if placed == b.blocks.len() {
             b.complete = true;
-            stats.buildings_built += 1;
+            stats[owner].buildings_built += 1;
             activate(&mut commands, e, &b);
             continue;
         }
         // Blueprint cancelled (its jobs are gone): refund what wasn't built.
         let cells: BTreeSet<(i32, i32, i32)> = b.blocks.iter().map(|(p, _)| (p.x, p.y, p.z)).collect();
-        let pending = jobs.board.contains_where(|j| matches!(j, WorkJob::Construct(p, _) if cells.contains(&(p.x, p.y, p.z))));
+        let pending = jobs[owner].board.contains_where(|j| matches!(j, WorkJob::Construct(p, _) if cells.contains(&(p.x, p.y, p.z))));
         if !pending {
             // The unbuilt share of its materials goes back into storage nearby.
             let missing = (b.blocks.len() - placed) as u32;
@@ -545,7 +550,7 @@ fn update_buildings(
             let at = b.center();
             commands.queue(move |world: &mut World| {
                 for (r, n) in refund {
-                    crate::storage::deposit_near(world, at, r, n);
+                    crate::storage::deposit_near(world, owner, at, r, n);
                 }
             });
             commands.entity(e).despawn();
@@ -597,12 +602,12 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building) {
     }
 }
 
-fn grow_farms(time: Res<Time>, mut jobs: ResMut<Jobs>, mut q: Query<(&Building, &mut Farm)>) {
-    for (b, mut f) in &mut q {
+fn grow_farms(time: Res<Time>, mut jobs: ResMut<PerPlayer<Jobs>>, mut q: Query<(&Building, &mut Farm, &Owner)>) {
+    for (b, mut f, owner) in &mut q {
         f.growth = (f.growth + time.fixed_dt / FARM_GROW_SECS).min(1.0);
         if f.growth >= 1.0 && !f.harvest_posted {
             f.harvest_posted = true;
-            crate::workers::post_harvest(&mut jobs, b.origin, b.center());
+            crate::workers::post_harvest(&mut jobs[owner.0], b.origin, b.center());
         }
     }
 }

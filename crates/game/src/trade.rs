@@ -8,6 +8,7 @@ use vs_core::{App, NetId, Plugin, Position, Time};
 use vs_economy::ResourceId;
 
 use crate::SimSet;
+use crate::players::{Owner, PerPlayer, PlayerId};
 use crate::buildings::{Building, BuildingKind};
 use crate::resources::{FOOD, GOLD, IRON, STONE, Stockpile, WOOD};
 use crate::storage::Store;
@@ -66,7 +67,7 @@ fn recover_prices(time: Res<Time>, mut market: ResMut<Market>) {
 
 /// Command handler: one trade of good `resource` for one gold (`buy`: gold for goods).
 /// Needs a finished trading post with that id; refused if the goods (or gold) aren't there.
-pub fn trade(world: &mut World, post: NetId, resource: ResourceId, buy: bool) {
+pub fn trade(world: &mut World, player: PlayerId, post: NetId, resource: ResourceId, buy: bool) {
     let Some(i) = GOODS.iter().position(|g| g.0 == resource) else { return };
     let at = {
         let mut q = world.query::<(&NetId, &Building, &Position)>();
@@ -75,15 +76,15 @@ pub fn trade(world: &mut World, post: NetId, resource: ResourceId, buy: bool) {
     let Some(at) = at else { return };
     let market = world.resource::<Market>().clone();
     let (give, give_n, get, get_n) = if buy { (GOLD, 1, resource, market.buy_amount(i)) } else { (resource, market.sell_amount(i), GOLD, 1) };
-    if world.resource::<Stockpile>().0.get(give) < give_n || !take_from_stores(world, give, give_n) {
+    if world.resource::<PerPlayer<Stockpile>>()[player].0.get(give) < give_n || !take_from_stores(world, player, give, give_n) {
         return;
     }
-    world.resource_mut::<Stockpile>().0.take(give, give_n);
+    world.resource_mut::<PerPlayer<Stockpile>>()[player].0.take(give, give_n);
     // Into the stores nearest the post; what doesn't fit goes to the keep's cellar.
-    let left = crate::storage::deposit_near(world, at, get, get_n);
-    world.resource_mut::<Stockpile>().0.add(get, get_n - left);
+    let left = crate::storage::deposit_near(world, player, at, get, get_n);
+    world.resource_mut::<PerPlayer<Stockpile>>()[player].0.add(get, get_n - left);
     if left > 0 {
-        crate::storage::add_to_keep(world, get, left);
+        crate::storage::add_to_keep_of(world, player, get, left);
     }
     let mut m = world.resource_mut::<Market>();
     let side = if buy { &mut m.bought[i] } else { &mut m.sold[i] };
@@ -92,9 +93,9 @@ pub fn trade(world: &mut World, post: NetId, resource: ResourceId, buy: bool) {
 
 /// Take `n` of `r` out of storage: the keep's cellar first, then other stores in id order.
 /// Takes nothing (and returns false) if there isn't that much.
-pub(crate) fn take_from_stores(world: &mut World, r: ResourceId, n: u32) -> bool {
-    let mut q = world.query::<(&mut Store, &NetId, Has<crate::keep::KeepBuilding>)>();
-    let mut stores: Vec<_> = q.iter_mut(world).collect();
+pub(crate) fn take_from_stores(world: &mut World, player: PlayerId, r: ResourceId, n: u32) -> bool {
+    let mut q = world.query::<(&mut Store, &NetId, Has<crate::keep::KeepBuilding>, &Owner)>();
+    let mut stores: Vec<_> = q.iter_mut(world).filter(|(.., o)| o.0 == player).map(|(s, id, keep, _)| (s, id, keep)).collect();
     if stores.iter().map(|(s, ..)| s.items.get(r)).sum::<u32>() < n {
         return false;
     }

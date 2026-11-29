@@ -10,6 +10,8 @@ use vs_core::{App, NetId, Plugin};
 
 use crate::SimSet;
 use crate::buildings::BuildingKind;
+use crate::orders::Orders;
+use crate::players::{PerPlayer, PlayerId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DesignationKind {
@@ -85,17 +87,33 @@ pub enum PlayerCommand {
     Research { workshop: NetId, upgrade: crate::workshop::Upgrade },
 }
 
+/// Commands waiting for the next tick, each with the player who issued it.
 #[derive(Resource, Debug, Default)]
-pub struct CommandQueue(pub Vec<PlayerCommand>);
+pub struct CommandQueue {
+    cmds: Vec<(PlayerId, PlayerCommand)>,
+    /// Who [`CommandQueue::push`] issues commands as: this client's player (see
+    /// `players::set_local`).
+    pub local: PlayerId,
+}
 
 impl CommandQueue {
     /// Take every queued command (e.g. to send it to the server instead of applying it).
     pub fn drain(&mut self) -> Vec<PlayerCommand> {
-        std::mem::take(&mut self.0)
+        std::mem::take(&mut self.cmds).into_iter().map(|(_, c)| c).collect()
     }
 
+    /// Issue a command as the local player.
     pub fn push(&mut self, c: PlayerCommand) {
-        self.0.push(c);
+        self.cmds.push((self.local, c));
+    }
+
+    /// Issue a command as `player` (network turns, tests).
+    pub fn push_as(&mut self, player: PlayerId, c: PlayerCommand) {
+        self.cmds.push((player, c));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cmds.is_empty()
     }
 }
 
@@ -108,41 +126,55 @@ impl Plugin for CommandsPlugin {
     }
 }
 
+/// Run every queued command for the player who issued it. Commands about units or buildings
+/// another player owns do nothing.
 pub fn apply_commands(world: &mut World) {
-    let cmds = std::mem::take(&mut world.resource_mut::<CommandQueue>().0);
-    for cmd in cmds {
+    let cmds = std::mem::take(&mut world.resource_mut::<CommandQueue>().cmds);
+    for (p, cmd) in cmds {
+        if p.index() >= crate::players::count(world) {
+            continue;
+        }
+        let owns = |world: &mut World, id: NetId| crate::players::owner_of(world, id) == Some(p);
         match cmd {
-            PlayerCommand::MoveUnits { units, to } => crate::workers::order_move(world, &units, to),
-            PlayerCommand::DefendSpot { units, at } => crate::military::order_defend(world, &units, at),
-            PlayerCommand::UpgradeKeep => crate::keep::upgrade(world),
-            PlayerCommand::BuildVehicle { at } => crate::transport::build_vehicle(world, at),
-            PlayerCommand::PlaceMany { kind, columns } => crate::buildings::place_many(world, kind, &columns),
-            PlayerCommand::Designate { kind, min, max } => crate::workers::designate(world, kind, min, max),
-            PlayerCommand::DigArea { min, max, floor } => crate::workers::dig_area(world, min, max, floor),
-            PlayerCommand::Cancel { min, max } => crate::workers::cancel(world, min, max),
-            PlayerCommand::BuildWall { from, to, height, material } => crate::workers::build_wall(world, from, to, height, material),
-            PlayerCommand::BuildStairs { from, to } => crate::workers::build_stairs(world, from, to),
-            PlayerCommand::BuildDoor { from, to } => crate::workers::build_door(world, from, to),
-            PlayerCommand::BuildBridge { from, to } => crate::workers::build_bridge(world, from, to),
-            PlayerCommand::PlaceBuilding { kind, column } => crate::buildings::place(world, kind, column),
-            PlayerCommand::DestroyBuilding { id } => crate::buildings::destroy(world, id),
-            PlayerCommand::MoveBuilding { id, column } => crate::buildings::relocate(world, id, column),
-            PlayerCommand::ShiftOrder { order, delta } => world.resource_mut::<crate::orders::Orders>().shift(order, delta),
-            PlayerCommand::CapOrder { order, delta } => {
-                let workers = world.query_filtered::<(), With<crate::workers::Worker>>().iter(world).count() as u32;
-                world.resource_mut::<crate::orders::Orders>().adjust_cap(order, delta, workers);
+            PlayerCommand::MoveUnits { units, to } => {
+                let units = crate::players::owned(world, p, &units);
+                crate::workers::order_move(world, &units, to)
             }
-            PlayerCommand::StaffOrder { order, reserved, max } => world.resource_mut::<crate::orders::Orders>().set_staff(order, reserved, max),
-            PlayerCommand::AssignWorkers { order, workers } => world.resource_mut::<crate::orders::Orders>().assign(order, workers),
-            PlayerCommand::RepairBuilding { id } => crate::turrets::repair(world, id),
-            PlayerCommand::RebuildBuilding { id } => crate::turrets::rebuild(world, id),
-            PlayerCommand::CancelOrder { order } => crate::orders::cancel(world, order),
-            PlayerCommand::TrainWorker => crate::workers::train(world),
-            PlayerCommand::RecruitSoldier => crate::military::recruit(world),
+            PlayerCommand::DefendSpot { units, at } => {
+                let units = crate::players::owned(world, p, &units);
+                crate::military::order_defend(world, &units, at)
+            }
+            PlayerCommand::UpgradeKeep => crate::keep::upgrade(world, p),
+            PlayerCommand::BuildVehicle { at } if owns(world, at) => crate::transport::build_vehicle(world, p, at),
+            PlayerCommand::PlaceMany { kind, columns } => crate::buildings::place_many(world, p, kind, &columns),
+            PlayerCommand::Designate { kind, min, max } => crate::workers::designate(world, p, kind, min, max),
+            PlayerCommand::DigArea { min, max, floor } => crate::workers::dig_area(world, p, min, max, floor),
+            PlayerCommand::Cancel { min, max } => crate::workers::cancel(world, p, min, max),
+            PlayerCommand::BuildWall { from, to, height, material } => crate::workers::build_wall(world, p, from, to, height, material),
+            PlayerCommand::BuildStairs { from, to } => crate::workers::build_stairs(world, p, from, to),
+            PlayerCommand::BuildDoor { from, to } => crate::workers::build_door(world, p, from, to),
+            PlayerCommand::BuildBridge { from, to } => crate::workers::build_bridge(world, p, from, to),
+            PlayerCommand::PlaceBuilding { kind, column } => crate::buildings::place(world, p, kind, column),
+            PlayerCommand::DestroyBuilding { id } if owns(world, id) => crate::buildings::destroy(world, id),
+            PlayerCommand::MoveBuilding { id, column } if owns(world, id) => crate::buildings::relocate(world, id, column),
+            PlayerCommand::ShiftOrder { order, delta } => world.resource_mut::<PerPlayer<Orders>>()[p].shift(order, delta),
+            PlayerCommand::CapOrder { order, delta } => {
+                let workers = crate::players::count_owned::<crate::workers::Worker>(world, p);
+                world.resource_mut::<PerPlayer<Orders>>()[p].adjust_cap(order, delta, workers);
+            }
+            PlayerCommand::StaffOrder { order, reserved, max } => world.resource_mut::<PerPlayer<Orders>>()[p].set_staff(order, reserved, max),
+            PlayerCommand::AssignWorkers { order, workers } => world.resource_mut::<PerPlayer<Orders>>()[p].assign(order, workers),
+            PlayerCommand::RepairBuilding { id } if owns(world, id) => crate::turrets::repair(world, p, id),
+            PlayerCommand::RebuildBuilding { id } if owns(world, id) => crate::turrets::rebuild(world, p, id),
+            PlayerCommand::CancelOrder { order } => crate::orders::cancel(world, p, order),
+            PlayerCommand::TrainWorker => crate::workers::train(world, p),
+            PlayerCommand::RecruitSoldier => crate::military::recruit(world, p),
             PlayerCommand::CallWave => world.resource_mut::<crate::enemy::Waves>().start_now(),
-            PlayerCommand::SetRecall(on) => world.resource_mut::<crate::workers::WorkerOrders>().recall = on,
-            PlayerCommand::Trade { post, resource, buy } => crate::trade::trade(world, post, resource, buy),
-            PlayerCommand::Research { workshop, upgrade } => crate::workshop::research(world, workshop, upgrade),
+            PlayerCommand::SetRecall(on) => world.resource_mut::<PerPlayer<crate::workers::WorkerOrders>>()[p].recall = on,
+            PlayerCommand::Trade { post, resource, buy } if owns(world, post) => crate::trade::trade(world, p, post, resource, buy),
+            PlayerCommand::Research { workshop, upgrade } if owns(world, workshop) => crate::workshop::research(world, p, workshop, upgrade),
+            // Someone else's building.
+            _ => {}
         }
     }
 }

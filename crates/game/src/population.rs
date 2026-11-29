@@ -5,6 +5,7 @@
 use bevy_ecs::prelude::*;
 
 use crate::buildings::{Building, BuildingKind};
+use crate::players::{Owner, PlayerId};
 use crate::storage::{Demand, DemandAction};
 
 /// Units the keep has room for.
@@ -41,9 +42,9 @@ pub fn count<'a>(units: usize, buildings: impl Iterator<Item = &'a Building>, de
 }
 
 /// The population of a game right now.
-pub fn of(world: &mut World) -> Population {
-    let units = world.query_filtered::<(), Or<(With<crate::workers::Worker>, With<crate::military::Soldier>)>>().iter(world).count();
-    let mut b = world.query::<&Building>();
-    let mut d = world.query::<&Demand>();
-    count(units, b.iter(world), d.iter(world))
+pub fn of(world: &mut World, player: PlayerId) -> Population {
+    let units = world.query_filtered::<&Owner, Or<(With<crate::workers::Worker>, With<crate::military::Soldier>)>>().iter(world).filter(|o| o.0 == player).count();
+    let mut b = world.query::<(&Building, &Owner)>();
+    let mut d = world.query::<(&Demand, &Owner)>();
+    count(units, b.iter(world).filter(|(_, o)| o.0 == player).map(|(b, _)| b), d.iter(world).filter(|(_, o)| o.0 == player).map(|(d, _)| d))
 }

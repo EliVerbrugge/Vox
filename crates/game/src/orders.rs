@@ -7,6 +7,7 @@ use bevy_ecs::prelude::*;
 use vs_core::{App, Plugin, Time};
 
 use crate::SimSet;
+use crate::players::{Owner, PerPlayer, PlayerId};
 use crate::workers::Jobs;
 
 /// Harvesting is a standing order (farms post jobs into it as crops ripen).
@@ -193,30 +194,34 @@ impl Plugin for OrdersPlugin {
 }
 
 /// Keep the order list's idea of how many workers there are current.
-fn count_workforce(mut orders: ResMut<Orders>, workers: Query<(), With<crate::workers::Worker>>) {
-    let n = workers.iter().count() as u32;
-    if orders.workforce != n {
-        orders.set_workforce(n);
+fn count_workforce(mut orders: ResMut<PerPlayer<Orders>>, workers: Query<&Owner, With<crate::workers::Worker>>) {
+    for (p, orders) in orders.iter_mut() {
+        let n = workers.iter().filter(|o| o.0 == p).count() as u32;
+        if orders.workforce != n {
+            orders.set_workforce(n);
+        }
     }
 }
 
 /// Orders whose jobs are all done disappear (standing orders stay).
-fn retire_finished(time: Res<Time>, jobs: Res<Jobs>, mut orders: ResMut<Orders>) {
+fn retire_finished(time: Res<Time>, jobs: Res<PerPlayer<Jobs>>, mut orders: ResMut<PerPlayer<Orders>>) {
     if !time.tick.is_multiple_of(15) {
         return;
     }
-    let live: std::collections::BTreeSet<u32> = jobs.board.iter().map(|(_, j)| j.group).collect();
-    orders.list.retain(|o| o.permanent || live.contains(&o.id));
+    for (p, orders) in orders.iter_mut() {
+        let live: std::collections::BTreeSet<u32> = jobs[p].board.iter().map(|(_, j)| j.group).collect();
+        orders.list.retain(|o| o.permanent || live.contains(&o.id));
+    }
 }
 
 /// Command handler: drop an order and all of its remaining jobs.
-pub fn cancel(world: &mut World, id: u32) {
-    if world.resource::<Orders>().get(id).is_none_or(|o| o.permanent) {
+pub fn cancel(world: &mut World, player: PlayerId, id: u32) {
+    if world.resource::<PerPlayer<Orders>>()[player].get(id).is_none_or(|o| o.permanent) {
         return;
     }
-    crate::workers::cancel_group(world, id);
-    crate::storage::cancel_group(world, id);
-    world.resource_mut::<Orders>().list.retain(|o| o.id != id);
+    crate::workers::cancel_group(world, player, id);
+    crate::storage::cancel_group(world, player, id);
+    world.resource_mut::<PerPlayer<Orders>>()[player].list.retain(|o| o.id != id);
 }
 
 #[cfg(test)]

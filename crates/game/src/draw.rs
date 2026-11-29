@@ -166,7 +166,7 @@ fn draw_turrets(
     }
 }
 
-fn draw_jobs(mesh: Res<UnitMesh>, jobs: Res<Jobs>, forest: Res<Forest>, mut rq: ResMut<RenderQueue>) {
+fn draw_jobs(mesh: Res<UnitMesh>, jobs: crate::players::Mine<Jobs>, forest: Res<Forest>, mut rq: ResMut<RenderQueue>) {
     let m = mesh.0;
     for (_, job) in jobs.board.iter() {
         match job.data {

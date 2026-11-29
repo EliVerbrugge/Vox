@@ -14,6 +14,7 @@ use crate::SimSet;
 use crate::effects::Effects;
 use crate::enemy::Enemy;
 use crate::keep::Keep;
+use crate::players::{Owner, PerPlayer, PlayerId};
 use crate::nav::Navigation;
 use crate::resources::{FOOD, IRON};
 use crate::stats::GameStats;
@@ -95,36 +96,37 @@ impl Plugin for MilitaryPlugin {
 
 /// Command handler: recruit a soldier at the keep if affordable. The soldier appears once the
 /// goods are at the keep (at once if they're in its cellar).
-pub fn recruit(world: &mut World) {
-    if !crate::population::of(world).has_room() {
+pub fn recruit(world: &mut World, player: PlayerId) {
+    if !crate::population::of(world, player).has_room() {
         log::info!("No room for another soldier: build houses");
         return;
     }
-    let (site, radius) = crate::storage::keep_site(world);
-    crate::storage::request(world, &recruit_cost(), site, radius, crate::storage::DemandAction::RecruitSoldier);
+    let (site, radius) = crate::storage::keep_site(world, player);
+    crate::storage::request(world, player, &recruit_cost(), site, radius, crate::storage::DemandAction::RecruitSoldier);
 }
 
 /// A recruit's goods have arrived: the soldier steps out of the keep.
-pub fn spawn_recruit(world: &mut World) {
-    let keep = world.resource::<Keep>().clone();
+pub fn spawn_recruit(world: &mut World, player: PlayerId) {
+    let keep = world.resource::<PerPlayer<Keep>>()[player].clone();
     let tick = world.resource::<Time>().tick;
     let a = (tick % 360) as f32 * 0.53 + 1.0;
     let near = keep.spawn_point(a);
     let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
     let pos = Vec3::new(near.x, ground + 0.05, near.z);
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
-    spawn_soldier(world, id, pos, SOLDIER_HP);
+    spawn_soldier(world, player, id, pos, SOLDIER_HP);
     world.resource_mut::<Effects>().poof(pos + Vec3::Y * 0.8, [0.75, 0.8, 0.95, 1.0]);
-    world.resource_mut::<GameStats>().soldiers_recruited += 1;
+    world.resource_mut::<PerPlayer<GameStats>>()[player].soldiers_recruited += 1;
 }
 
 /// A soldier standing at `pos` (recruited, or restored from a save game).
-pub(crate) fn spawn_soldier(world: &mut World, id: vs_core::NetId, pos: Vec3, hp: f32) {
+pub(crate) fn spawn_soldier(world: &mut World, owner: PlayerId, id: vs_core::NetId, pos: Vec3, hp: f32) {
     let mut health = Health::new(SOLDIER_HP);
     health.hp = hp.min(SOLDIER_HP);
     world.spawn((
         Soldier { last_hp: health.hp, ..Default::default() },
         id,
+        Owner(owner),
         Friendly,
         Selectable,
         CharacterBody::new(pos, SOLDIER_HALF),
@@ -217,10 +219,12 @@ fn soldier_ai(
     }
 }
 
-fn soldier_deaths(mut commands: Commands, mut stats: ResMut<GameStats>, q: Query<(Entity, &Health, &CharacterBody), With<Soldier>>) {
-    for (e, h, body) in &q {
+fn soldier_deaths(mut commands: Commands, mut stats: ResMut<PerPlayer<GameStats>>, q: Query<(Entity, &Health, &CharacterBody, &Owner), With<Soldier>>) {
+    for (e, h, body, owner) in &q {
         if h.dead() || body.position.y < -20.0 {
-            stats.soldiers_lost += 1;
+            if let Some(s) = stats.get_mut(owner.0) {
+                s.soldiers_lost += 1;
+            }
             commands.entity(e).despawn();
         }
     }

@@ -16,6 +16,7 @@ use crate::buildings::BuildingKind;
 use crate::commands::{CommandQueue, DesignationKind, PlayerCommand};
 use crate::enemy::{WavePhase, Waves};
 use crate::keep::Keep;
+use crate::players::PerPlayer;
 use crate::maps::GameConfig;
 use crate::nav::Navigation;
 use crate::resources::{ALL, Stockpile};
@@ -56,15 +57,13 @@ pub fn sim_hash(world: &mut World) -> u64 {
     let mut h = Fnv::new();
     h.u64(world.resource::<Time>().tick);
     h.u32(world.resource::<Rng>().state());
-    {
-        let stock = world.resource::<Stockpile>();
+    for (_, stock) in world.resource::<PerPlayer<Stockpile>>().iter() {
         for (r, _) in ALL {
             h.u32(stock.0.get(r));
             h.u32(stock.1.get(r));
         }
     }
-    {
-        let k = world.resource::<Keep>();
+    for (_, k) in world.resource::<PerPlayer<Keep>>().iter() {
         h.f32(k.hp);
         h.f32(k.max_hp);
         h.u32(k.level as u32);
@@ -93,7 +92,7 @@ pub fn sim_hash(world: &mut World) -> u64 {
         h.i32(y);
         h.i32(z);
     }
-    for (id, job) in world.resource::<Jobs>().board.iter() {
+    for (id, job) in world.resource::<PerPlayer<Jobs>>().0.iter().flat_map(|j| j.board.iter()) {
         h.u32(id.0);
         h.u64(job.claimed_by.unwrap_or(u64::MAX));
         match job.data {

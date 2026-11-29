@@ -92,7 +92,7 @@ fn update_minimap(
     reg: Res<BlockRegistry>,
     blocks: Res<Blocks>,
     deposits: Res<OreDeposits>,
-    keep: Res<Keep>,
+    keep: crate::players::Mine<Keep>,
     bounds: Res<WorldBounds>,
     camera: Res<RtsCamera>,
     mut map: ResMut<Minimap>,

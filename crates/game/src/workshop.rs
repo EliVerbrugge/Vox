@@ -8,6 +8,7 @@ use vs_core::{App, NetId, Plugin};
 use vs_economy::Cost;
 
 use crate::SimSet;
+use crate::players::{Owner, PerPlayer, PlayerId};
 use crate::buildings::{Building, BuildingKind};
 use crate::resources::{GOLD, IRON, Stockpile};
 use crate::turrets::{TurretKind, TurretMount};
@@ -103,13 +104,14 @@ impl Plugin for WorkshopPlugin {
 
 /// Keep every turret's stats in line with the upgrades (new turrets, and all of them after a
 /// purchase).
-fn upgrade_turrets(upgrades: Res<TurretUpgrades>, mut q: Query<(&mut Turret, &TurretMount)>) {
+fn upgrade_turrets(upgrades: Res<PerPlayer<TurretUpgrades>>, mut q: Query<(&mut Turret, &TurretMount, &Owner)>) {
     let all = upgrades.is_changed();
-    for (mut t, m) in &mut q {
+    for (mut t, m, owner) in &mut q {
         if !all && !t.is_added() {
             continue;
         }
-        let want = upgrades.stats(m.kind);
+        let Some(u) = upgrades.get(owner.0) else { continue };
+        let want = u.stats(m.kind);
         if t.stats != want {
             t.stats = want;
         }
@@ -117,26 +119,26 @@ fn upgrade_turrets(upgrades: Res<TurretUpgrades>, mut q: Query<(&mut Turret, &Tu
 }
 
 /// Command handler: buy the next level of `upgrade` at a finished workshop with this id.
-pub fn research(world: &mut World, workshop: NetId, upgrade: Upgrade) {
+pub fn research(world: &mut World, player: PlayerId, workshop: NetId, upgrade: Upgrade) {
     let ok = {
         let mut q = world.query::<(&NetId, &Building)>();
         q.iter(world).any(|(n, b)| *n == workshop && b.kind == BuildingKind::Workshop && b.complete)
     };
-    let level = world.resource::<TurretUpgrades>().level(upgrade);
+    let level = world.resource::<PerPlayer<TurretUpgrades>>()[player].level(upgrade);
     if !ok || level >= Upgrade::MAX_LEVEL {
         return;
     }
     let cost = upgrade.cost(level + 1);
-    if !world.resource::<Stockpile>().0.can_afford(&cost) || !cost.0.iter().all(|&(r, n)| crate::trade::take_from_stores(world, r, n)) {
+    if !world.resource::<PerPlayer<Stockpile>>()[player].0.can_afford(&cost) || !cost.0.iter().all(|&(r, n)| crate::trade::take_from_stores(world, player, r, n)) {
         return;
     }
     {
-        let mut stock = world.resource_mut::<Stockpile>();
+        let mut stock = world.resource_mut::<PerPlayer<Stockpile>>();
         for &(r, n) in &cost.0 {
-            stock.0.take(r, n);
+            stock[player].0.take(r, n);
         }
     }
-    *world.resource_mut::<TurretUpgrades>().level_mut(upgrade) += 1;
+    *world.resource_mut::<PerPlayer<TurretUpgrades>>()[player].level_mut(upgrade) += 1;
 }
 
 #[cfg(test)]

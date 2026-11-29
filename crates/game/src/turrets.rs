@@ -165,7 +165,7 @@ pub fn repair_cost(health: f32) -> Cost {
 }
 
 /// Command handler: workers bring stone to the turret; then its damage is gone.
-pub fn repair(world: &mut World, id: vs_core::NetId) {
+pub fn repair(world: &mut World, player: crate::players::PlayerId, id: vs_core::NetId) {
     let Some((e, b)) = crate::buildings::find(world, id) else { return };
     let Some(mount) = world.get::<TurretMount>(e).copied() else { return };
     let health = health(&mount, world.resource::<crate::enemy::BlockDamage>(), world.resource::<vs_voxel::BlockRegistry>(), world.resource::<Blocks>());
@@ -177,7 +177,7 @@ pub fn repair(world: &mut World, id: vs_core::NetId) {
         return;
     }
     let cost = repair_cost(health);
-    crate::storage::request(world, &cost, b.origin, 2, crate::storage::DemandAction::Repair(id.0));
+    crate::storage::request(world, player, &cost, b.origin, 2, crate::storage::DemandAction::Repair(id.0));
 }
 
 /// The stone for a repair arrived.
@@ -192,17 +192,17 @@ pub fn repaired(world: &mut World, id: vs_core::NetId) {
 
 /// Command handler: rebuild a ruined turret, like a new blueprint (its materials are brought,
 /// then the missing blocks built).
-pub fn rebuild(world: &mut World, id: vs_core::NetId) {
+pub fn rebuild(world: &mut World, player: crate::players::PlayerId, id: vs_core::NetId) {
     let Some((e, b)) = crate::buildings::find(world, id) else { return };
     if world.get::<Ruin>(e).is_none() {
         return;
     }
     let kind = b.kind;
-    if !world.resource::<crate::resources::Stockpile>().0.can_afford(&kind.cost()) {
+    if !world.resource::<crate::players::PerPlayer<crate::resources::Stockpile>>()[player].0.can_afford(&kind.cost()) {
         return;
     }
     world.entity_mut(e).remove::<Ruin>();
-    let group = world.resource_mut::<crate::orders::Orders>().create(format!("Rebuild {}", kind.name().to_lowercase()), 0);
+    let group = world.resource_mut::<crate::players::PerPlayer<crate::orders::Orders>>()[player].create(format!("Rebuild {}", kind.name().to_lowercase()), 0);
     let radius = kind.footprint().max_element() / 2 + 1;
-    crate::storage::request_in(world, &kind.cost(), b.origin, radius, crate::storage::DemandAction::Building(id.0), Some(group));
+    crate::storage::request_in(world, player, &kind.cost(), b.origin, radius, crate::storage::DemandAction::Building(id.0), Some(group));
 }
