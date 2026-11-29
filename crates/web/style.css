@@ -888,36 +888,45 @@ body.in-menu #minimap { display: none; }
 .job-head .eye { background: none; border: none; padding: 0 4px 0 0; cursor: pointer; font-size: 13px; opacity: 0.75; }
 .job-head .eye:hover { opacity: 1; }
 
-/* Job panel: workers kept on a job and its max, with − / + and a typed number. */
-.job-ctrl .staff {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  margin-right: 6px;
+/* Job panel: a slider per job for the workers assigned to it. Everything wraps; the panel
+   never scrolls sideways. */
+#jobs {
+  overflow-x: hidden;
 }
-.job-ctrl .staff button {
-  min-width: 18px;
-  padding: 0 4px;
+#jobs h3 {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 8px;
 }
-.job-ctrl input[type="number"] {
-  width: 34px;
-  padding: 1px 2px;
-  font: 12px ui-monospace, Consolas, monospace;
-  text-align: center;
-  color: var(--text);
-  background: #00000050;
-  border: 1px solid #ffffff22;
-  border-radius: 4px;
-  -moz-appearance: textfield;
-  appearance: textfield;
+#jobs h3 .free {
+  text-transform: none;
+  letter-spacing: 0;
 }
-.job-ctrl input[type="number"]::-webkit-inner-spin-button,
-.job-ctrl input[type="number"]::-webkit-outer-spin-button {
-  -webkit-appearance: none;
+.job-head b {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.job-ctrl {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.job-ctrl input.workers {
+  flex: 1 1 90px;
+  min-width: 70px;
   margin: 0;
+  accent-color: var(--accent);
 }
-.job-ctrl input[type="number"]::placeholder {
-  color: var(--muted);
+.job-ctrl .staff {
+  white-space: nowrap;
+}
+.job-ctrl .staff .busy {
+  opacity: 0.7;
+}
+.job-ctrl .arrows {
+  display: inline-flex;
+  gap: 3px;
+  margin-left: auto;
 }
 
 /* Saved games screen. */

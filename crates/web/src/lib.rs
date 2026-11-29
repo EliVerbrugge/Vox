@@ -469,6 +469,15 @@ async fn run() -> Result<(), String> {
         show_overlay(&text);
         return Ok(());
     }
+    // The main menu shows right away (the renderer and the rest start behind it); nothing is
+    // generated until a game is started.
+    if menus::url_shortcut().is_none() && net::server_url().is_none() {
+        menus::show(&document, menus::Screen::Main);
+        if let Some(body) = document.body() {
+            body.set_class_name("in-menu");
+        }
+        hide_overlay();
+    }
     let canvas: HtmlCanvasElement = document
         .get_element_by_id("game")
         .ok_or("missing <canvas id=game>")?
@@ -492,11 +501,9 @@ async fn run() -> Result<(), String> {
     // world the worker sends; until then, an empty stand-in.
     let sim = if menus::url_flag("worker").as_deref() == Some("0") { None } else { sim_link::SimLink::spawn() };
     log::info!("simulation: {}", if sim.is_some() { "worker thread" } else { "main thread" });
-    let app = if sim.is_some() {
-        vs_game::replica::build_mirror(vs_game::replica::WorldSnapshot::empty(&config))
-    } else {
-        vs_game::build_app_with(&config)
-    };
+    // Nothing is generated until a game starts (from the menu, or right away with a
+    // `?mode=survival` shortcut): until then the app is an empty stand-in.
+    let app = vs_game::replica::build_mirror(vs_game::replica::WorldSnapshot::empty(&config));
 
     let state = Rc::new(RefCell::new(State {
         app,
@@ -549,16 +556,10 @@ async fn run() -> Result<(), String> {
                 Err(e) => show_overlay(&e),
             },
             (None, _) => {
-                let config = s.config.clone();
-                if let Some(sim) = &mut s.sim {
-                    sim.send(&vs_game::replica::ToSim::Start(config));
-                    if shortcut.is_some() {
-                        s.await_world("Generating the world…");
-                    } else {
-                        s.awaiting_world = true;
-                    }
-                }
-                if shortcut.is_none() {
+                if shortcut.is_some() {
+                    let config = s.config.clone();
+                    s.start_game(config);
+                } else {
                     s.show(menus::Screen::Main);
                 }
             }
@@ -773,38 +774,36 @@ fn frame(s: &mut State) {
 
     s.hud_timer -= dt;
     if s.hud_timer <= 0.0 {
-        let orders = s.app.world.resource::<HudState>().orders.clone();
+        let (orders, free, all) = {
+            let hud = s.app.world.resource::<HudState>();
+            (hud.orders.clone(), hud.free_workers, hud.orders.first().map_or(0, |o| o.all_workers))
+        };
         let mut jobs_html = String::new();
         if !orders.is_empty() {
-            jobs_html.push_str("<h3>Jobs · priority order</h3>");
+            jobs_html.push_str(&format!(r#"<h3>Jobs · priority order<span class="free" title="Workers no job has: they help the highest job with work">{free} of {all} free</span></h3>"#));
         }
         for o in &orders {
             let done = o.total.saturating_sub(o.remaining);
             let pct = if o.total > 0 { done as f32 / o.total as f32 * 100.0 } else { 0.0 };
-            let busy = o.workers;
-            let reserved = o.reserved;
-            let max = o.cap.map_or(String::new(), |c| c.to_string());
             let cancel = if o.permanent { String::new() } else { format!(r#"<button class="x" data-ui="order:cancel:{}" title="Cancel">✕</button>"#, o.id) };
             let look = if o.focus.is_some() { format!(r#"<button class="eye" data-ui="order:look:{}" title="Show where this job is">👁</button>"#, o.id) } else { String::new() };
             jobs_html.push_str(&format!(
                 concat!(
-                    r#"<div class="job"><div class="job-head">{look}<b>{}</b><span class="job-count">👷 {busy} · {done}/{}</span></div>"#,
-                    r#"<div class="job-bar"><div style="width:{pct:.0}%"></div></div><div class="job-ctrl">"#,
-                    r#"<span class="staff" title="Workers kept on this job: idle workers come here before jobs lower down, and workers move over from other jobs to make it up">Workers"#,
-                    r#"<button data-ui="order:workers-:{id}">−</button><input type="number" min="0" data-staff="workers:{id}" value="{reserved}"><button data-ui="order:workers+:{id}">+</button></span>"#,
-                    r#"<span class="staff" title="The most workers on it at once (blank: no limit), e.g. once other jobs are done">Max"#,
-                    r#"<button data-ui="order:max-:{id}">−</button><input type="number" min="0" placeholder="all" data-staff="max:{id}" value="{max}"><button data-ui="order:max+:{id}">+</button></span>"#,
-                    r#"<span class="grow"></span><button data-ui="order:up:{id}" title="Higher priority">▲</button><button data-ui="order:down:{id}" title="Lower priority">▼</button>{cancel}</div></div>"#,
+                    r#"<div class="job"><div class="job-head">{look}<b>{label}</b><span class="job-count">{done}/{total}</span></div>"#,
+                    r#"<div class="job-bar"><div style="width:{pct:.0}%"></div></div>"#,
+                    r#"<div class="job-ctrl"><input type="range" class="workers" min="0" max="{all}" step="1" value="{reserved}" data-staff="assign:{id}" title="Workers assigned to this job. More comes from free workers, then from the lowest jobs on the list">"#,
+                    r#"<span class="staff">👷 {reserved}<span class="busy"> · {busy} working</span></span>"#,
+                    r#"<span class="arrows"><button data-ui="order:up:{id}" title="Higher priority">▲</button><button data-ui="order:down:{id}" title="Lower priority">▼</button>{cancel}</span></div></div>"#,
                 ),
-                escape(&o.label),
-                o.total,
+                label = escape(&o.label),
+                total = o.total,
                 id = o.id,
                 look = look,
-                busy = busy,
+                busy = o.workers,
                 done = done,
                 pct = pct,
-                reserved = reserved,
-                max = max,
+                reserved = o.reserved,
+                all = all,
                 cancel = cancel,
             ));
         }
@@ -1182,6 +1181,19 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         }
     })?;
 
+    // Job panel sliders: the count beside one follows it while it's dragged (the assignment is
+    // sent on release, below).
+    listen(&doc_target, "input", move |e: web_sys::Event| {
+        let Some(input) = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
+        if !input.get_attribute("data-staff").is_some_and(|t| t.starts_with("assign:")) {
+            return;
+        }
+        if let Some(label) = input.next_element_sibling() {
+            let busy = label.query_selector(".busy").ok().flatten().map(|b| b.outer_html()).unwrap_or_default();
+            label.set_inner_html(&format!("👷 {}{busy}", input.value()));
+        }
+    })?;
+
     // Job panel: worker counts typed in (Enter or leaving the field).
     let s = state.clone();
     listen(&doc_target, "change", move |e: web_sys::Event| {
@@ -1195,6 +1207,7 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             use vs_game::commands::{CommandQueue, PlayerCommand};
             let Some(o) = st.app.world.resource::<HudState>().orders.iter().find(|o| o.id == order).cloned() else { return };
             let cmd = match field {
+                "assign" => PlayerCommand::AssignWorkers { order, workers: typed.unwrap_or(0) },
                 "workers" => PlayerCommand::StaffOrder { order, reserved: typed.unwrap_or(0), max: o.cap },
                 // Blank, or as many as there are workers: no limit.
                 _ => PlayerCommand::StaffOrder { order, reserved: o.reserved, max: typed.filter(|&m| m < o.all_workers.max(1)) },

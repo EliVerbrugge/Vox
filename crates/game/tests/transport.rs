@@ -158,7 +158,7 @@ fn boats_ferry_goods_between_docks() {
     fill(&mut app, far, STONE, 150);
 
     send(&mut app, PlayerCommand::BuildVehicle { at: home });
-    run(&mut app, 90.0);
+    run(&mut app, 300.0);
     let mut q = app.world.query::<&Boat>();
     assert_eq!(q.iter(&app.world).count(), 1, "boat launched");
     run(&mut app, 120.0);

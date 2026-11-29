@@ -64,7 +64,7 @@ fn gathered_wood_overflows_onto_pallets() {
     }
     run(&mut app, 0.5);
     send(&mut app, PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-40, -40), max: IVec2::new(40, 40) });
-    run(&mut app, 150.0);
+    run(&mut app, 300.0);
     let c = cellar(&mut app);
     let on_pallets: u32 = pallets(&mut app).iter().map(|p| p.items.get(WOOD)).sum();
     assert!(pallets(&mut app).len() == 3, "pallets built");

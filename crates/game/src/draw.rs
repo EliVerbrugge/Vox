@@ -5,7 +5,7 @@
 
 use bevy_ecs::prelude::*;
 use vs_combat::{Health, Projectile, Status, Turret};
-use vs_core::glam::{IVec3, Mat4, Quat, Vec3};
+use vs_core::glam::{IVec2, IVec3, Mat4, Quat, Vec3};
 use vs_core::{Aabb, App, FrameTime, Plugin, Position};
 use vs_physics::CharacterBody;
 use vs_render::{Instance, MeshData, MeshId, RenderQueue};
@@ -205,17 +205,20 @@ fn draw_cursor(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation
         Tool::Building(_) => [1.0, 0.86, 0.55, 1.0],
     };
     let tint = tint_for(controls.preview_tool);
+    // Big areas show just their outline (a marker on every column would be hundreds of
+    // thousands of draws).
+    let edge = outline_filter(controls.preview_floors.iter().map(|&(c, _)| c).chain(controls.preview.iter().copied()));
     // Dig previews show the level the ground will end up at; ramp steps are lighter.
     if !controls.preview_floors.is_empty() {
         let floor = controls.preview_floors.iter().map(|&(_, f)| f).min().unwrap_or(0);
-        for &(c, f) in &controls.preview_floors {
+        for &(c, f) in controls.preview_floors.iter().filter(|(c, _)| edge(*c)) {
             let t = if f == floor { tint } else { [1.0, 0.85, 0.5, 1.0] };
             let center = Vec3::new(c.x as f32 + 0.5, f as f32 + 0.04, c.y as f32 + 0.5);
             cube(&mut rq, m, center, Vec3::new(0.92, 0.06, 0.92), Quat::IDENTITY, t);
         }
         return;
     }
-    for &col in &controls.preview {
+    for &col in controls.preview.iter().filter(|c| edge(**c)) {
         let Some(s) = nav.surface_at(col) else { continue };
         match controls.preview_tool {
             Tool::Wall => {
@@ -439,4 +442,15 @@ fn draw_blueprints(mesh: Res<UnitMesh>, world: Res<vs_voxel::VoxelWorld>, mut rq
             }
         }
     }
+}
+
+/// Previews of more columns than this show only the outline of their area.
+const FULL_PREVIEW: usize = 4096;
+
+/// Which preview columns to draw: all of them for small previews, otherwise only those on the
+/// edge of their bounding rectangle.
+fn outline_filter(cols: impl Iterator<Item = IVec2> + Clone) -> impl Fn(IVec2) -> bool {
+    let n = cols.clone().count();
+    let (lo, hi) = cols.fold((IVec2::MAX, IVec2::MIN), |(lo, hi), c| (lo.min(c), hi.max(c)));
+    move |c: IVec2| n <= FULL_PREVIEW || c.x == lo.x || c.x == hi.x || c.y == lo.y || c.y == hi.y
 }

@@ -39,6 +39,8 @@ pub struct HudState {
     pub building: Option<BuildingView>,
     /// Work orders in priority order, for the job panel.
     pub orders: Vec<OrderView>,
+    /// Workers no job has (they help wherever there's work).
+    pub free_workers: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -225,6 +227,7 @@ fn update_hud(
             s.1 += 1;
         }
         let worker_count = workers.iter().count() as u32;
+        h.free_workers = priorities.free();
         h.orders = priorities
             .list
             .iter()

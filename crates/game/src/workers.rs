@@ -165,6 +165,15 @@ pub struct Worker {
     stuck: f32,
     #[serde(skip)]
     repaths: u32,
+    /// Don't look for a job again before this tick (nothing was found last time).
+    #[serde(skip)]
+    next_search: u64,
+    /// Seconds spent waiting for a build cell to clear.
+    #[serde(skip)]
+    blocked: f32,
+    /// Jobs in a row it couldn't find a way to (to notice being stuck in a hollow).
+    #[serde(skip)]
+    dead_ends: u32,
     /// Inside the keep: hidden, safe, not working.
     pub sheltered: bool,
     /// Seconds since this worker last took damage (for healing).
@@ -183,6 +192,9 @@ impl Worker {
             work_left: 0.0,
             stuck: 0.0,
             repaths: 0,
+            next_search: 0,
+            blocked: 0.0,
+            dead_ends: 0,
             sheltered: false,
             calm: 0.0,
             last_hp: WORKER_HP,
@@ -265,8 +277,9 @@ fn spawn_worker(world: &mut World, near: Vec3) {
 // Command handlers (called from `commands::apply_commands`)
 // ---------------------------------------------------------------------------------------------
 
-/// Largest side of a designation rectangle or wall line, in blocks.
-pub const MAX_AREA: i32 = 64;
+/// Largest side of a designation rectangle or wall line, in blocks (more than the biggest map,
+/// so in practice no limit).
+pub const MAX_AREA: i32 = 1024;
 /// Bridges get a pier about this often (blocks), arches between.
 pub const BRIDGE_SPAN: i32 = 8;
 
@@ -280,7 +293,18 @@ fn in_rect(c: IVec2, lo: IVec2, hi: IVec2) -> bool {
 }
 
 /// Most blocks one dig order may designate.
-pub const MAX_DIG_BLOCKS: usize = 6000;
+pub const MAX_DIG_BLOCKS: usize = 50_000;
+
+/// Ticks an idle worker who found no job waits before looking again (scanning every job each
+/// tick is costly with big orders).
+const SEARCH_BACKOFF_TICKS: u64 = 15;
+/// ...only with more jobs than this on the board (below it, scanning is cheap).
+const BACKOFF_ABOVE_JOBS: usize = 2000;
+/// Job searches allowed per tick across all workers on a big board.
+const SEARCHES_PER_TICK: u32 = 1;
+
+/// Seconds a builder waits for its cell to clear before giving the job back.
+const BLOCKED_GIVE_UP: f32 = 2.0;
 
 /// The result of planning an excavation.
 #[derive(Debug, Clone)]
@@ -807,6 +831,7 @@ pub struct WorkerContext<'w, 's> {
     orders: Res<'w, WorkerOrders>,
     priorities: Res<'w, Orders>,
     fx: ResMut<'w, Effects>,
+    keep: Res<'w, crate::keep::Keep>,
     demands: Query<'w, 's, (&'static mut Demand, &'static NetId)>,
 }
 
@@ -827,6 +852,7 @@ pub(crate) fn worker_ai(
     mut farms: Query<(&Building, &mut Farm)>,
     mut ctx: WorkerContext,
     mut scratch: Local<Vec<Aabb>>,
+    mut dig_cache: Local<Option<(u64, DigTops)>>,
 ) {
     let dt = time.fixed_dt;
     let tick = time.tick;
@@ -848,25 +874,14 @@ pub(crate) fn worker_ai(
     }
     let mut occupied: Vec<Aabb> = others.iter().map(|b| b.aabb()).collect();
     occupied.extend(workers.iter().filter(|(w, ..)| !w.sheltered).map(|(_, b, ..)| b.aabb()));
-    let dig_tops = DigTops::from_board(&jobs.board);
-    // Orders short of the workers reserved for them that have work ready: workers on other
-    // orders beyond those orders' own reserved workers come over (idle workers first).
-    let mut short: u32 = {
-        let idle = workers.iter().filter(|(w, ..)| w.task == Task::Idle && w.carrying.is_none() && !w.sheltered).count() as u32;
-        let wanted: u32 = ctx
-            .priorities
-            .list
-            .iter()
-            .filter(|o| busy.get(&o.id).copied().unwrap_or(0) < o.reserved)
-            .filter(|o| {
-                jobs.board.iter().any(|(_, j)| {
-                    j.group == o.id && j.claimed_by.is_none() && j.retry_at <= tick && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, &dig_tops)
-                })
-            })
-            .map(|o| o.reserved - busy.get(&o.id).copied().unwrap_or(0))
-            .sum();
-        wanted.saturating_sub(idle)
-    };
+    // Which dig layers are open: worked out again only when jobs come or go.
+    let rev = jobs.board.revision();
+    if dig_cache.as_ref().is_none_or(|(r, _)| *r != rev) {
+        *dig_cache = Some((rev, DigTops::from_board(&jobs.board)));
+    }
+    let dig_tops = &dig_cache.as_ref().expect("just filled").1;
+    // On a big board, job searches (a scan of every job, then a path) are rationed per tick.
+    let mut searches_left = SEARCHES_PER_TICK;
     let keep_goal = Goal::Near { column: orders.keep_column, radius: orders.keep_radius, level: None };
 
     for (mut w, mut body, mut position, mut health, net_id) in &mut workers {
@@ -947,12 +962,11 @@ pub(crate) fn worker_ai(
             && let Some(group) = jobs.board.get(id).map(|j| j.group)
             && let Some(order) = ctx.priorities.get(group)
             && let n = busy.get(&group).copied().unwrap_or(0)
-            // Over the cap (it was lowered), or an extra hand another order has reserved.
-            && (order.cap.is_some_and(|cap| n > cap) || (short > 0 && n > order.reserved))
+            // (Workers beyond an order's assigned ones aren't pulled off mid-job: they finish it,
+            // then go where workers are short. Pulling them off made them drop half-done
+            // deliveries over and over.)
+            && order.cap.is_some_and(|cap| n > cap)
         {
-            if !order.cap.is_some_and(|cap| n > cap) {
-                short -= 1;
-            }
             jobs.board.release(id, 0);
             *busy.entry(group).or_default() -= 1;
             w.task = Task::Idle;
@@ -966,7 +980,10 @@ pub(crate) fn worker_ai(
                 // Standing where a block is about to be built? Step aside first, or nobody can
                 // ever place it.
                 let feet = pos.floor().as_ivec3();
-                if jobs.is_reserved(feet) || jobs.is_reserved(feet + IVec3::Y) {
+                // Any cell the body overlaps (standing at a column's edge reaches into the next).
+                let (lo, hi) = ((pos - WORKER_HALF).floor().as_ivec3(), (pos + WORKER_HALF).floor().as_ivec3());
+                let in_the_way = (lo.x..=hi.x).any(|x| (lo.z..=hi.z).any(|z| (0..=1).any(|dy| jobs.is_reserved(IVec3::new(x, feet.y + dy, z)))));
+                if in_the_way {
                     let spot = [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y, IVec2::ONE, IVec2::NEG_ONE, IVec2::new(1, -1), IVec2::new(-1, 1)]
                         .into_iter()
                         .map(|d| IVec2::new(feet.x, feet.z) + d)
@@ -978,6 +995,11 @@ pub(crate) fn worker_ai(
                     }
                 }
                 let carrying = w.carrying;
+                let big_board = jobs.board.len() > BACKOFF_ABOVE_JOBS;
+                let searched = carrying.is_none() && tick >= w.next_search && (!big_board || searches_left > 0);
+                if searched && big_board {
+                    searches_left -= 1;
+                }
                 let job = match carrying {
                     // Keep gathering the same resource nearby until full, then haul.
                     Some((r, n)) if n < CARRY_CAPACITY => jobs.board.find_nearest_where(pos, tick, |j| {
@@ -989,20 +1011,25 @@ pub(crate) fn worker_ai(
                     // First orders still short of their reserved workers, then any order below
                     // its max, highest priority first (nearest job within it); jobs outside any
                     // order come last.
+                    // Found nothing a moment ago: wait a little before scanning every job again.
+                    None if !searched => None,
                     None => {
                         let on = |o: &crate::orders::Order| busy.get(&o.id).copied().unwrap_or(0);
                         let take = |o: &crate::orders::Order| {
-                            jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, &dig_tops))
+                            jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, dig_tops))
                         };
                         let list = &ctx.priorities.list;
-                        list.iter().filter(|o| on(o) < o.reserved).find_map(take).or_else(|| list.iter().filter(|o| o.cap.is_none_or(|cap| on(o) < cap)).find_map(take))
+                        list.iter().filter(|o| on(o) < o.reserved.min(o.cap.unwrap_or(u32::MAX))).find_map(take).or_else(|| list.iter().filter(|o| o.cap.is_none_or(|cap| on(o) < cap)).find_map(take))
                     }
                         .or_else(|| {
                             jobs.board.find_nearest_where(pos, tick, |j| {
-                                !ctx.priorities.contains(j.group) && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, &dig_tops)
+                                !ctx.priorities.contains(j.group) && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, dig_tops)
                             })
                         }),
                 };
+                if job.is_none() && searched && big_board {
+                    w.next_search = tick + SEARCH_BACKOFF_TICKS;
+                }
                 if let Some(id) = job {
                     let data = jobs.board.get(id).unwrap().data;
                     let fetch = matches!(data, WorkJob::Build(..) | WorkJob::Supply(..)) && carrying.is_none();
@@ -1013,8 +1040,24 @@ pub(crate) fn worker_ai(
                             *busy.entry(jobs.board.get(id).map_or(0, |j| j.group)).or_default() += 1;
                             start(w, task, path);
                             w.work_left = work_time(&data, &world, &reg);
+                            w.dead_ends = 0;
                         }
-                        None => jobs.board.release(id, tick + RETRY_TICKS),
+                        None => {
+                            jobs.board.release(id, tick + RETRY_TICKS);
+                            // A failed path search is costly too: on a big board, wait a little.
+                            if big_board {
+                                w.next_search = tick + SEARCH_BACKOFF_TICKS;
+                            }
+                            // Can't get anywhere? Perhaps stuck in a hollow it dropped into (walkers
+                            // drop further than they climb): with no way home either, dig a step out.
+                            w.dead_ends += 1;
+                            if w.dead_ends >= 3 {
+                                w.dead_ends = 0;
+                                if nav.find_path(pos, keep_goal).is_none() {
+                                    dig_step_out(&mut world, &reg, &blocks, &nav, pos, ctx.keep.center());
+                                }
+                            }
+                        }
                     }
                 } else if carrying.is_some() {
                     let path = task_goal(Task::Deliver, carrying, &jobs, &forest, &stores, &sites, pos)
@@ -1114,8 +1157,16 @@ pub(crate) fn worker_ai(
                                 w.task = Task::Idle; // keeps the material; it gets delivered back
                             } else if occupied.iter().any(|b| b.intersects(&cell)) {
                                 w.work_left = 0.5; // someone is standing there; try again shortly
+                                w.blocked += 0.5;
+                                if w.blocked > BLOCKED_GIVE_UP {
+                                    // Probably in its own way (or two builders in each other's):
+                                    // give the job back and step aside.
+                                    w.blocked = 0.0;
+                                    abandon(w, &mut jobs, tick);
+                                }
                             } else {
                                 world.set(p, block);
+                                w.blocked = 0.0;
                                 // Stone set into a river sinks a foundation down to the bed.
                                 if block == blocks.wall {
                                     let mut q = p - IVec3::Y;
@@ -1138,8 +1189,15 @@ pub(crate) fn worker_ai(
                                 w.task = Task::Idle;
                             } else if occupied.iter().any(|b| b.intersects(&cell)) {
                                 w.work_left = 0.5;
+                                w.blocked += 0.5;
+                                if w.blocked > BLOCKED_GIVE_UP {
+                                    // Probably in its own way: give the job back and step aside.
+                                    w.blocked = 0.0;
+                                    abandon(w, &mut jobs, tick);
+                                }
                             } else {
                                 world.set(p, block);
+                                w.blocked = 0.0;
                                 jobs.board.complete(id);
                                 jobs.reserved.remove(&p);
                                 w.task = Task::Idle;
@@ -1228,7 +1286,7 @@ fn abandon(w: &mut Worker, jobs: &mut Jobs, tick: u64) {
 
 /// Highest designated dig block per column and per order, so excavations go down one layer at
 /// a time.
-struct DigTops(HashMap<IVec2, i32>, std::collections::BTreeMap<u32, i32>);
+pub(crate) struct DigTops(HashMap<IVec2, i32>, std::collections::BTreeMap<u32, i32>);
 
 impl DigTops {
     fn from_board(board: &JobBoard<WorkJob>) -> Self {
@@ -1324,6 +1382,7 @@ fn task_goal(
 }
 
 /// Drop jobs whose target changed under them (e.g. an enemy broke the block first).
+#[allow(clippy::too_many_arguments)]
 fn validate_jobs(
     time: Res<Time>,
     world: Res<VoxelWorld>,
@@ -1337,19 +1396,35 @@ fn validate_jobs(
     if !time.tick.is_multiple_of(15) {
         return;
     }
-    let before = jobs.board.len();
-    jobs.board.retain(|j| match *j {
-        WorkJob::Dig(p) => {
-            let d = reg.get(world.get(p));
-            d.solid && d.hardness > 0
+    let stale: Vec<JobId> = jobs
+        .board
+        .iter()
+        .filter(|(_, j)| match j.data {
+            WorkJob::Dig(p) => {
+                let d = reg.get(world.get(p));
+                !(d.solid && d.hardness > 0)
+            }
+            WorkJob::Chop(i) => !forest.trees[i].standing(&world, blocks.log),
+            WorkJob::Build(p, _) | WorkJob::Construct(p, _) => !replaceable(&world, &reg, &blocks, p),
+            WorkJob::Harvest(origin) => !farms.iter().any(|b| b.origin == origin && b.complete),
+            WorkJob::Supply(d, ..) => !demands.iter().any(|id| *id == d),
+        })
+        .map(|(id, _)| id)
+        .collect();
+    // Only the dropped jobs' cells stop being reserved, and only if no other job is on the same
+    // cell (rebuilding the whole set is costly with tens of thousands of jobs).
+    if stale.is_empty() {
+        return;
+    }
+    let mut freed = HashSet::new();
+    for id in stale {
+        if let Some(j) = jobs.board.complete(id) {
+            freed.insert(job_key(&j.data, &forest));
         }
-        WorkJob::Chop(i) => forest.trees[i].standing(&world, blocks.log),
-        WorkJob::Build(p, _) | WorkJob::Construct(p, _) => replaceable(&world, &reg, &blocks, p),
-        WorkJob::Harvest(origin) => farms.iter().any(|b| b.origin == origin && b.complete),
-        WorkJob::Supply(d, ..) => demands.iter().any(|id| *id == d),
-    });
-    if jobs.board.len() != before {
-        jobs.rebuild_reserved(&forest);
+    }
+    let still: HashSet<IVec3> = jobs.board.iter().map(|(_, j)| job_key(&j.data, &forest)).filter(|k| freed.contains(k)).collect();
+    for k in freed.difference(&still) {
+        jobs.reserved.remove(k);
     }
 }
 
@@ -1364,6 +1439,38 @@ fn worker_deaths(
             jobs.board.release_all(id.0 as u64);
             stats.workers_lost += 1;
             commands.entity(e).despawn();
+        }
+    }
+}
+/// A worker stuck in a hollow it can't climb out of (no way home) digs a step toward the keep:
+/// it clears the two cells above the ground of the neighbouring column that's too high, so
+/// that column becomes one step up. Each step leads to the next.
+fn dig_step_out(world: &mut VoxelWorld, reg: &BlockRegistry, blocks: &Blocks, nav: &Navigation, pos: Vec3, keep: Vec3) {
+    let feet = pos.floor().as_ivec3();
+    let here = IVec2::new(feet.x, feet.z);
+    let to_keep = Vec2::new(keep.x - pos.x, keep.z - pos.z);
+    let mut dirs = [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y];
+    // Toward the keep first (ties in a fixed order).
+    dirs.sort_by(|a, b| to_keep.dot(b.as_vec2()).total_cmp(&to_keep.dot(a.as_vec2())));
+    for d in dirs {
+        let c = here + d;
+        let Some(top) = nav.surface_at(c).map(|s| s.y) else { continue };
+        if top <= feet.y + 1 {
+            continue; // already walkable that way
+        }
+        let cells = [IVec3::new(c.x, feet.y + 1, c.y), IVec3::new(c.x, feet.y + 2, c.y)];
+        let diggable = |p: IVec3| {
+            let b = world.get(p);
+            let def = reg.get(b);
+            !def.solid || (def.hardness > 0 && !blocks.is_player_built(b))
+        };
+        if cells.iter().all(|&p| diggable(p)) {
+            for p in cells {
+                if reg.is_solid(world.get(p)) {
+                    world.set(p, BlockId::AIR);
+                }
+            }
+            return;
         }
     }
 }

@@ -194,3 +194,43 @@ fn flow_field_rebuild_slices() {
     let worst = slices.iter().copied().fold(0.0, f64::max);
     println!("{} slices of 40k units: total {:.1} ms, worst {worst:.1} ms", slices.len(), slices.iter().sum::<f64>());
 }
+
+/// Huge orders: digging and chopping across the whole map (tens of thousands of jobs) while the
+/// usual workers get on with it. Ticks and frames must stay cheap however big the job board.
+#[test]
+#[ignore]
+fn huge_orders() {
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(SystemTimer));
+    let mut app = vs_game::build_app();
+    for _ in 0..240 {
+        app.run_frame(1.0 / 60.0, 0.0);
+        app.world.resource_mut::<vs_render::RenderQueue>().discard_frame();
+    }
+    for _ in 0..30 {
+        app.run_tick();
+    }
+    drain();
+    let floor = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(40, 40)).unwrap().y - 3;
+    let send = |app: &mut vs_core::App, c| app.world.resource_mut::<CommandQueue>().push(c);
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(-380, -380), max: IVec2::new(380, 380), floor });
+    send(&mut app, PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-380, -380), max: IVec2::new(380, 380) });
+    let t = Instant::now();
+    app.run_tick();
+    println!("posting the orders: {:.0} ms, {} jobs", ms(t.elapsed()), app.world.resource::<vs_game::workers::Jobs>().board.len());
+    drain();
+    let (mut ticks, mut frames) = (Stats::default(), Stats::default());
+    let seconds = std::env::var("STUTTER_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+    for f in 0..seconds * 60 {
+        if f % 2 == 0 {
+            let t = Instant::now();
+            app.run_tick();
+            ticks.record(t.elapsed(), drain());
+        }
+        let t = Instant::now();
+        app.run_frame(1.0 / 60.0, 0.0);
+        frames.record(t.elapsed(), drain());
+        app.world.resource_mut::<vs_render::RenderQueue>().discard_frame();
+    }
+    ticks.report("fixed tick", 30);
+    frames.report("frame", 60);
+}

@@ -29,11 +29,14 @@ pub struct Job<T> {
 pub struct JobBoard<T> {
     jobs: BTreeMap<JobId, Job<T>>,
     next: u32,
+    /// Goes up whenever jobs are added or removed (not on claims), for caches over the jobs.
+    #[serde(skip)]
+    revision: u64,
 }
 
 impl<T> Default for JobBoard<T> {
     fn default() -> Self {
-        Self { jobs: BTreeMap::new(), next: 0 }
+        Self { jobs: BTreeMap::new(), next: 0, revision: 0 }
     }
 }
 
@@ -47,6 +50,7 @@ impl<T> JobBoard<T> {
         self.next += 1;
         let id = JobId(self.next);
         self.jobs.insert(id, Job { data, site, claimed_by: None, retry_at: 0, group });
+        self.revision += 1;
         id
     }
 
@@ -115,17 +119,28 @@ impl<T> JobBoard<T> {
     }
 
     pub fn complete(&mut self, id: JobId) -> Option<Job<T>> {
-        self.jobs.remove(&id)
+        let job = self.jobs.remove(&id);
+        self.revision += u64::from(job.is_some());
+        job
+    }
+
+    /// Changes whenever jobs are added or removed (claims and releases don't count).
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Remove jobs that no longer make sense (e.g. their block was destroyed by other means).
     pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        let before = self.jobs.len();
         self.jobs.retain(|_, j| keep(&j.data));
+        self.revision += u64::from(self.jobs.len() != before);
     }
 
     /// Like [`JobBoard::retain`], deciding on the whole job (e.g. its group).
     pub fn retain_jobs(&mut self, mut keep: impl FnMut(&Job<T>) -> bool) {
+        let before = self.jobs.len();
         self.jobs.retain(|_, j| keep(j));
+        self.revision += u64::from(self.jobs.len() != before);
     }
 
     pub fn contains_where(&self, mut pred: impl FnMut(&T) -> bool) -> bool {

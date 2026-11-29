@@ -33,6 +33,9 @@ pub struct Orders {
     /// Highest priority first.
     pub list: Vec<Order>,
     next: u32,
+    /// Workers there are (kept up to date each tick): assignments never add up to more.
+    #[serde(default)]
+    pub workforce: u32,
 }
 
 impl Default for Orders {
@@ -40,6 +43,7 @@ impl Default for Orders {
         Self {
             list: vec![Order { id: HARVEST_ORDER, label: "Harvest crops".into(), reserved: 0, cap: None, total: 0, permanent: true }],
             next: HARVEST_ORDER,
+            workforce: 0,
         }
     }
 }
@@ -50,8 +54,57 @@ impl Orders {
     pub fn create(&mut self, label: impl Into<String>, jobs: u32) -> u32 {
         self.next += 1;
         let at = self.list.iter().take_while(|o| o.permanent).count();
-        self.list.insert(at, Order { id: self.next, label: label.into(), reserved: 0, cap: None, total: jobs, permanent: false });
-        self.next
+        let id = self.next;
+        self.list.insert(at, Order { id, label: label.into(), reserved: self.new_share(), cap: None, total: jobs, permanent: false });
+        self.fit(Some(id));
+        id
+    }
+
+    /// Workers a new order gets: 40% of them (rounded), taken from free workers first, then
+    /// from the lowest-priority orders.
+    fn new_share(&self) -> u32 {
+        (self.workforce * 2 + 2) / 5
+    }
+
+    /// Assign `workers` to order `id` (the slider in the job panel). Extra workers come from
+    /// free ones first, then from the lowest-priority orders; workers taken off go free (they
+    /// help wherever there's work until assigned again).
+    pub fn assign(&mut self, id: u32, workers: u32) {
+        let workforce = self.workforce;
+        if let Some(o) = self.list.iter_mut().find(|o| o.id == id) {
+            o.reserved = workers.min(workforce);
+            self.fit(Some(id));
+        }
+    }
+
+    /// Workers not assigned to any order.
+    pub fn free(&self) -> u32 {
+        self.workforce.saturating_sub(self.list.iter().map(|o| o.reserved).sum())
+    }
+
+    /// The number of workers changed: if assignments add up to more, the lowest-priority orders
+    /// give theirs up first.
+    pub fn set_workforce(&mut self, workers: u32) {
+        if self.workforce != workers {
+            self.workforce = workers;
+            self.fit(None);
+        }
+    }
+
+    /// Bring assignments down to the workforce, taking from the lowest-priority orders first
+    /// (`keep` last of all).
+    fn fit(&mut self, keep: Option<u32>) {
+        let mut over = self.list.iter().map(|o| o.reserved).sum::<u32>().saturating_sub(self.workforce);
+        let order: Vec<usize> = (0..self.list.len()).rev().filter(|&i| Some(self.list[i].id) != keep).chain(self.list.iter().position(|o| Some(o.id) == keep)).collect();
+        for i in order {
+            if over == 0 {
+                break;
+            }
+            let o = &mut self.list[i];
+            let take = o.reserved.min(over);
+            o.reserved -= take;
+            over -= take;
+        }
     }
 
     /// The last id handed out (for save games).
@@ -61,7 +114,7 @@ impl Orders {
 
     /// Restore a saved order list.
     pub fn restore(list: Vec<Order>, last_id: u32) -> Self {
-        Self { list, next: last_id }
+        Self { list, next: last_id, workforce: 0 }
     }
 
     /// Add `jobs` more to order `id`, or (if it finished and was retired meanwhile) bring it back
@@ -72,8 +125,9 @@ impl Orders {
             return;
         }
         let at = self.list.iter().take_while(|o| o.permanent).count();
-        self.list.insert(at, Order { id, label: label.into(), reserved: 0, cap: None, total: jobs, permanent: false });
+        self.list.insert(at, Order { id, label: label.into(), reserved: self.new_share(), cap: None, total: jobs, permanent: false });
         self.next = self.next.max(id);
+        self.fit(Some(id));
     }
 
     /// The id the next [`Orders::create`] will return.
@@ -132,7 +186,15 @@ pub struct OrdersPlugin;
 impl Plugin for OrdersPlugin {
     fn build(&self, app: &mut App) {
         app.world.init_resource::<Orders>();
-        app.fixed.add_systems(retire_finished.in_set(SimSet::Cleanup));
+        app.fixed.add_systems((count_workforce, retire_finished).chain().in_set(SimSet::Cleanup));
+    }
+}
+
+/// Keep the order list's idea of how many workers there are current.
+fn count_workforce(mut orders: ResMut<Orders>, workers: Query<(), With<crate::workers::Worker>>) {
+    let n = workers.iter().count() as u32;
+    if orders.workforce != n {
+        orders.set_workforce(n);
     }
 }
 
@@ -174,5 +236,35 @@ mod tests {
         o.adjust_cap(a, -1, 1);
         o.adjust_cap(a, -1, 1);
         assert_eq!(o.get(a).unwrap().cap, Some(0), "can pause an order entirely");
+    }
+
+    #[test]
+    fn sliders_share_out_the_workers_by_priority() {
+        let mut o = Orders::default();
+        o.set_workforce(10);
+        let a = o.create("dig", 10);
+        assert_eq!(o.get(a).unwrap().reserved, 4, "a new job gets 40% of the workers");
+        let b = o.create("wall", 5);
+        let c = o.create("chop", 5);
+        // Newest on top: c, b, a. 4 + 4 + 2 (only 2 were left for the third).
+        let got = |o: &Orders| [a, b, c].map(|id| o.get(id).unwrap().reserved);
+        assert_eq!(got(&o), [2, 4, 4], "the newest takes from the lowest priority first");
+        assert_eq!(o.free(), 0);
+        // Raising one takes from the lowest priority (a, at the bottom) first.
+        o.assign(b, 6);
+        assert_eq!(got(&o), [0, 6, 4]);
+        o.assign(b, 9);
+        assert_eq!(got(&o), [0, 9, 1], "then from the next lowest");
+        // Lowering frees workers rather than handing them to someone.
+        o.assign(b, 3);
+        assert_eq!(got(&o), [0, 3, 1]);
+        assert_eq!(o.free(), 6);
+        // Never more than there are workers.
+        o.assign(a, 50);
+        assert_eq!(got(&o), [10, 0, 0], "everyone, taken from the others");
+        // Losing workers: the lowest priority gives up its own first.
+        o.assign(c, 4);
+        o.set_workforce(7);
+        assert_eq!(got(&o), [3, 0, 4]);
     }
 }
