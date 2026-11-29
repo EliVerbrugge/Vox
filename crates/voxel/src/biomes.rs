@@ -1,7 +1,7 @@
 //! Painted biome maps: a coarse grid of biome cells (e.g. drawn in the map maker) that steers
 //! terrain generation. Cells blend smoothly into each other.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum Biome {
     Plains = 0,
@@ -44,7 +44,7 @@ impl Biome {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BiomeMap {
     pub width: u32,
     pub height: u32,

@@ -127,6 +127,8 @@ Forbidden examples: `physics → voxel`, `render → voxel`, `nav → physics-ra
 - **Threads:** WASM threads with `SharedArrayBuffer` + `wasm-bindgen-rayon`. The dev server and
   hosting **must** send `Cross-Origin-Opener-Policy: same-origin` and
   `Cross-Origin-Embedder-Policy: require-corp`.
+  Today the simulation runs on its own **worker thread** (message passing, no shared memory);
+  see "Simulation worker" below.
 - **UI:** HTML/CSS over the canvas; `egui` only for debug tools.
 - **Persistence:** IndexedDB / OPFS.
 
@@ -166,6 +168,29 @@ them, and newer builds must keep loading older saves.
   `terrain_features`) keeps the old one's code path; `tests/worldgen_compat.rs` pins a
   fingerprint of every generated block for each released generation - add one for a new
   generation, never change an existing one.
+
+## Simulation worker
+
+In the browser the simulation runs in a Web Worker (`crates/web/src/sim_worker.rs`, started by
+`js/sim_worker.js`, which loads the same build). The page keeps a **mirror**: an `App` built from
+the same config (or save) whose fixed schedule never runs. After each batch of ticks the worker
+sends a `replica::Frame` (changed entity records keyed by `NetId`, changed resources, block edits,
+projectiles, effects) and the page applies it with `Mirror::apply`, so drawing, the HUD, the
+minimap and the controls read the same components and resources as before. Commands, pause,
+save and load go to the worker as `ToSim` messages. In multiplayer the worker owns the WebSocket,
+so a background tab keeps up with turns. `?worker=0` runs everything on the main thread as
+before (also the fallback where workers can't start); `?mode=hashcheck` always runs on the main
+thread.
+
+When adding state that presentation or input reads:
+
+- a **component**: derive `serde::Serialize, Deserialize` and add it to `entity_records!` in
+  `replica.rs` (mark simulation-only fields `#[serde(skip)]`);
+- a **resource**: derive serde and add it to `replicated_resources!` with a new tag;
+- **effects** the simulation starts go through `Effects` (drained and replayed).
+
+`tests/replica.rs` checks that a mirror fed only frames matches the simulation; extend it if a
+new kind of state needs special handling.
 
 ## Determinism check
 

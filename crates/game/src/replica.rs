@@ -281,13 +281,136 @@ impl Mirror {
     }
 }
 
+/// Encoded entity records by `NetId`, and encoded resources by tag.
+pub type Fingerprint = (BTreeMap<u32, Vec<u8>>, Vec<(u8, Vec<u8>)>);
+
 /// Every replicated entity record and resource, encoded (for checking that a mirror matches
 /// its simulation).
-pub fn fingerprint(world: &mut World) -> (BTreeMap<u32, Vec<u8>>, Vec<(u8, Vec<u8>)>) {
+pub fn fingerprint(world: &mut World) -> Fingerprint {
     let mut q = world.query::<(Entity, &NetId)>();
     let ids: Vec<(u32, Entity)> = q.iter(world).map(|(e, id)| (id.0, e)).collect();
     let entities = ids.into_iter().map(|(id, e)| (id, capture_entity(world, e))).collect();
     let mut resources = Vec::new();
     capture_resources(world, &mut BTreeMap::new(), &mut resources);
     (entities, resources)
+}
+
+/// Requests from the drawing side to the simulation.
+#[derive(Debug, Serialize, Deserialize)]
+pub enum ToSim {
+    /// A new game with this config (the mirror is built from the same one).
+    Start(crate::maps::GameConfig),
+    /// Continue a save game (the mirror loads the same file).
+    Load(String),
+    /// Player commands issued since the last message.
+    Commands(Vec<crate::commands::PlayerCommand>),
+    Paused(bool),
+    /// Write a save game and send it back.
+    Save,
+    /// Join the lockstep server at this address (the server starts the game).
+    Multiplayer(String),
+}
+
+/// Messages from the simulation to the drawing side.
+#[derive(Debug, Serialize, Deserialize)]
+pub enum FromSim {
+    /// The worker is up and listening (messages sent before this may be lost).
+    Ready,
+    Frame(Frame),
+    /// A save game, as asked for.
+    Saved(String),
+    /// A multiplayer game started with this config: build the mirror from it.
+    Started(crate::maps::GameConfig),
+    /// Something to tell the player (connection state, problems).
+    Status(String),
+    Failed(String),
+}
+
+impl ToSim {
+    pub fn encode(&self) -> Vec<u8> {
+        postcard::to_allocvec(self).expect("messages always encode")
+    }
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        postcard::from_bytes(bytes).map_err(|e| format!("bad message: {e}"))
+    }
+}
+
+impl FromSim {
+    pub fn encode(&self) -> Vec<u8> {
+        postcard::to_allocvec(self).expect("messages always encode")
+    }
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        postcard::from_bytes(bytes).map_err(|e| format!("bad message: {e}"))
+    }
+}
+
+/// Most ticks run per [`SimCore::advance`] (so a stall doesn't turn into a long catch-up).
+const MAX_TICKS_PER_ADVANCE: u32 = 8;
+
+/// The simulation side, minus the thread: owns the game, runs it on its own clock (single
+/// player) and replicates it. The worker wraps this in message handling; tests use it directly.
+#[derive(Default)]
+pub struct SimCore {
+    pub app: Option<vs_core::App>,
+    replicator: Replicator,
+    accumulator: f32,
+    paused: bool,
+}
+
+impl SimCore {
+    /// Simulate `app` (freshly built or loaded) from now on.
+    pub fn set_app(&mut self, mut app: vs_core::App) {
+        self.replicator = Replicator::new(&mut app.world);
+        self.app = Some(app);
+        self.accumulator = 0.0;
+    }
+
+    /// Handle a request; anything to send back is returned.
+    pub fn handle(&mut self, msg: ToSim) -> Option<FromSim> {
+        match msg {
+            ToSim::Start(config) => self.set_app(crate::build_app_with(&config)),
+            ToSim::Load(json) => match crate::save::load_json(&json) {
+                Ok(app) => self.set_app(app),
+                Err(e) => return Some(FromSim::Failed(format!("Could not load that save: {e}"))),
+            },
+            ToSim::Commands(cmds) => {
+                if let Some(app) = &mut self.app {
+                    let mut q = app.world.resource_mut::<crate::commands::CommandQueue>();
+                    for c in cmds {
+                        q.push(c);
+                    }
+                }
+            }
+            ToSim::Paused(p) => self.paused = p,
+            ToSim::Save => return self.app.as_mut().map(|app| FromSim::Saved(crate::save::to_json(&mut app.world))),
+            ToSim::Multiplayer(_) => return Some(FromSim::Failed("multiplayer needs a network host".into())),
+        }
+        None
+    }
+
+    /// Single player: run the ticks that fit in `dt` seconds of real time, then capture what
+    /// changed (`None` if nothing did).
+    pub fn advance(&mut self, dt: f32) -> Option<Frame> {
+        let app = self.app.as_mut()?;
+        let fixed_dt = app.world.resource::<Time>().fixed_dt;
+        if self.paused {
+            self.accumulator = 0.0;
+        } else {
+            self.accumulator = (self.accumulator + dt).min(fixed_dt * MAX_TICKS_PER_ADVANCE as f32);
+        }
+        let mut ran = false;
+        while self.accumulator >= fixed_dt {
+            app.run_tick();
+            self.accumulator -= fixed_dt;
+            ran = true;
+        }
+        if ran { self.capture() } else { None }
+    }
+
+    /// What changed since the last frame (after ticks run some other way, e.g. network turns).
+    pub fn capture(&mut self) -> Option<Frame> {
+        let app = self.app.as_mut()?;
+        let frame = self.replicator.capture(&mut app.world);
+        (!frame.is_empty() || frame.tick > 0).then_some(frame)
+    }
 }

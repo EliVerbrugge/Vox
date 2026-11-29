@@ -8,7 +8,7 @@ pub const MAP_CELLS: u32 = 64;
 pub const MAP_ORIGIN: (f32, f32) = (-128.0, -128.0);
 pub const MAP_EXTENT: f32 = 256.0;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub enum MapChoice {
     /// Rolling hills, a mountain range and a winding river, from noise.
     #[default]
@@ -17,7 +17,7 @@ pub enum MapChoice {
 }
 
 /// Everything that varies between games. Kept as a resource so save games can record it.
-#[derive(Debug, Clone, Default, bevy_ecs::prelude::Resource)]
+#[derive(Debug, Clone, Default, bevy_ecs::prelude::Resource, serde::Serialize, serde::Deserialize)]
 pub struct GameConfig {
     pub map: MapChoice,
     pub enemies: EnemySettings,

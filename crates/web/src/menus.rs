@@ -225,6 +225,12 @@ pub fn hashcheck_requested() -> bool {
         .is_some_and(|p| p.get("mode").as_deref() == Some("hashcheck"))
 }
 
+/// A query parameter of the page URL (`?name=value`).
+pub fn url_flag(name: &str) -> Option<String> {
+    let search = web_sys::window()?.location().search().ok()?;
+    web_sys::UrlSearchParams::new_with_str(&search).ok()?.get(name)
+}
+
 /// `?mode=survival` (optionally `&map=<preset index>`) skips the menus.
 pub fn url_shortcut() -> Option<usize> {
     let search = web_sys::window()?.location().search().ok()?;

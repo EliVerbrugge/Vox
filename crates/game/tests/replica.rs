@@ -70,3 +70,33 @@ fn a_mirror_of_a_loaded_game_matches_too() {
     }
     check_same(&mut sim, &mut mirror, "after loading");
 }
+
+#[test]
+fn the_sim_core_runs_a_game_for_a_mirror_through_messages() {
+    use vs_game::replica::{FromSim, SimCore, ToSim};
+    let config = vs_game::maps::GameConfig::default();
+    let mut core = SimCore::default();
+    let send = |core: &mut SimCore, m: ToSim| core.handle(ToSim::decode(&m.encode()).unwrap());
+    assert!(send(&mut core, ToSim::Start(config.clone())).is_none());
+    let mut mirror = vs_game::build_app_with(&config);
+    let cmd = vs_game::commands::PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: vs_core::glam::IVec2::new(-30, -30), max: vs_core::glam::IVec2::new(30, 30) };
+    send(&mut core, ToSim::Commands(vec![cmd]));
+    // 21.6 s of real time in uneven steps, like a worker's timer.
+    for i in 0..1200 {
+        if let Some(f) = core.advance(if i % 3 == 0 { 0.03 } else { 0.012 }) {
+            let msg = FromSim::decode(&FromSim::Frame(f).encode()).unwrap();
+            let FromSim::Frame(f) = msg else { panic!("a frame") };
+            Mirror::apply(&mut mirror.world, &f).unwrap();
+        }
+    }
+    let tick = core.app.as_ref().unwrap().world.resource::<vs_core::Time>().tick;
+    assert!((640..=650).contains(&tick), "30 ticks a second of real time ({tick})");
+    assert_eq!(mirror.world.resource::<vs_core::Time>().tick, tick);
+    check_same(core.app.as_mut().unwrap(), &mut mirror, "sim core");
+    // Paused: no ticks.
+    send(&mut core, ToSim::Paused(true));
+    assert!(core.advance(1.0).is_none());
+    // A save comes back and loads.
+    let Some(FromSim::Saved(json)) = send(&mut core, ToSim::Save) else { panic!("a save") };
+    assert!(vs_game::save::load_json(&json).is_ok());
+}

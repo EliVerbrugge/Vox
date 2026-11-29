@@ -9,6 +9,8 @@ mod disk;
 mod menus;
 mod net;
 mod radial;
+mod sim_link;
+mod sim_worker;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -50,6 +52,15 @@ struct State {
     saved: Vec<menus::SavedMap>,
     /// Playing over the network (`?mode=mp`).
     net: Option<net::NetSession>,
+    /// The simulation worker, when the game runs on one: `app` is then a mirror that only
+    /// draws (see `vs_game::replica`).
+    sim: Option<sim_link::SimLink>,
+    /// Pause state last sent to the worker.
+    sent_paused: Option<bool>,
+    /// A multiplayer game (through the worker or `net`).
+    multiplayer: bool,
+    /// Multiplayer through the worker, before the server starts the game.
+    mp_waiting: bool,
 }
 
 impl State {
@@ -76,6 +87,9 @@ impl State {
 
     fn start_game(&mut self, config: vs_game::maps::GameConfig) {
         self.app = vs_game::build_app_with(&config);
+        if let Some(sim) = &mut self.sim {
+            sim.send(&vs_game::replica::ToSim::Start(config.clone()));
+        }
         self.config = config;
         self.renderer.clear_meshes();
         self.last_tool = None;
@@ -84,8 +98,12 @@ impl State {
         self.show(menus::Screen::None);
     }
 
-    /// Switch to a game loaded from a save file.
-    fn load_game(&mut self, app: App) {
+    /// Switch to a game loaded from a save file (`app` loaded from `json`; with a simulation
+    /// worker, it loads the same file and `app` becomes the mirror).
+    fn load_game(&mut self, app: App, json: String) {
+        if let Some(sim) = &mut self.sim {
+            sim.send(&vs_game::replica::ToSim::Load(json));
+        }
         self.config = app.world.resource::<vs_game::maps::GameConfig>().clone();
         self.app = app;
         self.renderer.clear_meshes();
@@ -99,7 +117,18 @@ impl State {
     /// Save the running game: into the save folder (asking for it the first time), or as a
     /// download where browsers can't write to folders.
     fn save_game(&mut self) {
+        // The simulation worker has the whole game (the mirror only what's drawn): it writes the
+        // save and sends it back (see `write_save`).
+        if let Some(sim) = &mut self.sim {
+            sim.send(&vs_game::replica::ToSim::Save);
+            return;
+        }
         let json = vs_game::save::to_json(&mut self.app.world);
+        self.write_save(json);
+    }
+
+    /// Store a save game: in the save folder, or as a download.
+    fn write_save(&mut self, json: String) {
         let wave = self.app.world.resource::<vs_game::enemy::Waves>().wave;
         let mins = self.app.world.resource::<vs_core::Time>().tick / (vs_game::FIXED_HZ as u64 * 60);
         if !disk::supported() {
@@ -158,9 +187,9 @@ impl State {
         let Some(file) = self.save_files.get(i).cloned() else { return };
         let me = self.me.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let result = disk::read(&file.name).await.and_then(|t| vs_game::save::load_json(&t));
+            let result = disk::read(&file.name).await.and_then(|t| vs_game::save::load_json(&t).map(|app| (app, t)));
             match (result, me.upgrade()) {
-                (Ok(app), Some(s)) => s.borrow_mut().load_game(app),
+                (Ok((app, json)), Some(s)) => s.borrow_mut().load_game(app, json),
                 (Err(e), _) => alert(&format!("Could not load {}: {e}", file.name)),
                 _ => {}
             }
@@ -180,7 +209,7 @@ impl State {
                     let _ = w.location().set_search("mode=mp");
                 }
             }
-            (Some("load-game"), ..) if self.net.is_some() => {
+            (Some("load-game"), ..) if self.multiplayer => {
                 alert("Loading a save isn't possible in a multiplayer game.");
             }
             (Some("load-game"), ..) => self.open_saves(),
@@ -376,6 +405,10 @@ impl State {
 pub fn start() {
     console_error_panic_hook::set_once();
     let _ = console_log::init_with_level(log::Level::Info);
+    // Loaded inside the simulation worker: no page here; `sim_worker_main` takes over.
+    if web_sys::window().is_none() {
+        return;
+    }
     wasm_bindgen_futures::spawn_local(async {
         if let Err(e) = run().await {
             log::error!("{e}");
@@ -449,23 +482,48 @@ async fn run() -> Result<(), String> {
         editor: None,
         saved: menus::load_saved(),
         net: None,
+        sim: None,
+        sent_paused: None,
+        multiplayer: false,
+        mp_waiting: false,
     }));
     state.borrow_mut().me = Rc::downgrade(&state);
     set_text("game-version", &format!("v{}", vs_game::save::VERSION));
+    // The simulation runs on a worker thread unless the page can't start one (or
+    // `?worker=0` asks it not to): `app` is then only a mirror for drawing.
+    let sim = if menus::url_flag("worker").as_deref() == Some("0") { None } else { sim_link::SimLink::spawn() };
+    log::info!("simulation: {}", if sim.is_some() { "worker thread" } else { "main thread" });
+    state.borrow_mut().sim = sim;
     // `?mode=mp[&server=ws://…]`: join a multiplayer game.
     let multiplayer = net::server_url();
-    if let Some(url) = &multiplayer {
-        match net::NetSession::connect(url) {
-            Ok(session) => state.borrow_mut().net = Some(session),
-            Err(e) => show_overlay(&e),
-        }
-    } else if shortcut.is_none() {
-        state.borrow_mut().show(menus::Screen::Main);
-    }
-
     install_input(&document, &canvas, state.clone())?;
     hide_overlay();
-    if multiplayer.is_some() {
+    {
+        let mut s = state.borrow_mut();
+        s.multiplayer = multiplayer.is_some();
+        match (&multiplayer, &mut s.sim) {
+            // The worker connects and runs the game; the server starts it.
+            (Some(url), Some(sim)) => {
+                sim.send(&vs_game::replica::ToSim::Multiplayer(url.clone()));
+                s.mp_waiting = true;
+                show_overlay(&format!("Connecting to {url}…"));
+            }
+            (Some(url), None) => match net::NetSession::connect(url) {
+                Ok(session) => s.net = Some(session),
+                Err(e) => show_overlay(&e),
+            },
+            (None, _) => {
+                let config = s.config.clone();
+                if let Some(sim) = &mut s.sim {
+                    sim.send(&vs_game::replica::ToSim::Start(config));
+                }
+                if shortcut.is_none() {
+                    s.show(menus::Screen::Main);
+                }
+            }
+        }
+    }
+    if multiplayer.is_some() && state.borrow().net.is_some() {
         start_background_pump(state.clone());
     }
     start_frame_loop(state);
@@ -520,22 +578,31 @@ fn frame(s: &mut State) {
         input.viewport.y = vh;
     }
 
-    match s.net.take() {
-        Some(mut session) => {
-            net_frame(s, &mut session, dt);
-            s.net = Some(session);
+    if s.sim.is_some() {
+        sim_frame(s, dt);
+    } else {
+        match s.net.take() {
+            Some(mut session) => {
+                net_frame(s, &mut session, dt);
+                s.net = Some(session);
+            }
+            None => s.app.update(dt),
         }
-        None => s.app.update(dt),
     }
     s.renderer.render(&mut s.app.world.resource_mut::<RenderQueue>());
 
-    if s.net.is_some() && s.app.world.resource::<SimControl>().restart_requested {
+    if s.multiplayer && s.app.world.resource::<SimControl>().restart_requested {
         // Everyone shares one game: restarting it alone would split from the others.
         s.app.world.resource_mut::<SimControl>().restart_requested = false;
         alert("This is a multiplayer game: restarting isn't possible (reload the page to leave).");
     }
     if s.app.world.resource::<SimControl>().restart_requested {
         s.app = vs_game::build_app_with(&s.config);
+        let config = s.config.clone();
+        if let Some(sim) = &mut s.sim {
+            sim.send(&vs_game::replica::ToSim::Start(config));
+            s.sent_paused = None;
+        }
         s.renderer.clear_meshes();
         s.last_tool = None;
         s.last_resources.clear();
@@ -1107,9 +1174,9 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             let s = s.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 let text = wasm_bindgen_futures::JsFuture::from(file.text()).await.ok().and_then(|t| t.as_string());
-                let result = text.ok_or_else(|| "could not read the file".to_string()).and_then(|t| vs_game::save::load_json(&t));
+                let result = text.ok_or_else(|| "could not read the file".to_string()).and_then(|t| vs_game::save::load_json(&t).map(|app| (app, t)));
                 with_state(&s, |st| match result {
-                    Ok(app) => st.load_game(app),
+                    Ok((app, json)) => st.load_game(app, json),
                     Err(e) => alert(&format!("Could not load that save: {e}")),
                 });
             });
@@ -1343,6 +1410,55 @@ fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
         session.send(&h);
     }
     set_text("net-status", &format!("{} · turn {} · {} behind", session.status, session.lock.next_turn(), session.lock.backlog()));
+}
+
+/// One frame with the simulation on its worker: bring the mirror up to date with what the
+/// worker sent, pass on commands and pausing, then draw.
+fn sim_frame(s: &mut State, dt: f32) {
+    use vs_game::replica::{FromSim, Mirror, ToSim};
+    let Some(sim) = s.sim.as_mut() else { return };
+    for msg in sim.poll() {
+        match msg {
+            FromSim::Frame(f) => {
+                if let Err(e) = Mirror::apply(&mut s.app.world, &f) {
+                    log::error!("{e}");
+                }
+            }
+            FromSim::Saved(json) => s.write_save(json),
+            FromSim::Started(config) => {
+                // A multiplayer game began: the mirror starts from the same config.
+                s.app = vs_game::build_app_with(&config);
+                s.config = config;
+                s.renderer.clear_meshes();
+                s.last_tool = None;
+                s.last_resources.clear();
+                s.last_gameover.clear();
+                s.last_jobs.clear();
+                s.minimap_version = u32::MAX;
+                s.mp_waiting = false;
+                hide_overlay();
+            }
+            FromSim::Status(text) => {
+                if s.mp_waiting {
+                    show_overlay(&text);
+                }
+                set_text("net-status", &text);
+            }
+            FromSim::Failed(e) => alert(&e),
+            FromSim::Ready => {}
+        }
+    }
+    let commands = s.app.world.resource_mut::<vs_game::commands::CommandQueue>().drain();
+    let paused = s.app.world.resource::<SimControl>().paused;
+    let Some(sim) = s.sim.as_mut() else { return };
+    if !commands.is_empty() {
+        sim.send(&ToSim::Commands(commands));
+    }
+    if s.sent_paused != Some(paused) && !s.multiplayer {
+        sim.send(&ToSim::Paused(paused));
+        s.sent_paused = Some(paused);
+    }
+    s.app.run_frame(dt, 0.0);
 }
 
 /// One frame of a multiplayer game: draw, then pump (commands issued while drawing go out,
