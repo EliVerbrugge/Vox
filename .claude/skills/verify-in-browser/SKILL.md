@@ -25,7 +25,8 @@ you changed, then say exactly what you looked at and what you didn't.
   it (`preset: "desktop"`) when done.
 - URLs: `/` main menu - `?mode=survival[&map=N]` straight into a game - `?mode=mp&server=ws://127.0.0.1:9001/ws`
   multiplayer - `?mode=hashcheck` determinism check in the browser (must say PASS) -
-  `&worker=0` run the simulation on the page thread instead of the worker.
+  `&worker=0` run the simulation on the page thread instead of the worker - `&time=<hour>` draw the
+  lighting at that hour (`&time=0` midnight, `&time=18` dusk; lighting only, not the simulation).
 - The world takes a few seconds to generate ("Generating the world…"); wait before acting.
 
 ## 3. Drive it
@@ -33,7 +34,8 @@ you changed, then say exactly what you looked at and what you didn't.
 - Click the canvas once to focus it, then keys: tools `1`-`9`/`0` (1 Select, 2 Dig, 3 Chop,
   4 Wall, 5 Stairs, 6 Doorway, …), `Space` build menu (grouped: Construction, Economy,
   Defense, Units), `T` train worker, `Y` recruit, `R` recall (turns a doorway when that tool is
-  selected), `N` call the wave, `K` tech tree, `Esc` pause menu / close panels.
+  selected), `N` call the wave, `K` tech tree, `M` building material (Wall/Block tools), `Esc` pause menu /
+  close panels.
 - Area tools: `left_click_drag` across the ground, then confirm the bubble: the
   `Confirm (Enter)` button (`find "Confirm"`), or press Enter.
 - Screenshot coordinates are in the latest screenshot's frame; take one before clicking by
@@ -50,7 +52,7 @@ Prefer JavaScript over screenshots for facts:
  document.getElementById('jobs').scrollWidth <= document.getElementById('jobs').clientWidth] // no sideways scroll
 ```
 
-Other ids: `hud-status`, `keep-text`, `building-card` (`bc-*` buttons), `confirm` /
+Other ids: `hud-status`, `keep-text`, `building-card` (`bc-*` buttons, `bc-trades`), `materials`, `confirm` /
 `confirm-text`, `tech-tree` / `tech-body`, `upgrade-toast`, `menu` (pause), `gameover`,
 `saves-menu`, `radial`, `overlay`. Check `read_console_messages` (`onlyErrors`) for panics; the
 log line `simulation: worker thread` confirms the worker started.
@@ -70,6 +72,9 @@ rising, and no `desync` in the server log. Stop the server and close the extra t
 ## Pitfalls
 
 - `find` only matches visible elements: check `innerHTML` for things scrolled out of view.
+- The pane is small and the HUD covers most of it. To look at the world itself, hide the panels
+  for the screenshot (`['right','bottom','top','minimap'].forEach(id => document.getElementById(id).style.visibility = 'hidden')`,
+  after the game has started) and zoom the camera with the wheel.
 - `ref_N` handles go stale when the HUD re-renders (often every 0.1 s): `find` again right
   before using one.
 - Panels re-render from game state; a click that does nothing usually means the command was

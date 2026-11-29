@@ -46,8 +46,8 @@ fn doorways_let_workers_through() {
     let mut app = vs_game::build_app();
     vs_game::storage::add_to_keep(&mut app.world, STONE, 60);
     run(&mut app, 0.5);
-    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -4), to: IVec2::new(6, -1), height: 3 });
-    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, 1), to: IVec2::new(6, 4), height: 3 });
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -4), to: IVec2::new(6, -1), height: 3, material: vs_game::materials::Material::StoneWall });
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, 1), to: IVec2::new(6, 4), height: 3, material: vs_game::materials::Material::StoneWall });
     send(&mut app, PlayerCommand::BuildDoor { from: IVec2::new(6, 0), to: IVec2::new(6, 0) });
     run(&mut app, 120.0);
 
@@ -176,7 +176,7 @@ fn save_games_round_trip_and_keep_playing() {
     run(&mut app, 0.5);
     let ground = app.world.resource::<Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
     send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(10, 0), floor: ground - 2 });
-    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(-8, -4), to: IVec2::new(-8, 4), height: 3 });
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(-8, -4), to: IVec2::new(-8, 4), height: 3, material: vs_game::materials::Material::StoneWall });
     send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(vs_game::turrets::TurretKind::Frost), column: IVec2::new(-6, 8) });
     send(&mut app, PlayerCommand::CallWave);
     run(&mut app, 30.0);
@@ -735,4 +735,32 @@ fn the_tech_tree_lists_every_unlock_once_at_its_keep_level() {
         assert_eq!(at, [want], "{} is listed once, at keep level {want}", t.name());
     }
     assert!(tiers[0].unlocks.iter().any(|u| u.name == "Workers") && tiers[2].unlocks.iter().any(|u| u.name == "Boats"));
+}
+
+#[test]
+fn wooden_walls_cost_wood_and_are_built_from_the_chosen_planks() {
+    use vs_game::materials::Material;
+    use vs_game::resources::WOOD;
+    let mut app = vs_game::build_app();
+    hold_off_waves(&mut app);
+    vs_game::storage::add_to_keep(&mut app.world, WOOD, 40);
+    run(&mut app, 0.5);
+    let have = |app: &App, r| app.world.resource::<Stockpile>().0.get(r);
+    let (stone, wood) = (have(&app, STONE), have(&app, WOOD));
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -3), to: IVec2::new(6, 3), height: 2, material: Material::DarkPlanks });
+    let planks = app.world.resource::<Blocks>().dark_planks;
+    let placed = |app: &App| {
+        let world = app.world.resource::<VoxelWorld>();
+        (-3..=3).flat_map(|z| (0..80).map(move |y| IVec3::new(6, y, z))).filter(|p| world.get(*p) == planks).count() as u32
+    };
+    for _ in 0..30 {
+        run(&mut app, 2.0);
+        if placed(&app) >= 14 && app.world.resource::<vs_game::workers::Jobs>().board.is_empty() {
+            break;
+        }
+    }
+    let n = placed(&app);
+    assert!(n >= 12, "the wall went up in dark planks: {n} blocks");
+    assert_eq!(have(&app, STONE), stone, "no stone spent");
+    assert_eq!(have(&app, WOOD), wood - n, "a wood per block");
 }

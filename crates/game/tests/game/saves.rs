@@ -99,7 +99,7 @@ fn write_fixture_for_this_version() {
     {
         let mut q = app.world.resource_mut::<CommandQueue>();
         q.push(PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(10, 0), floor: ground - 2 });
-        q.push(PlayerCommand::BuildWall { from: IVec2::new(-8, -4), to: IVec2::new(-8, 4), height: 3 });
+        q.push(PlayerCommand::BuildWall { from: IVec2::new(-8, -4), to: IVec2::new(-8, 4), height: 3, material: vs_game::materials::Material::StoneWall });
         q.push(PlayerCommand::CallWave);
     }
     run(&mut app, 40.0);

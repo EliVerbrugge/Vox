@@ -37,6 +37,7 @@ struct VsOut {
     @location(3) ao: f32,
     @location(4) variation: f32,
     @location(5) water: f32,
+    @location(6) @interpolate(flat) pattern: f32,
 };
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -61,6 +62,8 @@ fn vs_main(v: VsIn) -> VsOut {
     o.ao = v.normal_ao.w;
     o.variation = v.tint.a;
     o.water = select(0.0, 1.0, v.color.a < 0.9);
+    // Opaque alpha below 255 selects a surface pattern (see `Pattern`).
+    o.pattern = select(round((1.0 - v.color.a) * 255.0), 0.0, v.color.a < 0.9);
     return o;
 }
 
@@ -109,6 +112,108 @@ fn fs_ghost(i: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(shade(i, 0.0), i.variation);
 }
 
+fn hash2(p: vec2<f32>) -> f32 {
+    return hash3(vec3<f32>(p, 7.0));
+}
+
+// Brightness multiplier for a surface pattern at a point on a face (block units).
+// 1 bricks, 2 planks, 3 tiles, 4 cobbles, 5 framed stone, 6 bark.
+fn surface_pattern(kind: u32, p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let a = abs(n);
+    let top = a.y > a.x && a.y > a.z;
+    // Face coordinates: u runs along the face, v up it (or across, on top faces).
+    var uv = vec2<f32>(p.x, p.y);
+    if (top) {
+        uv = vec2<f32>(p.x, p.z);
+    } else if (a.x > a.z) {
+        uv = vec2<f32>(p.z, p.y);
+    }
+    let u = uv.x;
+    let v = uv.y;
+    switch kind {
+        case 1u: {
+            // Bricks: four courses a block, half-block bricks, every other course offset.
+            let row = floor(v * 4.0);
+            let bu = u * 2.0 + 0.5 * (row - 2.0 * floor(row * 0.5));
+            let fu = fract(bu);
+            let fv = fract(v * 4.0);
+            if (fu < 0.06 || fv < 0.14) {
+                return 0.68;
+            }
+            return 1.0 + (hash2(vec2<f32>(floor(bu), row)) - 0.5) * 0.2;
+        }
+        case 2u: {
+            // Planks: four boards a block, with staggered butt joints and a little grain.
+            let row = floor(v * 4.0);
+            let fv = fract(v * 4.0);
+            let shift = hash2(vec2<f32>(row, 3.0));
+            let fu = fract(u * 0.5 + shift);
+            if (fv < 0.09 || fu < 0.025) {
+                return 0.66;
+            }
+            let grain = 0.04 * sin(u * 37.0 + shift * 20.0 + sin(v * 9.0) * 2.0);
+            return 1.0 + grain + (hash2(vec2<f32>(row, floor(u * 0.5 + shift))) - 0.5) * 0.22;
+        }
+        case 3u: {
+            // Tiles: a 2×2 grid with grout lines.
+            let f = fract(uv * 2.0);
+            if (min(f.x, f.y) < 0.06 || max(f.x, f.y) > 0.94) {
+                return 0.74;
+            }
+            return 1.0 + (hash2(floor(uv * 2.0)) - 0.5) * 0.14;
+        }
+        case 4u: {
+            // Cobbles: jittered cells (Voronoi); mortar where two cells meet, stones domed.
+            let s = uv * 3.0;
+            let cell = floor(s);
+            var f1 = 9.0;
+            var f2 = 9.0;
+            var id = cell;
+            for (var j = -1; j <= 1; j++) {
+                for (var k = -1; k <= 1; k++) {
+                    let c = cell + vec2<f32>(f32(j), f32(k));
+                    let pt = c + vec2<f32>(hash2(c), hash2(c + 17.0)) * 0.8 + 0.1;
+                    let d = distance(s, pt);
+                    if (d < f1) {
+                        f2 = f1;
+                        f1 = d;
+                        id = c;
+                    } else if (d < f2) {
+                        f2 = d;
+                    }
+                }
+            }
+            if (f2 - f1 < 0.09) {
+                return 0.62;
+            }
+            return (1.0 + (hash2(id) - 0.5) * 0.26) * (1.05 - f1 * 0.22);
+        }
+        case 5u: {
+            // Framed: one dressed stone per block, with a groove and a bevelled edge.
+            let f = fract(uv);
+            let d = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
+            if (d < 0.04) {
+                return 0.7;
+            }
+            if (d < 0.11) {
+                return 1.1;
+            }
+            return 1.0;
+        }
+        case 6u: {
+            // Bark: wavy vertical ridges on the sides, growth rings on top.
+            if (top) {
+                let r = length(fract(uv) - 0.5);
+                return 0.9 + 0.1 * sin(r * 45.0);
+            }
+            return 0.82 + 0.18 * abs(sin(u * 22.0 + sin(v * 5.0) * 1.4));
+        }
+        default: {
+            return 1.0;
+        }
+    }
+}
+
 fn shade(i: VsOut, variation: f32) -> vec3<f32> {
     let n = normalize(i.normal);
     var albedo = i.color;
@@ -117,6 +222,10 @@ fn shade(i: VsOut, variation: f32) -> vec3<f32> {
     if (variation > 0.0) {
         let cell = floor(i.world_pos - n * 0.01);
         albedo *= 1.0 + (hash3(cell) - 0.5) * 0.14 * variation;
+    }
+
+    if (i.pattern > 0.5) {
+        albedo *= surface_pattern(u32(i.pattern), i.world_pos - n * 0.01, n);
     }
 
     let time = g.camera_pos.w;

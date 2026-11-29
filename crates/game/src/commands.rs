@@ -38,8 +38,14 @@ pub enum PlayerCommand {
     DigArea { min: IVec2, max: IVec2, floor: i32 },
     /// Remove designations and blueprints in the rectangle.
     Cancel { min: IVec2, max: IVec2 },
-    /// Blueprint a wall `height` blocks tall along the line `from -> to`.
-    BuildWall { from: IVec2, to: IVec2, height: i32 },
+    /// Blueprint a wall `height` blocks tall along the line `from -> to`, out of `material`.
+    BuildWall {
+        from: IVec2,
+        to: IVec2,
+        height: i32,
+        #[serde(default)]
+        material: crate::materials::Material,
+    },
     /// Blueprint a bridge along the line (deck at the higher bank's level, parapets, piers, arches).
     BuildBridge { from: IVec2, to: IVec2 },
     /// Blueprint a doorway (workers pass, enemies must break it) along the line.
@@ -73,6 +79,8 @@ pub enum PlayerCommand {
     CallWave,
     /// Send every worker into the keep to shelter (true), or back out to work (false).
     SetRecall(bool),
+    /// Trade at a trading post: one gold for goods (`buy`), or goods for one gold.
+    Trade { post: NetId, resource: vs_economy::ResourceId, buy: bool },
 }
 
 #[derive(Resource, Debug, Default)]
@@ -110,7 +118,7 @@ pub fn apply_commands(world: &mut World) {
             PlayerCommand::Designate { kind, min, max } => crate::workers::designate(world, kind, min, max),
             PlayerCommand::DigArea { min, max, floor } => crate::workers::dig_area(world, min, max, floor),
             PlayerCommand::Cancel { min, max } => crate::workers::cancel(world, min, max),
-            PlayerCommand::BuildWall { from, to, height } => crate::workers::build_wall(world, from, to, height),
+            PlayerCommand::BuildWall { from, to, height, material } => crate::workers::build_wall(world, from, to, height, material),
             PlayerCommand::BuildStairs { from, to } => crate::workers::build_stairs(world, from, to),
             PlayerCommand::BuildDoor { from, to } => crate::workers::build_door(world, from, to),
             PlayerCommand::BuildBridge { from, to } => crate::workers::build_bridge(world, from, to),
@@ -131,6 +139,7 @@ pub fn apply_commands(world: &mut World) {
             PlayerCommand::RecruitSoldier => crate::military::recruit(world),
             PlayerCommand::CallWave => world.resource_mut::<crate::enemy::Waves>().start_now(),
             PlayerCommand::SetRecall(on) => world.resource_mut::<crate::workers::WorkerOrders>().recall = on,
+            PlayerCommand::Trade { post, resource, buy } => crate::trade::trade(world, post, resource, buy),
         }
     }
 }

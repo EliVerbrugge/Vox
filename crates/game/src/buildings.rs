@@ -40,6 +40,8 @@ pub enum BuildingKind {
     Dock,
     /// Room for more workers and soldiers (raises the population cap).
     House,
+    /// Merchants buy and sell goods for gold here.
+    TradingPost,
 }
 
 impl BuildingKind {
@@ -54,6 +56,7 @@ impl BuildingKind {
             Self::CartDepot => "Cart depot",
             Self::Dock => "Dock",
             Self::House => "House",
+            Self::TradingPost => "Trading post",
         }
     }
 
@@ -70,6 +73,7 @@ impl BuildingKind {
             Self::CartDepot => "🛒",
             Self::Dock => "⚓",
             Self::House => "🏠",
+            Self::TradingPost => "⚖️",
         }
     }
 
@@ -86,6 +90,7 @@ impl BuildingKind {
             Self::CartDepot => "Builds carts: 40 goods per trip, hauled automatically",
             Self::Dock => "On the shore: stores goods; builds boats that ferry 200 at a time",
             Self::House => "Room for 5 more workers or soldiers",
+            Self::TradingPost => "Merchants buy and sell wood, stone, food and iron for gold",
         }
     }
 
@@ -100,13 +105,14 @@ impl BuildingKind {
             Self::CartDepot => Cost::of(&[(WOOD, 40), (STONE, 10)]),
             Self::Dock => Cost::of(&[(WOOD, 30), (STONE, 10)]),
             Self::House => Cost::of(&[(WOOD, 20), (STONE, 5)]),
+            Self::TradingPost => Cost::of(&[(WOOD, 40), (STONE, 15)]),
         }
     }
 
     /// Keep level needed before this can be built.
     pub fn keep_level(self) -> u8 {
         match self {
-            Self::Windmill => crate::keep::ELECTRICITY_LEVEL,
+            Self::Windmill | Self::TradingPost => crate::keep::ELECTRICITY_LEVEL,
             Self::Turret(k) if k.power_need() > 0.0 => crate::keep::ELECTRICITY_LEVEL,
             Self::CartDepot | Self::Dock => crate::keep::LOGISTICS_LEVEL,
             _ => 1,
@@ -116,7 +122,7 @@ impl BuildingKind {
     /// Footprint in columns (x, z).
     pub fn footprint(self) -> IVec2 {
         match self {
-            Self::LumberCamp | Self::MiningCamp => IVec2::new(3, 3),
+            Self::LumberCamp | Self::MiningCamp | Self::TradingPost => IVec2::new(3, 3),
             Self::Farm => IVec2::new(4, 4),
             Self::Windmill | Self::Turret(_) | Self::Pallet => IVec2::ONE,
             Self::CartDepot | Self::Dock | Self::House => IVec2::new(2, 2),
@@ -176,6 +182,20 @@ impl BuildingKind {
                         out.push((IVec3::new(x, 0, z), b.planks));
                         out.push((IVec3::new(x, 1, z), b.planks));
                         out.push((IVec3::new(x, 2, z), b.beam));
+                    }
+                }
+            }
+            Self::TradingPost => {
+                // A market stall: four timber posts under a striped awning (the floor stays open
+                // so workers can reach every block).
+                for (x, z) in [(0, 0), (2, 0), (0, 2), (2, 2)] {
+                    for y in 0..2 {
+                        out.push((IVec3::new(x, y, z), b.beam));
+                    }
+                }
+                for z in 0..3 {
+                    for x in 0..3 {
+                        out.push((IVec3::new(x, 2, z), if x == 1 { b.dark_planks } else { b.birch_planks }));
                     }
                 }
             }
@@ -539,6 +559,8 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building) {
         }
         // Houses only count (see `population_cap`).
         BuildingKind::House => {}
+        // Trading happens at the post through commands (see `trade.rs`).
+        BuildingKind::TradingPost => {}
         BuildingKind::Windmill => {
             ent.insert((Windmill, PowerNode { produce: WINDMILL_POWER, consume: 0.0, radius: WINDMILL_RANGE }));
         }

@@ -18,6 +18,7 @@ use crate::FrameSet;
 use crate::commands::{CommandQueue, DesignationKind, PlayerCommand};
 use crate::enemy::{WavePhase, Waves};
 use crate::keep::Keep;
+use crate::materials::Material;
 use crate::menu::Menu;
 use crate::nav::Navigation;
 use crate::resources::{self, Stockpile};
@@ -43,7 +44,7 @@ pub enum Tool {
 
 impl Tool {
     /// Every tool, in menu order. The first ten have number-key shortcuts (1–9, 0).
-    pub const ALL: [Tool; 20] = [
+    pub const ALL: [Tool; 21] = [
         Tool::Select,
         Tool::Dig,
         Tool::Chop,
@@ -64,6 +65,7 @@ impl Tool {
         Tool::Building(BuildingKind::Dock),
         Tool::Building(BuildingKind::Turret(TurretKind::Sniper)),
         Tool::Building(BuildingKind::House),
+        Tool::Building(BuildingKind::TradingPost),
     ];
 
     /// Number key for the tool at `index` in [`Tool::ALL`], if it has one.
@@ -95,10 +97,10 @@ impl Tool {
             Tool::Select => "Click or drag to select workers and soldiers · Right-click to move them",
             Tool::Dig => "Drag an area to dig it level · ↑/↓ change depth before confirming · Ctrl+drag cancels",
             Tool::Chop => "Drag over trees to fell them for wood · Ctrl+drag cancels orders",
-            Tool::Wall => "Drag a line for a stone wall (3 high; ↑/↓ change height before confirming)",
+            Tool::Wall => "Drag a line for a wall (3 high; ↑/↓ change height before confirming) · M: material",
             Tool::Stairs => "Drag from the ground toward a wall to build stairs up onto it",
             Tool::Door => "Click for a 2-wide doorway (R turns it, or drag a line): workers pass, enemies must break it",
-            Tool::Block => "Click to place single blocks; click on top of one to stack",
+            Tool::Block => "Click to place single blocks; click on top of one to stack · M: material",
             Tool::Bridge => "Drag from bank to bank: a paved stone bridge with parapets, piers and arches",
             Tool::Deconstruct => "Drag over walls, buildings or turrets to take them down",
             Tool::Building(BuildingKind::Pallet) => "Click for one pallet, drag for a row, Shift+drag to fill an area",
@@ -192,6 +194,7 @@ pub struct WallOrder {
     pub a: IVec2,
     pub b: IVec2,
     pub height: i32,
+    pub material: Material,
 }
 
 pub const MAX_WALL_HEIGHT: i32 = 8;
@@ -230,6 +233,8 @@ pub struct Controls {
     pub defending: bool,
     /// The keep is selected (shows its card with the upgrade button).
     pub keep_selected: bool,
+    /// What the Wall and Block tools build with (M cycles it).
+    pub material: Material,
 }
 
 const PAN_SPEED: f32 = 1.1;
@@ -263,6 +268,7 @@ impl Plugin for ControlsPlugin {
             selected_soldiers: 0,
             defending: false,
             keep_selected: false,
+            material: Material::default(),
         });
         app.frame.add_systems((camera_control, pick, tool_input, place_bubble).chain().in_set(FrameSet::Controls));
     }
@@ -382,13 +388,14 @@ fn make_order(
     taken: &[(IVec2, IVec2)],
     start_y: i32,
     keep_level: u8,
+    material: Material,
 ) -> Option<PendingOrder> {
     if tool == Tool::Dig && !cancel {
         return dig_order(DigOrder { a, b, start_y, depth: 1 }, planner);
     }
     if matches!(tool, Tool::Wall | Tool::Block) && !cancel {
         let height = if tool == Tool::Block { 1 } else { WALL_HEIGHT };
-        return wall_order(WallOrder { a, b, height }, tool, planner, stock);
+        return wall_order(WallOrder { a, b, height, material }, tool, planner, stock);
     }
     let mut preview = drag_columns(tool, a, b, fill);
     let (command, summary, allowed) = if cancel && tool != Tool::Select {
@@ -536,7 +543,7 @@ fn dig_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
 /// extends it upward.
 fn wall_order(w: WallOrder, tool: Tool, planner: &Planner, stock: &Stockpile) -> Option<PendingOrder> {
     let n = planner.wall_targets(w.a, w.b, w.height).len();
-    let (r, per) = wall_cost();
+    let (r, per) = w.material.cost();
     let need = n as u32 * per;
     let have = stock.0.get(r);
     let what = if tool == Tool::Block { "Place" } else { "Build wall:" };
@@ -544,13 +551,14 @@ fn wall_order(w: WallOrder, tool: Tool, planner: &Planner, stock: &Stockpile) ->
         format!("Nothing to build at height {}", w.height)
     } else {
         let short = if have < need { format!(" (have {have})") } else { String::new() };
-        format!("{what} {} · {} high · {need} {}{short}", plural(n, "block", "blocks"), w.height, resources::name(r).to_lowercase())
+        let stuff = w.material.name().to_lowercase();
+        format!("{what} {} of {stuff} · {} high · {need} {}{short}", plural(n, "block", "blocks"), w.height, resources::name(r).to_lowercase())
     };
     let preview = drag_columns(tool, w.a, w.b, false);
     let last = *preview.last()?;
     let anchor = planner.nav.surface_at(last).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 1.5, 0.5));
     Some(PendingOrder {
-        command: PlayerCommand::BuildWall { from: w.a, to: w.b, height: w.height },
+        command: PlayerCommand::BuildWall { from: w.a, to: w.b, height: w.height, material: w.material },
         summary,
         tool,
         preview,
@@ -685,6 +693,15 @@ pub fn tool_input(
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILD_VEHICLE)) {
             queue.push(PlayerCommand::BuildVehicle { at: id });
         }
+        if b.kind == BuildingKind::TradingPost {
+            for (i, &(resource, ..)) in crate::trade::GOODS.iter().enumerate() {
+                for buy in [false, true] {
+                    if input.key_pressed(Key::Ui(crate::hud::UI_TRADE + i as u8 * 2 + buy as u8)) {
+                        queue.push(PlayerCommand::Trade { post: id, resource, buy });
+                    }
+                }
+            }
+        }
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_CLOSE)) {
             c.selected_building = None;
             c.moving = None;
@@ -704,6 +721,20 @@ pub fn tool_input(
             c.tool = tool;
             c.drag = None;
             c.pending = None;
+        }
+    }
+    // Building material: M cycles (Shift+M backwards), or pick a swatch.
+    let picked = Material::ALL.iter().enumerate().find(|(i, _)| input.key_pressed(Key::Ui(crate::hud::UI_MATERIAL + *i as u8))).map(|(_, m)| *m);
+    let cycled = input.key_pressed(Key::Char('M')).then(|| c.material.cycle(if input.key_down(Key::Shift) { -1 } else { 1 }));
+    if let Some(m) = picked.or(cycled) {
+        c.material = m;
+        if !matches!(c.tool, Tool::Wall | Tool::Block) {
+            c.tool = Tool::Wall;
+            c.drag = None;
+        }
+        // An order waiting for confirmation takes the new material too.
+        if let Some((w, tool)) = c.pending.as_ref().and_then(|o| o.wall.map(|w| (w, o.tool))) {
+            c.pending = wall_order(WallOrder { material: m, ..w }, tool, &planner, &stock);
         }
     }
     if input.key_pressed(Key::Char('T')) || input.key_pressed(Key::Ui(crate::hud::UI_TRAIN_WORKER)) {
@@ -851,7 +882,7 @@ pub fn tool_input(
             let fill = input.key_down(Key::Shift);
             // A single-click doorway the player rotated: the two columns it covers.
             let b = if c.tool == Tool::Door && a == b && c.door_axis.is_some() { crate::workers::door_pair(planner.nav, a, c.door_axis)[1] } else { b };
-            c.pending = make_order(c.tool, a, b, input.key_down(Key::Ctrl), fill, &planner, &stock, &taken, start_y, keep.level);
+            c.pending = make_order(c.tool, a, b, input.key_down(Key::Ctrl), fill, &planner, &stock, &taken, start_y, keep.level, c.material);
         }
     }
 

@@ -12,7 +12,7 @@ pub mod storage;
 pub mod terrain;
 pub mod world;
 
-pub use block::{BlockDef, BlockId, BlockRegistry};
+pub use block::{BlockDef, BlockId, BlockRegistry, Surface};
 pub use chunk::{CHUNK_SIZE, Chunk, ChunkPos};
 pub use raycast::{RayHit, raycast};
 pub use world::VoxelWorld;

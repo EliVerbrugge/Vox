@@ -37,6 +37,8 @@ struct State {
     last_resources: String,
     last_gameover: String,
     last_jobs: String,
+    last_materials: String,
+    last_trades: String,
     /// This state itself, for async work (save files) to come back to.
     me: std::rc::Weak<RefCell<State>>,
     /// Save files listed on the saved-games screen, and where its Back button goes.
@@ -352,6 +354,12 @@ impl State {
                     input.click();
                 }
             }
+            // Buttons in rebuilt lists that act like a UI key: data-ui="ui:<code>".
+            (Some("ui"), Some(code), _) => {
+                if let Ok(code) = code.parse::<u8>() {
+                    self.app.world.resource_mut::<Input>().tap_key(Key::Ui(code));
+                }
+            }
             (Some("tech"), Some("open"), _) if !self.in_menu() => self.set_tech_open(true),
             (Some("tech"), Some("close"), _) => self.set_tech_open(false),
             (Some("tech"), Some("upgrade"), _) => {
@@ -597,6 +605,8 @@ async fn run() -> Result<(), String> {
         last_resources: String::new(),
         last_gameover: String::new(),
         last_jobs: String::new(),
+        last_materials: String::new(),
+        last_trades: String::new(),
         me: std::rc::Weak::new(),
         save_files: Vec::new(),
         saves_back: menus::Screen::Main,
@@ -701,6 +711,11 @@ fn frame(s: &mut State) {
         let mut input = s.app.world.resource_mut::<Input>();
         input.viewport.x = vw;
         input.viewport.y = vh;
+    }
+    // `?time=<hour>`: preview the lighting at that hour (development aid; lighting only).
+    if let Some(hours) = menus::url_flag("time").and_then(|h| h.parse::<f32>().ok()) {
+        let start = vs_game::daylight::time_of_day(0);
+        s.app.world.insert_resource(vs_game::daylight::LightPreview((hours / 24.0 - start).rem_euclid(1.0)));
     }
 
     if s.sim.is_some() {
@@ -852,6 +867,27 @@ fn frame(s: &mut State) {
                         }
                     }
                 }
+                // Trading post: a grid of sell / buy buttons (rebuilt only when prices change, so
+                // a click isn't lost to a re-render).
+                let trades: String = c
+                    .trades
+                    .iter()
+                    .map(|t| {
+                        format!(
+                            r#"<button class="trade{}{}" data-ui="ui:{}">{}</button>"#,
+                            if t.buy { " buy" } else { " sell" },
+                            if t.available { "" } else { " disabled" },
+                            t.code,
+                            escape(&t.label)
+                        )
+                    })
+                    .collect();
+                if trades != s.last_trades {
+                    if let Some(el) = element("bc-trades") {
+                        el.set_inner_html(&trades);
+                    }
+                    s.last_trades = trades;
+                }
                 if let Some(u) = element("bc-upgrade") {
                     let _ = u.style().set_property("display", if c.upgrade.is_some() { "inline-block" } else { "none" });
                     if let Some((label, ok)) = &c.upgrade {
@@ -971,6 +1007,28 @@ fn frame(s: &mut State) {
             b.set_class_name(if hud.recalled { "action on" } else { "action" });
         }
         set_text("hud-hint", &hud.hint);
+        // Material picker (Wall and Block tools).
+        let materials: String = hud
+            .materials
+            .iter()
+            .map(|m| {
+                let [r, g, b] = m.color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+                format!(
+                    r#"<button class="mat{}" data-ui="ui:{}" title="{} · {} per block"><span style="background:rgb({r},{g},{b})"></span>{}</button>"#,
+                    if m.active { " on" } else { "" },
+                    vs_game::hud::UI_MATERIAL + m.index,
+                    escape(m.name),
+                    escape(&m.cost),
+                    escape(m.name),
+                )
+            })
+            .collect();
+        if materials != s.last_materials {
+            if let Some(panel) = element("materials") {
+                panel.set_inner_html(&materials);
+            }
+            s.last_materials = materials;
+        }
         set_text(
             "hud-perf",
             &format!(

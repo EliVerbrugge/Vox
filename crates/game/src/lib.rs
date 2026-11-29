@@ -7,6 +7,7 @@
 pub mod buildings;
 pub mod commands;
 pub mod controls;
+pub mod daylight;
 pub mod determinism;
 pub mod draw;
 pub mod effects;
@@ -14,6 +15,7 @@ pub mod enemy;
 pub mod hud;
 pub mod keep;
 pub mod maps;
+pub mod materials;
 pub mod menu;
 pub mod minimap;
 pub mod military;
@@ -26,6 +28,7 @@ pub mod replica;
 pub mod save;
 pub mod stats;
 pub mod tech;
+pub mod trade;
 pub mod transport;
 pub mod storage;
 pub mod turrets;
@@ -91,6 +94,7 @@ pub(crate) fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut be
         .add_plugin(CombatPlugin)
         .add_plugin(orders::OrdersPlugin)
         .add_plugin(storage::StoragePlugin)
+        .add_plugin(trade::TradePlugin)
         .add_plugin(transport::TransportPlugin)
         .add_plugin(workers::WorkersPlugin)
         .add_plugin(turrets::TurretsPlugin)
@@ -102,6 +106,7 @@ pub(crate) fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut be
         .add_plugin(controls::ControlsPlugin)
         .add_plugin(menu::MenuPlugin)
         .add_plugin(draw::DrawPlugin)
+        .add_plugin(daylight::DaylightPlugin)
         .add_plugin(effects::EffectsPlugin)
         .add_plugin(hud::HudPlugin)
         .add_plugin(minimap::MinimapPlugin);

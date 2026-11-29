@@ -86,3 +86,64 @@ fn camps_farms_and_power() {
     assert_eq!(q.iter(&app.world).count(), workers_before + 1);
     assert!(app.world.resource::<Stockpile>().0.get(FOOD) < food_after);
 }
+
+#[test]
+fn trading_posts_swap_goods_for_gold_at_prices_that_shift_and_recover() {
+    use vs_core::NetId;
+    use vs_game::resources::GOLD;
+    use vs_game::trade::Market;
+    let mut app = vs_game::build_app();
+    hold_off_waves(&mut app);
+    vs_game::storage::add_to_keep(&mut app.world, WOOD, 200);
+    vs_game::storage::add_to_keep(&mut app.world, STONE, 40);
+    let have = |app: &App, r| app.world.resource::<Stockpile>().0.get(r);
+    run(&mut app, 0.5);
+    // No trading post, no trade.
+    let gold = have(&app, GOLD);
+    send(&mut app, PlayerCommand::Trade { post: NetId(9_999_999), resource: WOOD, buy: false });
+    run(&mut app, 0.2);
+    assert_eq!(have(&app, GOLD), gold, "nothing to trade at");
+
+    // Trading posts come with the electricity upgrade.
+    app.world.resource_mut::<vs_game::keep::Keep>().level = vs_game::keep::ELECTRICITY_LEVEL;
+    let post = place_somewhere(&mut app, BuildingKind::TradingPost, ring(8).into_iter().chain(ring(10))).expect("trading post placed");
+    for _ in 0..40 {
+        run(&mut app, 3.0);
+        if complete(&mut app, post) {
+            break;
+        }
+    }
+    assert!(complete(&mut app, post), "trading post built");
+    // Its card offers a sell and a buy button for each good.
+    app.world.resource_mut::<vs_game::controls::Controls>().selected_building = Some(post);
+    run_with_frames(&mut app, 0.1);
+    let trades = app.world.resource::<vs_game::hud::HudState>().building.as_ref().expect("card shown").trades.clone();
+    assert_eq!(trades.len(), 8);
+    assert_eq!(trades[0].label, "Sell 8 🪵 wood → 1 🪙");
+    assert!(trades[0].available && !trades[1].available, "wood to sell, no gold to buy with");
+
+    // Three sales of wood: 8, then 9, then 10 wood for a gold each.
+    let (gold, wood) = (have(&app, GOLD), have(&app, WOOD));
+    for _ in 0..3 {
+        send(&mut app, PlayerCommand::Trade { post, resource: WOOD, buy: false });
+    }
+    run(&mut app, 0.2);
+    assert_eq!(have(&app, GOLD), gold + 3);
+    assert_eq!(have(&app, WOOD), wood - 27, "each sale asks for more wood");
+    // Buying stone with one of them: 5 stone a gold.
+    let stone = have(&app, STONE);
+    send(&mut app, PlayerCommand::Trade { post, resource: STONE, buy: true });
+    run(&mut app, 0.2);
+    assert_eq!((have(&app, GOLD), have(&app, STONE)), (gold + 2, stone + 5));
+    // Can't spend gold you don't have.
+    for _ in 0..(gold + 5) {
+        send(&mut app, PlayerCommand::Trade { post, resource: IRON, buy: true });
+    }
+    run(&mut app, 0.2);
+    assert_eq!(have(&app, GOLD), 0, "bought until the gold ran out");
+
+    // Prices drift back.
+    assert_eq!(app.world.resource::<Market>().sold[0], 3);
+    run(&mut app, 50.0);
+    assert_eq!(app.world.resource::<Market>().sold[0], 0, "wood prices recovered");
+}

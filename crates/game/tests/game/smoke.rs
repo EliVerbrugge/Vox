@@ -28,7 +28,7 @@ fn workers_gather_and_build() {
     assert!(wood1 > wood0, "workers should deliver wood: {wood0} -> {wood1}");
 
     // A short wall next to the keep, built from stockpiled stone.
-    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -3), to: IVec2::new(6, 3), height: 2 });
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -3), to: IVec2::new(6, 3), height: 2, material: vs_game::materials::Material::StoneWall });
     run(&mut app, 60.0);
     let wall = app.world.resource::<Blocks>().wall;
     let world = app.world.resource::<VoxelWorld>();
@@ -91,7 +91,7 @@ fn stairs_let_workers_walk_on_walls() {
     vs_game::storage::add_to_keep(&mut app.world, STONE, 60);
     run(&mut app, 0.5);
 
-    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -3), to: IVec2::new(6, 3), height: 3 });
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -3), to: IVec2::new(6, 3), height: 3, material: vs_game::materials::Material::StoneWall });
     send(&mut app, PlayerCommand::BuildStairs { from: IVec2::new(10, 0), to: IVec2::new(6, 0) });
     run(&mut app, 90.0);
     assert_eq!(app.world.resource::<vs_game::workers::Jobs>().board.len(), 0, "wall and stairs finished");

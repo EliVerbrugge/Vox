@@ -81,7 +81,7 @@ async fn client(url: String, turns: u32, script: Vec<(u32, PlayerCommand)>, nap:
 fn script() -> Vec<(u32, PlayerCommand)> {
     vec![
         (5, PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-40, -40), max: IVec2::new(30, 30) }),
-        (20, PlayerCommand::BuildWall { from: IVec2::new(-6, -4), to: IVec2::new(-6, 4), height: 3 }),
+        (20, PlayerCommand::BuildWall { from: IVec2::new(-6, -4), to: IVec2::new(-6, 4), height: 3, material: vs_game::materials::Material::StoneWall }),
         (60, PlayerCommand::TrainWorker),
         (100, PlayerCommand::CallWave),
         (300, PlayerCommand::PlaceBuilding { kind: vs_game::buildings::BuildingKind::Pallet, column: IVec2::new(6, 6) }),

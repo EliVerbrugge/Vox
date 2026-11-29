@@ -43,6 +43,20 @@ pub struct HudState {
     pub free_workers: u32,
     /// A keep upgrade in progress: the level it leads to, progress (0..1), seconds left.
     pub keep_upgrade: Option<(u8, f32, f32)>,
+    /// Building materials to pick from while the Wall or Block tool is active (else empty).
+    pub materials: Vec<MaterialView>,
+}
+
+/// One swatch in the material picker. The UI picks it by tapping `Key::Ui(UI_MATERIAL + index)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialView {
+    pub index: u8,
+    pub name: &'static str,
+    /// sRGB colour of its sides.
+    pub color: [f32; 3],
+    /// E.g. "1 wood".
+    pub cost: String,
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -75,6 +89,10 @@ pub const UI_KEEP_UPGRADE: u8 = 213;
 pub const UI_BUILD_VEHICLE: u8 = 214;
 pub const UI_BUILDING_REPAIR: u8 = 215;
 pub const UI_BUILDING_REBUILD: u8 = 216;
+/// Trading post buttons: `UI_TRADE + good * 2` sells good (in [`crate::trade::GOODS`] order), `+ 1` buys.
+pub const UI_TRADE: u8 = 240;
+/// Material picker swatches: `UI_MATERIAL + index` in [`crate::materials::Material::ALL`].
+pub const UI_MATERIAL: u8 = 220;
 
 /// The selected building's card.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,10 +109,23 @@ pub struct BuildingView {
     pub repair: Option<(String, bool)>,
     /// Ruined turrets: the rebuild button label, and whether it can be pressed.
     pub rebuild: Option<(String, bool)>,
+    /// Trading posts: a button per trade.
+    pub trades: Vec<TradeView>,
     /// Moving mode: waiting for the player to click the new spot.
     pub moving: bool,
     /// Screen position (CSS pixels); `None` if off-screen.
     pub at: Option<[f32; 2]>,
+}
+
+/// One trade on a trading post's card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TradeView {
+    /// Tapped as `Key::Ui(code)`.
+    pub code: u8,
+    pub label: String,
+    pub buy: bool,
+    /// False if the goods (or gold) aren't there.
+    pub available: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -149,6 +180,8 @@ struct HudExtra<'w, 's> {
     damage: Res<'w, crate::enemy::BlockDamage>,
     registry: Res<'w, vs_voxel::BlockRegistry>,
     blocks: Res<'w, crate::world::Blocks>,
+    time: Res<'w, vs_core::Time>,
+    market: Res<'w, crate::trade::Market>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -190,6 +223,7 @@ fn update_hud(
         soldiers.iter().count(),
         jobs.board.len()
     );
+    let _ = write!(h.status, " · {}", crate::daylight::clock_text(extra.time.tick));
     h.keep_hp = (keep.hp, keep.max_hp);
 
     h.resources.clear();
@@ -239,6 +273,25 @@ fn update_hud(
     h.hint = format!("{} · T: train worker ({train}) · Space: build menu", controls.tool.hint());
     if let Tool::Building(k) = controls.tool {
         h.hint = format!("{} · {} · costs {}", k.description(), controls.tool.hint(), cost_text(&k.cost()));
+    }
+    h.materials.clear();
+    if matches!(controls.tool, Tool::Wall | Tool::Block) {
+        let m = controls.material;
+        h.hint = format!("{} · {} ({})", controls.tool.hint(), m.name(), cost_text(&vs_economy::Cost::of(&[m.cost()])));
+        h.materials = crate::materials::Material::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &mat)| {
+                let def = extra.registry.get(mat.block(&extra.blocks));
+                MaterialView {
+                    index: i as u8,
+                    name: mat.name(),
+                    color: def.side_color.unwrap_or(def.color),
+                    cost: cost_text(&vs_economy::Cost::of(&[mat.cost()])),
+                    active: mat == m,
+                }
+            })
+            .collect();
     }
     h.select_rect = controls.select_rect.map(|(a, b)| [a.x, a.y, b.x, b.y]);
     h.menu = menu.open.then_some(*menu);
@@ -311,6 +364,7 @@ fn update_hud(
             can_move: b.kind.footprint() == vs_core::glam::IVec2::ONE && !ruined,
             repair,
             rebuild,
+            trades: if b.kind == crate::buildings::BuildingKind::TradingPost && b.complete { trade_views(&extra.market, &stock) } else { Vec::new() },
             can_destroy: true,
             upgrade: None,
             vehicle: match b.kind {
@@ -344,6 +398,7 @@ fn update_hud(
             vehicle: None,
             repair: None,
             rebuild: None,
+            trades: Vec::new(),
             moving: false,
             at: controls.selected_screen.map(|p| [p.x, p.y]),
         });
@@ -367,7 +422,8 @@ fn update_hud(
                 Tool::Dig => ("Stone, iron and gold".into(), true),
                 Tool::Chop => ("Wood".into(), true),
                 Tool::Deconstruct => ("Refunds stone".into(), true),
-                Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge => (per_block.clone(), stock.0.get(wall_r) >= wall_n),
+                Tool::Wall | Tool::Block => ("1 stone or wood per block · M: material".into(), true),
+                Tool::Stairs | Tool::Door | Tool::Bridge => (per_block.clone(), stock.0.get(wall_r) >= wall_n),
                 Tool::Building(k) if keep.level < k.keep_level() => (format!("🔒 Needs keep level {} · {}", k.keep_level(), k.description()), false),
                 Tool::Building(k) => (format!("{} · {}", cost_text(&k.cost()), k.description()), stock.0.can_afford(&k.cost())),
             };
@@ -399,6 +455,24 @@ fn update_hud(
         adjustable: o.dig.is_some() || o.wall.is_some(),
         at: controls.pending_screen.map(|p| [p.x, p.y]),
     });
+}
+
+/// A trading post's buttons: sell and buy for each good, at today's prices.
+fn trade_views(market: &crate::trade::Market, stock: &Stockpile) -> Vec<TradeView> {
+    let gold = crate::resources::GOLD;
+    let mut v = Vec::new();
+    for (i, &(r, ..)) in crate::trade::GOODS.iter().enumerate() {
+        let (icon, name) = (resource_icon(r), crate::resources::name(r).to_lowercase());
+        let (sell, buy) = (market.sell_amount(i), market.buy_amount(i));
+        v.push(TradeView {
+            code: UI_TRADE + i as u8 * 2,
+            label: format!("Sell {sell} {icon} {name} → 1 🪙"),
+            buy: false,
+            available: stock.0.get(r) >= sell,
+        });
+        v.push(TradeView { code: UI_TRADE + i as u8 * 2 + 1, label: format!("Buy {buy} {icon} {name} ← 1 🪙"), buy: true, available: stock.0.get(gold) >= 1 });
+    }
+    v
 }
 
 pub fn resource_icon(r: vs_economy::ResourceId) -> &'static str {

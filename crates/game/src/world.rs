@@ -9,7 +9,7 @@ use vs_render::{Frustum, Instance, MeshId, RenderQueue};
 use vs_voxel::chunk::chunk_origin;
 use vs_voxel::features::{Tree, TreeParams, place_trees};
 use vs_voxel::terrain::{OreKind, OreParams, RiverParams, TerrainGen, TerrainPalette};
-use vs_voxel::{BlockDef, BlockId, BlockRegistry, ChunkPos, VoxelWorld};
+use vs_voxel::{BlockDef, BlockId, BlockRegistry, ChunkPos, Surface, VoxelWorld};
 use vs_voxel_adapters::{PaddedChunk, quads_to_mesh};
 
 use crate::FrameSet;
@@ -49,24 +49,48 @@ pub struct Blocks {
     pub sandstone: BlockId,
     /// Bridge decks and paving.
     pub stone_bricks: BlockId,
+    /// Building materials for the Wall and Block tools (see `materials.rs`).
+    pub cobblestone: BlockId,
+    pub stone_tiles: BlockId,
+    pub dark_bricks: BlockId,
+    pub sandstone_bricks: BlockId,
+    pub mossy_bricks: BlockId,
+    pub dark_planks: BlockId,
+    pub birch_planks: BlockId,
+    pub log_wall: BlockId,
 }
 
 impl Blocks {
+    /// Stone blocks the player can build with (each costs a stone).
+    pub fn stone_building(&self) -> [BlockId; 9] {
+        [self.wall, self.turret_base, self.door, self.stone_bricks, self.cobblestone, self.stone_tiles, self.dark_bricks, self.sandstone_bricks, self.mossy_bricks]
+    }
+
+    /// Wooden blocks the player can build with (each costs a wood).
+    pub fn wood_building(&self) -> [BlockId; 5] {
+        [self.planks, self.beam, self.dark_planks, self.birch_planks, self.log_wall]
+    }
+
     /// What a worker gets for digging out `b`.
     pub fn dig_yield(&self, b: BlockId) -> Option<(ResourceId, u32)> {
         match b {
-            b if b == self.stone || b == self.wall || b == self.turret_base || b == self.door => Some((STONE, 1)),
-            b if [self.slate, self.granite, self.mossy_stone, self.sandstone, self.stone_bricks].contains(&b) => Some((STONE, 1)),
+            b if b == self.stone || self.stone_building().contains(&b) => Some((STONE, 1)),
+            b if [self.slate, self.granite, self.mossy_stone, self.sandstone].contains(&b) => Some((STONE, 1)),
             b if b == self.iron_ore => Some((IRON, 1)),
             b if b == self.gold_ore => Some((GOLD, 1)),
-            b if b == self.log || b == self.planks || b == self.beam => Some((WOOD, 1)),
+            b if b == self.log || self.wood_building().contains(&b) => Some((WOOD, 1)),
             _ => None,
         }
     }
 
+    /// What one block of `b` costs to build: wood for wooden blocks, stone for the rest.
+    pub fn build_cost(&self, b: BlockId) -> (ResourceId, u32) {
+        if self.wood_building().contains(&b) { (WOOD, 1) } else { (STONE, 1) }
+    }
+
     /// Blocks the player placed (walls, stairs, buildings) — what Deconstruct takes down.
     pub fn is_player_built(&self, b: BlockId) -> bool {
-        [self.wall, self.turret_base, self.planks, self.beam, self.crop_bed, self.door, self.stone_bricks].contains(&b)
+        b == self.crop_bed || self.stone_building().contains(&b) || self.wood_building().contains(&b)
     }
 }
 
@@ -254,11 +278,11 @@ impl Plugin for WorldPlugin {
             sand: def(BlockDef::solid("sand", [0.89, 0.82, 0.58], 1)),
             iron_ore: def(BlockDef::solid("iron ore", [0.68, 0.50, 0.42], 6)),
             gold_ore: def(BlockDef::solid("gold ore", [0.95, 0.78, 0.30], 6)),
-            log: def(BlockDef::solid("log", [0.45, 0.32, 0.19], 3)),
-            wall: def(BlockDef::solid("stone wall", [0.80, 0.77, 0.70], 10)),
+            log: def(BlockDef::solid("log", [0.45, 0.32, 0.19], 3).with_surface(Surface::Bark)),
+            wall: def(BlockDef::solid("stone wall", [0.80, 0.77, 0.70], 10).with_surface(Surface::Framed)),
             keep: def(BlockDef::solid("keep", [0.72, 0.70, 0.78], 0)),
             turret_base: def(BlockDef::solid("turret base", [0.45, 0.43, 0.50], 8)),
-            planks: def(BlockDef::solid("planks", [0.74, 0.56, 0.34], 4)),
+            planks: def(BlockDef::solid("planks", [0.74, 0.56, 0.34], 4).with_surface(Surface::Planks)),
             beam: def(BlockDef::solid("beam", [0.44, 0.30, 0.18], 4)),
             crop_bed: def(BlockDef::solid("crop bed", [0.42, 0.29, 0.17], 2).with_sides([0.55, 0.40, 0.25])),
             // Drawn as swinging panels (draw.rs), not as cubes: solid but not opaque.
@@ -277,7 +301,15 @@ impl Plugin for WorldPlugin {
             granite: def(BlockDef::solid("granite", [0.66, 0.54, 0.50], 5)),
             mossy_stone: def(BlockDef::solid("mossy stone", [0.45, 0.56, 0.38], 4).with_sides([0.52, 0.55, 0.50])),
             sandstone: def(BlockDef::solid("sandstone", [0.84, 0.74, 0.52], 3)),
-            stone_bricks: def(BlockDef::solid("stone bricks", [0.62, 0.60, 0.58], 10)),
+            stone_bricks: def(BlockDef::solid("stone bricks", [0.62, 0.60, 0.58], 10).with_surface(Surface::Bricks)),
+            cobblestone: def(BlockDef::solid("cobblestone", [0.55, 0.54, 0.53], 9).with_surface(Surface::Cobbles)),
+            stone_tiles: def(BlockDef::solid("stone tiles", [0.72, 0.70, 0.66], 9).with_surface(Surface::Tiles)),
+            dark_bricks: def(BlockDef::solid("dark bricks", [0.36, 0.35, 0.39], 11).with_surface(Surface::Bricks)),
+            sandstone_bricks: def(BlockDef::solid("sandstone bricks", [0.87, 0.76, 0.55], 8).with_surface(Surface::Bricks)),
+            mossy_bricks: def(BlockDef::solid("mossy bricks", [0.47, 0.57, 0.41], 9).with_sides([0.55, 0.60, 0.50]).with_surface(Surface::Bricks)),
+            dark_planks: def(BlockDef::solid("dark planks", [0.43, 0.30, 0.20], 4).with_surface(Surface::Planks)),
+            birch_planks: def(BlockDef::solid("birch planks", [0.89, 0.79, 0.61], 4).with_surface(Surface::Planks)),
+            log_wall: def(BlockDef::solid("log wall", [0.69, 0.53, 0.35], 5).with_sides([0.47, 0.34, 0.21]).with_surface(Surface::Bark)),
         };
         let palette = TerrainPalette {
             stone: blocks.stone,

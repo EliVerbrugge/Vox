@@ -28,19 +28,45 @@ pub struct BlockDef {
     pub side_color: Option<[f32; 3]>,
     /// How many hits it takes to break; 0 = unbreakable.
     pub hardness: u8,
+    /// What its faces look like up close (a stand-in for textures).
+    pub surface: Surface,
+}
+
+/// Surface look of a block's faces. The render adapter turns it into a shader pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Surface {
+    #[default]
+    Plain,
+    /// Staggered brick courses with mortar lines.
+    Bricks,
+    /// Boards with seams.
+    Planks,
+    /// A square grid of tiles.
+    Tiles,
+    /// Irregular stones set in mortar.
+    Cobbles,
+    /// One dressed stone with a bevelled edge.
+    Framed,
+    /// Vertical bark ridges.
+    Bark,
 }
 
 impl BlockDef {
     pub const fn solid(name: &'static str, color: [f32; 3], hardness: u8) -> Self {
-        Self { name, solid: true, opaque: true, liquid: false, color, side_color: None, hardness }
+        Self { name, solid: true, opaque: true, liquid: false, color, side_color: None, hardness, surface: Surface::Plain }
     }
 
     pub const fn liquid(name: &'static str, color: [f32; 3]) -> Self {
-        Self { name, solid: false, opaque: true, liquid: true, color, side_color: None, hardness: 0 }
+        Self { name, solid: false, opaque: true, liquid: true, color, side_color: None, hardness: 0, surface: Surface::Plain }
     }
 
     pub const fn with_sides(mut self, side_color: [f32; 3]) -> Self {
         self.side_color = Some(side_color);
+        self
+    }
+
+    pub const fn with_surface(mut self, surface: Surface) -> Self {
+        self.surface = surface;
         self
     }
 }
@@ -61,6 +87,7 @@ impl BlockRegistry {
                 color: [0.0; 3],
                 side_color: None,
                 hardness: 0,
+                surface: Surface::Plain,
             }],
         }
     }

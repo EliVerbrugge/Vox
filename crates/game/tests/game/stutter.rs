@@ -139,7 +139,7 @@ fn busy_game_spikes() {
     send(&mut app, PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-60, 20), max: IVec2::new(0, 80) });
     send(&mut app, PlayerCommand::DigArea { min: IVec2::new(10, -6), max: IVec2::new(20, 6), floor: ground - 3 });
     send(&mut app, PlayerCommand::DigArea { min: IVec2::new(-24, -6), max: IVec2::new(-12, 6), floor: ground - 2 });
-    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(-8, 12), to: IVec2::new(8, 12), height: 2 });
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(-8, 12), to: IVec2::new(8, 12), height: 2, material: vs_game::materials::Material::StoneWall });
     send(&mut app, PlayerCommand::CallWave);
 
     let (mut ticks, mut frames) = (Stats::default(), Stats::default());

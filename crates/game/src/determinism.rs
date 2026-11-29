@@ -182,7 +182,7 @@ pub fn script(app: &mut App) -> Vec<(u64, PlayerCommand)> {
     vec![
         (1, PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-40, -40), max: IVec2::new(23, 23) }),
         (30, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(12, 3), floor }),
-        (60, PlayerCommand::BuildWall { from: IVec2::new(-6, -4), to: IVec2::new(-6, 4), height: 3 }),
+        (60, PlayerCommand::BuildWall { from: IVec2::new(-6, -4), to: IVec2::new(-6, 4), height: 3, material: crate::materials::Material::StoneWall }),
         (90, PlayerCommand::PlaceBuilding { kind: BuildingKind::Farm, column: IVec2::new(8, 8) }),
         (120, PlayerCommand::CallWave),
         (150, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Frost), column: IVec2::new(4, -8) }),
@@ -197,7 +197,7 @@ pub fn script(app: &mut App) -> Vec<(u64, PlayerCommand)> {
         (3600, PlayerCommand::DefendSpot { units: vec![NetId(4), NetId(5)], at: IVec2::new(-8, 8) }),
         (4500, PlayerCommand::Designate { kind: DesignationKind::Deconstruct, min: IVec2::new(-6, -4), max: IVec2::new(-6, -2) }),
         (6000, PlayerCommand::CallWave),
-        (9000, PlayerCommand::BuildWall { from: IVec2::new(-12, -6), to: IVec2::new(-12, 6), height: 2 }),
+        (9000, PlayerCommand::BuildWall { from: IVec2::new(-12, -6), to: IVec2::new(-12, 6), height: 2, material: crate::materials::Material::StoneWall }),
         (12000, PlayerCommand::CallWave),
         (15000, PlayerCommand::TrainWorker),
     ]

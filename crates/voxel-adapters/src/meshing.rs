@@ -1,7 +1,8 @@
 #![allow(clippy::disallowed_methods)] // colour conversion for rendering only: not simulation state
 use vs_core::glam::{IVec3, UVec3};
 use vs_mesh::{Material, Quad, Volume};
-use vs_render::{MeshData, Vertex};
+use vs_render::{MeshData, Pattern, Vertex};
+use vs_voxel::Surface;
 use vs_voxel::chunk::chunk_origin;
 use vs_voxel::{BlockId, BlockRegistry, CHUNK_SIZE, ChunkPos, VoxelWorld};
 
@@ -85,6 +86,18 @@ pub const WATER_ALPHA: u8 = 200;
 /// Occlusion level (0..=3) to the AO factor stored in the vertex (0..=127).
 const AO_CURVE: [i8; 4] = [52, 82, 106, 127];
 
+fn pattern(s: Surface) -> Pattern {
+    match s {
+        Surface::Plain => Pattern::Plain,
+        Surface::Bricks => Pattern::Bricks,
+        Surface::Planks => Pattern::Planks,
+        Surface::Tiles => Pattern::Tiles,
+        Surface::Cobbles => Pattern::Cobbles,
+        Surface::Framed => Pattern::Framed,
+        Surface::Bark => Pattern::Bark,
+    }
+}
+
 fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
@@ -98,7 +111,7 @@ pub fn quads_to_mesh(quads: &[Quad], registry: &BlockRegistry) -> MeshData {
         let def = registry.get(BlockId(q.material));
         let srgb = if q.face.axis() == 1 { def.color } else { def.side_color.unwrap_or(def.color) };
         let c = srgb.map(|v| (srgb_to_linear(v).clamp(0.0, 1.0) * 255.0).round() as u8);
-        let alpha = if def.liquid { WATER_ALPHA } else { 255 };
+        let alpha = if def.liquid { WATER_ALPHA } else { pattern(def.surface).alpha() };
         let n = q.face.normal();
         let base = mesh.vertices.len() as u32;
         let verts = q.vertices();

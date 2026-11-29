@@ -12,6 +12,28 @@ pub struct Vertex {
     pub color: [u8; 4],
 }
 
+/// A procedural pattern drawn on a surface (a stand-in for textures). It travels in an opaque
+/// vertex's alpha: 255 is plain, `255 - n` is pattern `n`. (Alpha below 230 means water.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Pattern {
+    #[default]
+    Plain = 0,
+    Bricks = 1,
+    Planks = 2,
+    Tiles = 3,
+    Cobbles = 4,
+    Framed = 5,
+    Bark = 6,
+}
+
+impl Pattern {
+    /// The vertex alpha that selects this pattern.
+    pub const fn alpha(self) -> u8 {
+        255 - self as u8
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct MeshData {
     pub vertices: Vec<Vertex>,

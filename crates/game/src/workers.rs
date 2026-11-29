@@ -726,9 +726,13 @@ pub fn build_door(world: &mut World, from: IVec2, to: IVec2) {
     plan_and_post(world, "Doorway", |_| {}, |p| p.door_targets(from, to).into_iter().map(|(t, b)| WorkJob::Build(t, b)).collect());
 }
 
-pub fn build_wall(world: &mut World, from: IVec2, to: IVec2, height: i32) {
-    let wall = world.resource::<Blocks>().wall;
-    let label = if height == 1 { "Blocks" } else { "Wall" };
+pub fn build_wall(world: &mut World, from: IVec2, to: IVec2, height: i32, material: crate::materials::Material) {
+    let wall = material.block(world.resource::<Blocks>());
+    let label = match (height, material) {
+        (1, _) => "Blocks",
+        (_, crate::materials::Material::StoneWall) => "Wall",
+        (_, m) => m.name(),
+    };
     plan_and_post(world, label, |_| {}, |p| p.wall_targets(from, to, height).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
 }
 
@@ -948,7 +952,7 @@ pub(crate) fn worker_ai(
         if w.stuck > 1.5 {
             w.stuck = 0.0;
             w.repaths += 1;
-            let goal = task_goal(w.task, w.carrying, &jobs, &forest, &stores, &sites, pos);
+            let goal = task_goal(w.task, w.carrying, &jobs, &forest, &stores, &sites, &blocks, pos);
             w.path = goal.and_then(|g| nav.find_path(pos, g)).unwrap_or_default();
             if w.repaths > 3 {
                 abandon(w, &mut jobs, tick);
@@ -1015,14 +1019,14 @@ pub(crate) fn worker_ai(
                     None => {
                         let on = |o: &crate::orders::Order| busy.get(&o.id).copied().unwrap_or(0);
                         let take = |o: &crate::orders::Order| {
-                            jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, dig_tops))
+                            jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, dig_tops, &blocks))
                         };
                         let list = &ctx.priorities.list;
                         list.iter().filter(|o| on(o) < o.reserved.min(o.cap.unwrap_or(u32::MAX))).find_map(take).or_else(|| list.iter().filter(|o| o.cap.is_none_or(|cap| on(o) < cap)).find_map(take))
                     }
                         .or_else(|| {
                             jobs.board.find_nearest_where(pos, tick, |j| {
-                                !ctx.priorities.contains(j.group) && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, dig_tops)
+                                !ctx.priorities.contains(j.group) && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, dig_tops, &blocks)
                             })
                         }),
                 };
@@ -1033,7 +1037,7 @@ pub(crate) fn worker_ai(
                     let data = jobs.board.get(id).unwrap().data;
                     let fetch = matches!(data, WorkJob::Build(..) | WorkJob::Supply(..)) && carrying.is_none();
                     let task = if fetch { Task::Fetch(id) } else { Task::Work(id) };
-                    match task_goal(task, carrying, &jobs, &forest, &stores, &sites, pos).and_then(|g| nav.find_path(pos, g)) {
+                    match task_goal(task, carrying, &jobs, &forest, &stores, &sites, &blocks, pos).and_then(|g| nav.find_path(pos, g)) {
                         Some(path) => {
                             jobs.board.claim(id, agent);
                             *busy.entry(jobs.board.get(id).map_or(0, |j| j.group)).or_default() += 1;
@@ -1059,7 +1063,7 @@ pub(crate) fn worker_ai(
                         }
                     }
                 } else if carrying.is_some() {
-                    let path = task_goal(Task::Deliver, carrying, &jobs, &forest, &stores, &sites, pos)
+                    let path = task_goal(Task::Deliver, carrying, &jobs, &forest, &stores, &sites, &blocks, pos)
                         .and_then(|g| nav.find_path(pos, g))
                         .unwrap_or_default();
                     start(w, Task::Deliver, path);
@@ -1092,6 +1096,10 @@ pub(crate) fn worker_ai(
                     // Walls need their whole block's worth; supply trips take what's there.
                     let (r, n, partial) = match jobs.board.get(id).map(|j| j.data) {
                         Some(WorkJob::Supply(_, r, n)) => (r, n, true),
+                        Some(WorkJob::Build(_, b)) => {
+                            let (r, n) = blocks.build_cost(b);
+                            (r, n, false)
+                        }
                         _ => (wall_cost().0, wall_cost().1, false),
                     };
                     let got = stores
@@ -1101,7 +1109,7 @@ pub(crate) fn worker_ai(
                         .map_or(0, |(mut s, ..)| s.take(r, n));
                     if got > 0 {
                         w.carrying = Some((r, got));
-                        let goal = task_goal(Task::Work(id), w.carrying, &jobs, &forest, &stores, &sites, pos);
+                        let goal = task_goal(Task::Work(id), w.carrying, &jobs, &forest, &stores, &sites, &blocks, pos);
                         let path = goal.and_then(|g| nav.find_path(pos, g)).unwrap_or_default();
                         start(w, Task::Work(id), path);
                     } else {
@@ -1167,7 +1175,7 @@ pub(crate) fn worker_ai(
                                 world.set(p, block);
                                 w.blocked = 0.0;
                                 // Stone set into a river sinks a foundation down to the bed.
-                                if block == blocks.wall {
+                                if blocks.stone_building().contains(&block) {
                                     let mut q = p - IVec3::Y;
                                     while q.y > p.y - 16 && reg.is_liquid(world.get(q)) && !jobs.reserved.contains(&q) {
                                         world.set(q, block);
@@ -1249,7 +1257,7 @@ pub(crate) fn worker_ai(
                     w.carrying = (left > 0).then_some((r, left));
                     w.task = Task::Idle;
                 } else if w.path.is_empty() {
-                    let goal = task_goal(Task::Deliver, w.carrying, &jobs, &forest, &stores, &sites, pos);
+                    let goal = task_goal(Task::Deliver, w.carrying, &jobs, &forest, &stores, &sites, &blocks, pos);
                     if goal.is_none() {
                         // No room for it anywhere: drop it (it's lost) and get back to work.
                         // The HUD tells the player to build pallets.
@@ -1314,13 +1322,14 @@ impl DigTops {
 
 /// Can this job be started now? `stock` is what's spendable, `stored` what's physically in
 /// storage (supply trips pick up goods demands have already claimed).
-fn job_ready(job: &WorkJob, group: u32, world: &VoxelWorld, reg: &BlockRegistry, stock: &Stockpile, stored: &vs_economy::Stock, dig_tops: &DigTops) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn job_ready(job: &WorkJob, group: u32, world: &VoxelWorld, reg: &BlockRegistry, stock: &Stockpile, stored: &vs_economy::Stock, dig_tops: &DigTops, blocks: &Blocks) -> bool {
     match *job {
         WorkJob::Dig(p) => dig_tops.ready(p, group),
         WorkJob::Chop(_) | WorkJob::Harvest(_) => true,
         WorkJob::Construct(p, _) => supported(world, reg, p),
-        WorkJob::Build(p, _) => {
-            let (r, n) = wall_cost();
+        WorkJob::Build(p, b) => {
+            let (r, n) = blocks.build_cost(b);
             supported(world, reg, p) && stock.0.get(r) >= n && stored.get(r) >= n
         }
         WorkJob::Supply(_, r, _) => stored.get(r) > 0,
@@ -1339,6 +1348,7 @@ fn work_time(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry) -> f32 {
 type StoreQuery<'w, 's> = Query<'w, 's, (&'static mut Store, &'static Position, &'static NetId), Without<Worker>>;
 
 /// Where a worker should walk for `task`.
+#[allow(clippy::too_many_arguments)]
 fn task_goal(
     task: Task,
     carrying: Option<(ResourceId, u32)>,
@@ -1346,6 +1356,7 @@ fn task_goal(
     forest: &Forest,
     stores: &StoreQuery,
     sites: &std::collections::BTreeMap<NetId, (IVec3, i32)>,
+    blocks: &Blocks,
     from: Vec3,
 ) -> Option<Goal> {
     // The nearest store that passes `ok` (ties: lowest id).
@@ -1364,6 +1375,10 @@ fn task_goal(
         }
         Task::Fetch(id) => match jobs.board.get(id)?.data {
             WorkJob::Supply(_, r, _) => nearest(&|s| s.items.get(r) > 0),
+            WorkJob::Build(_, b) => {
+                let (r, n) = blocks.build_cost(b);
+                nearest(&|s| s.items.get(r) >= n)
+            }
             _ => {
                 let (r, n) = wall_cost();
                 nearest(&|s| s.items.get(r) >= n)
