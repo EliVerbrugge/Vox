@@ -250,7 +250,8 @@ pub struct ControlsPlugin;
 
 impl Plugin for ControlsPlugin {
     fn build(&self, app: &mut App) {
-        let focus = app.world.resource::<Keep>().center();
+        let local = app.world.resource::<crate::players::LocalPlayer>().0;
+        let focus = app.world.resource::<crate::players::PerPlayer<Keep>>()[local].center();
         app.world.insert_resource(RtsCamera { focus, yaw: 0.6, pitch: 0.95, distance: 48.0 });
         app.world.insert_resource(Controls {
             tool: Tool::Select,
@@ -580,7 +581,7 @@ pub struct PlannerParams<'w> {
     blocks: Res<'w, Blocks>,
     nav: Res<'w, Navigation>,
     forest: Res<'w, Forest>,
-    keep: Res<'w, Keep>,
+    keep: crate::players::Mine<'w, Keep>,
     jobs: Res<'w, Jobs>,
 }
 
@@ -610,7 +611,7 @@ pub fn tool_input(
     menu: Res<Menu>,
     workers: Query<(Entity, &Position, &CharacterBody, &NetId), With<crate::military::Selectable>>,
     soldiers: Query<(), With<crate::military::Soldier>>,
-    keep: Res<Keep>,
+    keep: crate::players::Mine<Keep>,
     buildings_q: Query<(&Building, &NetId)>,
     orders: Res<crate::workers::WorkerOrders>,
 ) {
@@ -915,7 +916,7 @@ pub fn tool_input(
 }
 
 /// Keep the approval bubble attached to its spot in the world as the camera moves.
-fn place_bubble(input: Res<Input>, rq: Res<RenderQueue>, keep: Res<Keep>, mut controls: ResMut<Controls>, buildings: Query<(&Building, &NetId)>) {
+fn place_bubble(input: Res<Input>, rq: Res<RenderQueue>, keep: crate::players::Mine<Keep>, mut controls: ResMut<Controls>, buildings: Query<(&Building, &NetId)>) {
     let vp = view_proj(&rq, &input);
     controls.pending_screen = controls.pending.as_ref().and_then(|o| world_to_screen(vp, &input, o.anchor));
     let sel = controls.selected_building;

@@ -24,6 +24,7 @@ use crate::orders::Orders;
 use crate::military::{Friendly, Selectable, Soldier};
 use crate::stats::GameStats;
 use crate::keep::Keep;
+use crate::players::{Owner, PerPlayer, PlayerId};
 use crate::storage::{Demand, Store};
 use crate::nav::{Goal, Navigation};
 use crate::buildings::{Building, Farm, harvest_yield};
@@ -46,7 +47,8 @@ pub enum WorkJob {
 }
 
 /// The job board plus the set of voxels already designated (so designations don't duplicate).
-#[derive(Resource, Default, serde::Serialize, serde::Deserialize)]
+/// (One per player, in `PerPlayer<Jobs>`.)
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Jobs {
     pub board: JobBoard<WorkJob>,
     /// Lookup only (never iterated), so a HashSet doesn't affect determinism.
@@ -144,8 +146,8 @@ pub enum Task {
     Recall,
 }
 
-/// Standing orders for all workers.
-#[derive(Resource, Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+/// Standing orders for a player's workers (in `PerPlayer<WorkerOrders>`).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorkerOrders {
     /// Everyone shelters in the keep (and stays there) while true.
     pub recall: bool,
@@ -233,35 +235,31 @@ pub struct WorkersPlugin;
 
 impl Plugin for WorkersPlugin {
     fn build(&self, app: &mut App) {
-        app.world.init_resource::<Jobs>();
-        {
-            let keep = app.world.resource::<Keep>();
-            let orders = WorkerOrders {
-                recall: false,
-                keep_column: IVec2::new(keep.base.x, keep.base.z),
-                keep_radius: keep.half + 1,
-            };
-            app.world.insert_resource(orders);
-        }
+        let keeps = app.world.resource::<PerPlayer<Keep>>().clone();
+        app.world.insert_resource(PerPlayer::<Jobs>::new(keeps.len()));
+        let orders = keeps.0.iter().map(|keep| WorkerOrders { recall: false, keep_column: IVec2::new(keep.base.x, keep.base.z), keep_radius: keep.half + 1 }).collect();
+        app.world.insert_resource(PerPlayer::<WorkerOrders>(orders));
         app.world.init_resource::<PhysicsConfig>();
-        let keep = app.world.resource::<Keep>().clone();
-        for i in 0..START_WORKERS {
-            let a = i as f32 / START_WORKERS as f32 * std::f32::consts::TAU;
-            let p = keep.spawn_point(a);
-            spawn_worker(&mut app.world, p);
+        for (player, keep) in keeps.iter() {
+            for i in 0..START_WORKERS {
+                let a = i as f32 / START_WORKERS as f32 * std::f32::consts::TAU;
+                let p = keep.spawn_point(a);
+                spawn_worker(&mut app.world, player, p);
+            }
         }
         app.fixed.add_systems(worker_ai.in_set(SimSet::Act));
         app.fixed.add_systems((validate_jobs, worker_deaths).in_set(SimSet::Cleanup));
     }
 }
 
-fn spawn_worker(world: &mut World, near: Vec3) {
+fn spawn_worker(world: &mut World, owner: PlayerId, near: Vec3) {
     let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
     let pos = Vec3::new(near.x, ground + 0.05, near.z);
     let id = world.resource_mut::<NetIds>().allocate();
     world.spawn((
         Worker::new(),
         id,
+        Owner(owner),
         Friendly,
         Selectable,
         CharacterBody::new(pos, WORKER_HALF),

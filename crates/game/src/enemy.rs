@@ -13,6 +13,7 @@ use vs_voxel_adapters::VoxelGeometry;
 
 use crate::SimSet;
 use crate::keep::Keep;
+use crate::players::{PerPlayer, PlayerId};
 use crate::nav::Navigation;
 use crate::effects::Effects;
 use crate::maps::GameConfig;
@@ -113,7 +114,7 @@ fn wave_director(
     mut commands: Commands,
     time: Res<Time>,
     mut waves: ResMut<Waves>,
-    keep: Res<Keep>,
+    keeps: Res<PerPlayer<Keep>>,
     nav: Res<Navigation>,
     mut rng: ResMut<Rng>,
     mut fx: ResMut<Effects>,
@@ -124,10 +125,11 @@ fn wave_director(
 ) {
     let settings = &config.enemies;
     let dt = time.fixed_dt;
-    if keep.destroyed() {
+    if keeps.0.iter().all(Keep::destroyed) {
         waves.phase = WavePhase::GameOver;
         return;
     }
+    let keep = &keeps[PlayerId(0)];
     waves.phase = match waves.phase {
         WavePhase::Intermission { remaining } if remaining - dt <= 0.0 => {
             waves.wave += 1;
@@ -142,7 +144,7 @@ fn wave_director(
             let nth = settings.wave_size(waves.wave).saturating_sub(left);
             let archer = settings.is_archer(waves.wave, nth);
             let hp = settings.wave_hp(waves.wave) * if archer { ARCHER_HEALTH } else { 1.0 };
-            spawn_enemy(&mut commands, &keep, &nav, &mut rng, hp, archer, corner, config.world.spawn_radius, &mut fx, ids.allocate());
+            spawn_enemy(&mut commands, keep, &nav, &mut rng, hp, archer, corner, config.world.spawn_radius, &mut fx, ids.allocate());
             WavePhase::Spawning { left: left - 1, timer: 0.5 }
         }
         WavePhase::Spawning { left, timer } => WavePhase::Spawning { left, timer: timer - dt },
@@ -204,7 +206,7 @@ fn enemy_ai(
     nav: Res<Navigation>,
     mut world: ResMut<VoxelWorld>,
     registry: Res<BlockRegistry>,
-    mut keep: ResMut<Keep>,
+    mut keeps: ResMut<PerPlayer<Keep>>,
     mut damage: ResMut<BlockDamage>,
     mut q: Query<(&mut Enemy, &mut CharacterBody, &mut Position, &Status, &NetId), Without<Worker>>,
     mut workers: Friendlies,
@@ -236,6 +238,8 @@ fn enemy_ai(
     let mut digs: Vec<IVec3> = Vec::new();
     for (mut enemy, mut body, mut position, status, _) in &mut q {
         let here = Vec2::new(body.position.x, body.position.z);
+        let target = target_keep(&keeps, body.position);
+        let keep = &mut keeps[target];
         enemy.attack_cooldown -= dt;
         let mut wish = Vec2::ZERO;
 
@@ -245,7 +249,7 @@ fn enemy_ai(
                 keep.hp = (keep.hp - settings.damage * KEEP_DAMAGE_FACTOR).max(0.0);
                 enemy.attack_cooldown = ATTACK_INTERVAL;
             }
-        } else if enemy.ranged && archer_shoots(&mut enemy, &body, &world, &registry, &mut keep, &mut workers, &pillars, &mut digs, &mut fx, settings) {
+        } else if enemy.ranged && archer_shoots(&mut enemy, &body, &world, &registry, keep, &mut workers, &pillars, &mut digs, &mut fx, settings) {
             // Standing still and shooting.
         } else {
             // Hit a worker in reach, otherwise march.
@@ -459,4 +463,12 @@ fn enemy_deaths(
             commands.entity(e).despawn();
         }
     }
+}
+
+/// The keep an enemy goes for: the nearest one still standing (any, once all have fallen).
+fn target_keep(keeps: &PerPlayer<Keep>, at: Vec3) -> PlayerId {
+    keeps
+        .iter()
+        .min_by(|(pa, a), (pb, b)| a.destroyed().cmp(&b.destroyed()).then(a.distance_xz(at).total_cmp(&b.distance_xz(at))).then(pa.cmp(pb)))
+        .map_or(PlayerId(0), |(p, _)| p)
 }

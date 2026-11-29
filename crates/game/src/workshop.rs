@@ -53,8 +53,8 @@ impl Upgrade {
     }
 }
 
-/// Upgrade levels bought so far.
-#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Upgrade levels a player has bought (in `PerPlayer<TurretUpgrades>`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TurretUpgrades {
     pub damage: u8,
     pub range: u8,
@@ -95,7 +95,8 @@ pub struct WorkshopPlugin;
 
 impl Plugin for WorkshopPlugin {
     fn build(&self, app: &mut App) {
-        app.world.init_resource::<TurretUpgrades>();
+        let n = crate::players::count(&app.world);
+        app.world.insert_resource(crate::players::PerPlayer::<TurretUpgrades>::new(n));
         app.fixed.add_systems(upgrade_turrets.in_set(SimSet::Cleanup));
     }
 }

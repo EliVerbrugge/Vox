@@ -16,12 +16,12 @@ pub fn name(r: ResourceId) -> &'static str {
     ALL.iter().find(|(id, _)| *id == r).map_or("?", |(_, n)| n)
 }
 
-/// Resources delivered to drop-off buildings.
-#[derive(Resource, Debug, Default, serde::Serialize, serde::Deserialize)]
+/// A player's resources (in `PerPlayer<Stockpile>`): what can be spent, and everything produced.
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Stockpile(pub Stock, pub Produced);
 
 /// Everything ever delivered (for end-of-game stats).
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Produced(Stock);
 
 impl Produced {
@@ -66,6 +66,7 @@ impl Plugin for ResourcesPlugin {
         stock.add(STONE, 30);
         stock.add(WOOD, 40);
         stock.add(FOOD, 40);
-        app.world.insert_resource(Stockpile(stock, Produced::default()));
+        let n = crate::players::count(&app.world);
+        app.world.insert_resource(crate::players::PerPlayer((0..n).map(|_| Stockpile(stock.clone(), Produced::default())).collect()));
     }
 }

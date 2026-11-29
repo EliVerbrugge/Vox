@@ -28,7 +28,8 @@ pub struct Order {
     pub permanent: bool,
 }
 
-#[derive(Resource, Debug, Clone, serde::Serialize, serde::Deserialize)]
+/// A player's job panel (in `PerPlayer<Orders>`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Orders {
     /// Highest priority first.
     pub list: Vec<Order>,
@@ -185,7 +186,8 @@ pub struct OrdersPlugin;
 
 impl Plugin for OrdersPlugin {
     fn build(&self, app: &mut App) {
-        app.world.init_resource::<Orders>();
+        let n = crate::players::count(&app.world);
+        app.world.insert_resource(crate::players::PerPlayer::<Orders>::new(n));
         app.fixed.add_systems((count_workforce, retire_finished).chain().in_set(SimSet::Cleanup));
     }
 }

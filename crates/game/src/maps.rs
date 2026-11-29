@@ -22,6 +22,9 @@ pub struct GameConfig {
     pub map: MapChoice,
     pub enemies: EnemySettings,
     pub world: WorldSettings,
+    /// Players in the match (0 or 1: single player). See `players::count`.
+    #[serde(default)]
+    pub players: u8,
 }
 
 /// The shape of the generated world. Part of the config (and of save games) so a saved game
@@ -309,6 +312,8 @@ pub struct ConfigWire {
     pub map: MapWire,
     pub enemies: EnemySettings,
     pub world: WorldSettings,
+    #[serde(default)]
+    pub players: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -323,7 +328,7 @@ impl From<&GameConfig> for ConfigWire {
             MapChoice::RiverValley => MapWire::RiverValley,
             MapChoice::Painted(m) => MapWire::Painted(m.to_digits()),
         };
-        Self { map, enemies: c.enemies, world: c.world }
+        Self { map, enemies: c.enemies, world: c.world, players: c.players }
     }
 }
 
@@ -334,6 +339,6 @@ impl ConfigWire {
             MapWire::RiverValley => MapChoice::RiverValley,
             MapWire::Painted(d) => MapChoice::Painted(painted_from_digits(d).ok_or("damaged painted map")?),
         };
-        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized() })
+        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized(), players: self.players.min(8) })
     }
 }

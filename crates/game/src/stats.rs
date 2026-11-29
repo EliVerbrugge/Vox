@@ -8,7 +8,8 @@ use crate::enemy::Waves;
 use crate::keep::Keep;
 use crate::resources::{ALL, Stockpile};
 
-#[derive(Resource, Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+/// A player's game so far (in `PerPlayer<GameStats>`).
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GameStats {
     pub workers_trained: u32,
     pub workers_lost: u32,
@@ -26,7 +27,8 @@ pub struct StatsPlugin;
 
 impl Plugin for StatsPlugin {
     fn build(&self, app: &mut App) {
-        app.world.init_resource::<GameStats>();
+        let n = crate::players::count(&app.world);
+        app.world.insert_resource(crate::players::PerPlayer::<GameStats>::new(n));
         app.fixed.add_systems(end_game.in_set(SimSet::Cleanup));
     }
 }

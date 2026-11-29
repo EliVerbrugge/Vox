@@ -9,6 +9,7 @@ use vs_economy::Cost;
 use vs_voxel::{BlockRegistry, VoxelWorld};
 
 use crate::SimSet;
+use crate::players::{Owner, PerPlayer, PlayerId};
 use crate::resources::{GOLD, IRON, STONE, WOOD};
 use crate::storage::{Demand, DemandAction, Store};
 use crate::world::{Blocks, WorldBounds};
@@ -22,7 +23,8 @@ pub const LOGISTICS_LEVEL: u8 = 3;
 pub const UPGRADE_SECS: f32 = 45.0;
 const UPGRADE_HP: f32 = 100.0;
 
-#[derive(Resource, Debug, Clone, serde::Serialize, serde::Deserialize)]
+/// A player's keep (in `PerPlayer<Keep>`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Keep {
     /// Centre column, lowest keep block.
     pub base: IVec3,
@@ -183,38 +185,46 @@ impl Plugin for KeepPlugin {
         // The keep's cellar starts with the game's starting goods.
         let mut cellar = Store::multi(u32::MAX, crate::storage::CELLAR_CAPACITY, keep.half as f32 + 0.5);
         cellar.items = app.world.resource::<crate::resources::Stockpile>().0.clone();
-        app.world.spawn((KeepBuilding, id, cellar, Position(keep.center())));
-        app.world.insert_resource(keep);
+        app.world.spawn((KeepBuilding, id, cellar, Position(keep.center()), Owner(PlayerId(0))));
+        app.world.insert_resource(PerPlayer(vec![keep]));
     }
 }
 
 /// Command handler: order the next keep upgrade if affordable. The goods are brought to the
 /// keep (instantly from its own cellar); the upgrade starts when they're all there.
-pub fn upgrade(world: &mut World) {
-    let keep = world.resource::<Keep>();
+pub fn upgrade(world: &mut World, player: PlayerId) {
+    let Some(keep) = world.resource::<PerPlayer<Keep>>().get(player) else { return };
     if keep.upgrading.is_some() || keep.destroyed() {
         return;
     }
     let Some((cost, _)) = keep.next_upgrade() else { return };
     let pending = {
         let mut q = world.query::<&Demand>();
-        q.iter(world).any(|d| d.action == DemandAction::UpgradeKeep)
+        let mut q = world.query::<(&Demand, &Owner)>();
+        q.iter(world).any(|(d, o)| d.action == DemandAction::UpgradeKeep && o.0 == player)
     };
     if !pending {
-        let (site, radius) = crate::storage::keep_site(world);
-        crate::storage::request(world, &cost, site, radius, DemandAction::UpgradeKeep);
+        let (site, radius) = crate::storage::keep_site(world, player);
+        crate::storage::request(world, player, &cost, site, radius, DemandAction::UpgradeKeep);
     }
 }
 
 /// The upgrade's goods have arrived: start building it.
-pub fn start_upgrade(world: &mut World) {
-    let mut keep = world.resource_mut::<Keep>();
+pub fn start_upgrade(world: &mut World, player: PlayerId) {
+    let mut keeps = world.resource_mut::<PerPlayer<Keep>>();
+    let Some(keep) = keeps.get_mut(player) else { return };
     if keep.upgrading.is_none() && keep.next_upgrade().is_some() {
         keep.upgrading = Some(UPGRADE_SECS);
     }
 }
 
-fn finish_upgrades(time: Res<Time>, blocks: Res<Blocks>, mut keep: ResMut<Keep>, mut world: ResMut<VoxelWorld>) {
+fn finish_upgrades(time: Res<Time>, blocks: Res<Blocks>, mut keeps: ResMut<PerPlayer<Keep>>, mut world: ResMut<VoxelWorld>) {
+    for (_, keep) in keeps.iter_mut() {
+        finish_upgrade(&time, &blocks, keep, &mut world);
+    }
+}
+
+fn finish_upgrade(time: &Time, blocks: &Blocks, keep: &mut Keep, world: &mut VoxelWorld) {
     let Some(left) = keep.upgrading else { return };
     let left = left - time.fixed_dt;
     if left > 0.0 {
@@ -225,7 +235,7 @@ fn finish_upgrades(time: Res<Time>, blocks: Res<Blocks>, mut keep: ResMut<Keep>,
     keep.level = (keep.level + 1).min(MAX_LEVEL);
     keep.max_hp += UPGRADE_HP;
     keep.hp += UPGRADE_HP;
-    for (p, id) in keep.blocks(&blocks) {
+    for (p, id) in keep.blocks(blocks) {
         if world.get(p) != id {
             world.set(p, id);
         }
