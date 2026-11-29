@@ -1,10 +1,11 @@
 //! Headless runs of the full game, driven only through player commands. Catches ECS access
 //! conflicts and logic bugs without a browser or GPU.
 
+use crate::support::*;
 use bevy_ecs::query::With;
 use vs_core::App;
 use vs_core::glam::IVec2;
-use vs_game::commands::{CommandQueue, DesignationKind, PlayerCommand};
+use vs_game::commands::{DesignationKind, PlayerCommand};
 use vs_game::enemy::{Enemy, Waves};
 use vs_game::keep::Keep;
 use vs_game::resources::{STONE, Stockpile, WOOD};
@@ -13,17 +14,6 @@ use vs_game::turrets::TurretKind;
 use vs_game::world::Blocks;
 use vs_physics::CharacterBody;
 use vs_voxel::VoxelWorld;
-
-fn run(app: &mut App, seconds: f32) {
-    let dt = 1.0 / 60.0;
-    for _ in 0..(seconds / dt) as usize {
-        app.update(dt);
-    }
-}
-
-fn send(app: &mut App, c: PlayerCommand) {
-    app.world.resource_mut::<CommandQueue>().push(c);
-}
 
 #[test]
 fn workers_gather_and_build() {

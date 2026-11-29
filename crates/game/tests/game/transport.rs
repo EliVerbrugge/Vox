@@ -1,50 +1,16 @@
 //! Carts and boats haul goods in bulk, automatically.
 
+use crate::support::*;
 use bevy_ecs::query::With;
 use vs_core::glam::{IVec2, Vec2};
 use vs_core::{App, NetId, Position};
-use vs_game::buildings::{Building, BuildingKind};
-use vs_game::commands::{CommandQueue, PlayerCommand};
+use vs_game::buildings::BuildingKind;
+use vs_game::commands::PlayerCommand;
 use vs_game::keep::KeepBuilding;
 use vs_game::nav::Navigation;
 use vs_game::resources::{STONE, WOOD};
 use vs_game::storage::{Demand, Store, add_to_keep};
 use vs_game::transport::{Boat, Cart, Leg};
-
-fn run(app: &mut App, seconds: f32) {
-    for _ in 0..(seconds * 60.0) as usize {
-        app.update(1.0 / 60.0);
-    }
-}
-
-fn send(app: &mut App, c: PlayerCommand) {
-    app.world.resource_mut::<CommandQueue>().push(c);
-}
-
-fn buildings(app: &mut App, kind: BuildingKind) -> Vec<(NetId, Building)> {
-    let mut q = app.world.query::<(&NetId, &Building)>();
-    let mut v: Vec<_> = q.iter(&app.world).filter(|(_, b)| b.kind == kind).map(|(n, b)| (*n, b.clone())).collect();
-    v.sort_by_key(|(n, _)| *n);
-    v
-}
-
-/// Try to place `kind` at each column in turn until one sticks; returns its id.
-fn place_somewhere(app: &mut App, kind: BuildingKind, columns: impl IntoIterator<Item = IVec2>) -> Option<NetId> {
-    let before = buildings(app, kind).len();
-    for column in columns {
-        send(app, PlayerCommand::PlaceBuilding { kind, column });
-        run(app, 0.1);
-        let now = buildings(app, kind);
-        if now.len() > before {
-            return now.last().map(|(n, _)| *n);
-        }
-    }
-    None
-}
-
-fn complete(app: &mut App, id: NetId) -> bool {
-    buildings(app, BuildingKind::Pallet).into_iter().chain(buildings(app, BuildingKind::CartDepot)).chain(buildings(app, BuildingKind::Dock)).any(|(n, b)| n == id && b.complete)
-}
 
 fn store_of(app: &mut App, id: NetId) -> Store {
     let mut q = app.world.query::<(&NetId, &Store)>();
@@ -55,18 +21,6 @@ fn fill(app: &mut App, id: NetId, r: vs_economy::ResourceId, n: u32) {
     let mut q = app.world.query::<(&NetId, &mut Store)>();
     let (_, mut s) = q.iter_mut(&mut app.world).find(|(i, _)| **i == id).unwrap();
     s.items.add(r, n);
-}
-
-fn ring(r: i32) -> Vec<IVec2> {
-    let mut v = Vec::new();
-    for z in -r..=r {
-        for x in -r..=r {
-            if x.abs().max(z.abs()) == r {
-                v.push(IVec2::new(x, z));
-            }
-        }
-    }
-    v
 }
 
 #[test]
@@ -81,17 +35,6 @@ fn carts_haul_far_goods_home_and_take_big_supply_runs() {
     // A pallet far from the keep, filled with stone (as if miners had brought it there).
     let far = place_somewhere(&mut app, BuildingKind::Pallet, ring(34).into_iter().step_by(3)).expect("far pallet placed");
     run(&mut app, 60.0);
-    for kind in [BuildingKind::CartDepot, BuildingKind::Pallet] {
-        for (n, b) in buildings(&mut app, kind) {
-        }
-    }
-    {
-        let mut q = app.world.query::<&Demand>();
-        for d in q.iter(&app.world) {
-        }
-        for (_, j) in app.world.resource::<vs_game::workers::Jobs>().board.iter() {
-        }
-    }
     assert!(complete(&mut app, depot) && complete(&mut app, far), "depot and pallet built");
     fill(&mut app, far, STONE, 120);
 

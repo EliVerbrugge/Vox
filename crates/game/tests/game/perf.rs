@@ -1,5 +1,5 @@
 //! Startup and rendering-side timings. Opt-in benchmarks (they measure, not assert):
-//! `cargo test --release -p vs-game --test perf -- --ignored --nocapture --test-threads=1`
+//! `cargo tg -- --ignored perf:: --nocapture --test-threads=1`
 
 use std::time::Instant;
 #[test]

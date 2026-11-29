@@ -1,0 +1,80 @@
+//! Helpers every test uses: running the game, issuing commands, placing and finding buildings.
+//! Add a helper here when a second test file needs it; keep one-file helpers in their file.
+
+#![allow(dead_code)] // not every test module uses every helper
+
+use vs_core::App;
+use vs_core::NetId;
+use vs_core::glam::IVec2;
+use vs_game::buildings::{Building, BuildingKind};
+use vs_game::commands::{CommandQueue, PlayerCommand};
+
+/// Simulate `seconds` of play: the simulation ticks only (none while paused), without drawing,
+/// so tests stay fast. Use [`run_with_frames`] when a test reads what's drawn or shown (the HUD,
+/// the camera, controls).
+pub fn run(app: &mut App, seconds: f32) {
+    for _ in 0..(seconds * vs_game::FIXED_HZ) as usize {
+        if !app.world.resource::<vs_core::SimControl>().paused {
+            app.run_tick();
+        }
+    }
+}
+
+/// Play `seconds` like the browser does: 60 frames a second, each drawing, with the
+/// simulation's ticks in between.
+pub fn run_with_frames(app: &mut App, seconds: f32) {
+    for _ in 0..(seconds * 60.0) as usize {
+        app.update(1.0 / 60.0);
+    }
+}
+
+/// Issue a player command (it runs on the next tick).
+pub fn send(app: &mut App, c: PlayerCommand) {
+    app.world.resource_mut::<CommandQueue>().push(c);
+}
+
+/// Buildings of one kind, in `NetId` order.
+pub fn buildings(app: &mut App, kind: BuildingKind) -> Vec<(NetId, Building)> {
+    let mut q = app.world.query::<(&NetId, &Building)>();
+    let mut v: Vec<_> = q.iter(&app.world).filter(|(_, b)| b.kind == kind).map(|(n, b)| (*n, b.clone())).collect();
+    v.sort_by_key(|(n, _)| *n);
+    v
+}
+
+/// Try to place `kind` at each column in turn until one sticks; returns its id.
+pub fn place_somewhere(app: &mut App, kind: BuildingKind, columns: impl IntoIterator<Item = IVec2>) -> Option<NetId> {
+    let before = buildings(app, kind).len();
+    for column in columns {
+        send(app, PlayerCommand::PlaceBuilding { kind, column });
+        run(app, 0.1);
+        let now = buildings(app, kind);
+        if now.len() > before {
+            return now.last().map(|(n, _)| *n);
+        }
+    }
+    None
+}
+
+/// Is the building with this id finished?
+pub fn complete(app: &mut App, id: NetId) -> bool {
+    let mut q = app.world.query::<(&NetId, &Building)>();
+    q.iter(&app.world).any(|(n, b)| *n == id && b.complete)
+}
+
+/// Columns at distance `r` from the keep (a square ring, row by row): spots to try placing at.
+pub fn ring(r: i32) -> Vec<IVec2> {
+    let mut v = Vec::new();
+    for z in -r..=r {
+        for x in -r..=r {
+            if x.abs().max(z.abs()) == r {
+                v.push(IVec2::new(x, z));
+            }
+        }
+    }
+    v
+}
+
+/// No waves for the rest of the test (an undefended keep falls to the first one).
+pub fn hold_off_waves(app: &mut App) {
+    app.world.resource_mut::<vs_game::enemy::Waves>().phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+}

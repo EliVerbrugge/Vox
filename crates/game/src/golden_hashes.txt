@@ -1,4 +1,4 @@
-# regenerate: UPDATE_GOLDEN_HASHES=1 cargo test --release -p vs-game --test determinism
+# regenerate: UPDATE_GOLDEN_HASHES=1 cargo tg determinism
 c31619f0eb74b73f
 5e84d1730c150eb7
 778cc384d0454b3d

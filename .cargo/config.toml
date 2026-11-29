@@ -1,0 +1,13 @@
+# Short commands for the usual loop. See AGENTS.md ("Commands") and .claude/skills/.
+#
+# Native tests and lints build into target/test, so they never wait on the dev server's wasm
+# build (cargo locks a whole target directory while it builds).
+[alias]
+# Every test in the workspace, optimised but quick to build (all game tests run in parallel).
+t = "test --profile fast --workspace --target-dir target/test"
+# Just the game's integration tests, e.g. `cargo tg water` or `cargo tg -- --ignored saves::`.
+tg = "test --profile fast -p vs-game --test game --target-dir target/test"
+# Does the browser build compile?
+cw = "check -p vs-web --target wasm32-unknown-unknown"
+# Lints, as CI would run them.
+lint = "clippy --workspace --all-targets --target-dir target/test"

@@ -217,7 +217,7 @@ pub const CHECK_EVERY: u64 = 900;
 
 /// The expected hash stream of the standard check (native build). Every platform must
 /// reproduce it exactly. Regenerate it only when the simulation changes on purpose:
-/// `UPDATE_GOLDEN_HASHES=1 cargo test --release -p vs-game --test determinism`.
+/// `UPDATE_GOLDEN_HASHES=1 cargo tg determinism`.
 pub const GOLDEN: &str = include_str!("golden_hashes.txt");
 
 pub fn golden() -> Vec<u64> {

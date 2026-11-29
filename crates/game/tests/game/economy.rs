@@ -1,25 +1,15 @@
 //! Economy tier 2, end to end: buildings get built by workers and do their jobs.
 
+use crate::support::*;
 use bevy_ecs::entity::Entity;
 use vs_combat::Turret;
 use vs_core::App;
 use vs_core::glam::IVec2;
 use vs_game::buildings::{Building, BuildingKind};
-use vs_game::commands::{CommandQueue, PlayerCommand};
+use vs_game::commands::PlayerCommand;
 use vs_game::storage::Store;
 use vs_game::resources::{FOOD, IRON, STONE, Stockpile, WOOD};
 use vs_game::turrets::TurretKind;
-
-fn run(app: &mut App, seconds: f32) {
-    let dt = 1.0 / 60.0;
-    for _ in 0..(seconds / dt) as usize {
-        app.update(dt);
-    }
-}
-
-fn send(app: &mut App, c: PlayerCommand) {
-    app.world.resource_mut::<CommandQueue>().push(c);
-}
 
 fn buildings(app: &mut App) -> Vec<(Entity, Building)> {
     let mut q = app.world.query::<(Entity, &Building)>();

@@ -2,9 +2,11 @@
 target = "crates/web/index.html"
 dist = "dist"
 
-# Rebuild when any crate changes, not just the web shell.
+# Rebuild when any crate changes, not just the web shell (tests and the native server aren't
+# part of the browser build, so editing them doesn't trigger one).
 [watch]
 watch = ["crates", "Cargo.toml"]
+ignore = ["crates/*/tests", "crates/server", "crates/game/src/bin"]
 
 [serve]
 addresses = ["127.0.0.1"]

@@ -1,17 +1,12 @@
 //! Save-game compatibility: every file in `tests/saves/` (one per released format, plus the
 //! pre-semver legacy format) must keep loading in every later build.
 
+use crate::support::*;
 use vs_core::{App, NetId};
 use vs_core::glam::IVec2;
 use vs_game::commands::{CommandQueue, PlayerCommand};
 use vs_game::maps::{EnemySettings, GameConfig};
 use vs_game::save::{self, Version};
-
-fn run(app: &mut App, seconds: f32) {
-    for _ in 0..(seconds * 60.0) as usize {
-        app.update(1.0 / 60.0);
-    }
-}
 
 fn fixtures() -> Vec<(String, String)> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/saves");
@@ -90,7 +85,7 @@ fn enemy_settings_shape_the_waves() {
     assert_eq!(back.world.resource::<GameConfig>().enemies, enemies);
 }
 
-/// Run with `cargo test -p vs-game --test saves -- --ignored` after a format change (minor bump)
+/// Run with `cargo tg -- --ignored saves::write_fixture` after a format change (minor bump)
 /// to add the new version's fixture. Commit it; never regenerate an existing one.
 #[test]
 #[ignore]

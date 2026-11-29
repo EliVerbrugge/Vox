@@ -1,25 +1,16 @@
 //! Storage and logistics: goods live in stores (keep cellar, camps, pallets); spending sends
 //! workers to fetch them.
 
+use crate::support::*;
 use bevy_ecs::query::With;
 use vs_core::App;
 use vs_core::glam::IVec2;
 use vs_game::buildings::{Building, BuildingKind};
-use vs_game::commands::{CommandQueue, DesignationKind, PlayerCommand};
+use vs_game::commands::{DesignationKind, PlayerCommand};
 use vs_game::keep::KeepBuilding;
 use vs_game::resources::{FOOD, STONE, Stockpile, WOOD};
 use vs_game::storage::{Demand, PALLET_CAPACITY, Store};
 use vs_game::workers::Worker;
-
-fn run(app: &mut App, seconds: f32) {
-    for _ in 0..(seconds * 60.0) as usize {
-        app.update(1.0 / 60.0);
-    }
-}
-
-fn send(app: &mut App, c: PlayerCommand) {
-    app.world.resource_mut::<CommandQueue>().push(c);
-}
 
 fn cellar(app: &mut App) -> Store {
     let mut q = app.world.query_filtered::<&Store, With<KeepBuilding>>();

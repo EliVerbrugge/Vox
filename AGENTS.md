@@ -48,7 +48,7 @@ WebGPU, with a focus on performance and physics.
   - Read `Time` (fixed tick) only. `FrameTime` is wall-clock time for presentation.
   - Refer to units across the wire and in job claims by `NetId`, never `Entity`. Break ties
     (nearest target, equal distances) by `NetId`.
-  - `cargo test -p vs-game --test determinism` replays a scripted command log and checks the
+  - `cargo tg determinism` replays a scripted command log and checks the
     state-hash stream. `?mode=hashcheck` runs the same session in the browser; its printed
     hashes must match the native test's `HASHES` line.
 - **Built for scale:** hundreds of workers, thousands of enemies, and a camera that sees many
@@ -139,8 +139,13 @@ Rust lives in `%USERPROFILE%\.cargo\bin` (it may not be on PATH in every shell).
 - Run in the browser: `trunk serve` from the repo root → http://127.0.0.1:8080 (serves with the
   COOP/COEP headers from `Trunk.toml`). Needs a WebGPU browser; pointer lock needs a real browser
   tab, not an embedded preview.
-- Tests (native, headless, includes a full-game smoke test): `cargo test --workspace`
-- Web compile check: `cargo check -p vs-web --target wasm32-unknown-unknown`
+- Tests (native, headless, includes a full-game smoke test): `cargo t` (all; aliases in
+  `.cargo/config.toml`), `cargo tg <filter>` (the game's integration tests, e.g. `cargo tg water`).
+  They build into `target/test` with the `fast` profile, so a rebuild after an edit takes seconds
+  and never waits on the dev server's wasm build.
+- Lints: `cargo lint`. Web compile check: `cargo cw`.
+- Writing or updating tests: the `game-tests` skill (`.claude/skills/game-tests`). Checking a
+  change in the game UI: the `verify-in-browser` skill.
 - Multiplayer locally: `cargo run --release -p vs-server -- --players 2` (port 9000), then
   open `?mode=mp` in two tabs (or Multiplayer on the main menu).
 - Version control: local git repo on `main`. Commit finished, tested pieces of work.
@@ -156,7 +161,7 @@ them, and newer builds must keep loading older saves.
   migration to `save::MIGRATIONS` that rewrites older JSON into the new shape. Fill new
   fields with what older games actually had (e.g. `EnemySettings::LEGACY`), not new defaults.
   Never edit a released migration.
-- **New fixture:** after the bump, run `cargo test -p vs-game --test saves -- --ignored` to
+- **New fixture:** after the bump, run `cargo tg -- --ignored saves::write_fixture` to
   write `crates/game/tests/saves/<version>.json`, and commit it. Never regenerate a fixture.
   Every fixture must keep loading (`tests/saves.rs`).
 - Saves from a newer major/minor version are refused with a message; newer patches load.
@@ -198,7 +203,7 @@ new kind of state needs special handling.
 session. The native test, `cargo run -p vs-game --bin hashcheck` and `?mode=hashcheck` in the
 browser all compare against it. When the simulation changes on purpose (new rules, new
 defaults), regenerate it with
-`UPDATE_GOLDEN_HASHES=1 cargo test --release -p vs-game --test determinism`, then check the
+`UPDATE_GOLDEN_HASHES=1 cargo tg determinism`, then check the
 browser page still says PASS.
 
 ## Engineering conventions

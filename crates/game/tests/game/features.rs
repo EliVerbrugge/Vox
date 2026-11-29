@@ -1,11 +1,12 @@
 //! Recall/heal, doorways, layer-by-layer digging and game over.
 
+use crate::support::*;
 use bevy_ecs::entity::Entity;
 use bevy_ecs::query::With;
 use vs_combat::Health;
 use vs_core::glam::{IVec2, IVec3, Vec3};
 use vs_core::{App, SimControl};
-use vs_game::commands::{CommandQueue, PlayerCommand};
+use vs_game::commands::PlayerCommand;
 use vs_game::hud::HudState;
 use vs_game::keep::Keep;
 use vs_game::nav::{Goal, Navigation};
@@ -15,17 +16,6 @@ use vs_game::workers::Worker;
 use vs_game::world::Blocks;
 use vs_physics::CharacterBody;
 use vs_voxel::VoxelWorld;
-
-fn run(app: &mut App, seconds: f32) {
-    let dt = 1.0 / 60.0;
-    for _ in 0..(seconds / dt) as usize {
-        app.update(dt);
-    }
-}
-
-fn send(app: &mut App, c: PlayerCommand) {
-    app.world.resource_mut::<CommandQueue>().push(c);
-}
 
 fn workers(app: &mut App) -> Vec<Entity> {
     let mut q = app.world.query_filtered::<Entity, With<Worker>>();
@@ -208,9 +198,9 @@ fn save_games_round_trip_and_keep_playing() {
 #[test]
 fn losing_the_keep_ends_the_game() {
     let mut app = vs_game::build_app();
-    run(&mut app, 1.0);
+    run_with_frames(&mut app, 1.0);
     app.world.resource_mut::<Keep>().hp = 0.0;
-    run(&mut app, 1.0);
+    run_with_frames(&mut app, 1.0);
     assert!(app.world.resource::<GameStats>().over);
     assert!(app.world.resource::<SimControl>().paused, "simulation stops");
     let rows = app.world.resource::<HudState>().game_over.clone().expect("end screen data");
@@ -340,7 +330,7 @@ fn clicking_the_keep_opens_its_upgrade_card() {
     use vs_game::controls::{Controls, world_to_screen};
     let mut app = vs_game::build_app();
     app.world.resource_mut::<Input>().viewport = vs_core::glam::Vec2::new(1280.0, 720.0);
-    run(&mut app, 0.5);
+    run_with_frames(&mut app, 0.5);
     // Where the keep's middle is on screen.
     let keep = app.world.resource::<Keep>().clone();
     let at = {

@@ -1,0 +1,22 @@
+//! All of vs-game's integration tests, as one test binary: the game is linked once, and every
+//! test runs in parallel with the others (`cargo t`, see `.cargo/config.toml`).
+//!
+//! Run one area with a filter, e.g. `cargo t water` or `cargo t -- features::doorways`.
+//! Shared helpers live in `support`; see `.claude/skills/game-tests` for how tests are written.
+
+mod support;
+
+mod determinism;
+mod economy;
+mod enemy_ai;
+mod features;
+mod logistics;
+mod meshing;
+mod perf;
+mod replica;
+mod saves;
+mod smoke;
+mod stutter;
+mod transport;
+mod water;
+mod worldgen_compat;

@@ -89,7 +89,7 @@ soldiers and trading. Single player keeps working and stays deterministic.
    - **Status (0.2.0): done except running it in more places.** The 10-minute check
      (`determinism::run_check`) compares against the committed golden stream
      (`crates/game/src/golden_hashes.txt`) in three places: the native test
-     (`cargo test -p vs-game --test determinism`), the headless binary
+     (`cargo tg determinism`), the headless binary
      (`cargo run -p vs-game --bin hashcheck`, exit code 1 on a desync), and the browser
      (`?mode=hashcheck`, prints PASS/FAIL). Verified in Chromium (wasm32).
    - **Still to run:** Firefox (not installed on the dev machine), and wasmtime/node via

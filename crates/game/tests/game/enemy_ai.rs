@@ -1,17 +1,12 @@
 //! Enemy movement: they must reach the keep whatever the player digs.
 
+use crate::support::*;
 use vs_core::App;
 use vs_core::glam::IVec3;
 use vs_game::commands::{CommandQueue, PlayerCommand};
 use vs_game::keep::Keep;
 use vs_game::maps::{EnemySettings, GameConfig};
 use vs_voxel::{BlockId, VoxelWorld};
-
-fn run(app: &mut App, seconds: f32) {
-    for _ in 0..(seconds * 60.0) as usize {
-        app.update(1.0 / 60.0);
-    }
-}
 
 /// A moat `depth` deep around the keep, between square radii `inner..=outer`.
 fn dig_moat(app: &mut App, inner: i32, outer: i32, depth: i32) {

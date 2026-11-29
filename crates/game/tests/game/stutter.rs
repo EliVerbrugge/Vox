@@ -1,7 +1,7 @@
 //! Frame-time spikes in a busy game: workers chopping and digging, a big wave marching in from
 //! the map corners and breaking blocks. Measures (not asserts) every tick and frame, with the
 //! time of each ECS system (the `profile` feature turns on bevy's per-system tracing spans):
-//! `cargo test --release -p vs-game --features profile --test stutter -- --ignored --nocapture`
+//! `cargo tg --features profile -- --ignored stutter:: --nocapture --test-threads=1`
 //! (`STUTTER_SECONDS=60` for a shorter run).
 #![cfg(feature = "profile")]
 

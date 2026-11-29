@@ -1,18 +1,13 @@
 //! Flowing water: channels from rivers flood what they reach, dams stop runoff, and a world
 //! nobody touches stays as generated.
 
+use crate::support::*;
 use vs_core::App;
 use vs_core::glam::{IVec2, IVec3};
 use vs_game::keep::Keep;
 use vs_game::nav::Navigation;
 use vs_game::world::{Blocks, WATER_LEVEL};
 use vs_voxel::{BlockId, VoxelWorld};
-
-fn run(app: &mut App, seconds: f32) {
-    for _ in 0..(seconds * 60.0) as usize {
-        app.update(1.0 / 60.0);
-    }
-}
 
 /// Dig out column (x, z) from `floor` up to the sky.
 fn dig(app: &mut App, x: i32, z: i32, floor: i32) {
