@@ -526,15 +526,16 @@ fn trained_workers_step_out_beside_the_keep_not_onto_it() {
     let mut app = vs_game::build_app();
     vs_game::storage::add_to_keep(&mut app.world, FOOD, 400);
     run(&mut app, 0.5);
-    // Train one at a time at different moments: each picks a different spot around the keep.
-    for _ in 0..16 {
+    // Train one at a time at different moments (up to the keep's room for 10): each picks a
+    // different spot around the keep.
+    for _ in 0..4 {
         send(&mut app, PlayerCommand::TrainWorker);
         run(&mut app, 0.37);
     }
     let keep = app.world.resource::<Keep>().clone();
     let mut q = app.world.query_filtered::<&CharacterBody, With<Worker>>();
     let bodies: Vec<Vec3> = q.iter(&app.world).map(|b| b.position).collect();
-    assert_eq!(bodies.len(), 6 + 16);
+    assert_eq!(bodies.len(), 6 + 4);
     for p in bodies {
         assert!(keep.distance_xz(p) > 0.5, "worker at {p:?} is outside the keep's footprint");
         assert!(p.y < keep.base.y as f32 + 1.5, "worker at {p:?} is on the ground, not the roof");
@@ -689,4 +690,42 @@ fn every_map_template_uses_the_current_terrain() {
         let config = vs_game::maps::GameConfig { map: p.map, ..Default::default() };
         assert_eq!(config.world.terrain_features, 3, "{} uses terrain generation 3", p.name);
     }
+}
+
+#[test]
+fn the_keep_houses_ten_and_houses_make_room_for_more() {
+    use vs_game::buildings::{Building, BuildingKind};
+    use vs_game::resources::{FOOD, WOOD};
+    let mut app = vs_game::build_app();
+    vs_game::storage::add_to_keep(&mut app.world, FOOD, 140);
+    vs_game::storage::add_to_keep(&mut app.world, WOOD, 40);
+    vs_game::storage::add_to_keep(&mut app.world, STONE, 20);
+    run(&mut app, 0.5);
+    let pop = |app: &mut App| vs_game::population::of(&mut app.world);
+    assert_eq!(pop(&mut app).cap, 10, "the keep has room for 10");
+    // Asking for six more than the six there are: only four fit.
+    for _ in 0..6 {
+        send(&mut app, PlayerCommand::TrainWorker);
+    }
+    run(&mut app, 20.0);
+    let p = pop(&mut app);
+    assert_eq!(p.units + p.queued, 10, "trained up to the cap: {p:?}");
+    send(&mut app, PlayerCommand::TrainWorker);
+    run(&mut app, 2.0);
+    assert_eq!(pop(&mut app).units + pop(&mut app).queued, 10, "no room for an eleventh");
+
+    // A house: five more.
+    for column in [IVec2::new(8, 8), IVec2::new(-9, 8), IVec2::new(8, -9), IVec2::new(-9, -9)] {
+        send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::House, column });
+        run(&mut app, 0.2);
+        if app.world.query::<&Building>().iter(&app.world).any(|b| b.kind == BuildingKind::House) {
+            break;
+        }
+    }
+    run(&mut app, 60.0);
+    assert!(app.world.query::<&Building>().iter(&app.world).any(|b| b.kind == BuildingKind::House && b.complete), "house built");
+    assert_eq!(pop(&mut app).cap, 15);
+    send(&mut app, PlayerCommand::TrainWorker);
+    run(&mut app, 10.0);
+    assert_eq!(pop(&mut app).units, 11, "room for more now");
 }

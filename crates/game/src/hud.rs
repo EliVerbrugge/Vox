@@ -143,8 +143,9 @@ impl Plugin for HudPlugin {
 #[allow(clippy::too_many_arguments)]
 /// More of what the HUD reads (bundled: a system takes at most 16 parameters).
 #[derive(bevy_ecs::system::SystemParam)]
-struct HudExtra<'w> {
+struct HudExtra<'w, 's> {
     power: Res<'w, vs_power::PowerStats>,
+    demands: Query<'w, 's, &'static crate::storage::Demand>,
     damage: Res<'w, crate::enemy::BlockDamage>,
     registry: Res<'w, vs_voxel::BlockRegistry>,
     blocks: Res<'w, crate::world::Blocks>,
@@ -200,6 +201,13 @@ fn update_hud(
         name: "Power (supply / demand)",
         value: format!("{:.0}/{:.0}", extra.power.supply, extra.power.demand),
         warn: extra.power.unmet > 0.0,
+    });
+    let pop = crate::population::count(workers.iter().count() + soldiers.iter().count(), buildings.iter().map(|(b, ..)| b), extra.demands.iter());
+    h.resources.push(ResourceView {
+        icon: "🏠",
+        name: "Population (workers and soldiers; the keep has room for 10, each house 5 more)",
+        value: format!("{}/{}", pop.units + pop.queued, pop.cap),
+        warn: !pop.has_room(),
     });
     h.game_over = stats.over.then(|| crate::stats::summary(&stats, &waves, &stock, workers.iter().count()));
 
@@ -373,8 +381,8 @@ fn update_hud(
         icon: "👷",
         name: "Train worker",
         group: "Units",
-        detail: format!("{} · T", cost_text(&tc)),
-        available: stock.0.can_afford(&tc),
+        detail: if pop.has_room() { format!("{} · T", cost_text(&tc)) } else { "No room: build houses".to_string() },
+        available: stock.0.can_afford(&tc) && pop.has_room(),
     });
     h.tools.push(ToolView {
         index: UI_RECRUIT_SOLDIER,
@@ -382,8 +390,8 @@ fn update_hud(
         icon: "🗡️",
         name: "Recruit soldier",
         group: "Units",
-        detail: format!("{} · Y", cost_text(&rc)),
-        available: stock.0.can_afford(&rc),
+        detail: if pop.has_room() { format!("{} · Y", cost_text(&rc)) } else { "No room: build houses".to_string() },
+        available: stock.0.can_afford(&rc) && pop.has_room(),
     });
     h.pending = controls.pending.as_ref().map(|o| PendingView {
         text: o.summary.clone(),

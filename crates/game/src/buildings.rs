@@ -38,6 +38,8 @@ pub enum BuildingKind {
     CartDepot,
     /// On the shore: stores goods and builds boats that ferry them along the water.
     Dock,
+    /// Room for more workers and soldiers (raises the population cap).
+    House,
 }
 
 impl BuildingKind {
@@ -51,6 +53,7 @@ impl BuildingKind {
             Self::Pallet => "Pallet",
             Self::CartDepot => "Cart depot",
             Self::Dock => "Dock",
+            Self::House => "House",
         }
     }
 
@@ -66,6 +69,7 @@ impl BuildingKind {
             Self::Pallet => "📦",
             Self::CartDepot => "🛒",
             Self::Dock => "⚓",
+            Self::House => "🏠",
         }
     }
 
@@ -81,6 +85,7 @@ impl BuildingKind {
             Self::Pallet => "Stores up to 200 of one resource",
             Self::CartDepot => "Builds carts: 40 goods per trip, hauled automatically",
             Self::Dock => "On the shore: stores goods; builds boats that ferry 200 at a time",
+            Self::House => "Room for 5 more workers or soldiers",
         }
     }
 
@@ -94,6 +99,7 @@ impl BuildingKind {
             Self::Pallet => Cost::of(&[(WOOD, 5)]),
             Self::CartDepot => Cost::of(&[(WOOD, 40), (STONE, 10)]),
             Self::Dock => Cost::of(&[(WOOD, 30), (STONE, 10)]),
+            Self::House => Cost::of(&[(WOOD, 20), (STONE, 5)]),
         }
     }
 
@@ -113,7 +119,7 @@ impl BuildingKind {
             Self::LumberCamp | Self::MiningCamp => IVec2::new(3, 3),
             Self::Farm => IVec2::new(4, 4),
             Self::Windmill | Self::Turret(_) | Self::Pallet => IVec2::ONE,
-            Self::CartDepot | Self::Dock => IVec2::new(2, 2),
+            Self::CartDepot | Self::Dock | Self::House => IVec2::new(2, 2),
         }
     }
 
@@ -162,6 +168,16 @@ impl BuildingKind {
             Self::Turret(_) => {
                 out.push((IVec3::ZERO, b.turret_base));
                 out.push((IVec3::Y, b.turret_base));
+            }
+            Self::House => {
+                // A little cabin: plank walls two high under a dark beam roof.
+                for z in 0..2 {
+                    for x in 0..2 {
+                        out.push((IVec3::new(x, 0, z), b.planks));
+                        out.push((IVec3::new(x, 1, z), b.planks));
+                        out.push((IVec3::new(x, 2, z), b.beam));
+                    }
+                }
             }
         }
         out
@@ -521,6 +537,8 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building) {
         BuildingKind::Farm => {
             ent.insert(Farm::default());
         }
+        // Houses only count (see `population_cap`).
+        BuildingKind::House => {}
         BuildingKind::Windmill => {
             ent.insert((Windmill, PowerNode { produce: WINDMILL_POWER, consume: 0.0, radius: WINDMILL_RANGE }));
         }

@@ -1,0 +1,49 @@
+//! How many workers and soldiers there may be: the keep has room for [`KEEP_ROOM`], and each
+//! finished house for [`HOUSE_ROOM`] more. Training and recruiting stop at the cap (units
+//! already waiting to be trained count too).
+
+use bevy_ecs::prelude::*;
+
+use crate::buildings::{Building, BuildingKind};
+use crate::storage::{Demand, DemandAction};
+
+/// Units the keep has room for.
+pub const KEEP_ROOM: u32 = 10;
+/// Units each finished house adds room for.
+pub const HOUSE_ROOM: u32 = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Population {
+    /// Workers and soldiers there are.
+    pub units: u32,
+    /// Waiting to be trained or recruited (their goods are on the way).
+    pub queued: u32,
+    pub cap: u32,
+}
+
+impl Population {
+    /// Room for one more (counting those on the way)?
+    pub fn has_room(&self) -> bool {
+        self.units + self.queued < self.cap
+    }
+}
+
+/// The cap with this many finished houses.
+pub fn cap(houses: usize) -> u32 {
+    KEEP_ROOM + HOUSE_ROOM * houses as u32
+}
+
+/// Counts from what a system can see (the HUD uses this).
+pub fn count<'a>(units: usize, buildings: impl Iterator<Item = &'a Building>, demands: impl Iterator<Item = &'a Demand>) -> Population {
+    let houses = buildings.filter(|b| b.kind == BuildingKind::House && b.complete).count();
+    let queued = demands.filter(|d| matches!(d.action, DemandAction::TrainWorker | DemandAction::RecruitSoldier)).count();
+    Population { units: units as u32, queued: queued as u32, cap: cap(houses) }
+}
+
+/// The population of a game right now.
+pub fn of(world: &mut World) -> Population {
+    let units = world.query_filtered::<(), Or<(With<crate::workers::Worker>, With<crate::military::Soldier>)>>().iter(world).count();
+    let mut b = world.query::<&Building>();
+    let mut d = world.query::<&Demand>();
+    count(units, b.iter(world), d.iter(world))
+}

@@ -19,6 +19,7 @@ pub mod minimap;
 pub mod military;
 pub mod nav;
 pub mod orders;
+pub mod population;
 pub mod resources;
 pub mod rng;
 pub mod replica;

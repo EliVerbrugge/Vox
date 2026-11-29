@@ -777,6 +777,10 @@ pub fn order_move(world: &mut World, units: &[NetId], to: IVec2) {
 
 /// Command handler: train a worker at the keep once its food is there.
 pub fn train(world: &mut World) {
+    if !crate::population::of(world).has_room() {
+        log::info!("No room for another worker: build houses");
+        return;
+    }
     let (site, radius) = crate::storage::keep_site(world);
     crate::storage::request(world, &train_cost(), site, radius, crate::storage::DemandAction::TrainWorker);
 }

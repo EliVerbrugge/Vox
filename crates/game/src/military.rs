@@ -96,6 +96,10 @@ impl Plugin for MilitaryPlugin {
 /// Command handler: recruit a soldier at the keep if affordable. The soldier appears once the
 /// goods are at the keep (at once if they're in its cellar).
 pub fn recruit(world: &mut World) {
+    if !crate::population::of(world).has_room() {
+        log::info!("No room for another soldier: build houses");
+        return;
+    }
     let (site, radius) = crate::storage::keep_site(world);
     crate::storage::request(world, &recruit_cost(), site, radius, crate::storage::DemandAction::RecruitSoldier);
 }
