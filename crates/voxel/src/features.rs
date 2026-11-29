@@ -82,7 +82,8 @@ pub fn place_trees(world: &mut VoxelWorld, terrain: &TerrainGen, p: &TreeParams,
                 continue;
             }
             let col = terrain.column(x, z);
-            if col.river || world.get(IVec3::new(x, col.height, z)) != p.soil {
+            // (Not under an arch or a caprock ledge.)
+            if col.river || col.band.is_some() || world.get(IVec3::new(x, col.height, z)) != p.soil {
                 continue;
             }
             let trunk_height = 4 + (hash2(x, z, seed ^ 3) * 3.0) as i32;
@@ -189,7 +190,8 @@ pub fn place_cave_entrances(world: &mut VoxelWorld, terrain: &TerrainGen, min: I
 /// the edge, a curtain of water down the cliff, and a pool at its foot. Returns the lip of each.
 pub fn place_waterfalls(world: &mut VoxelWorld, terrain: &TerrainGen, water: BlockId, min: IVec3, max: IVec3, clear: Option<ClearArea>) -> Vec<IVec3> {
     // Feature style 2 has far fewer (one candidate per much bigger cell, and a lower chance).
-    let (cell, chance) = if terrain.features >= 2 { (128, 0.35) } else { (48, 0.7) };
+    // Generation 4 has more again: its mesa cliffs make plenty of edges to fall from.
+    let (cell, chance) = if terrain.features >= 4 { (96, 0.6) } else if terrain.features >= 2 { (128, 0.35) } else { (48, 0.7) };
     const MIN_DROP: i32 = 6;
     let seed = terrain.seed ^ 0xFA11;
     let mut out = Vec::new();

@@ -61,12 +61,44 @@ fn generation_2_worlds_never_change() {
 }
 
 #[test]
-fn current_world_generation_is_pinned() {
-    use vs_game::maps::GameConfig;
-    assert_eq!(GameConfig::default().world.terrain_features, 3);
-    let fp = fingerprint(&GameConfig::default());
-    assert_eq!(fp, CURRENT, "terrain generation 3 changed: once released, existing saves would break (fingerprint {fp:#x})");
+fn generation_3_worlds_never_change() {
+    use vs_game::maps::{GameConfig, WorldSettings};
+    let world = WorldSettings { terrain_features: 3, ..Default::default() };
+    assert_eq!(fingerprint(&GameConfig { world, ..Default::default() }), 0x9ee6ee58c52198e6, "terrain generation 3 (varied ground) changed: existing saves would break");
 }
 
-/// Recorded for generation 3 (varied ground). Never change it once released.
-const CURRENT: u64 = 0x9ee6ee58c52198e6;
+#[test]
+fn current_world_generation_is_pinned() {
+    use vs_game::maps::GameConfig;
+    assert_eq!(GameConfig::default().world.terrain_features, 4);
+    let fp = fingerprint(&GameConfig::default());
+    assert_eq!(fp, CURRENT, "terrain generation 4 changed: once released, existing saves would break (fingerprint {fp:#x})");
+}
+
+/// Recorded for generation 4 (mesas, arches, lakes). Never change it once released.
+const CURRENT: u64 = 0x93a69b5da77e8ae2;
+
+#[test]
+fn generation_4_has_mesas_caprock_overhangs_arches_and_lakes() {
+    use vs_game::maps::GameConfig;
+    let t = vs_game::world::WorldPlugin::for_config(&GameConfig::default()).terrain;
+    let (mut ledge, mut arch, mut lake, mut mesa) = (0, 0, 0, 0);
+    for z in (-384..384).step_by(2) {
+        for x in (-384..384).step_by(2) {
+            let c = t.column(x, z);
+            if let Some((lo, _)) = c.band {
+                if c.capped {
+                    // Caprock hangs well clear of the ground below it.
+                    assert!(lo > c.height + 2, "air under the caprock at ({x}, {z})");
+                    ledge += 1;
+                } else {
+                    arch += 1;
+                }
+            }
+            if c.river && c.river_distance == 0.0 { lake += 1 }
+            if c.strata { mesa += 1 }
+        }
+    }
+    let arches = t.arch_cache.as_ref().unwrap().values().flatten().count();
+    assert!(mesa > 5_000 && ledge > 500 && arch > 100 && arches >= 8 && lake > 5_000, "mesa {mesa}, caprock {ledge}, arch columns {arch} ({arches} arches), lake {lake}");
+}

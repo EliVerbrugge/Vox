@@ -488,7 +488,8 @@ fn maps_have_plateaus_caves_and_waterfalls() {
 
     let app = vs_game::build_app();
     let f = app.world.resource::<TerrainFeatures>().clone();
-    assert!(f.cave_entrances.len() >= 3 && f.waterfalls.len() >= 3, "{} cave entrances, {} waterfalls", f.cave_entrances.len(), f.waterfalls.len());
+    // (Generation 4 has no slope cave mouths: its overhangs are caprock and arches.)
+    assert!(f.waterfalls.len() >= 3, "{} waterfalls", f.waterfalls.len());
     let (world, blocks) = (app.world.resource::<VoxelWorld>(), app.world.resource::<Blocks>());
     for w in &f.waterfalls {
         assert_eq!(world.get(*w), blocks.water, "water at the lip of {w:?}");
@@ -672,7 +673,7 @@ fn doorways_can_be_turned() {
 fn every_map_template_uses_the_current_terrain() {
     for p in vs_game::maps::presets() {
         let config = vs_game::maps::GameConfig { map: p.map, ..Default::default() };
-        assert_eq!(config.world.terrain_features, 3, "{} uses terrain generation 3", p.name);
+        assert_eq!(config.world.terrain_features, 4, "{} uses terrain generation 4", p.name);
     }
 }
 

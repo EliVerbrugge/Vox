@@ -34,6 +34,9 @@ pub struct VarietyPalette {
     pub granite: BlockId,
     pub mossy_stone: BlockId,
     pub sandstone: BlockId,
+    /// Mesa rock bands (generation 4).
+    pub red_rock: BlockId,
+    pub ochre: BlockId,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -74,8 +77,11 @@ pub struct TerrainGen {
     /// Plateaus (procedural maps), caves and waterfalls, by generation: 0 none (worlds before
     /// 0.4.0), 1 the 0.4.0 style (ramped cave entrances, many waterfalls), 2 caves mostly as
     /// overhangs in mountainsides and fewer waterfalls, 3 as 2 plus varied ground (gravel and clay
-    /// riverbeds, snowy peaks, layered rock).
+    /// riverbeds, snowy peaks, layered rock), 4 as 3 with terraced mesas (layered rock, caprock
+    /// overhangs), stone arches, lakes and more waterfalls, and without the slope cave mouths.
     pub features: u8,
+    /// Every cell's arch, worked out once (see [`TerrainGen::cache_arches`]).
+    pub arch_cache: Option<Arc<std::collections::BTreeMap<(i32, i32), Option<Arch>>>>,
     /// Every cell's deposit, worked out once (see [`TerrainGen::cache_ore_nodes`]).
     pub ore_cache: Option<Arc<std::collections::BTreeMap<(i32, i32), Option<OreNode>>>>,
 }
@@ -122,6 +128,13 @@ pub struct Column {
     pub rock: bool,
     /// Part of an ore deposit: the top few blocks are this ore.
     pub ore: Option<OreKind>,
+    /// Rock floating above the ground here, `lo..=hi` (generation 4): a mesa's caprock jutting
+    /// out over its cliff, or the span of a stone arch. There is air between it and `height`.
+    pub band: Option<(i32, i32)>,
+    /// Mesa rock: coloured in horizontal bands (generation 4).
+    pub strata: bool,
+    /// The band is a mesa's caprock: grass on top, like the mesa it juts out from.
+    pub capped: bool,
 }
 
 impl TerrainGen {
@@ -136,6 +149,12 @@ impl TerrainGen {
                 col.beach = false;
             }
         }
+        if self.features >= 4 && col.band.is_none() && !col.river {
+            col.band = self.arch_band(x, z);
+        }
+        // Floating rock only counts above the ground.
+        col.band = col.band.filter(|&(lo, hi)| hi > col.height && lo <= hi);
+        col.capped &= col.band.is_some();
         col
     }
 
@@ -352,7 +371,13 @@ impl TerrainGen {
         let ridge = 1.0 - fbm(fx / 55.0, fz / 55.0, s ^ 0x5A5A, 4).abs();
         h += mask * ridge * ridge * self.mountain_amplitude;
 
-        if self.features > 0 {
+        let (mut strata, mut ledge, mut lake) = (false, None, false);
+        if self.features >= 4 {
+            (h, strata, ledge) = self.mesa(fx, fz, h);
+            if !strata {
+                (h, lake) = self.lake(fx, fz, h, mask);
+            }
+        } else if self.features > 0 {
             h = self.plateau(fx, fz, h);
         }
 
@@ -396,11 +421,18 @@ impl TerrainGen {
         }
 
         if let Some((top, rock)) = island {
-            return Column { height: top, river: false, river_distance, beach: !rock, rock, ore: None };
+            return Column { height: top, river: false, river_distance, beach: !rock, rock, ore: None, band: None, strata: false, capped: false };
+        }
+        // A lake (where no river runs): water like a river's.
+        if lake && !river && h < self.water_level as f32 {
+            river = true;
+            river_distance = river_distance.min(0.0);
         }
         let height = if river { h as i32 } else { (h.round() as i32).max(self.water_level) };
         let beach = river || nearest.is_some_and(|(rp, d)| d < rp.half_width + 2.0);
-        Column { height, river, river_distance, beach, rock: false, ore: None }
+        // (Caprock doesn't hang over water.)
+        let band = ledge.filter(|_| !river);
+        Column { height, river, river_distance, beach, rock: false, ore: None, band, strata: strata && !river, capped: band.is_some() }
     }
 
     /// Distance from (x, z) to a river's centre line. Rivers meander along z (or along x).
@@ -437,7 +469,7 @@ impl TerrainGen {
         let river = water > 0.5 && h < wl;
         let beach = river || water > 0.15 || w[Biome::Sand as usize] > 0.5;
         let height = if river { (h as i32).min(self.water_level - 1) } else { (h.round() as i32).max(self.water_level) };
-        Column { height, river, river_distance: if river { 0.0 } else { f32::INFINITY }, beach, rock: false, ore: None }
+        Column { height, river, river_distance: if river { 0.0 } else { f32::INFINITY }, beach, rock: false, ore: None, band: None, strata: false, capped: false }
     }
 
     /// Chance (0..1) that a tree grows at this spot.
@@ -480,10 +512,22 @@ impl TerrainGen {
                 let (col, caves) = columns[(lx + lz * CHUNK_SIZE) as usize];
                 let h = col.height;
                 let top_y = if col.river { self.water_level } else { h };
+                let top_y = col.band.map_or(top_y, |(_, hi)| top_y.max(hi));
                 for ly in 0..CHUNK_SIZE {
                     let y = origin.y + ly;
                     if y > top_y {
                         break;
+                    }
+                    if y > h {
+                        // Above the ground: floating rock (caprock, arch), water, or air.
+                        if col.band.is_some_and(|(lo, hi)| (lo..=hi).contains(&y)) {
+                            let top = col.band.is_some_and(|(_, hi)| hi == y);
+                            let rock = if top && col.capped { pal.grass } else { pal.variety.as_ref().map_or(pal.stone, |v| self.strata(x, y, z, pal, v)) };
+                            chunk.set(IVec3::new(lx, ly, lz), rock);
+                        } else if col.river && y <= self.water_level {
+                            chunk.set(IVec3::new(lx, ly, lz), pal.water);
+                        }
+                        continue;
                     }
                     if caves.is_some_and(|(lo, hi)| (lo..hi).contains(&y)) && self.cave_at(x, y, z) {
                         continue; // hollowed out (chunks start as air)
@@ -499,9 +543,10 @@ impl TerrainGen {
                     } else if y == h {
                         if col.beach {
                             pal.sand
-                        } else if h >= rocky {
+                        } else if h >= rocky && !col.strata {
                             pal.stone
                         } else {
+                            // (Mesas keep a grassy top, however high.)
                             pal.grass
                         }
                     } else if y >= h - 3 && h < rocky {
@@ -526,7 +571,12 @@ impl TerrainGen {
                     if self.features >= 3
                         && let Some(v) = &pal.variety
                     {
-                        block = self.vary(block, x, y, z, &col, pal, v, rocky);
+                        // Mesa sides: layered rock (only the grass on top stays).
+                        if col.strata && y > self.base_height as i32 - 4 && (block == pal.stone || block == pal.dirt) {
+                            block = self.strata(x, y, z, pal, v);
+                        } else {
+                            block = self.vary(block, x, y, z, &col, pal, v, rocky);
+                        }
                     }
                     chunk.set(IVec3::new(lx, ly, lz), block);
                 }
@@ -573,6 +623,166 @@ impl TerrainGen {
             return v.slate;
         }
         block
+    }
+}
+
+
+/// A natural stone arch (generation 4): a half-elliptical rib standing on the ground, spanning
+/// along x or z. Walkable under and (carefully) over.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Arch {
+    /// Centre of the span, on the ground (the ground's top block y).
+    pub x: i32,
+    pub z: i32,
+    pub ground: i32,
+    pub along_x: bool,
+    /// Outer half-span and height; the rib is `thickness` thick and `width` wide.
+    pub half_span: f32,
+    pub height: f32,
+    pub thickness: f32,
+    pub width: i32,
+}
+
+/// Mesa cells, arches and lakes (generation 4).
+const ARCH_CELL: i32 = 110;
+const ARCH_MARGIN: i32 = 16;
+
+impl TerrainGen {
+    /// Generation 4 mesas: flat tops in one or two tiers, sheer sides. Returns the new height,
+    /// whether the column is mesa rock, and a caprock ledge (lo..=hi) hanging out past the cliff
+    /// if this column is just outside one.
+    fn mesa(&self, fx: f32, fz: f32, h: f32) -> (f32, bool, Option<(i32, i32)>) {
+        let s = self.seed;
+        let keep_d = self.flat_area.map_or(f32::INFINITY, |(cx, cz, _)| ((fx - cx) * (fx - cx) + (fz - cz) * (fz - cz)).sqrt());
+        let away = smoothstep(60.0, 95.0, keep_d);
+        if away <= 0.0 {
+            return (h, false, None);
+        }
+        let p = fbm(fx / 95.0, fz / 95.0, s ^ 0x3E5A, 3) - (1.0 - away) * 0.3;
+        const EDGE: f32 = 0.36;
+        let top = self.base_height + 13.0 + (fbm(fx / 500.0, fz / 500.0, s ^ 0x1717, 1) * 3.0).round();
+        // An upper tier on the biggest mesas.
+        let top = if p > EDGE + 0.12 { top + 6.0 } else { top };
+        if p >= EDGE {
+            return (h.max(top), true, None);
+        }
+        // Just outside the cliff: the caprock juts out 1-3 blocks (varying round the rim). Measured
+        // in blocks to the nearest mesa column (the noise alone spreads it far on gentle slopes).
+        if p >= EDGE - 0.1 && h < top - 4.0 {
+            let reach = 1 + (2.0 * (fbm(fx / 18.0, fz / 18.0, s ^ 0xCA90, 2) * 0.5 + 0.5)).round() as i32;
+            let mesa_at = |x: f32, z: f32| fbm(x / 95.0, z / 95.0, s ^ 0x3E5A, 3) - (1.0 - away) * 0.3 >= EDGE;
+            let near = (1..=reach).any(|d| {
+                let d = d as f32;
+                mesa_at(fx + d, fz) || mesa_at(fx - d, fz) || mesa_at(fx, fz + d) || mesa_at(fx, fz - d)
+            });
+            if near {
+                let cap = (self.base_height + 13.0 + (fbm(fx / 500.0, fz / 500.0, s ^ 0x1717, 1) * 3.0).round()) as i32;
+                return (h, false, Some((cap - 1, cap)));
+            }
+        }
+        (h, false, None)
+    }
+
+    /// Generation 4 lakes: basins in the open plains, away from the start and the mountains.
+    /// Returns the new height and whether the column is lake water.
+    fn lake(&self, fx: f32, fz: f32, h: f32, mountain: f32) -> (f32, bool) {
+        let keep_d = self.flat_area.map_or(f32::INFINITY, |(cx, cz, _)| ((fx - cx) * (fx - cx) + (fz - cz) * (fz - cz)).sqrt());
+        if keep_d < 70.0 || mountain > 0.15 {
+            return (h, false);
+        }
+        let l = fbm(fx / 170.0, fz / 170.0, self.seed ^ 0x1A4E, 2);
+        const SHORE: f32 = 0.36;
+        const WATER: f32 = 0.42;
+        let wl = self.water_level as f32;
+        if l >= WATER {
+            let depth = 1.0 + ((l - WATER) * 30.0).min(4.0);
+            return (wl - depth, true);
+        }
+        if l >= SHORE {
+            // Banks slope down to the water.
+            let t = smoothstep(WATER, SHORE, l);
+            let shore = wl + 1.0;
+            return (shore + (h.max(shore) - shore) * t, false);
+        }
+        (h, false)
+    }
+
+    /// The arch in this cell, if any (cached by [`TerrainGen::cache_arches`]).
+    fn arch_in_cell(&self, cx: i32, cz: i32) -> Option<Arch> {
+        if let Some(cached) = self.arch_cache.as_ref().and_then(|c| c.get(&(cx, cz))) {
+            return *cached;
+        }
+        let s = self.seed ^ 0xA2C4;
+        if hash3(cx, 1, cz, s) > 0.55 {
+            return None;
+        }
+        let span = ARCH_CELL - 2 * ARCH_MARGIN;
+        let x = cx * ARCH_CELL + ARCH_MARGIN + (hash3(cx, 2, cz, s) * span as f32) as i32;
+        let z = cz * ARCH_CELL + ARCH_MARGIN + (hash3(cx, 3, cz, s) * span as f32) as i32;
+        if let Some((fx, fz, _)) = self.flat_area
+            && ((x as f32 - fx) * (x as f32 - fx) + (z as f32 - fz) * (z as f32 - fz)) < 60.0 * 60.0
+        {
+            return None;
+        }
+        let along_x = hash3(cx, 4, cz, s) < 0.5;
+        let half_span = 9.0 + (hash3(cx, 5, cz, s) * 6.0).floor();
+        let height = 11.0 + (hash3(cx, 6, cz, s) * 6.0).floor();
+        // On dry, fairly level ground: centre and both feet within three blocks of each other.
+        let ground_at = |x: i32, z: i32| {
+            let c = self.base_column(x, z);
+            (!c.river && !c.beach && !c.strata && c.height > self.water_level).then_some(c.height)
+        };
+        let reach = half_span as i32;
+        let (fa, fb) = if along_x { ((x - reach, z), (x + reach, z)) } else { ((x, z - reach), (x, z + reach)) };
+        let (g, a, b) = (ground_at(x, z)?, ground_at(fa.0, fa.1)?, ground_at(fb.0, fb.1)?);
+        if (a - g).abs() > 3 || (b - g).abs() > 3 {
+            return None;
+        }
+        Some(Arch { x, z, ground: g.min(a).min(b), along_x, half_span, height, thickness: 3.2, width: 3 })
+    }
+
+    /// The span of rock an arch puts in this column (lo..=hi), if any.
+    fn arch_band(&self, x: i32, z: i32) -> Option<(i32, i32)> {
+        let a = self.arch_in_cell(x.div_euclid(ARCH_CELL), z.div_euclid(ARCH_CELL))?;
+        let (u, v) = if a.along_x { ((x - a.x) as f32, z - a.z) } else { ((z - a.z) as f32, x - a.x) };
+        if v < -(a.width / 2) || v > a.width - a.width / 2 - 1 || u.abs() > a.half_span {
+            return None;
+        }
+        // Outer and inner half-ellipses: the rib is what's between them.
+        let outer = a.height * (1.0 - (u / a.half_span) * (u / a.half_span)).max(0.0).sqrt();
+        let (ia, ib) = (a.half_span - a.thickness, a.height - a.thickness);
+        let inner = if u.abs() < ia { ib * (1.0 - (u / ia) * (u / ia)).max(0.0).sqrt() } else { 0.0 };
+        let (lo, hi) = (a.ground + 1 + inner.round() as i32, a.ground + outer.round() as i32);
+        (hi >= lo).then_some((lo, hi))
+    }
+
+    /// Work out every cell's arch in `min..=max` once, so generation doesn't redo it for every
+    /// column. Doesn't change results.
+    pub fn cache_arches(&mut self, min: (i32, i32), max: (i32, i32)) {
+        if self.features < 4 {
+            return;
+        }
+        self.arch_cache = None;
+        let mut cache = std::collections::BTreeMap::new();
+        for cz in min.1.div_euclid(ARCH_CELL)..=max.1.div_euclid(ARCH_CELL) {
+            for cx in min.0.div_euclid(ARCH_CELL)..=max.0.div_euclid(ARCH_CELL) {
+                cache.insert((cx, cz), self.arch_in_cell(cx, cz));
+            }
+        }
+        self.arch_cache = Some(Arc::new(cache));
+    }
+
+    /// Mesa rock colour for height `y`: bands of red, ochre and sandstone a few blocks thick,
+    /// tilting gently across the land.
+    fn strata(&self, x: i32, y: i32, z: i32, pal: &TerrainPalette, v: &VarietyPalette) -> BlockId {
+        let tilt = value_noise3(x as f32 / 70.0, 3.0, z as f32 / 70.0, self.seed ^ 0x57A7) * 3.0;
+        match ((y as f32 + tilt).floor() as i32).rem_euclid(9) {
+            0..=2 => v.red_rock,
+            3 | 4 => v.ochre,
+            5 => v.sandstone,
+            6 | 7 => v.red_rock,
+            _ => pal.stone,
+        }
     }
 }
 

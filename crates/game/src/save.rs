@@ -170,6 +170,9 @@ pub struct SaveGame {
     map: SavedMap,
     enemy_settings: crate::maps::EnemySettings,
     world: crate::maps::WorldSettings,
+    /// Creative mode (no enemies).
+    #[serde(default)]
+    creative: bool,
     keep_level: u8,
     #[serde(default)]
     keep_upgrading: Option<f32>,
@@ -360,6 +363,7 @@ pub fn save(world: &mut World) -> SaveGame {
         version: VERSION.into(),
         map,
         enemy_settings: enemies,
+        creative: world.resource::<GameConfig>().creative,
         world: world.resource::<GameConfig>().world,
         keep_level: world.resource::<Keep>().level,
         keep_upgrading: world.resource::<Keep>().upgrading,
@@ -463,7 +467,7 @@ pub fn config_of(save: &SaveGame) -> Result<GameConfig, String> {
         SavedMap::RiverValley => MapChoice::RiverValley,
         SavedMap::Painted(d) => MapChoice::Painted(crate::maps::painted_from_digits(d).ok_or("damaged map in save file")?),
     };
-    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized(), world: save.world.sanitized() })
+    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized(), world: save.world.sanitized(), creative: save.creative })
 }
 
 /// Read a save file's JSON, upgrading it from older versions of the game.

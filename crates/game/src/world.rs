@@ -58,6 +58,9 @@ pub struct Blocks {
     pub dark_planks: BlockId,
     pub birch_planks: BlockId,
     pub log_wall: BlockId,
+    /// Mesa rock bands (terrain generation 4).
+    pub red_rock: BlockId,
+    pub ochre: BlockId,
     /// Red roof tiles (houses).
     pub roof_tiles: BlockId,
     /// Pallet boards: a half-height slab (drawn by `draw.rs`), like crop beds.
@@ -81,7 +84,7 @@ impl Blocks {
     pub fn dig_yield(&self, b: BlockId) -> Option<(ResourceId, u32)> {
         match b {
             b if b == self.stone || self.stone_building().contains(&b) => Some((STONE, 1)),
-            b if [self.slate, self.granite, self.mossy_stone, self.sandstone].contains(&b) => Some((STONE, 1)),
+            b if [self.slate, self.granite, self.mossy_stone, self.sandstone, self.red_rock, self.ochre].contains(&b) => Some((STONE, 1)),
             b if b == self.iron_ore => Some((IRON, 1)),
             b if b == self.gold_ore => Some((GOLD, 1)),
             b if b == self.log || self.wood_building().contains(&b) => Some((WOOD, 1)),
@@ -198,6 +201,7 @@ impl WorldPlugin {
             ore_overrides: Vec::new(),
             ore_cache: None,
             features: w.terrain_features,
+            arch_cache: None,
         };
         if let crate::maps::MapChoice::Painted(m) = &config.map {
             terrain.biomes = Some(std::sync::Arc::new(w.fit(m)));
@@ -208,6 +212,7 @@ impl WorldPlugin {
         let (lo, hi) = (bounds.min_block(), bounds.max_block());
         terrain.guarantee_ores((lo.x + 2, lo.z + 2), (hi.x - 2, hi.z - 2), MIN_IRON_DEPOSITS, MIN_GOLD_DEPOSITS);
         terrain.cache_ore_nodes((lo.x, lo.z), (hi.x, hi.z));
+        terrain.cache_arches((lo.x, lo.z), (hi.x, hi.z));
         Self { bounds, terrain }
     }
 
@@ -229,8 +234,11 @@ impl WorldPlugin {
         // trees, which then don't grow in them).
         let (caves, falls) = if self.terrain.features > 0 {
             let clear = Some((0, 0, 40));
-            // 0.4.0 worlds had ramps down into the caves; now caves open as overhangs in slopes.
-            let caves = if self.terrain.features >= 2 {
+            // 0.4.0 worlds had ramps down into the caves; 0.5.0 opened them as hollows in slopes;
+            // generation 4 has neither (its overhangs are real: caprock and arches).
+            let caves = if self.terrain.features >= 4 {
+                Vec::new()
+            } else if self.terrain.features >= 2 {
                 vs_voxel::features::place_overhangs(&mut world, &self.terrain, b.min_block(), b.max_block(), clear)
             } else {
                 vs_voxel::features::place_cave_entrances(&mut world, &self.terrain, b.min_block(), b.max_block(), clear)
@@ -317,6 +325,8 @@ impl Plugin for WorldPlugin {
             dark_planks: def(BlockDef::solid("dark planks", [0.43, 0.30, 0.20], 4).with_surface(Surface::Planks)),
             birch_planks: def(BlockDef::solid("birch planks", [0.89, 0.79, 0.61], 4).with_surface(Surface::Planks)),
             log_wall: def(BlockDef::solid("log wall", [0.69, 0.53, 0.35], 5).with_sides([0.47, 0.34, 0.21]).with_surface(Surface::Bark)),
+            red_rock: def(BlockDef::solid("red rock", [0.72, 0.38, 0.27], 5)),
+            ochre: def(BlockDef::solid("ochre rock", [0.82, 0.60, 0.33], 4)),
             roof_tiles: def(BlockDef::solid("roof tiles", [0.74, 0.26, 0.19], 6).with_sides([0.60, 0.22, 0.17]).with_surface(Surface::Bricks)),
             pallet: def(BlockDef { solid: false, opaque: false, ..BlockDef::solid("pallet", [0.70, 0.53, 0.33], 2) }),
             lamp: def(BlockDef::solid("lamp", [1.0, 0.88, 0.52], 2).with_surface(Surface::Framed)),
@@ -337,6 +347,8 @@ impl Plugin for WorldPlugin {
                 granite: blocks.granite,
                 mossy_stone: blocks.mossy_stone,
                 sandstone: blocks.sandstone,
+                red_rock: blocks.red_rock,
+                ochre: blocks.ochre,
             }),
         };
         let b = self.bounds;

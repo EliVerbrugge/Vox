@@ -22,6 +22,9 @@ pub struct GameConfig {
     pub map: MapChoice,
     pub enemies: EnemySettings,
     pub world: WorldSettings,
+    /// Creative: no enemies at all (building, gathering and costs as usual).
+    #[serde(default)]
+    pub creative: bool,
 }
 
 /// The shape of the generated world. Part of the config (and of save games) so a saved game
@@ -46,7 +49,8 @@ pub struct WorldSettings {
     /// Iron and gold deposits on the surface (marked on the minimap).
     pub ore_nodes: bool,
     /// Plateaus, caves and waterfalls, by generation (see `TerrainGen::features`): 0 none,
-    /// 1 as in 0.4.0, 2 as in 0.5.0 (overhangs), 3 current (2 plus varied ground).
+    /// 1 as in 0.4.0, 2 as in 0.5.0 (overhangs), 3 as 2 plus varied ground, 4 current (mesas with
+    /// caprock, arches, lakes, more waterfalls).
     pub terrain_features: u8,
     /// Rivers besides the main one (0 to 3), crossing it, so they connect.
     pub extra_rivers: u8,
@@ -66,7 +70,7 @@ impl Default for WorldSettings {
             keep_hp: 300.0,
             spawn_radius: 160.0,
             ore_nodes: true,
-            terrain_features: 3,
+            terrain_features: 4,
             extra_rivers: 2,
         }
     }
@@ -120,7 +124,7 @@ impl WorldSettings {
             keep_hp: f(self.keep_hp, 10.0, 100_000.0),
             spawn_radius: f(self.spawn_radius, 30.0, self.half_chunks.clamp(2, 12) as f32 * 32.0 - 8.0),
             ore_nodes: self.ore_nodes,
-            terrain_features: self.terrain_features.min(3),
+            terrain_features: self.terrain_features.min(4),
             extra_rivers: self.extra_rivers.min(3),
         }
     }
@@ -309,6 +313,8 @@ pub struct ConfigWire {
     pub map: MapWire,
     pub enemies: EnemySettings,
     pub world: WorldSettings,
+    #[serde(default)]
+    pub creative: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -323,7 +329,7 @@ impl From<&GameConfig> for ConfigWire {
             MapChoice::RiverValley => MapWire::RiverValley,
             MapChoice::Painted(m) => MapWire::Painted(m.to_digits()),
         };
-        Self { map, enemies: c.enemies, world: c.world }
+        Self { map, enemies: c.enemies, world: c.world, creative: c.creative }
     }
 }
 
@@ -334,6 +340,6 @@ impl ConfigWire {
             MapWire::RiverValley => MapChoice::RiverValley,
             MapWire::Painted(d) => MapChoice::Painted(painted_from_digits(d).ok_or("damaged painted map")?),
         };
-        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized() })
+        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized(), creative: self.creative })
     }
 }

@@ -43,6 +43,8 @@ pub struct HudState {
     pub free_workers: u32,
     /// A keep upgrade in progress: the level it leads to, progress (0..1), seconds left.
     pub keep_upgrade: Option<(u8, f32, f32)>,
+    /// Creative game: no enemies (the UI hides "Call wave").
+    pub creative: bool,
     /// Building materials to pick from while the Wall or Block tool is active (else empty).
     pub materials: Vec<MaterialView>,
 }
@@ -186,6 +188,7 @@ struct HudExtra<'w, 's> {
     registry: Res<'w, vs_voxel::BlockRegistry>,
     blocks: Res<'w, crate::world::Blocks>,
     time: Res<'w, vs_core::Time>,
+    config: Res<'w, crate::maps::GameConfig>,
     market: Res<'w, crate::trade::Market>,
     upgrades: Res<'w, crate::workshop::TurretUpgrades>,
 }
@@ -259,6 +262,10 @@ fn update_hud(
         WavePhase::GameOver => "The keep has fallen.".into(),
         _ => String::new(),
     };
+    h.creative = extra.config.creative;
+    if h.creative {
+        h.banner = "Creative · no enemies".into();
+    }
     // Goods workers are holding with no room for them anywhere.
     let full: Vec<&str> = crate::resources::ALL
         .iter()

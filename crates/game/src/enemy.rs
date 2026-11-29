@@ -123,6 +123,10 @@ fn wave_director(
     bounds: Res<crate::world::WorldBounds>,
     enemies: Query<(), With<Enemy>>,
 ) {
+    // Creative: no enemies, ever.
+    if config.creative {
+        return;
+    }
     let settings = &config.enemies;
     let dt = time.fixed_dt;
     if keep.destroyed() {

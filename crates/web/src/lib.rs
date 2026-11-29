@@ -45,6 +45,8 @@ struct State {
     sim_perf: Option<(f32, f32, f32)>,
     /// Camera focus last sent to the simulation worker (for its meshing order).
     sent_focus: Option<vs_core::glam::Vec3>,
+    /// The map list was opened for a creative game.
+    creative_pick: bool,
     /// This state itself, for async work (save files) to come back to.
     me: std::rc::Weak<RefCell<State>>,
     /// Save files listed on the saved-games screen, and where its Back button goes.
@@ -378,7 +380,13 @@ impl State {
                     self.app.world.resource_mut::<SimControl>().paused = false;
                 }
             }
-            (Some("survival"), ..) => {
+            (Some(mode @ ("survival" | "creative")), ..) => {
+                // The same map list for both; creative hides the enemy settings (there are none).
+                self.creative_pick = mode == "creative";
+                set_text("map-menu-title", if self.creative_pick { "Creative · choose a map" } else { "Choose a map" });
+                if let Some(es) = element("enemy-settings") {
+                    let _ = es.style().set_property("display", if self.creative_pick { "none" } else { "" });
+                }
                 self.saved = menus::load_saved();
                 menus::render_survival(&d, &self.saved);
                 menus::render_enemy_settings(&d, &menus::load_enemy_settings());
@@ -398,12 +406,12 @@ impl State {
             }
             (Some("play"), Some("preset"), Some(i)) => {
                 if let Some(p) = vs_game::maps::presets().into_iter().nth(i) {
-                    self.start_game(vs_game::maps::GameConfig { map: p.map, enemies: chosen_enemies(&d), ..Default::default() });
+                    self.start_game(vs_game::maps::GameConfig { map: p.map, enemies: chosen_enemies(&d), creative: self.creative_pick, ..Default::default() });
                 }
             }
             (Some("play"), Some("saved"), Some(i)) => {
                 if let Some(m) = self.saved.get(i).and_then(|(_, d)| vs_game::maps::painted_from_digits(d)) {
-                    self.start_game(vs_game::maps::GameConfig { map: vs_game::maps::MapChoice::Painted(m), enemies: chosen_enemies(&d), ..Default::default() });
+                    self.start_game(vs_game::maps::GameConfig { map: vs_game::maps::MapChoice::Painted(m), enemies: chosen_enemies(&d), creative: self.creative_pick, ..Default::default() });
                 }
             }
             (Some("edit"), Some("saved"), Some(i)) => {
@@ -588,7 +596,7 @@ async fn run() -> Result<(), String> {
     let shortcut = menus::url_shortcut();
     let config = shortcut
         .and_then(|i| vs_game::maps::presets().into_iter().nth(i))
-        .map(|p| vs_game::maps::GameConfig { map: p.map, enemies: menus::load_enemy_settings(), ..Default::default() })
+        .map(|p| vs_game::maps::GameConfig { map: p.map, enemies: menus::load_enemy_settings(), creative: menus::url_flag("mode").as_deref() == Some("creative"), ..Default::default() })
         .unwrap_or_default();
     // The simulation runs on a worker thread unless the page can't start one (or
     // `?worker=0` asks it not to). The page's app is then a mirror for drawing, built from the
@@ -616,6 +624,7 @@ async fn run() -> Result<(), String> {
         last_trades: String::new(),
         sim_perf: None,
         sent_focus: None,
+        creative_pick: false,
         me: std::rc::Weak::new(),
         save_files: Vec::new(),
         saves_back: menus::Screen::Main,
@@ -1024,6 +1033,9 @@ fn frame(s: &mut State) {
             s.last_resources = resources;
         }
         set_text("recall-label", if hud.recalled { "Send workers out" } else { "Recall workers" });
+        if let Some(b) = element("call-wave") {
+            let _ = b.style().set_property("display", if hud.creative { "none" } else { "" });
+        }
         if let Some(b) = element("recall-button") {
             b.set_class_name(if hud.recalled { "action on" } else { "action" });
         }
