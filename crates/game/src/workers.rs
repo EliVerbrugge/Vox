@@ -30,7 +30,7 @@ use crate::buildings::{Building, Farm, harvest_yield};
 use crate::resources::{FOOD, STONE, Stockpile, WOOD};
 use crate::world::{Blocks, Forest};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WorkJob {
     Dig(IVec3),
     /// Index into [`Forest::trees`].
@@ -46,10 +46,11 @@ pub enum WorkJob {
 }
 
 /// The job board plus the set of voxels already designated (so designations don't duplicate).
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize, serde::Deserialize)]
 pub struct Jobs {
     pub board: JobBoard<WorkJob>,
     /// Lookup only (never iterated), so a HashSet doesn't affect determinism.
+    #[serde(skip)]
     reserved: HashSet<IVec3>,
 }
 
@@ -130,7 +131,7 @@ pub fn with_planner<R>(world: &mut World, f: impl FnOnce(&Planner) -> R) -> R {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Task {
     Idle,
     /// Walking to a player-ordered spot.
@@ -144,7 +145,7 @@ pub enum Task {
 }
 
 /// Standing orders for all workers.
-#[derive(Resource, Debug, Clone, Copy)]
+#[derive(Resource, Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct WorkerOrders {
     /// Everyone shelters in the keep (and stays there) while true.
     pub recall: bool,
@@ -152,18 +153,24 @@ pub struct WorkerOrders {
     keep_radius: i32,
 }
 
-#[derive(Component, Debug)]
+#[derive(Component, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Worker {
     pub task: Task,
     pub carrying: Option<(ResourceId, u32)>,
+    #[serde(skip)]
     path: Vec<Vec3>,
+    #[serde(skip)]
     work_left: f32,
+    #[serde(skip)]
     stuck: f32,
+    #[serde(skip)]
     repaths: u32,
     /// Inside the keep: hidden, safe, not working.
     pub sheltered: bool,
     /// Seconds since this worker last took damage (for healing).
+    #[serde(skip)]
     calm: f32,
+    #[serde(skip)]
     last_hp: f32,
 }
 

@@ -47,5 +47,5 @@ impl NetIds {
 
 /// World-space position of an entity. Shared so independent subsystems (combat, rendering,
 /// selection) can read where things are without depending on the physics crate.
-#[derive(bevy_ecs::prelude::Component, Debug, Clone, Copy, PartialEq, Default)]
+#[derive(bevy_ecs::prelude::Component, Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Position(pub glam::Vec3);

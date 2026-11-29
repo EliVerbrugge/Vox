@@ -12,7 +12,7 @@
 use bevy_ecs::prelude::*;
 use vs_core::{App, Plugin, Position};
 
-#[derive(Component, Debug, Clone, Copy, Default)]
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PowerNode {
     /// Units produced (e.g. a windmill).
     pub produce: f32,
@@ -23,10 +23,10 @@ pub struct PowerNode {
 }
 
 /// Written by the solver: whether this consumer gets its full demand. Producers are always on.
-#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Powered(pub bool);
 
-#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PowerStats {
     pub supply: f32,
     pub demand: f32,

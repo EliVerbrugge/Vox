@@ -90,7 +90,7 @@ impl TurretKind {
 }
 
 /// The pillar a turret stands on. If enemies break it, the turret is destroyed.
-#[derive(Component, Debug, Clone, Copy)]
+#[derive(Component, Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct TurretMount {
     pub kind: TurretKind,
     pub blocks: [IVec3; 2],

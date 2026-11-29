@@ -8,13 +8,13 @@ use std::collections::BTreeMap;
 
 use vs_core::glam::Vec3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct JobId(pub u32);
 
 /// Opaque id of the agent holding a job (e.g. an entity's bits).
 pub type AgentId = u64;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Job<T> {
     pub data: T,
     pub site: Vec3,
@@ -25,7 +25,7 @@ pub struct Job<T> {
     pub group: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobBoard<T> {
     jobs: BTreeMap<JobId, Job<T>>,
     next: u32,

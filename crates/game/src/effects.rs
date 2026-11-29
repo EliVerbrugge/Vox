@@ -42,6 +42,31 @@ impl Effects {
     pub fn arrow(&mut self, from: Vec3, to: Vec3) {
         self.arrows.push(Arrow { from, to, age: 0.0 });
     }
+
+    /// Take every effect started so far, as events to show elsewhere (the simulation thread
+    /// hands them to the one that draws). Only for a host that doesn't draw them itself.
+    pub fn drain_events(&mut self) -> Vec<FxEvent> {
+        let poofs = self.poofs.drain(..).map(|p| FxEvent::Poof { pos: p.pos, color: p.color });
+        let arrows = self.arrows.drain(..).map(|a| FxEvent::Arrow { from: a.from, to: a.to });
+        poofs.chain(arrows).collect()
+    }
+
+    /// Start effects that happened elsewhere.
+    pub fn replay(&mut self, events: &[FxEvent]) {
+        for e in events {
+            match *e {
+                FxEvent::Poof { pos, color } => self.poof(pos, color),
+                FxEvent::Arrow { from, to } => self.arrow(from, to),
+            }
+        }
+    }
+}
+
+/// An effect starting, as sent between threads.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum FxEvent {
+    Poof { pos: Vec3, color: [f32; 4] },
+    Arrow { from: Vec3, to: Vec3 },
 }
 
 pub struct EffectsPlugin;

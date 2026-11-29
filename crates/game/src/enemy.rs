@@ -20,10 +20,12 @@ use crate::rng::Rng;
 use crate::turrets::TurretMount;
 use crate::workers::Worker;
 
-#[derive(Component, Debug)]
+#[derive(Component, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Enemy {
     /// Seconds spent pushing against something without making progress.
+    #[serde(skip)]
     stuck: f32,
+    #[serde(skip)]
     attack_cooldown: f32,
     /// An archer: shoots from range instead of fighting hand to hand.
     pub ranged: bool,
@@ -38,7 +40,7 @@ pub enum WavePhase {
     GameOver,
 }
 
-#[derive(Resource, Debug)]
+#[derive(Resource, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Waves {
     pub wave: u32,
     pub phase: WavePhase,

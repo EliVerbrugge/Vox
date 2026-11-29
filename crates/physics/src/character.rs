@@ -5,7 +5,7 @@ use vs_core::glam::Vec3;
 use crate::StaticGeometry;
 
 /// Kinematic box that collides with static geometry (players, enemies).
-#[derive(Component, Debug, Clone, Copy)]
+#[derive(Component, Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CharacterBody {
     /// Position of the bottom-centre of the box (the feet).
     pub position: Vec3,

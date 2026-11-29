@@ -12,7 +12,7 @@ use bevy_ecs::prelude::*;
 use vs_core::glam::Vec3;
 use vs_core::{App, NetId, Plugin, Position, Time};
 
-#[derive(Component, Debug, Clone, Copy)]
+#[derive(Component, Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Health {
     pub hp: f32,
     pub max: f32,
@@ -31,11 +31,11 @@ impl Health {
 }
 
 /// Turrets shoot at entities with this marker.
-#[derive(Component, Debug, Clone, Copy, Default)]
+#[derive(Component, Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct Hostile;
 
 /// An on-hit modifier.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Effect {
     /// Multiply movement speed by `factor` (0..1) for `secs`.
     Slow { factor: f32, secs: f32 },
@@ -44,7 +44,7 @@ pub enum Effect {
 }
 
 /// Active effects on an entity. Re-applying an effect refreshes it, keeping the strongest.
-#[derive(Component, Debug, Clone, Copy, Default)]
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Status {
     slow_factor: f32,
     slow_left: f32,
@@ -88,7 +88,7 @@ impl Status {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TurretStats {
     pub range: f32,
     pub fire_interval: f32,
@@ -99,12 +99,13 @@ pub struct TurretStats {
     pub effects: Vec<Effect>,
 }
 
-#[derive(Component, Debug, Clone)]
+#[derive(Component, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Turret {
     pub stats: TurretStats,
     pub cooldown: f32,
     /// Direction the turret last aimed, for presentation.
     pub aim: Vec3,
+    #[serde(skip)]
     pub target: Option<Entity>,
     /// When false the turret tracks targets but holds fire (e.g. no power). Set by the game.
     pub enabled: bool,

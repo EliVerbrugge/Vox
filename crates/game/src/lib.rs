@@ -21,6 +21,7 @@ pub mod nav;
 pub mod orders;
 pub mod resources;
 pub mod rng;
+pub mod replica;
 pub mod save;
 pub mod stats;
 pub mod transport;

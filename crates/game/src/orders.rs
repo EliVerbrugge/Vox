@@ -28,7 +28,7 @@ pub struct Order {
     pub permanent: bool,
 }
 
-#[derive(Resource, Debug, Clone)]
+#[derive(Resource, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Orders {
     /// Highest priority first.
     pub list: Vec<Order>,

@@ -1,7 +1,7 @@
 use vs_core::bevy_ecs::prelude::*;
 
 /// Index into the [`BlockRegistry`]. `BlockId::AIR` is always 0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct BlockId(pub u16);
 
 impl BlockId {

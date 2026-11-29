@@ -48,7 +48,7 @@ pub fn boat_cost() -> Cost {
 }
 
 /// Where a vehicle is going and what it'll do there.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Leg {
     Idle,
     /// Pick up `n` of `r` from this store, then go on to `then`.
@@ -56,7 +56,7 @@ pub enum Leg {
     Drop(Drop),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Drop {
     /// Deliver to a demand (the cart holds its supply jobs).
     Demand(NetId),
@@ -64,13 +64,16 @@ pub enum Drop {
     Store(NetId),
 }
 
-#[derive(Component, Debug)]
+#[derive(Component, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Cart {
     pub leg: Leg,
     pub cargo: Option<(ResourceId, u32)>,
+    #[serde(skip)]
     path: Vec<Vec3>,
     /// Supply jobs this cart is doing.
+    #[serde(skip)]
     claimed: Vec<JobId>,
+    #[serde(skip)]
     stuck: f32,
 }
 
@@ -80,12 +83,14 @@ impl Cart {
     }
 }
 
-#[derive(Component, Debug)]
+#[derive(Component, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Boat {
     pub cargo: Stock,
     /// Heading, for drawing.
     pub heading: Vec2,
+    #[serde(skip)]
     target: Option<NetId>,
+    #[serde(skip)]
     path: VecDeque<Vec2>,
 }
 
@@ -100,11 +105,11 @@ impl Boat {
 }
 
 /// Marks a finished cart depot.
-#[derive(Component, Debug, Clone, Copy)]
+#[derive(Component, Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Depot;
 
 /// Marks a finished dock. `berth` is the water column boats moor at.
-#[derive(Component, Debug, Clone, Copy)]
+#[derive(Component, Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Dock {
     pub berth: Option<IVec2>,
 }

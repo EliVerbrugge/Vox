@@ -175,7 +175,7 @@ impl BuildingKind {
     }
 }
 
-#[derive(Component, Debug, Clone)]
+#[derive(Component, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Building {
     pub kind: BuildingKind,
     /// Footprint minimum corner, at floor level.
@@ -205,14 +205,14 @@ impl Building {
 }
 
 /// Crop growth on a finished farm.
-#[derive(Component, Debug, Clone, Copy, Default)]
+#[derive(Component, Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct Farm {
     /// 0 = just planted, 1 = ripe.
     pub growth: f32,
     pub harvest_posted: bool,
 }
 
-#[derive(Component, Debug, Clone, Copy)]
+#[derive(Component, Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Windmill;
 
 pub const FARM_GROW_SECS: f32 = 40.0;

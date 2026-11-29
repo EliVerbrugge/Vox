@@ -4,10 +4,10 @@
 //! [`Stock`] holds amounts, a [`Cost`] is a list of requirements. Trading, upkeep and power
 //! networks build on these later.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct ResourceId(pub u8);
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cost(pub Vec<(ResourceId, u32)>);
 
 impl Cost {
@@ -16,7 +16,7 @@ impl Cost {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stock {
     amounts: Vec<u32>,
 }

@@ -218,6 +218,16 @@ pub(crate) fn update_navigation(
     mut nav: ResMut<Navigation>,
     mut doors: ResMut<Doors>,
 ) {
+    if apply_edits(&mut world, &reg, &blocks, &mut nav, &mut doors) {
+        nav.field_dirty = true;
+    }
+    nav.cooldown -= time.fixed_dt;
+    nav.step_field();
+}
+
+/// Bring the walking graphs and door list up to date with the block edits since last time.
+/// Returns whether there were any.
+fn apply_edits(world: &mut VoxelWorld, reg: &BlockRegistry, blocks: &crate::world::Blocks, nav: &mut Navigation, doors: &mut Doors) -> bool {
     let edits = world.take_edits();
     for e in &edits {
         let key = (e.x, e.y, e.z);
@@ -227,13 +237,25 @@ pub(crate) fn update_navigation(
             doors.0.remove(&key);
         }
     }
-    if !edits.is_empty() {
-        let columns: BTreeSet<(i32, i32)> = edits.iter().map(|e| (e.x, e.z)).collect();
-        let columns: Vec<IVec2> = columns.into_iter().map(|(x, z)| IVec2::new(x, z)).collect();
-        nav.graph.update_columns(&world, &reg, &columns);
-        nav.dig_graph.update_columns(&world, &reg, &columns);
-        nav.field_dirty = true;
+    if edits.is_empty() {
+        return false;
     }
-    nav.cooldown -= time.fixed_dt;
-    nav.step_field();
+    let columns: BTreeSet<(i32, i32)> = edits.iter().map(|e| (e.x, e.z)).collect();
+    let columns: Vec<IVec2> = columns.into_iter().map(|(x, z)| IVec2::new(x, z)).collect();
+    nav.graph.update_columns(world, reg, &columns);
+    nav.dig_graph.update_columns(world, reg, &columns);
+    true
+}
+
+/// For a mirror of the world that doesn't simulate (see `replica`): update the walking graphs
+/// (for previews, picking, the minimap) and doors after edits. The enemy flow field, which
+/// only the simulation uses, is left alone.
+pub(crate) fn mirror_edits(world: &mut World) {
+    world.resource_scope(|world, mut vw: Mut<VoxelWorld>| {
+        world.resource_scope(|world, mut nav: Mut<Navigation>| {
+            world.resource_scope(|world, mut doors: Mut<Doors>| {
+                apply_edits(&mut vw, world.resource::<BlockRegistry>(), world.resource::<crate::world::Blocks>(), &mut nav, &mut doors);
+            });
+        });
+    });
 }

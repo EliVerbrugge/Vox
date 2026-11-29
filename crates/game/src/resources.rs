@@ -17,11 +17,11 @@ pub fn name(r: ResourceId) -> &'static str {
 }
 
 /// Resources delivered to drop-off buildings.
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Stockpile(pub Stock, pub Produced);
 
 /// Everything ever delivered (for end-of-game stats).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Produced(Stock);
 
 impl Produced {

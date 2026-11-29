@@ -20,18 +20,22 @@ use crate::stats::GameStats;
 use crate::world::Blocks;
 
 /// Enemies attack anything with this marker.
-#[derive(Component, Debug, Clone, Copy, Default)]
+#[derive(Component, Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct Friendly;
 
 /// Units the player can select and order around.
-#[derive(Component, Debug, Clone, Copy, Default)]
+#[derive(Component, Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct Selectable;
 
-#[derive(Component, Debug, Default)]
+#[derive(Component, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Soldier {
+    #[serde(skip)]
     path: Vec<Vec3>,
+    #[serde(skip)]
     attack_cooldown: f32,
+    #[serde(skip)]
     calm: f32,
+    #[serde(skip)]
     last_hp: f32,
     /// Enemy being fought, if any (for presentation).
     pub engaged: bool,

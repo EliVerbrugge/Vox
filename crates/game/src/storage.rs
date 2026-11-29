@@ -27,7 +27,7 @@ pub const CELLAR_CAPACITY: u32 = 150;
 pub const LOAD: u32 = 5;
 
 /// A place goods are kept. Its [`Position`] is where workers hand goods over.
-#[derive(Component, Debug, Clone)]
+#[derive(Component, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Store {
     pub items: Stock,
     /// Single-resource stores (pallets): total capacity. Others: capacity per resource.
@@ -97,7 +97,7 @@ impl Store {
 }
 
 /// Goods wanted at a site, and what happens once they've all arrived.
-#[derive(Component, Debug, Clone)]
+#[derive(Component, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Demand {
     /// Workers bring goods to the ring around this column.
     pub site: IVec3,

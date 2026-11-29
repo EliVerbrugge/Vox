@@ -176,7 +176,7 @@ pub fn sim_hash(world: &mut World) -> u64 {
 }
 
 /// The fixed command log for replay tests: at which tick each command is issued.
-fn script(app: &mut App) -> Vec<(u64, PlayerCommand)> {
+pub fn script(app: &mut App) -> Vec<(u64, PlayerCommand)> {
     let nav = app.world.resource::<Navigation>();
     let floor = nav.surface_at(IVec2::new(9, 0)).map_or(20, |s| s.y - 2);
     vec![

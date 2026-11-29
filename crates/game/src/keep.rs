@@ -22,7 +22,7 @@ pub const LOGISTICS_LEVEL: u8 = 3;
 const UPGRADE_SECS: f32 = 45.0;
 const UPGRADE_HP: f32 = 100.0;
 
-#[derive(Resource, Debug, Clone)]
+#[derive(Resource, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Keep {
     /// Centre column, lowest keep block.
     pub base: IVec3,
@@ -128,7 +128,7 @@ impl Keep {
 
 
 /// Marks the drop-off entity that represents the keep.
-#[derive(Component, Debug)]
+#[derive(Component, Debug, serde::Serialize, serde::Deserialize)]
 pub struct KeepBuilding;
 
 pub struct KeepPlugin;

@@ -20,6 +20,8 @@ pub struct VoxelWorld {
     /// Final block at every position changed since `start_tracking` (for save games).
     changes: std::collections::BTreeMap<(i32, i32, i32), BlockId>,
     tracking: bool,
+    /// Every change in order, for a mirror of this world elsewhere (see `start_replica_log`).
+    replica_log: Option<Vec<(IVec3, BlockId)>>,
 }
 
 impl VoxelWorld {
@@ -44,6 +46,9 @@ impl VoxelWorld {
         if self.tracking {
             self.changes.insert((p.x, p.y, p.z), id);
         }
+        if let Some(log) = &mut self.replica_log {
+            log.push((p, id));
+        }
         self.dirty_chunks.insert(cp);
         for axis in 0..3 {
             if local[axis] == 0 {
@@ -57,6 +62,17 @@ impl VoxelWorld {
             }
         }
         self.edits.push(p);
+    }
+
+    /// From now on, record every block change (position and new block) for a mirror of this
+    /// world, e.g. on another thread. Drain it with [`VoxelWorld::take_replica_log`].
+    pub fn start_replica_log(&mut self) {
+        self.replica_log = Some(Vec::new());
+    }
+
+    /// Block changes since the last call, in the order they happened.
+    pub fn take_replica_log(&mut self) -> Vec<(IVec3, BlockId)> {
+        self.replica_log.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     /// Insert a whole chunk (e.g. from generation or loading).
