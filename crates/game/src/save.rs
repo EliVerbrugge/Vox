@@ -206,6 +206,9 @@ pub struct SaveGame {
     /// Recent trading (prices at the trading posts).
     #[serde(default)]
     market: crate::trade::Market,
+    /// Turret upgrades bought at the workshop.
+    #[serde(default)]
+    turret_upgrades: crate::workshop::TurretUpgrades,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -385,6 +388,7 @@ pub fn save(world: &mut World) -> SaveGame {
         boats: Vec::new(),
         water: world.resource::<crate::water::WaterSim>().active.iter().map(|&(x, y, z)| [x, y, z]).collect(),
         market: world.resource::<crate::trade::Market>().clone(),
+        turret_upgrades: *world.resource::<crate::workshop::TurretUpgrades>(),
     };
     let unit = |id: &NetId, body: &CharacterBody, h: &Health| SavedUnit {
         id: id.0,
@@ -605,6 +609,7 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
     }
     world.resource_mut::<crate::water::WaterSim>().active = save.water.iter().map(|&[x, y, z]| (x, y, z)).collect();
     world.insert_resource(save.market.clone());
+    world.insert_resource(save.turret_upgrades);
     for b in &save.boats {
         crate::transport::spawn_boat(world, NetId(b.id), vs_core::glam::Vec2::new(b.pos[0], b.pos[2]), items_stock(&b.cargo));
     }

@@ -55,6 +55,25 @@ pub fn place_somewhere(app: &mut App, kind: BuildingKind, columns: impl IntoIter
     None
 }
 
+/// A turret that needs power: the keep upgraded to electricity (if it isn't yet), a windmill at
+/// the first of `columns` that takes one, and the turret right beside it. Brings the goods for
+/// the windmill. Returns the turret's id.
+pub fn place_powered_turret(app: &mut App, kind: vs_game::turrets::TurretKind, columns: impl IntoIterator<Item = IVec2>) -> Option<NetId> {
+    {
+        let mut keep = app.world.resource_mut::<vs_game::keep::Keep>();
+        keep.level = keep.level.max(vs_game::keep::ELECTRICITY_LEVEL);
+    }
+    vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::WOOD, 30);
+    vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 12);
+    for c in columns {
+        if place_somewhere(app, BuildingKind::Windmill, [c]).is_some() {
+            let beside = [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y, IVec2::new(2, 0), IVec2::new(0, 2)].map(|d| c + d);
+            return place_somewhere(app, BuildingKind::Turret(kind), beside);
+        }
+    }
+    None
+}
+
 /// Is the building with this id finished?
 pub fn complete(app: &mut App, id: NetId) -> bool {
     let mut q = app.world.query::<(&NetId, &Building)>();

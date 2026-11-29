@@ -185,7 +185,7 @@ pub fn script(app: &mut App) -> Vec<(u64, PlayerCommand)> {
         (60, PlayerCommand::BuildWall { from: IVec2::new(-6, -4), to: IVec2::new(-6, 4), height: 3, material: crate::materials::Material::StoneWall }),
         (90, PlayerCommand::PlaceBuilding { kind: BuildingKind::Farm, column: IVec2::new(8, 8) }),
         (120, PlayerCommand::CallWave),
-        (150, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Frost), column: IVec2::new(4, -8) }),
+        (150, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Bolt), column: IVec2::new(4, -8) }),
         (200, PlayerCommand::TrainWorker),
         (900, PlayerCommand::SetRecall(true)),
         (1200, PlayerCommand::SetRecall(false)),

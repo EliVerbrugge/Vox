@@ -177,7 +177,7 @@ fn save_games_round_trip_and_keep_playing() {
     let ground = app.world.resource::<Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
     send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(10, 0), floor: ground - 2 });
     send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(-8, -4), to: IVec2::new(-8, 4), height: 3, material: vs_game::materials::Material::StoneWall });
-    send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(vs_game::turrets::TurretKind::Frost), column: IVec2::new(-6, 8) });
+    send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(vs_game::turrets::TurretKind::Bolt), column: IVec2::new(-6, 8) });
     send(&mut app, PlayerCommand::CallWave);
     run(&mut app, 30.0);
 
@@ -410,7 +410,7 @@ fn sniper_towers_reach_far_but_fire_slowly() {
     assert!(sniper.fire_interval >= 2.0 * blast.fire_interval.max(frost.fire_interval), "much slower fire");
     // In play: a tower out at the edge of the keep's clearing picks off enemies long before
     // they reach it.
-    use vs_game::buildings::{Building, BuildingKind};
+    use vs_game::buildings::Building;
     let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig {
         enemies: vs_game::maps::EnemySettings { first_wave: 4, health: 9.0, damage: 0.0, ..Default::default() },
         ..Default::default()
@@ -418,17 +418,11 @@ fn sniper_towers_reach_far_but_fire_slowly() {
     vs_game::storage::add_to_keep(&mut app.world, STONE, 40);
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::IRON, 10);
     run(&mut app, 0.5);
-    for column in [IVec2::new(5, 5), IVec2::new(-5, 5), IVec2::new(5, -5), IVec2::new(-5, -5)] {
-        send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Sniper), column });
-        run(&mut app, 0.2);
-        let mut q = app.world.query::<&Building>();
-        if q.iter(&app.world).count() > 0 {
-            break;
-        }
-    }
-    run(&mut app, 40.0);
+    let sniper = place_powered_turret(&mut app, TurretKind::Sniper, [IVec2::new(5, 5), IVec2::new(-5, 5), IVec2::new(5, -5), IVec2::new(-5, -5)]).expect("placed");
+    run(&mut app, 60.0);
+    assert!(complete(&mut app, sniper), "sniper tower built");
     let mut q = app.world.query::<&Building>();
-    assert!(q.iter(&app.world).any(|b| b.complete), "sniper tower built");
+    assert!(q.iter(&app.world).all(|b| b.complete), "and its windmill");
     send(&mut app, PlayerCommand::CallWave);
     // Enemies walk in from the map corners (~500 blocks on a 768 map).
     run(&mut app, 260.0);
@@ -626,7 +620,7 @@ fn turrets_show_health_get_repaired_and_rebuilt_from_ruins() {
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::WOOD, 40);
     run(&mut app, 0.5);
     for column in [IVec2::new(6, -6), IVec2::new(-6, 6), IVec2::new(6, 6)] {
-        send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Frost), column });
+        send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Bolt), column });
         run(&mut app, 0.2);
         if app.world.query::<&Building>().iter(&app.world).count() > 0 {
             break;

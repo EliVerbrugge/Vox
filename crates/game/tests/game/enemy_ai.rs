@@ -125,10 +125,10 @@ fn archers_shoot_from_a_distance() {
 #[test]
 fn sniper_towers_outrange_archers() {
     use vs_core::glam::IVec2;
-    use vs_game::buildings::{Building, BuildingKind};
+    use vs_game::buildings::Building;
     use vs_game::turrets::TurretKind;
     assert!(TurretKind::Sniper.stats().range > vs_game::enemy::ARCHER_RANGE + 10.0);
-    for t in [TurretKind::Frost, TurretKind::Blast] {
+    for t in [TurretKind::Bolt, TurretKind::Frost, TurretKind::Blast] {
         assert!(t.stats().range < vs_game::enemy::ARCHER_RANGE, "archers outrange {t:?} turrets");
     }
     let enemies = EnemySettings { first_wave: 6, archers_from: 1, damage: 0.0, ..Default::default() };
@@ -136,17 +136,11 @@ fn sniper_towers_outrange_archers() {
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 40);
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::IRON, 10);
     run(&mut app, 0.5);
-    for column in [IVec2::new(5, 5), IVec2::new(-5, 5), IVec2::new(5, -5), IVec2::new(-5, -5)] {
-        app.world.resource_mut::<CommandQueue>().push(PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Sniper), column });
-        run(&mut app, 0.2);
-        let mut q = app.world.query::<&Building>();
-        if q.iter(&app.world).count() > 0 {
-            break;
-        }
-    }
-    run(&mut app, 40.0);
+    let sniper = place_powered_turret(&mut app, TurretKind::Sniper, [IVec2::new(5, 5), IVec2::new(-5, 5), IVec2::new(5, -5), IVec2::new(-5, -5)]).expect("placed");
+    run(&mut app, 60.0);
+    assert!(complete(&mut app, sniper), "sniper tower built");
     let mut q = app.world.query::<&Building>();
-    assert!(q.iter(&app.world).any(|b| b.complete), "sniper tower built");
+    assert!(q.iter(&app.world).all(|b| b.complete), "and its windmill");
     let archers = archers_only(&mut app);
     assert_eq!(archers, 2);
     let mut cleared = false;

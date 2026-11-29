@@ -91,6 +91,8 @@ pub const UI_BUILDING_REPAIR: u8 = 215;
 pub const UI_BUILDING_REBUILD: u8 = 216;
 /// Trading post buttons: `UI_TRADE + good * 2` sells good (in [`crate::trade::GOODS`] order), `+ 1` buys.
 pub const UI_TRADE: u8 = 240;
+/// Workshop buttons: `UI_UPGRADE + index` in [`crate::workshop::Upgrade::ALL`].
+pub const UI_UPGRADE: u8 = 250;
 /// Material picker swatches: `UI_MATERIAL + index` in [`crate::materials::Material::ALL`].
 pub const UI_MATERIAL: u8 = 220;
 
@@ -109,22 +111,25 @@ pub struct BuildingView {
     pub repair: Option<(String, bool)>,
     /// Ruined turrets: the rebuild button label, and whether it can be pressed.
     pub rebuild: Option<(String, bool)>,
-    /// Trading posts: a button per trade.
-    pub trades: Vec<TradeView>,
+    /// Extra buttons: trades at a trading post, upgrades at a workshop.
+    pub actions: Vec<CardButton>,
     /// Moving mode: waiting for the player to click the new spot.
     pub moving: bool,
     /// Screen position (CSS pixels); `None` if off-screen.
     pub at: Option<[f32; 2]>,
 }
 
-/// One trade on a trading post's card.
+/// An extra button on a building's card (a trade, an upgrade).
 #[derive(Debug, Clone, PartialEq)]
-pub struct TradeView {
+pub struct CardButton {
     /// Tapped as `Key::Ui(code)`.
     pub code: u8,
     pub label: String,
-    pub buy: bool,
-    /// False if the goods (or gold) aren't there.
+    /// Tooltip.
+    pub title: String,
+    /// How to show it: "sell", "buy" (half width) or "wide" (full width).
+    pub style: &'static str,
+    /// False if it can't be pressed now (not affordable, maxed out).
     pub available: bool,
 }
 
@@ -182,6 +187,7 @@ struct HudExtra<'w, 's> {
     blocks: Res<'w, crate::world::Blocks>,
     time: Res<'w, vs_core::Time>,
     market: Res<'w, crate::trade::Market>,
+    upgrades: Res<'w, crate::workshop::TurretUpgrades>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -355,6 +361,9 @@ fn update_hud(
             store_text(s)
         } else if let Some(f) = farm {
             format!("Crops {:.0}% grown", f.growth * 100.0)
+        } else if b.kind == crate::buildings::BuildingKind::Workshop {
+            let u = &extra.upgrades;
+            format!("All turrets: damage +{}% · range +{}% · fire rate level {}", 25 * u.damage as u32, 10 * u.range as u32, u.fire_rate)
         } else {
             b.kind.description().to_string()
         };
@@ -364,7 +373,11 @@ fn update_hud(
             can_move: b.kind.footprint() == vs_core::glam::IVec2::ONE && !ruined,
             repair,
             rebuild,
-            trades: if b.kind == crate::buildings::BuildingKind::TradingPost && b.complete { trade_views(&extra.market, &stock) } else { Vec::new() },
+            actions: match b.kind {
+                crate::buildings::BuildingKind::TradingPost if b.complete => trade_buttons(&extra.market, &stock),
+                crate::buildings::BuildingKind::Workshop if b.complete => upgrade_buttons(&extra.upgrades, &stock),
+                _ => Vec::new(),
+            },
             can_destroy: true,
             upgrade: None,
             vehicle: match b.kind {
@@ -398,7 +411,7 @@ fn update_hud(
             vehicle: None,
             repair: None,
             rebuild: None,
-            trades: Vec::new(),
+            actions: Vec::new(),
             moving: false,
             at: controls.selected_screen.map(|p| [p.x, p.y]),
         });
@@ -458,21 +471,47 @@ fn update_hud(
 }
 
 /// A trading post's buttons: sell and buy for each good, at today's prices.
-fn trade_views(market: &crate::trade::Market, stock: &Stockpile) -> Vec<TradeView> {
+fn trade_buttons(market: &crate::trade::Market, stock: &Stockpile) -> Vec<CardButton> {
     let gold = crate::resources::GOLD;
     let mut v = Vec::new();
     for (i, &(r, ..)) in crate::trade::GOODS.iter().enumerate() {
         let (icon, name) = (resource_icon(r), crate::resources::name(r).to_lowercase());
         let (sell, buy) = (market.sell_amount(i), market.buy_amount(i));
-        v.push(TradeView {
+        v.push(CardButton {
             code: UI_TRADE + i as u8 * 2,
             label: format!("Sell {sell} {icon} {name} → 1 🪙"),
-            buy: false,
+            title: format!("Merchants want {sell} {name} for a gold (more after each sale)"),
+            style: "sell",
             available: stock.0.get(r) >= sell,
         });
-        v.push(TradeView { code: UI_TRADE + i as u8 * 2 + 1, label: format!("Buy {buy} {icon} {name} ← 1 🪙"), buy: true, available: stock.0.get(gold) >= 1 });
+        v.push(CardButton {
+            code: UI_TRADE + i as u8 * 2 + 1,
+            label: format!("Buy {buy} {icon} {name} ← 1 🪙"),
+            title: format!("Merchants give {buy} {name} for a gold (fewer after each purchase)"),
+            style: "buy",
+            available: stock.0.get(gold) >= 1,
+        });
     }
     v
+}
+
+/// A workshop's buttons: the next level of each upgrade track.
+fn upgrade_buttons(upgrades: &crate::workshop::TurretUpgrades, stock: &Stockpile) -> Vec<CardButton> {
+    use crate::workshop::Upgrade;
+    Upgrade::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &u)| {
+            let level = upgrades.level(u);
+            let (label, available) = if level >= Upgrade::MAX_LEVEL {
+                (format!("{} {level}/{} · done", u.name(), Upgrade::MAX_LEVEL), false)
+            } else {
+                let cost = u.cost(level + 1);
+                (format!("{} {}/{} · {}", u.name(), level + 1, Upgrade::MAX_LEVEL, cost_text(&cost)), stock.0.can_afford(&cost))
+            };
+            CardButton { code: UI_UPGRADE + i as u8, label, title: format!("Every turret: {} per level", u.effect()), style: "wide", available }
+        })
+        .collect()
 }
 
 pub fn resource_icon(r: vs_economy::ResourceId) -> &'static str {

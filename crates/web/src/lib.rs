@@ -867,17 +867,18 @@ fn frame(s: &mut State) {
                         }
                     }
                 }
-                // Trading post: a grid of sell / buy buttons (rebuilt only when prices change, so
-                // a click isn't lost to a re-render).
+                // Extra buttons (trades, upgrades) in a grid, rebuilt only when they change so a
+                // click isn't lost to a re-render.
                 let trades: String = c
-                    .trades
+                    .actions
                     .iter()
                     .map(|t| {
                         format!(
-                            r#"<button class="trade{}{}" data-ui="ui:{}">{}</button>"#,
-                            if t.buy { " buy" } else { " sell" },
+                            r#"<button class="act {}{}" data-ui="ui:{}" title="{}">{}</button>"#,
+                            t.style,
                             if t.available { "" } else { " disabled" },
                             t.code,
+                            escape(&t.title),
                             escape(&t.label)
                         )
                     })

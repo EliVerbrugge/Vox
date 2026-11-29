@@ -116,7 +116,7 @@ fn stairs_let_workers_walk_on_walls() {
 fn waves_attack_and_turrets_fight() {
     let mut app = vs_game::build_app();
     run(&mut app, 0.5);
-    send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Frost), column: IVec2::new(5, 5) });
+    send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Bolt), column: IVec2::new(5, 5) });
     send(&mut app, PlayerCommand::CallWave);
     run(&mut app, 8.0);
     assert_eq!(app.world.resource::<Waves>().wave, 1);

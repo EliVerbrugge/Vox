@@ -21,16 +21,19 @@ pub enum TurretKind {
     Blast,
     /// Very long range, very slow, heavy single shots.
     Sniper,
+    /// The basic turret: hand-cranked, so it needs no power, but it fires slowly.
+    Bolt,
 }
 
 impl TurretKind {
-    pub const ALL: [TurretKind; 3] = [TurretKind::Frost, TurretKind::Blast, TurretKind::Sniper];
+    pub const ALL: [TurretKind; 4] = [TurretKind::Bolt, TurretKind::Frost, TurretKind::Blast, TurretKind::Sniper];
 
     pub fn name(self) -> &'static str {
         match self {
             TurretKind::Frost => "Frost turret",
             TurretKind::Blast => "Blast turret",
             TurretKind::Sniper => "Sniper tower",
+            TurretKind::Bolt => "Bolt turret",
         }
     }
 
@@ -39,6 +42,7 @@ impl TurretKind {
             TurretKind::Frost => Cost::of(&[(STONE, 10), (WOOD, 10)]),
             TurretKind::Blast => Cost::of(&[(STONE, 12), (WOOD, 10), (IRON, 3)]),
             TurretKind::Sniper => Cost::of(&[(STONE, 15), (WOOD, 10), (IRON, 4)]),
+            TurretKind::Bolt => Cost::of(&[(STONE, 8), (WOOD, 8)]),
         }
     }
 
@@ -70,14 +74,24 @@ impl TurretKind {
                 aoe_radius: 0.0,
                 effects: Vec::new(),
             },
+            TurretKind::Bolt => TurretStats {
+                // A crossbow someone winds by hand: a bolt every 1.6 s.
+                range: 13.0,
+                fire_interval: 1.6,
+                damage: 1.5,
+                projectile_speed: 36.0,
+                aoe_radius: 0.0,
+                effects: Vec::new(),
+            },
         }
     }
 
-    /// Power the turret needs to fire (0 = none).
+    /// Power the turret needs to fire (0 = none). Only the bolt turret runs without.
     pub fn power_need(self) -> f32 {
         match self {
-            TurretKind::Frost | TurretKind::Sniper => 0.0,
-            TurretKind::Blast => 3.0,
+            TurretKind::Bolt => 0.0,
+            TurretKind::Frost => 2.0,
+            TurretKind::Blast | TurretKind::Sniper => 3.0,
         }
     }
 
@@ -86,6 +100,7 @@ impl TurretKind {
             TurretKind::Frost => [0.55, 0.85, 1.0, 1.0],
             TurretKind::Blast => [1.0, 0.55, 0.25, 1.0],
             TurretKind::Sniper => [0.42, 0.52, 0.32, 1.0],
+            TurretKind::Bolt => [0.62, 0.45, 0.28, 1.0],
         }
     }
 }

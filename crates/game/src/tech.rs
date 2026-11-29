@@ -30,7 +30,7 @@ pub struct Unlock {
 
 /// Every level of the keep, in order, with its unlocks.
 pub fn tiers() -> Vec<Tier> {
-    let names = [(1, "Founding", "The keep: workers, digging, walls, farms, camps, frost and sniper turrets"), (2, "Electricity", ""), (3, "Logistics", "")];
+    let names = [(1, "Founding", "The keep: workers, digging, walls, farms, camps and bolt turrets"), (2, "Electricity", ""), (3, "Logistics", "")];
     names
         .iter()
         .map(|&(level, name, summary)| {

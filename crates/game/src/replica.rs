@@ -178,6 +178,7 @@ replicated_resources! {
     7 => vs_power::PowerStats,
     8 => crate::enemy::BlockDamage,
     9 => crate::trade::Market,
+    10 => crate::workshop::TurretUpgrades,
 }
 
 /// The simulating side's memory of what it last sent.

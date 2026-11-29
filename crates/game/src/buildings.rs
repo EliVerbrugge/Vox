@@ -42,6 +42,8 @@ pub enum BuildingKind {
     House,
     /// Merchants buy and sell goods for gold here.
     TradingPost,
+    /// Turret upgrades are bought here, for gold.
+    Workshop,
 }
 
 impl BuildingKind {
@@ -57,6 +59,7 @@ impl BuildingKind {
             Self::Dock => "Dock",
             Self::House => "House",
             Self::TradingPost => "Trading post",
+            Self::Workshop => "Tinkerer's workshop",
         }
     }
 
@@ -74,6 +77,8 @@ impl BuildingKind {
             Self::Dock => "⚓",
             Self::House => "🏠",
             Self::TradingPost => "⚖️",
+            Self::Turret(TurretKind::Bolt) => "🏹",
+            Self::Workshop => "🔧",
         }
     }
 
@@ -83,14 +88,16 @@ impl BuildingKind {
             Self::MiningCamp => "Workers drop off stone, iron and gold here",
             Self::Farm => "Grows food; workers harvest it",
             Self::Windmill => "Powers turrets within range",
-            Self::Turret(TurretKind::Frost) => "Slows enemies",
+            Self::Turret(TurretKind::Frost) => "Slows enemies; needs power",
             Self::Turret(TurretKind::Blast) => "Splash + poison; needs power",
-            Self::Turret(TurretKind::Sniper) => "Huge range, very slow, heavy shots",
+            Self::Turret(TurretKind::Sniper) => "Huge range, very slow, heavy shots; needs power",
+            Self::Turret(TurretKind::Bolt) => "Hand-cranked: needs no power, but fires slowly",
             Self::Pallet => "Stores up to 200 of one resource",
             Self::CartDepot => "Builds carts: 40 goods per trip, hauled automatically",
             Self::Dock => "On the shore: stores goods; builds boats that ferry 200 at a time",
             Self::House => "Room for 5 more workers or soldiers",
             Self::TradingPost => "Merchants buy and sell wood, stone, food and iron for gold",
+            Self::Workshop => "Buy turret upgrades with gold: damage, range and fire rate",
         }
     }
 
@@ -106,13 +113,14 @@ impl BuildingKind {
             Self::Dock => Cost::of(&[(WOOD, 30), (STONE, 10)]),
             Self::House => Cost::of(&[(WOOD, 20), (STONE, 5)]),
             Self::TradingPost => Cost::of(&[(WOOD, 40), (STONE, 15)]),
+            Self::Workshop => Cost::of(&[(WOOD, 30), (STONE, 20), (IRON, 4)]),
         }
     }
 
     /// Keep level needed before this can be built.
     pub fn keep_level(self) -> u8 {
         match self {
-            Self::Windmill | Self::TradingPost => crate::keep::ELECTRICITY_LEVEL,
+            Self::Windmill | Self::TradingPost | Self::Workshop => crate::keep::ELECTRICITY_LEVEL,
             Self::Turret(k) if k.power_need() > 0.0 => crate::keep::ELECTRICITY_LEVEL,
             Self::CartDepot | Self::Dock => crate::keep::LOGISTICS_LEVEL,
             _ => 1,
@@ -125,7 +133,7 @@ impl BuildingKind {
             Self::LumberCamp | Self::MiningCamp | Self::TradingPost => IVec2::new(3, 3),
             Self::Farm => IVec2::new(4, 4),
             Self::Windmill | Self::Turret(_) | Self::Pallet => IVec2::ONE,
-            Self::CartDepot | Self::Dock | Self::House => IVec2::new(2, 2),
+            Self::CartDepot | Self::Dock | Self::House | Self::Workshop => IVec2::new(2, 2),
         }
     }
 
@@ -174,6 +182,17 @@ impl BuildingKind {
             Self::Turret(_) => {
                 out.push((IVec3::ZERO, b.turret_base));
                 out.push((IVec3::Y, b.turret_base));
+            }
+            Self::Workshop => {
+                // A stone-footed shed with dark plank walls, a timber roof and a brick chimney.
+                for z in 0..2 {
+                    for x in 0..2 {
+                        out.push((IVec3::new(x, 0, z), b.stone_bricks));
+                        out.push((IVec3::new(x, 1, z), b.dark_planks));
+                        out.push((IVec3::new(x, 2, z), b.beam));
+                    }
+                }
+                out.push((IVec3::new(0, 3, 0), b.dark_bricks));
             }
             Self::House => {
                 // A little cabin: plank walls two high under a dark beam roof.
@@ -559,8 +578,8 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building) {
         }
         // Houses only count (see `population_cap`).
         BuildingKind::House => {}
-        // Trading happens at the post through commands (see `trade.rs`).
-        BuildingKind::TradingPost => {}
+        // Trading and upgrades happen through commands (see `trade.rs`, `workshop.rs`).
+        BuildingKind::TradingPost | BuildingKind::Workshop => {}
         BuildingKind::Windmill => {
             ent.insert((Windmill, PowerNode { produce: WINDMILL_POWER, consume: 0.0, radius: WINDMILL_RANGE }));
         }

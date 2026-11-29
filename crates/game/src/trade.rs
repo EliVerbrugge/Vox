@@ -92,7 +92,7 @@ pub fn trade(world: &mut World, post: NetId, resource: ResourceId, buy: bool) {
 
 /// Take `n` of `r` out of storage: the keep's cellar first, then other stores in id order.
 /// Takes nothing (and returns false) if there isn't that much.
-fn take_from_stores(world: &mut World, r: ResourceId, n: u32) -> bool {
+pub(crate) fn take_from_stores(world: &mut World, r: ResourceId, n: u32) -> bool {
     let mut q = world.query::<(&mut Store, &NetId, Has<crate::keep::KeepBuilding>)>();
     let mut stores: Vec<_> = q.iter_mut(world).collect();
     if stores.iter().map(|(s, ..)| s.items.get(r)).sum::<u32>() < n {

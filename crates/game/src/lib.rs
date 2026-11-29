@@ -34,6 +34,7 @@ pub mod storage;
 pub mod turrets;
 pub mod water;
 pub mod workers;
+pub mod workshop;
 pub mod world;
 
 // Only the `stutter` benchmark uses these (to time systems); the library doesn't.
@@ -98,6 +99,7 @@ pub(crate) fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut be
         .add_plugin(transport::TransportPlugin)
         .add_plugin(workers::WorkersPlugin)
         .add_plugin(turrets::TurretsPlugin)
+        .add_plugin(workshop::WorkshopPlugin)
         .add_plugin(buildings::BuildingsPlugin)
         .add_plugin(enemy::EnemyPlugin)
         .add_plugin(military::MilitaryPlugin)

@@ -117,7 +117,7 @@ fn trading_posts_swap_goods_for_gold_at_prices_that_shift_and_recover() {
     // Its card offers a sell and a buy button for each good.
     app.world.resource_mut::<vs_game::controls::Controls>().selected_building = Some(post);
     run_with_frames(&mut app, 0.1);
-    let trades = app.world.resource::<vs_game::hud::HudState>().building.as_ref().expect("card shown").trades.clone();
+    let trades = app.world.resource::<vs_game::hud::HudState>().building.as_ref().expect("card shown").actions.clone();
     assert_eq!(trades.len(), 8);
     assert_eq!(trades[0].label, "Sell 8 🪵 wood → 1 🪙");
     assert!(trades[0].available && !trades[1].available, "wood to sell, no gold to buy with");
@@ -146,4 +146,56 @@ fn trading_posts_swap_goods_for_gold_at_prices_that_shift_and_recover() {
     assert_eq!(app.world.resource::<Market>().sold[0], 3);
     run(&mut app, 50.0);
     assert_eq!(app.world.resource::<Market>().sold[0], 0, "wood prices recovered");
+}
+
+#[test]
+fn the_workshop_sells_turret_upgrades_for_gold_that_improve_every_turret() {
+    use vs_game::resources::GOLD;
+    use vs_game::turrets::TurretKind;
+    use vs_game::workshop::{TurretUpgrades, Upgrade};
+    let mut app = vs_game::build_app();
+    hold_off_waves(&mut app);
+    vs_game::storage::add_to_keep(&mut app.world, WOOD, 120);
+    vs_game::storage::add_to_keep(&mut app.world, STONE, 80);
+    vs_game::storage::add_to_keep(&mut app.world, IRON, 10);
+    vs_game::storage::add_to_keep(&mut app.world, GOLD, 12);
+    run(&mut app, 0.5);
+    // A bolt turret needs no power: it's armed as soon as it's built.
+    let bolt = place_somewhere(&mut app, BuildingKind::Turret(TurretKind::Bolt), ring(6)).expect("bolt turret placed");
+    // The workshop needs the electricity upgrade.
+    assert!(place_somewhere(&mut app, BuildingKind::Workshop, ring(9)).is_none(), "locked at keep level 1");
+    app.world.resource_mut::<vs_game::keep::Keep>().level = vs_game::keep::ELECTRICITY_LEVEL;
+    let shop = place_somewhere(&mut app, BuildingKind::Workshop, ring(9).into_iter().chain(ring(11))).expect("workshop placed");
+    for _ in 0..40 {
+        run(&mut app, 3.0);
+        if complete(&mut app, shop) && complete(&mut app, bolt) {
+            break;
+        }
+    }
+    assert!(complete(&mut app, shop) && complete(&mut app, bolt), "both built");
+    let turret_damage = |app: &mut App| {
+        let mut q = app.world.query::<(&vs_core::NetId, &Turret)>();
+        q.iter(&app.world).find(|(n, _)| **n == bolt).map(|(_, t)| (t.enabled, t.stats.damage)).unwrap()
+    };
+    let (armed, before) = turret_damage(&mut app);
+    assert!(armed, "the bolt turret fires without power");
+
+    // Two levels of damage: 3 gold, then 6 gold and 2 iron.
+    send(&mut app, PlayerCommand::Research { workshop: shop, upgrade: Upgrade::Damage });
+    send(&mut app, PlayerCommand::Research { workshop: shop, upgrade: Upgrade::Damage });
+    run(&mut app, 0.2);
+    assert_eq!(app.world.resource::<TurretUpgrades>().damage, 2);
+    assert_eq!(app.world.resource::<Stockpile>().0.get(GOLD), 3);
+    assert!((turret_damage(&mut app).1 - before * 1.5).abs() < 1e-4, "the built turret hits harder");
+    // Not enough gold for the third.
+    send(&mut app, PlayerCommand::Research { workshop: shop, upgrade: Upgrade::Damage });
+    run(&mut app, 0.2);
+    assert_eq!(app.world.resource::<TurretUpgrades>().damage, 2, "refused: not enough gold");
+    // Its card offers the next level of each track.
+    app.world.resource_mut::<vs_game::controls::Controls>().selected_building = Some(shop);
+    run_with_frames(&mut app, 0.1);
+    let buttons = app.world.resource::<vs_game::hud::HudState>().building.as_ref().expect("card shown").actions.clone();
+    assert_eq!(buttons.len(), 3);
+    assert!(buttons[0].label.starts_with("Heavier shot 3/3") && !buttons[0].available, "{}", buttons[0].label);
+    assert!(buttons[1].label.starts_with("Better sights 1/3") && buttons[1].available, "{}", buttons[1].label);
 }

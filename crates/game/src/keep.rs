@@ -40,7 +40,7 @@ pub struct Keep {
 /// What upgrading the keep to `level` costs, and what it unlocks (`None` past the top level).
 pub fn upgrade_to(level: u8) -> Option<(Cost, &'static str)> {
     match level {
-        2 => Some((Cost::of(&[(STONE, 40), (WOOD, 30), (IRON, 8)]), "Unlocks electricity and trade: windmills, blast turrets and trading posts")),
+        2 => Some((Cost::of(&[(STONE, 40), (WOOD, 30), (IRON, 8)]), "Unlocks electricity and trade: windmills, powered turrets (frost, blast, sniper), trading posts and the tinkerer's workshop")),
         3 => Some((Cost::of(&[(STONE, 60), (WOOD, 60), (IRON, 12), (GOLD, 4)]), "Unlocks logistics: cart depots, docks and boats")),
         _ => None,
     }

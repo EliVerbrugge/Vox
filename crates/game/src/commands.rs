@@ -81,6 +81,8 @@ pub enum PlayerCommand {
     SetRecall(bool),
     /// Trade at a trading post: one gold for goods (`buy`), or goods for one gold.
     Trade { post: NetId, resource: vs_economy::ResourceId, buy: bool },
+    /// Buy the next level of a turret upgrade at a tinkerer's workshop.
+    Research { workshop: NetId, upgrade: crate::workshop::Upgrade },
 }
 
 #[derive(Resource, Debug, Default)]
@@ -140,6 +142,7 @@ pub fn apply_commands(world: &mut World) {
             PlayerCommand::CallWave => world.resource_mut::<crate::enemy::Waves>().start_now(),
             PlayerCommand::SetRecall(on) => world.resource_mut::<crate::workers::WorkerOrders>().recall = on,
             PlayerCommand::Trade { post, resource, buy } => crate::trade::trade(world, post, resource, buy),
+            PlayerCommand::Research { workshop, upgrade } => crate::workshop::research(world, workshop, upgrade),
         }
     }
 }

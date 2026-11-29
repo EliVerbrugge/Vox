@@ -1256,3 +1256,7 @@ body.in-menu #upgrade-toast {
     transform: rotate(90deg);
   }
 }
+
+#building-card #bc-trades button.wide {
+  grid-column: span 2;
+}

@@ -44,7 +44,7 @@ pub enum Tool {
 
 impl Tool {
     /// Every tool, in menu order. The first ten have number-key shortcuts (1–9, 0).
-    pub const ALL: [Tool; 21] = [
+    pub const ALL: [Tool; 23] = [
         Tool::Select,
         Tool::Dig,
         Tool::Chop,
@@ -52,8 +52,8 @@ impl Tool {
         Tool::Stairs,
         Tool::Door,
         Tool::Deconstruct,
+        Tool::Building(BuildingKind::Turret(TurretKind::Bolt)),
         Tool::Building(BuildingKind::Turret(TurretKind::Frost)),
-        Tool::Building(BuildingKind::Turret(TurretKind::Blast)),
         Tool::Building(BuildingKind::Farm),
         Tool::Block,
         Tool::Bridge,
@@ -63,9 +63,11 @@ impl Tool {
         Tool::Building(BuildingKind::Pallet),
         Tool::Building(BuildingKind::CartDepot),
         Tool::Building(BuildingKind::Dock),
+        Tool::Building(BuildingKind::Turret(TurretKind::Blast)),
         Tool::Building(BuildingKind::Turret(TurretKind::Sniper)),
         Tool::Building(BuildingKind::House),
         Tool::Building(BuildingKind::TradingPost),
+        Tool::Building(BuildingKind::Workshop),
     ];
 
     /// Number key for the tool at `index` in [`Tool::ALL`], if it has one.
@@ -692,6 +694,13 @@ pub fn tool_input(
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILD_VEHICLE)) {
             queue.push(PlayerCommand::BuildVehicle { at: id });
+        }
+        if b.kind == BuildingKind::Workshop {
+            for (i, &upgrade) in crate::workshop::Upgrade::ALL.iter().enumerate() {
+                if input.key_pressed(Key::Ui(crate::hud::UI_UPGRADE + i as u8)) {
+                    queue.push(PlayerCommand::Research { workshop: id, upgrade });
+                }
+            }
         }
         if b.kind == BuildingKind::TradingPost {
             for (i, &(resource, ..)) in crate::trade::GOODS.iter().enumerate() {
