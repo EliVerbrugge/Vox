@@ -72,3 +72,46 @@ fn mesher_speed() {
     }
     println!("PaddedChunk::new: {:?} per chunk", t.elapsed() / chunks.len() as u32);
 }
+
+/// What the simulation worker spends per tick: the tick itself vs capturing the frame for the
+/// page (every entity and replicated resource serialized and compared), in a busy game and with
+/// a huge job order.
+#[test]
+#[ignore]
+fn replication_cost() {
+    use crate::support::*;
+    use vs_core::glam::IVec2;
+    use vs_game::commands::PlayerCommand;
+    use vs_game::replica::Replicator;
+    let mut config = vs_game::maps::GameConfig::default();
+    config.enemies.first_wave = 40;
+    let mut app = vs_game::build_app_with(&config);
+    let mut rep = Replicator::new(&mut app.world);
+    let measure = |label: &str, app: &mut vs_core::App, rep: &mut Replicator, ticks: usize| {
+        let (mut sim, mut cap, mut bytes) = (std::time::Duration::ZERO, std::time::Duration::ZERO, 0usize);
+        for _ in 0..ticks {
+            let t = Instant::now();
+            app.run_tick();
+            sim += t.elapsed();
+            let t = Instant::now();
+            let f = rep.capture(&mut app.world);
+            cap += t.elapsed();
+            bytes += f.entities.iter().map(|(_, b)| b.len()).sum::<usize>() + f.resources.iter().map(|(_, b)| b.len()).sum::<usize>();
+        }
+        let n = ticks as f64;
+        println!(
+            "{label}: tick {:.2} ms, capture {:.2} ms, frame {:.1} KB (per tick, {} entities, {} jobs)",
+            sim.as_secs_f64() * 1000.0 / n,
+            cap.as_secs_f64() * 1000.0 / n,
+            bytes as f64 / n / 1024.0,
+            app.world.query::<&vs_core::NetId>().iter(&app.world).count(),
+            app.world.resource::<vs_game::workers::Jobs>().board.len()
+        );
+    };
+    measure("quiet start", &mut app, &mut rep, 150);
+    send(&mut app, PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: IVec2::new(-60, -60), max: IVec2::new(60, 60) });
+    send(&mut app, PlayerCommand::CallWave);
+    measure("wave of 40 + chopping", &mut app, &mut rep, 600);
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(-70, -70), max: IVec2::new(-10, -10), floor: 10 });
+    measure("huge dig order", &mut app, &mut rep, 150);
+}

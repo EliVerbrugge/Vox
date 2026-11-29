@@ -30,6 +30,8 @@ struct State {
     canvas: HtmlCanvasElement,
     last_time: f64,
     fps: f32,
+    /// Milliseconds the page spends per frame on the main thread (smoothed).
+    frame_cpu: f32,
     hud_timer: f32,
     last_tool: Option<usize>,
     radial: Radial,
@@ -39,6 +41,10 @@ struct State {
     last_jobs: String,
     last_materials: String,
     last_trades: String,
+    /// The simulation worker's latest timings (ms per tick, ms capturing, KB per frame).
+    sim_perf: Option<(f32, f32, f32)>,
+    /// Camera focus last sent to the simulation worker (for its meshing order).
+    sent_focus: Option<vs_core::glam::Vec3>,
     /// This state itself, for async work (save files) to come back to.
     me: std::rc::Weak<RefCell<State>>,
     /// Save files listed on the saved-games screen, and where its Back button goes.
@@ -599,6 +605,7 @@ async fn run() -> Result<(), String> {
         canvas: canvas.clone(),
         last_time: now(),
         fps: 60.0,
+        frame_cpu: 0.0,
         hud_timer: 0.0,
         last_tool: None,
         radial: Radial::default(),
@@ -607,6 +614,8 @@ async fn run() -> Result<(), String> {
         last_jobs: String::new(),
         last_materials: String::new(),
         last_trades: String::new(),
+        sim_perf: None,
+        sent_focus: None,
         me: std::rc::Weak::new(),
         save_files: Vec::new(),
         saves_back: menus::Screen::Main,
@@ -1044,12 +1053,14 @@ fn frame(s: &mut State) {
         set_text(
             "hud-perf",
             &format!(
-                "{:.0} fps · {} draws · {} inst · {}k tris · {} meshes",
+                "{:.0} fps ({:.1} ms cpu) · {} draws · {} inst · {}k tris · {} meshes{}",
                 s.fps,
+                s.frame_cpu,
                 st.draw_calls,
                 st.instances,
                 st.triangles / 1000,
-                st.meshes
+                st.meshes,
+                s.sim_perf.map_or(String::new(), |(t, c, kb)| format!(" · sim {t:.2} ms/tick + {c:.2} ms frame ({kb:.1} KB)"))
             ),
         );
         let tool = hud.tool;
@@ -1061,6 +1072,8 @@ fn frame(s: &mut State) {
             }
         }
     }
+    // Main-thread time per frame (smoothed), next to fps: tells CPU-bound from GPU-bound.
+    s.frame_cpu += ((now() - t) as f32 - s.frame_cpu) * 0.05;
 }
 
 fn escape(s: &str) -> String {
@@ -1707,6 +1720,8 @@ fn sim_frame(s: &mut State, dt: f32) {
                 set_text("net-status", &text);
             }
             FromSim::Failed(e) => alert(&e),
+            FromSim::Perf { tick_ms, capture_ms, frame_kb } => s.sim_perf = Some((tick_ms, capture_ms, frame_kb)),
+            FromSim::Meshes(meshes) => s.app.world.resource_mut::<vs_game::world::IncomingMeshes>().0.extend(vs_game::replica::unpack_meshes(meshes)),
             FromSim::Ready => {}
         }
     }
@@ -1719,6 +1734,12 @@ fn sim_frame(s: &mut State, dt: f32) {
     if s.sent_paused != Some(paused) && !s.multiplayer {
         sim.send(&ToSim::Paused(paused));
         s.sent_paused = Some(paused);
+    }
+    // The worker meshes chunks near what the camera looks at first.
+    let focus = s.app.world.resource::<RenderQueue>().shadow_focus;
+    if s.sent_focus.is_none_or(|f: vs_core::glam::Vec3| f.distance_squared(focus) > 16.0) {
+        sim.send(&ToSim::Focus(focus));
+        s.sent_focus = Some(focus);
     }
     s.app.run_frame(dt, 0.0);
 }

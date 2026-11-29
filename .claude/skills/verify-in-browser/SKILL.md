@@ -69,6 +69,15 @@ Run a throwaway server on another port (never restart the user's on 9000):
 a hidden tab keeping up). Expect the status `Multiplayer · player 1 of 2 · turn N · 0 behind`
 rising, and no `desync` in the server log. Stop the server and close the extra tab after.
 
+## Performance
+
+`hud-perf` reads e.g. `33 fps (4.2 ms cpu) · … · sim 0.14 ms/tick + 0.06 ms frame (0.8 KB)`:
+page main-thread time per frame (smoothed, so give it ~30 s after loading), and the simulation
+worker's time per tick, per captured frame and frame size. The pane reports itself hidden, so
+its fps is throttled (~30): compare the cpu numbers, not fps. For simulation-side costs without
+the browser: `cargo tg -- --ignored perf::replication_cost --nocapture --test-threads=1` and the
+`stutter::` benchmarks.
+
 ## Pitfalls
 
 - `find` only matches visible elements: check `innerHTML` for things scrolled out of view.

@@ -2165,6 +2165,7 @@ name = "vs-game"
 version = "0.5.0"
 dependencies = [
  "bevy_ecs",
+ "bytemuck",
  "log",
  "postcard",
  "serde",

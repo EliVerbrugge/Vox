@@ -62,7 +62,9 @@ console_error_panic_hook = "0.1.7"
 console_log = "1.1.0"
 
 [profile.dev]
-opt-level = 1
+# The browser build (`trunk serve`) is a dev build: optimise our crates fully too. It costs no
+# rebuild time (measured: ~4.4 s either way) and the game's own code is where the time goes.
+opt-level = 3
 
 # Dependencies are optimized even in dev builds so the game stays playable while iterating.
 [profile.dev.package."*"]
