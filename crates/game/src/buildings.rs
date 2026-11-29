@@ -371,7 +371,47 @@ pub fn plan(kind: BuildingKind, column: IVec2, p: &Planner, taken: &[(IVec2, IVe
             return Err("Something is in the way");
         }
     }
+    if !builders_can_reach(&blocks, floor, p) {
+        return Err("Builders can't reach all of it from dry ground");
+    }
     Ok(Placement { origin, blocks, columns })
+}
+
+/// Can every block be built by a worker standing on dry ground beside it (the way workers
+/// build: from a neighbouring column, feet at most 3 below the block and 2 above it)? The
+/// building's own solid blocks count: they fill standing spots and take away headroom. A quick
+/// local check (not a full path search): it catches spits and corners only reachable by
+/// wading, which workers won't do.
+fn builders_can_reach(blocks: &[(IVec3, BlockId)], floor: i32, p: &Planner) -> bool {
+    let solid: BTreeSet<(i32, i32, i32)> = blocks.iter().filter(|(_, b)| p.reg.is_solid(*b)).map(|(q, _)| (q.x, q.y, q.z)).collect();
+    let is_solid = |x: i32, y: i32, z: i32| solid.contains(&(x, y, z));
+    // Where a worker would stand in column `c` once the building is up (None: nowhere usable).
+    let stand = |c: IVec2| -> Option<i32> {
+        let s = p.nav.surface_at(c)?;
+        if p.nav.is_water(c) {
+            return None;
+        }
+        // On top of the building's own foundation (it levels the ground to the floor), not on
+        // its walls or decks.
+        let mut feet = s.y;
+        while is_solid(c.x, feet, c.y) {
+            feet += 1;
+        }
+        (feet <= floor.max(s.y) && !is_solid(c.x, feet + 1, c.y)).then_some(feet)
+    };
+    let mut cache: std::collections::BTreeMap<(i32, i32), Option<i32>> = std::collections::BTreeMap::new();
+    blocks.iter().all(|(q, _)| {
+        (-1..=1).any(|dz| {
+            (-1..=1).any(|dx| {
+                if dx == 0 && dz == 0 {
+                    return false;
+                }
+                let c = IVec2::new(q.x + dx, q.z + dz);
+                let feet = *cache.entry((c.x, c.y)).or_insert_with(|| stand(c));
+                feet.is_some_and(|f| (-3..=2).contains(&(f - q.y)))
+            })
+        })
+    })
 }
 
 /// Footprints of all buildings (finished or not).

@@ -107,20 +107,10 @@ fn boats_ferry_goods_between_docks() {
         near.iter().copied().filter(|c| (c.y - home_at.z).abs() > 50 && (c.y - home_at.z).abs() < 110).filter(|c| reachable(&app, *c)).take(80).collect();
     run(&mut app, 120.0);
     assert!(complete(&mut app, home), "home dock built");
-    // Some shore spots have a corner only reachable by wading, which workers won't do: try a
-    // few spots and keep the first dock that gets finished.
-    let mut far = None;
-    for spot in far_spots.into_iter().step_by(4).take(6) {
-        let Some(id) = place_somewhere(&mut app, BuildingKind::Dock, [spot]) else { continue };
-        run(&mut app, 120.0);
-        if complete(&mut app, id) {
-            far = Some(id);
-            break;
-        }
-        send(&mut app, PlayerCommand::DestroyBuilding { id });
-        run(&mut app, 2.0);
-    }
-    let far = far.expect("a far dock got built");
+    // (Spots with a corner only reachable by wading are refused, so the first that fits gets built.)
+    let far = place_somewhere(&mut app, BuildingKind::Dock, far_spots).expect("far dock placed");
+    run(&mut app, 150.0);
+    assert!(complete(&mut app, far), "far dock built");
     run(&mut app, 1.5); // berths assigned
     fill(&mut app, far, STONE, 150);
 
