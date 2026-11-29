@@ -57,11 +57,11 @@ impl Soldier {
 pub const DEFEND_RADIUS: f32 = 9.0;
 
 /// Command handler: soldiers walk to `at` and defend it.
-pub fn order_defend(world: &mut World, units: &[vs_core::NetId], at: vs_core::glam::IVec2) {
+pub fn order_defend(world: &mut World, player: PlayerId, units: &[vs_core::NetId], at: vs_core::glam::IVec2) {
     let Some(floor) = world.resource::<Navigation>().surface_at(at) else { return };
     let post = floor.as_vec3() + Vec3::new(0.5, 0.0, 0.5);
     // Walk there like a move order, then take up the post.
-    crate::workers::order_move(world, units, at);
+    crate::workers::order_move(world, player, units, at);
     let mut q = world.query::<(&vs_core::NetId, &mut Soldier)>();
     for (id, mut s) in q.iter_mut(world) {
         if units.contains(id) {

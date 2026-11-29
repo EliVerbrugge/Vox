@@ -8,6 +8,7 @@ use crate::controls::{Controls, Tool, cost_text};
 use crate::enemy::{Enemy, WavePhase, Waves};
 use crate::keep::Keep;
 use crate::menu::Menu;
+use crate::players::Mine;
 use crate::resources::{ALL, Stockpile};
 use crate::workers::{Jobs, Worker, train_cost};
 
@@ -187,22 +188,22 @@ struct HudExtra<'w, 's> {
     blocks: Res<'w, crate::world::Blocks>,
     time: Res<'w, vs_core::Time>,
     market: Res<'w, crate::trade::Market>,
-    upgrades: Res<'w, crate::workshop::TurretUpgrades>,
+    upgrades: Mine<'w, crate::workshop::TurretUpgrades>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_hud(
     mut hud: ResMut<HudState>,
     waves: Res<Waves>,
-    keep: Res<Keep>,
-    stock: Res<Stockpile>,
-    jobs: Res<Jobs>,
+    keep: Mine<Keep>,
+    stock: Mine<Stockpile>,
+    jobs: Mine<Jobs>,
     controls: Res<Controls>,
     menu: Res<Menu>,
     extra: HudExtra,
-    orders: Res<crate::workers::WorkerOrders>,
-    stats: Res<crate::stats::GameStats>,
-    priorities: Res<crate::orders::Orders>,
+    orders: Mine<crate::workers::WorkerOrders>,
+    stats: Mine<crate::stats::GameStats>,
+    priorities: Mine<crate::orders::Orders>,
     buildings: Query<(
         &crate::buildings::Building,
         &vs_core::NetId,

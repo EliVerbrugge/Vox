@@ -142,7 +142,7 @@ pub fn apply_commands(world: &mut World) {
             }
             PlayerCommand::DefendSpot { units, at } => {
                 let units = crate::players::owned(world, p, &units);
-                crate::military::order_defend(world, &units, at)
+                crate::military::order_defend(world, p, &units, at)
             }
             PlayerCommand::UpgradeKeep => crate::keep::upgrade(world, p),
             PlayerCommand::BuildVehicle { at } if owns(world, at) => crate::transport::build_vehicle(world, p, at),

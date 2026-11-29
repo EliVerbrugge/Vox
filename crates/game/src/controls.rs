@@ -582,7 +582,7 @@ pub struct PlannerParams<'w> {
     nav: Res<'w, Navigation>,
     forest: Res<'w, Forest>,
     keep: crate::players::Mine<'w, Keep>,
-    jobs: Res<'w, Jobs>,
+    jobs: crate::players::Mine<'w, Jobs>,
 }
 
 impl PlannerParams<'_> {
@@ -604,7 +604,7 @@ pub fn tool_input(
     input: Res<Input>,
     rq: Res<RenderQueue>,
     pp: PlannerParams,
-    stock: Res<Stockpile>,
+    stock: crate::players::Mine<Stockpile>,
     mut controls: ResMut<Controls>,
     mut queue: ResMut<CommandQueue>,
     waves: Res<Waves>,
@@ -613,7 +613,7 @@ pub fn tool_input(
     soldiers: Query<(), With<crate::military::Soldier>>,
     keep: crate::players::Mine<Keep>,
     buildings_q: Query<(&Building, &NetId)>,
-    orders: Res<crate::workers::WorkerOrders>,
+    orders: crate::players::Mine<crate::workers::WorkerOrders>,
 ) {
     let c = &mut *controls;
     if menu.open {

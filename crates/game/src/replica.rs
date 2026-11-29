@@ -20,6 +20,7 @@ use vs_core::{NetId, Time};
 use vs_voxel::{BlockId, VoxelWorld};
 
 use crate::effects::{Effects, FxEvent};
+use crate::players::PerPlayer;
 
 /// What changed in the simulation since the last frame.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -127,6 +128,7 @@ entity_records! {
         boat: crate::transport::Boat,
         mount: crate::turrets::TurretMount,
         worker: crate::workers::Worker,
+        owner: crate::players::Owner,
     }
     markers {
         hostile: vs_combat::Hostile,
@@ -168,17 +170,17 @@ macro_rules! replicated_resources {
 }
 
 replicated_resources! {
-    0 => crate::keep::Keep,
+    0 => PerPlayer<crate::keep::Keep>,
     1 => crate::enemy::Waves,
-    2 => crate::resources::Stockpile,
-    3 => crate::workers::Jobs,
-    4 => crate::orders::Orders,
-    5 => crate::workers::WorkerOrders,
-    6 => crate::stats::GameStats,
+    2 => PerPlayer<crate::resources::Stockpile>,
+    3 => PerPlayer<crate::workers::Jobs>,
+    4 => PerPlayer<crate::orders::Orders>,
+    5 => PerPlayer<crate::workers::WorkerOrders>,
+    6 => PerPlayer<crate::stats::GameStats>,
     7 => vs_power::PowerStats,
     8 => crate::enemy::BlockDamage,
     9 => crate::trade::Market,
-    10 => crate::workshop::TurretUpgrades,
+    10 => PerPlayer<crate::workshop::TurretUpgrades>,
 }
 
 /// The simulating side's memory of what it last sent.
@@ -284,7 +286,11 @@ impl Mirror {
         for (tag, bytes) in &frame.resources {
             apply_resource(world, *tag, bytes)?;
             if *tag == 3 {
-                world.resource_scope(|world, mut jobs: Mut<crate::workers::Jobs>| jobs.rebuild_reserved(world.resource::<crate::world::Forest>()));
+                world.resource_scope(|world, mut all: Mut<PerPlayer<crate::workers::Jobs>>| {
+                    for (_, jobs) in all.iter_mut() {
+                        jobs.rebuild_reserved(world.resource::<crate::world::Forest>());
+                    }
+                });
             }
         }
         // Projectiles: replace the lot.
@@ -450,7 +456,7 @@ pub struct WorldSnapshot {
     forest: crate::world::Forest,
     deposits: crate::world::OreDeposits,
     doors: crate::nav::Doors,
-    keep: crate::keep::Keep,
+    keep: PerPlayer<crate::keep::Keep>,
 }
 
 impl std::fmt::Debug for WorldSnapshot {
@@ -472,7 +478,7 @@ impl WorldSnapshot {
             forest: world.resource::<crate::world::Forest>().clone(),
             deposits: world.resource::<crate::world::OreDeposits>().clone(),
             doors: world.resource::<crate::nav::Doors>().clone(),
-            keep: world.resource::<crate::keep::Keep>().clone(),
+            keep: world.resource::<PerPlayer<crate::keep::Keep>>().clone(),
         }
     }
 
@@ -486,7 +492,7 @@ impl WorldSnapshot {
             forest: Default::default(),
             deposits: Default::default(),
             doors: Default::default(),
-            keep: crate::keep::Keep { base: IVec3::new(0, 30, 0), half: w.keep_half, height: w.keep_height, hp: w.keep_hp, max_hp: w.keep_hp, level: 1, upgrading: None },
+            keep: PerPlayer(vec![crate::keep::Keep { base: IVec3::new(0, 30, 0), half: w.keep_half, height: w.keep_height, hp: w.keep_hp, max_hp: w.keep_hp, level: 1, upgrading: None }]),
         }
     }
 }

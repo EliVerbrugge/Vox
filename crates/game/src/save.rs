@@ -22,6 +22,7 @@ use crate::keep::Keep;
 use crate::maps::{GameConfig, MapChoice};
 use crate::military::{Friendly, Selectable, Soldier};
 use crate::orders::{Order, Orders};
+use crate::players::{Owner, PerPlayer, PlayerId};
 use crate::resources::Stockpile;
 use crate::storage::Store;
 use crate::rng::Rng;
@@ -341,10 +342,10 @@ pub fn save(world: &mut World) -> SaveGame {
         MapChoice::Painted(m) => SavedMap::Painted(m.to_digits()),
     };
     let enemies = world.resource::<GameConfig>().enemies;
-    let (stock, produced) = world.resource::<Stockpile>().amounts();
+    let (stock, produced) = p0::<Stockpile>(world).amounts();
     let waves = world.resource::<Waves>();
-    let orders = world.resource::<Orders>();
-    let jobs = world.resource::<Jobs>().board.iter().map(|(_, j)| SavedJob {
+    let orders = p0::<Orders>(world);
+    let jobs = p0::<Jobs>(world).board.iter().map(|(_, j)| SavedJob {
         group: j.group,
         work: match j.data {
             WorkJob::Dig(p) => SavedWork::Dig(p3(p)),
@@ -361,19 +362,19 @@ pub fn save(world: &mut World) -> SaveGame {
         map,
         enemy_settings: enemies,
         world: world.resource::<GameConfig>().world,
-        keep_level: world.resource::<Keep>().level,
-        keep_upgrading: world.resource::<Keep>().upgrading,
-        keep_max_hp: world.resource::<Keep>().max_hp,
+        keep_level: p0::<Keep>(world).level,
+        keep_upgrading: p0::<Keep>(world).upgrading,
+        keep_max_hp: p0::<Keep>(world).max_hp,
         tick: world.resource::<Time>().tick,
         rng: world.resource::<Rng>().state(),
         last_net_id: world.resource::<NetIds>().last(),
         stock,
         produced,
-        keep_hp: world.resource::<Keep>().hp,
+        keep_hp: p0::<Keep>(world).hp,
         wave: waves.wave,
         phase: waves.phase,
-        stats: world.resource::<GameStats>().clone(),
-        recall: world.resource::<WorkerOrders>().recall,
+        stats: p0::<GameStats>(world).clone(),
+        recall: p0::<WorkerOrders>(world).recall,
         orders: orders.list.clone(),
         last_order_id: orders.last_id(),
         jobs: jobs.collect(),
@@ -388,7 +389,7 @@ pub fn save(world: &mut World) -> SaveGame {
         boats: Vec::new(),
         water: world.resource::<crate::water::WaterSim>().active.iter().map(|&(x, y, z)| [x, y, z]).collect(),
         market: world.resource::<crate::trade::Market>().clone(),
-        turret_upgrades: *world.resource::<crate::workshop::TurretUpgrades>(),
+        turret_upgrades: *p0::<crate::workshop::TurretUpgrades>(world),
     };
     let unit = |id: &NetId, body: &CharacterBody, h: &Health| SavedUnit {
         id: id.0,
@@ -503,9 +504,9 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
     world.resource_mut::<Time>().tick = save.tick;
     world.insert_resource(Rng::from_state(save.rng));
     world.resource_mut::<NetIds>().resume_after(save.last_net_id);
-    world.insert_resource(Stockpile::restore(&save.stock, &save.produced));
+    *p0_mut::<Stockpile>(world) = Stockpile::restore(&save.stock, &save.produced);
     {
-        let mut keep = world.resource_mut::<Keep>();
+        let mut keep = p0_mut::<Keep>(world);
         keep.hp = save.keep_hp;
         keep.max_hp = save.keep_max_hp.max(1.0);
         keep.level = save.keep_level.clamp(1, crate::keep::MAX_LEVEL);
@@ -516,11 +517,12 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
         waves.wave = save.wave;
         waves.phase = save.phase;
     }
-    world.insert_resource(save.stats.clone());
-    world.resource_mut::<WorkerOrders>().recall = save.recall;
-    world.insert_resource(Orders::restore(save.orders.clone(), save.last_order_id));
+    *p0_mut::<GameStats>(world) = save.stats.clone();
+    p0_mut::<WorkerOrders>(world).recall = save.recall;
+    *p0_mut::<Orders>(world) = Orders::restore(save.orders.clone(), save.last_order_id);
 
-    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
+    world.resource_scope(|world, mut all_jobs: Mut<PerPlayer<Jobs>>| {
+        let jobs = &mut all_jobs[PlayerId(0)];
         let forest = world.resource::<Forest>();
         let mut board = JobBoard::default();
         for j in &save.jobs {
@@ -546,10 +548,10 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
         w.sheltered = u.sheltered;
         let mut health = Health::new(WORKER_HP);
         health.hp = u.hp.min(WORKER_HP);
-        world.spawn((w, NetId(u.id), Friendly, Selectable, CharacterBody::new(pos, WORKER_HALF), Position(pos), health));
+        world.spawn((w, NetId(u.id), Owner(PlayerId(0)), Friendly, Selectable, CharacterBody::new(pos, WORKER_HALF), Position(pos), health));
     }
     for u in &save.soldiers {
-        crate::military::spawn_soldier(world, NetId(u.id), v3(u.pos), u.hp);
+        crate::military::spawn_soldier(world, PlayerId(0), NetId(u.id), v3(u.pos), u.hp);
         if let Some(post) = u.guard {
             let mut q = world.query::<(&NetId, &mut Soldier)>();
             if let Some((_, mut s)) = q.iter_mut(world).find(|(id, _)| id.0 == u.id) {
@@ -568,7 +570,7 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
             complete: s.complete,
             supplied: s.supplied,
         };
-        let e = world.spawn((b.clone(), NetId(s.id), Position(b.center()))).id();
+        let e = world.spawn((b.clone(), NetId(s.id), Position(b.center()), Owner(PlayerId(0)))).id();
         if s.ruined {
             world.entity_mut(e).insert(crate::turrets::Ruin);
         }
@@ -602,16 +604,26 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
                 group: d.group,
             },
             NetId(d.id),
+            Owner(PlayerId(0)),
         ));
     }
     for c in &save.carts {
-        crate::transport::spawn_cart(world, NetId(c.id), v3(c.pos), c.cargo.map(|(r, n)| (ResourceId(r as _), n)));
+        crate::transport::spawn_cart(world, PlayerId(0), NetId(c.id), v3(c.pos), c.cargo.map(|(r, n)| (ResourceId(r as _), n)));
     }
     world.resource_mut::<crate::water::WaterSim>().active = save.water.iter().map(|&[x, y, z]| (x, y, z)).collect();
     world.insert_resource(save.market.clone());
-    world.insert_resource(save.turret_upgrades);
+    *p0_mut::<crate::workshop::TurretUpgrades>(world) = save.turret_upgrades;
     for b in &save.boats {
-        crate::transport::spawn_boat(world, NetId(b.id), vs_core::glam::Vec2::new(b.pos[0], b.pos[2]), items_stock(&b.cargo));
+        crate::transport::spawn_boat(world, PlayerId(0), NetId(b.id), vs_core::glam::Vec2::new(b.pos[0], b.pos[2]), items_stock(&b.cargo));
     }
     Ok(app)
+}
+
+/// Player 0's share of per-player state (saves hold a single player's game for now).
+fn p0<T: Send + Sync + 'static>(world: &World) -> &T {
+    &world.resource::<PerPlayer<T>>()[PlayerId(0)]
+}
+
+fn p0_mut<T: Send + Sync + 'static>(world: &mut World) -> Mut<'_, T> {
+    world.resource_mut::<PerPlayer<T>>().map_unchanged(|p| &mut p[PlayerId(0)])
 }
