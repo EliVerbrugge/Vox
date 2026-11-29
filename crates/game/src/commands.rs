@@ -138,7 +138,7 @@ pub fn apply_commands(world: &mut World) {
         match cmd {
             PlayerCommand::MoveUnits { units, to } => {
                 let units = crate::players::owned(world, p, &units);
-                crate::workers::order_move(world, &units, to)
+                crate::workers::order_move(world, p, &units, to)
             }
             PlayerCommand::DefendSpot { units, at } => {
                 let units = crate::players::owned(world, p, &units);

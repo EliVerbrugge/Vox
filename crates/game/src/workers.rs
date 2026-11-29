@@ -89,21 +89,22 @@ fn supported(world: &VoxelWorld, reg: &BlockRegistry, p: IVec3) -> bool {
 }
 
 /// Post construction jobs for a building blueprint.
-pub fn post_construction(world: &mut World, label: &str, blocks: &[(IVec3, BlockId)]) {
-    post_construction_in(world, None, label, blocks);
+pub fn post_construction(world: &mut World, player: PlayerId, label: &str, blocks: &[(IVec3, BlockId)]) {
+    post_construction_in(world, player, None, label, blocks);
 }
 
 /// Post construction jobs into order `group` (made again if it was retired meanwhile), or a
 /// new order.
-pub fn post_construction_in(world: &mut World, group: Option<u32>, label: &str, blocks: &[(IVec3, BlockId)]) {
+pub fn post_construction_in(world: &mut World, player: PlayerId, group: Option<u32>, label: &str, blocks: &[(IVec3, BlockId)]) {
     let group = match group.filter(|g| *g != 0) {
         Some(g) => {
-            world.resource_mut::<Orders>().ensure(g, label, blocks.len() as u32);
+            world.resource_mut::<PerPlayer<Orders>>()[player].ensure(g, label, blocks.len() as u32);
             g
         }
-        None => world.resource_mut::<Orders>().create(label, blocks.len() as u32),
+        None => world.resource_mut::<PerPlayer<Orders>>()[player].create(label, blocks.len() as u32),
     };
-    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
+    world.resource_scope(|world, mut all_jobs: Mut<PerPlayer<Jobs>>| {
+        let jobs = &mut all_jobs[player];
         for &(p, b) in blocks {
             jobs.board.post_in(group, WorkJob::Construct(p, b), p.as_vec3() + Vec3::splat(0.5));
         }
@@ -119,15 +120,16 @@ pub fn post_harvest(jobs: &mut Jobs, origin: IVec3, site: Vec3) {
 }
 
 /// Run `f` with a read-only [`Planner`] over the current world.
-pub fn with_planner<R>(world: &mut World, f: impl FnOnce(&Planner) -> R) -> R {
-    world.resource_scope(|world, jobs: Mut<Jobs>| {
+pub fn with_planner<R>(world: &mut World, player: PlayerId, f: impl FnOnce(&Planner) -> R) -> R {
+    world.resource_scope(|world, all_jobs: Mut<PerPlayer<Jobs>>| {
+        let jobs = &all_jobs[player];
         f(&Planner {
             world: world.resource::<VoxelWorld>(),
             reg: world.resource::<BlockRegistry>(),
             blocks: world.resource::<Blocks>(),
             nav: world.resource::<Navigation>(),
             forest: world.resource::<Forest>(),
-            keep: world.resource::<Keep>(),
+            keep: &world.resource::<PerPlayer<Keep>>()[player],
             jobs: &jobs,
         })
     })
@@ -623,8 +625,9 @@ impl Planner<'_> {
 /// Plan with a read-only [`Planner`] (which sees the whole job board), then post the jobs it
 /// returned as a new order called `label`. `before` may drop jobs first (e.g. blueprints being
 /// replaced).
-fn plan_and_post(world: &mut World, label: &str, before: impl FnOnce(&mut JobBoard<WorkJob>), plan: impl FnOnce(&Planner) -> Vec<WorkJob>) {
-    let group = world.resource_scope(|world, mut jobs: Mut<Jobs>| {
+fn plan_and_post(world: &mut World, player: PlayerId, label: &str, before: impl FnOnce(&mut JobBoard<WorkJob>), plan: impl FnOnce(&Planner) -> Vec<WorkJob>) {
+    let group = world.resource_scope(|world, mut all_jobs: Mut<PerPlayer<Jobs>>| {
+        let jobs = &mut all_jobs[player];
         before(&mut jobs.board);
         let forest = world.resource::<Forest>();
         let new_jobs = plan(&Planner {
@@ -633,11 +636,11 @@ fn plan_and_post(world: &mut World, label: &str, before: impl FnOnce(&mut JobBoa
             blocks: world.resource::<Blocks>(),
             nav: world.resource::<Navigation>(),
             forest,
-            keep: world.resource::<Keep>(),
+            keep: &world.resource::<PerPlayer<Keep>>()[player],
             jobs: &jobs,
         });
         let n = new_jobs.len() as u32;
-        let group = (n > 0).then(|| world.resource::<Orders>().peek_next());
+        let group = (n > 0).then(|| world.resource::<PerPlayer<Orders>>()[player].peek_next());
         for j in new_jobs {
             let site = job_key(&j, forest).as_vec3() + Vec3::splat(0.5);
             jobs.board.post_in(group.unwrap_or(0), j, site);
@@ -646,31 +649,33 @@ fn plan_and_post(world: &mut World, label: &str, before: impl FnOnce(&mut JobBoa
         group.map(|_| n)
     });
     if let Some(n) = group {
-        world.resource_mut::<Orders>().create(label, n);
+        world.resource_mut::<PerPlayer<Orders>>()[player].create(label, n);
     }
 }
 
 /// Command handler: remove every job of an order.
-pub fn cancel_group(world: &mut World, group: u32) {
-    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
+pub fn cancel_group(world: &mut World, player: PlayerId, group: u32) {
+    world.resource_scope(|world, mut all_jobs: Mut<PerPlayer<Jobs>>| {
+        let jobs = &mut all_jobs[player];
         jobs.board.retain_jobs(|j| j.group != group);
         jobs.rebuild_reserved(world.resource::<Forest>());
     });
 }
 
 /// Command handler: excavate the rectangle down to `floor` (with an access ramp).
-pub fn dig_area(world: &mut World, min: IVec2, max: IVec2, floor: i32) {
-    plan_and_post(world, "Dig", |_| {}, |p| p.dig_plan(min, max, floor).blocks.into_iter().map(WorkJob::Dig).collect());
+pub fn dig_area(world: &mut World, player: PlayerId, min: IVec2, max: IVec2, floor: i32) {
+    plan_and_post(world, player, "Dig", |_| {}, |p| p.dig_plan(min, max, floor).blocks.into_iter().map(WorkJob::Dig).collect());
 }
 
-pub fn designate(world: &mut World, kind: DesignationKind, min: IVec2, max: IVec2) {
+pub fn designate(world: &mut World, player: PlayerId, kind: DesignationKind, min: IVec2, max: IVec2) {
     let (lo, hi) = clamp_rect(min, max);
     match kind {
         DesignationKind::Chop => {
-            plan_and_post(world, "Chop trees", |_| {}, |p| p.chop_targets(min, max).into_iter().map(WorkJob::Chop).collect());
+            plan_and_post(world, player, "Chop trees", |_| {}, |p| p.chop_targets(min, max).into_iter().map(WorkJob::Chop).collect());
         }
         DesignationKind::Deconstruct => plan_and_post(
             world,
+            player,
             "Deconstruct",
             // Unbuilt blueprints in the area are simply dropped.
             |board| board.retain(|j| !matches!(j, WorkJob::Build(b, _) | WorkJob::Construct(b, _) if in_rect(IVec2::new(b.x, b.z), lo, hi))),
@@ -678,9 +683,10 @@ pub fn designate(world: &mut World, kind: DesignationKind, min: IVec2, max: IVec
         ),
     }
 }
-pub fn cancel(world: &mut World, min: IVec2, max: IVec2) {
+pub fn cancel(world: &mut World, player: PlayerId, min: IVec2, max: IVec2) {
     let (lo, hi) = clamp_rect(min, max);
-    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
+    world.resource_scope(|world, mut all_jobs: Mut<PerPlayer<Jobs>>| {
+        let jobs = &mut all_jobs[player];
         let forest = world.resource::<Forest>();
         jobs.board.retain(|j| {
             let k = job_key(j, forest);
@@ -690,21 +696,22 @@ pub fn cancel(world: &mut World, min: IVec2, max: IVec2) {
     });
 }
 
-pub fn build_stairs(world: &mut World, from: IVec2, to: IVec2) {
+pub fn build_stairs(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
     let wall = world.resource::<Blocks>().wall;
-    plan_and_post(world, "Stairs", |_| {}, |p| p.stair_targets(from, to).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
+    plan_and_post(world, player, "Stairs", |_| {}, |p| p.stair_targets(from, to).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
 }
 
 /// Post dig jobs for specific blocks (e.g. taking a building down).
-pub fn dig_blocks(world: &mut World, label: &str, cells: Vec<IVec3>) {
-    plan_and_post(world, label, |_| {}, |p| cells.into_iter().filter(|c| !p.jobs.is_reserved(*c)).map(WorkJob::Dig).collect());
+pub fn dig_blocks(world: &mut World, player: PlayerId, label: &str, cells: Vec<IVec3>) {
+    plan_and_post(world, player, label, |_| {}, |p| cells.into_iter().filter(|c| !p.jobs.is_reserved(*c)).map(WorkJob::Dig).collect());
 }
 
 /// Drop any build/construct/dig jobs on these cells.
-pub fn cancel_blocks(world: &mut World, cells: &[IVec3]) {
+pub fn cancel_blocks(world: &mut World, player: PlayerId, cells: &[IVec3]) {
     let set: std::collections::BTreeSet<(i32, i32, i32)> = cells.iter().map(|p| (p.x, p.y, p.z)).collect();
     plan_and_post(
         world,
+        player,
         "",
         |board| {
             board.retain(|j| match *j {
@@ -716,25 +723,25 @@ pub fn cancel_blocks(world: &mut World, cells: &[IVec3]) {
     );
 }
 
-pub fn build_bridge(world: &mut World, from: IVec2, to: IVec2) {
-    plan_and_post(world, "Bridge", |_| {}, |p| p.bridge_targets(from, to).into_iter().map(|(t, b)| WorkJob::Build(t, b)).collect());
+pub fn build_bridge(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
+    plan_and_post(world, player, "Bridge", |_| {}, |p| p.bridge_targets(from, to).into_iter().map(|(t, b)| WorkJob::Build(t, b)).collect());
 }
 
-pub fn build_door(world: &mut World, from: IVec2, to: IVec2) {
-    plan_and_post(world, "Doorway", |_| {}, |p| p.door_targets(from, to).into_iter().map(|(t, b)| WorkJob::Build(t, b)).collect());
+pub fn build_door(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
+    plan_and_post(world, player, "Doorway", |_| {}, |p| p.door_targets(from, to).into_iter().map(|(t, b)| WorkJob::Build(t, b)).collect());
 }
 
-pub fn build_wall(world: &mut World, from: IVec2, to: IVec2, height: i32, material: crate::materials::Material) {
+pub fn build_wall(world: &mut World, player: PlayerId, from: IVec2, to: IVec2, height: i32, material: crate::materials::Material) {
     let wall = material.block(world.resource::<Blocks>());
     let label = match (height, material) {
         (1, _) => "Blocks",
         (_, crate::materials::Material::StoneWall) => "Wall",
         (_, m) => m.name(),
     };
-    plan_and_post(world, label, |_| {}, |p| p.wall_targets(from, to, height).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
+    plan_and_post(world, player, label, |_| {}, |p| p.wall_targets(from, to, height).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
 }
 
-pub fn order_move(world: &mut World, units: &[NetId], to: IVec2) {
+pub fn order_move(world: &mut World, player: PlayerId, units: &[NetId], to: IVec2) {
     const OFFSETS: [IVec2; 9] = [
         IVec2::new(0, 0),
         IVec2::new(1, 0),
@@ -746,7 +753,8 @@ pub fn order_move(world: &mut World, units: &[NetId], to: IVec2) {
         IVec2::new(1, -1),
         IVec2::new(-1, -1),
     ];
-    world.resource_scope(|world, mut jobs: Mut<Jobs>| {
+    world.resource_scope(|world, mut all_jobs: Mut<PerPlayer<Jobs>>| {
+        let jobs = &mut all_jobs[player];
         world.resource_scope(|world, nav: Mut<Navigation>| {
             let by_id: std::collections::BTreeMap<NetId, Entity> = {
                 let mut q = world.query::<(Entity, &NetId)>();
@@ -778,23 +786,23 @@ pub fn order_move(world: &mut World, units: &[NetId], to: IVec2) {
 }
 
 /// Command handler: train a worker at the keep once its food is there.
-pub fn train(world: &mut World) {
-    if !crate::population::of(world).has_room() {
+pub fn train(world: &mut World, player: PlayerId) {
+    if !crate::population::of(world, player).has_room() {
         log::info!("No room for another worker: build houses");
         return;
     }
-    let (site, radius) = crate::storage::keep_site(world);
-    crate::storage::request(world, &train_cost(), site, radius, crate::storage::DemandAction::TrainWorker);
+    let (site, radius) = crate::storage::keep_site(world, player);
+    crate::storage::request(world, player, &train_cost(), site, radius, crate::storage::DemandAction::TrainWorker);
 }
 
 /// A trainee's food has arrived: the worker steps out of the keep.
-pub fn spawn_trained(world: &mut World) {
-    let keep = world.resource::<Keep>().clone();
+pub fn spawn_trained(world: &mut World, player: PlayerId) {
+    let keep = world.resource::<PerPlayer<Keep>>()[player].clone();
     let tick = world.resource::<Time>().tick;
     let a = (tick % 360) as f32 * 0.37;
     let p = keep.spawn_point(a);
-    spawn_worker(world, p);
-    world.resource_mut::<GameStats>().workers_trained += 1;
+    spawn_worker(world, player, p);
+    world.resource_mut::<PerPlayer<GameStats>>()[player].workers_trained += 1;
 }
 
 /// Grid line between two columns (Bresenham).
@@ -829,10 +837,10 @@ pub fn line(a: IVec2, b: IVec2) -> Vec<IVec2> {
 /// Standing orders, job priorities and effects, as one system parameter.
 #[derive(bevy_ecs::system::SystemParam)]
 pub struct WorkerContext<'w, 's> {
-    orders: Res<'w, WorkerOrders>,
-    priorities: Res<'w, Orders>,
+    orders: Res<'w, PerPlayer<WorkerOrders>>,
+    priorities: Res<'w, PerPlayer<Orders>>,
     fx: ResMut<'w, Effects>,
-    keep: Res<'w, crate::keep::Keep>,
+    keeps: Res<'w, PerPlayer<crate::keep::Keep>>,
     demands: Query<'w, 's, (&'static mut Demand, &'static NetId)>,
 }
 
@@ -845,27 +853,38 @@ pub(crate) fn worker_ai(
     blocks: Res<Blocks>,
     forest: Res<Forest>,
     nav: Res<Navigation>,
-    mut jobs: ResMut<Jobs>,
-    mut stock: ResMut<Stockpile>,
+    mut all_jobs: ResMut<PerPlayer<Jobs>>,
+    mut all_stock: ResMut<PerPlayer<Stockpile>>,
     mut stores: StoreQuery,
     others: Query<&CharacterBody, Without<Worker>>,
-    mut workers: Query<(&mut Worker, &mut CharacterBody, &mut Position, &mut Health, &NetId)>,
+    mut workers: Query<(&mut Worker, &mut CharacterBody, &mut Position, &mut Health, &NetId, &Owner)>,
     mut farms: Query<(&Building, &mut Farm)>,
     mut ctx: WorkerContext,
     mut scratch: Local<Vec<Aabb>>,
-    mut dig_cache: Local<Option<(u64, DigTops)>>,
+    mut dig_cache: Local<Vec<Option<(u64, DigTops)>>>,
 ) {
     let dt = time.fixed_dt;
     let tick = time.tick;
-    let orders = *ctx.orders;
-    // Everything in storage (what can actually be picked up), and where demands want goods.
+    let sites: std::collections::BTreeMap<NetId, (IVec3, i32)> = ctx.demands.iter().map(|(d, id)| (*id, (d.site, d.radius))).collect();
+    let mut occupied: Vec<Aabb> = others.iter().map(|b| b.aabb()).collect();
+    occupied.extend(workers.iter().filter(|(w, ..)| !w.sheltered).map(|(_, b, ..)| b.aabb()));
+    dig_cache.resize_with(all_jobs.len(), || None);
+
+    // Each player's workers work from that player's job board, stores and orders.
+    for pi in 0..all_jobs.len() {
+    let player = PlayerId(pi as u8);
+    let mut jobs = &mut all_jobs[player];
+    let stock = &mut all_stock[player];
+    let orders = ctx.orders[player];
+    // Everything in storage (what can actually be picked up).
     let mut stored = vs_economy::Stock::default();
-    for (s, ..) in &stores {
-        for (r, _) in crate::resources::ALL {
-            stored.add(r, s.items.get(r));
+    for (s, .., owner) in &stores {
+        if owner.0 == player {
+            for (r, _) in crate::resources::ALL {
+                stored.add(r, s.items.get(r));
+            }
         }
     }
-    let sites: std::collections::BTreeMap<NetId, (IVec3, i32)> = ctx.demands.iter().map(|(d, id)| (*id, (d.site, d.radius))).collect();
     // Workers currently on each order, for the per-order caps.
     let mut busy: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
     for (_, j) in jobs.board.iter() {
@@ -873,19 +892,21 @@ pub(crate) fn worker_ai(
             *busy.entry(j.group).or_default() += 1;
         }
     }
-    let mut occupied: Vec<Aabb> = others.iter().map(|b| b.aabb()).collect();
-    occupied.extend(workers.iter().filter(|(w, ..)| !w.sheltered).map(|(_, b, ..)| b.aabb()));
     // Which dig layers are open: worked out again only when jobs come or go.
     let rev = jobs.board.revision();
-    if dig_cache.as_ref().is_none_or(|(r, _)| *r != rev) {
-        *dig_cache = Some((rev, DigTops::from_board(&jobs.board)));
+    let cache = &mut dig_cache[pi];
+    if cache.as_ref().is_none_or(|(r, _)| *r != rev) {
+        *cache = Some((rev, DigTops::from_board(&jobs.board)));
     }
-    let dig_tops = &dig_cache.as_ref().expect("just filled").1;
+    let dig_tops = &cache.as_ref().expect("just filled").1;
     // On a big board, job searches (a scan of every job, then a path) are rationed per tick.
     let mut searches_left = SEARCHES_PER_TICK;
     let keep_goal = Goal::Near { column: orders.keep_column, radius: orders.keep_radius, level: None };
 
-    for (mut w, mut body, mut position, mut health, net_id) in &mut workers {
+    for (mut w, mut body, mut position, mut health, net_id, owner) in &mut workers {
+        if owner.0 != player {
+            continue;
+        }
         let agent = net_id.0 as u64;
         let w = &mut *w;
 
@@ -950,7 +971,7 @@ pub(crate) fn worker_ai(
         if w.stuck > 1.5 {
             w.stuck = 0.0;
             w.repaths += 1;
-            let goal = task_goal(w.task, w.carrying, &jobs, &forest, &stores, &sites, &blocks, pos);
+            let goal = task_goal(w.task, w.carrying, &jobs, &forest, &stores, &sites, &blocks, player, pos);
             w.path = goal.and_then(|g| nav.find_path(pos, g)).unwrap_or_default();
             if w.repaths > 3 {
                 abandon(w, &mut jobs, tick);
@@ -961,7 +982,7 @@ pub(crate) fn worker_ai(
         // --- Over an order's worker cap (it was lowered): drop the job. --------------------
         if let Task::Work(id) | Task::Fetch(id) = w.task
             && let Some(group) = jobs.board.get(id).map(|j| j.group)
-            && let Some(order) = ctx.priorities.get(group)
+            && let Some(order) = ctx.priorities[player].get(group)
             && let n = busy.get(&group).copied().unwrap_or(0)
             // (Workers beyond an order's assigned ones aren't pulled off mid-job: they finish it,
             // then go where workers are short. Pulling them off made them drop half-done
@@ -1019,12 +1040,12 @@ pub(crate) fn worker_ai(
                         let take = |o: &crate::orders::Order| {
                             jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, dig_tops, &blocks))
                         };
-                        let list = &ctx.priorities.list;
+                        let list = &ctx.priorities[player].list;
                         list.iter().filter(|o| on(o) < o.reserved.min(o.cap.unwrap_or(u32::MAX))).find_map(take).or_else(|| list.iter().filter(|o| o.cap.is_none_or(|cap| on(o) < cap)).find_map(take))
                     }
                         .or_else(|| {
                             jobs.board.find_nearest_where(pos, tick, |j| {
-                                !ctx.priorities.contains(j.group) && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, dig_tops, &blocks)
+                                !ctx.priorities[player].contains(j.group) && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, dig_tops, &blocks)
                             })
                         }),
                 };
@@ -1035,7 +1056,7 @@ pub(crate) fn worker_ai(
                     let data = jobs.board.get(id).unwrap().data;
                     let fetch = matches!(data, WorkJob::Build(..) | WorkJob::Supply(..)) && carrying.is_none();
                     let task = if fetch { Task::Fetch(id) } else { Task::Work(id) };
-                    match task_goal(task, carrying, &jobs, &forest, &stores, &sites, &blocks, pos).and_then(|g| nav.find_path(pos, g)) {
+                    match task_goal(task, carrying, &jobs, &forest, &stores, &sites, &blocks, player, pos).and_then(|g| nav.find_path(pos, g)) {
                         Some(path) => {
                             jobs.board.claim(id, agent);
                             *busy.entry(jobs.board.get(id).map_or(0, |j| j.group)).or_default() += 1;
@@ -1055,13 +1076,13 @@ pub(crate) fn worker_ai(
                             if w.dead_ends >= 3 {
                                 w.dead_ends = 0;
                                 if nav.find_path(pos, keep_goal).is_none() {
-                                    dig_step_out(&mut world, &reg, &blocks, &nav, pos, ctx.keep.center());
+                                    dig_step_out(&mut world, &reg, &blocks, &nav, pos, ctx.keeps[player].center());
                                 }
                             }
                         }
                     }
                 } else if carrying.is_some() {
-                    let path = task_goal(Task::Deliver, carrying, &jobs, &forest, &stores, &sites, &blocks, pos)
+                    let path = task_goal(Task::Deliver, carrying, &jobs, &forest, &stores, &sites, &blocks, player, pos)
                         .and_then(|g| nav.find_path(pos, g))
                         .unwrap_or_default();
                     start(w, Task::Deliver, path);
@@ -1073,7 +1094,7 @@ pub(crate) fn worker_ai(
                 }
             }
             Task::Recall => {
-                if let Some((mut store, ..)) = stores.iter_mut().find(|(s, p, _)| s.in_reach(p.0, pos))
+                if let Some((mut store, ..)) = stores.iter_mut().find(|(s, p, _, o)| o.0 == player && s.in_reach(p.0, pos))
                     && w.path.is_empty()
                 {
                     // Whatever they carried goes into the store (what doesn't fit is dropped).
@@ -1102,12 +1123,12 @@ pub(crate) fn worker_ai(
                     };
                     let got = stores
                         .iter_mut()
-                        .filter(|(s, p, _)| s.in_reach(p.0, pos) && s.items.get(r) >= if partial { 1 } else { n })
-                        .min_by_key(|(.., id)| **id)
+                        .filter(|(s, p, _, o)| o.0 == player && s.in_reach(p.0, pos) && s.items.get(r) >= if partial { 1 } else { n })
+                        .min_by_key(|(_, _, id, _)| **id)
                         .map_or(0, |(mut s, ..)| s.take(r, n));
                     if got > 0 {
                         w.carrying = Some((r, got));
-                        let goal = task_goal(Task::Work(id), w.carrying, &jobs, &forest, &stores, &sites, &blocks, pos);
+                        let goal = task_goal(Task::Work(id), w.carrying, &jobs, &forest, &stores, &sites, &blocks, player, pos);
                         let path = goal.and_then(|g| nav.find_path(pos, g)).unwrap_or_default();
                         start(w, Task::Work(id), path);
                     } else {
@@ -1246,8 +1267,8 @@ pub(crate) fn worker_ai(
                 };
                 // Fill the stores in reach (lowest id first); keep what doesn't fit and look on.
                 let mut left = n;
-                let mut reach: Vec<_> = stores.iter_mut().filter(|(s, p, _)| s.space_for(r) > 0 && s.in_reach(p.0, pos)).collect();
-                reach.sort_by_key(|(.., id)| **id);
+                let mut reach: Vec<_> = stores.iter_mut().filter(|(s, p, _, o)| o.0 == player && s.space_for(r) > 0 && s.in_reach(p.0, pos)).collect();
+                reach.sort_by_key(|(_, _, id, _)| **id);
                 for (mut s, ..) in reach {
                     left -= s.put(r, left);
                 }
@@ -1255,7 +1276,7 @@ pub(crate) fn worker_ai(
                     w.carrying = (left > 0).then_some((r, left));
                     w.task = Task::Idle;
                 } else if w.path.is_empty() {
-                    let goal = task_goal(Task::Deliver, w.carrying, &jobs, &forest, &stores, &sites, &blocks, pos);
+                    let goal = task_goal(Task::Deliver, w.carrying, &jobs, &forest, &stores, &sites, &blocks, player, pos);
                     if goal.is_none() {
                         // No room for it anywhere: drop it (it's lost) and get back to work.
                         // The HUD tells the player to build pallets.
@@ -1270,6 +1291,7 @@ pub(crate) fn worker_ai(
                 }
             }
         }
+    }
     }
 }
 
@@ -1343,7 +1365,7 @@ fn work_time(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry) -> f32 {
     }
 }
 
-type StoreQuery<'w, 's> = Query<'w, 's, (&'static mut Store, &'static Position, &'static NetId), Without<Worker>>;
+type StoreQuery<'w, 's> = Query<'w, 's, (&'static mut Store, &'static Position, &'static NetId, &'static Owner), Without<Worker>>;
 
 /// Where a worker should walk for `task`.
 #[allow(clippy::too_many_arguments)]
@@ -1355,15 +1377,16 @@ fn task_goal(
     stores: &StoreQuery,
     sites: &std::collections::BTreeMap<NetId, (IVec3, i32)>,
     blocks: &Blocks,
+    player: PlayerId,
     from: Vec3,
 ) -> Option<Goal> {
-    // The nearest store that passes `ok` (ties: lowest id).
+    // The player's nearest store that passes `ok` (ties: lowest id).
     let nearest = |ok: &dyn Fn(&Store) -> bool| {
         stores
             .iter()
-            .filter(|(s, ..)| ok(s))
+            .filter(|(s, .., o)| o.0 == player && ok(s))
             .min_by(|a, b| a.1.0.distance_squared(from).total_cmp(&b.1.0.distance_squared(from)).then(a.2.cmp(b.2)))
-            .map(|(s, p, _)| Goal::Near { column: IVec2::new(p.0.x.floor() as i32, p.0.z.floor() as i32), radius: s.path_radius(), level: None })
+            .map(|(s, p, ..)| Goal::Near { column: IVec2::new(p.0.x.floor() as i32, p.0.z.floor() as i32), radius: s.path_radius(), level: None })
     };
     match task {
         Task::Idle | Task::Move | Task::Recall => None,
@@ -1401,13 +1424,14 @@ fn validate_jobs(
     reg: Res<BlockRegistry>,
     blocks: Res<Blocks>,
     forest: Res<Forest>,
-    mut jobs: ResMut<Jobs>,
+    mut all_jobs: ResMut<PerPlayer<Jobs>>,
     farms: Query<&Building, With<Farm>>,
     demands: Query<&NetId, With<Demand>>,
 ) {
     if !time.tick.is_multiple_of(15) {
         return;
     }
+    for (_, jobs) in all_jobs.iter_mut() {
     let stale: Vec<JobId> = jobs
         .board
         .iter()
@@ -1426,7 +1450,7 @@ fn validate_jobs(
     // Only the dropped jobs' cells stop being reserved, and only if no other job is on the same
     // cell (rebuilding the whole set is costly with tens of thousands of jobs).
     if stale.is_empty() {
-        return;
+        continue;
     }
     let mut freed = HashSet::new();
     for id in stale {
@@ -1438,18 +1462,19 @@ fn validate_jobs(
     for k in freed.difference(&still) {
         jobs.reserved.remove(k);
     }
+    }
 }
 
 fn worker_deaths(
     mut commands: Commands,
-    mut jobs: ResMut<Jobs>,
-    mut stats: ResMut<GameStats>,
-    q: Query<(Entity, &Health, &NetId), With<Worker>>,
+    mut jobs: ResMut<PerPlayer<Jobs>>,
+    mut stats: ResMut<PerPlayer<GameStats>>,
+    q: Query<(Entity, &Health, &NetId, &Owner), With<Worker>>,
 ) {
-    for (e, h, id) in &q {
+    for (e, h, id, owner) in &q {
         if h.dead() {
-            jobs.board.release_all(id.0 as u64);
-            stats.workers_lost += 1;
+            jobs[owner.0].board.release_all(id.0 as u64);
+            stats[owner.0].workers_lost += 1;
             commands.entity(e).despawn();
         }
     }
