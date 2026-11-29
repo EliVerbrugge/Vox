@@ -37,6 +37,15 @@ pub struct Keep {
     pub upgrading: Option<f32>,
 }
 
+/// What upgrading the keep to `level` costs, and what it unlocks (`None` past the top level).
+pub fn upgrade_to(level: u8) -> Option<(Cost, &'static str)> {
+    match level {
+        2 => Some((Cost::of(&[(STONE, 40), (WOOD, 30), (IRON, 8)]), "Unlocks electricity: windmills and blast turrets")),
+        3 => Some((Cost::of(&[(STONE, 60), (WOOD, 60), (IRON, 12), (GOLD, 4)]), "Unlocks logistics: cart depots, docks and boats")),
+        _ => None,
+    }
+}
+
 impl Keep {
     pub fn center(&self) -> Vec3 {
         self.base.as_vec3() + Vec3::new(0.5, self.height as f32 * 0.5, 0.5)
@@ -72,11 +81,7 @@ impl Keep {
 
     /// What the next upgrade costs, what it unlocks (None at the top level).
     pub fn next_upgrade(&self) -> Option<(Cost, &'static str)> {
-        match self.level {
-            1 => Some((Cost::of(&[(STONE, 40), (WOOD, 30), (IRON, 8)]), "Unlocks electricity: windmills and blast turrets")),
-            2 => Some((Cost::of(&[(STONE, 60), (WOOD, 60), (IRON, 12), (GOLD, 4)]), "Unlocks logistics: cart depots, docks and boats")),
-            _ => None,
-        }
+        upgrade_to(self.level + 1)
     }
 
     /// The keep's blocks for its current level (base structure plus upgrades).

@@ -65,6 +65,9 @@ struct State {
     awaiting_world: bool,
     /// The level a keep upgrade in progress leads to (to say when it's done).
     upgrading_to: Option<u8>,
+    /// The tech tree panel is open (and the HTML last written to it).
+    tech_open: bool,
+    last_tech: String,
 }
 
 impl State {
@@ -83,6 +86,9 @@ impl State {
         }
         // The world behind the menus doesn't run.
         if screen != menus::Screen::None {
+            if self.tech_open {
+                self.set_tech_open(false);
+            }
             *self.app.world.resource_mut::<vs_game::menu::Menu>() = Default::default();
             self.app.world.resource_mut::<SimControl>().paused = true;
             self.close_radial();
@@ -101,6 +107,73 @@ impl State {
         self.app = vs_game::build_app_with(&config);
         self.config = config;
         self.reset_views();
+    }
+
+    /// Show or hide the tech tree.
+    fn set_tech_open(&mut self, open: bool) {
+        self.tech_open = open;
+        if let Some(el) = element("tech-tree") {
+            let _ = el.style().set_property("display", if open { "flex" } else { "none" });
+        }
+        if open {
+            self.last_tech.clear();
+            self.render_tech();
+        }
+    }
+
+    /// Fill the tech tree: each keep level with what it unlocks, marked done, current or
+    /// locked; the next one with its upgrade button (or the upgrade's progress).
+    fn render_tech(&mut self) {
+        let world = &self.app.world;
+        let keep = world.resource::<vs_game::keep::Keep>();
+        let stock = world.resource::<vs_game::resources::Stockpile>();
+        let mut html = String::from(r#"<div class="tech-tiers">"#);
+        for (i, t) in vs_game::tech::tiers().iter().enumerate() {
+            if i > 0 {
+                html.push_str(r#"<div class="tier-arrow">➜</div>"#);
+            }
+            let (class, state) = match t.level {
+                l if l < keep.level => ("done", "✓ Unlocked".to_string()),
+                l if l == keep.level => ("current", "★ Your keep".to_string()),
+                l if l == keep.level + 1 => ("next", format!("🔒 {}", t.cost.clone().unwrap_or_default())),
+                _ => ("locked", format!("🔒 {}", t.cost.clone().unwrap_or_default())),
+            };
+            html.push_str(&format!(
+                r#"<div class="tier {class}"><div class="tier-head"><span class="lvl">Level {}</span><b>{}</b><span class="state">{}</span></div><p class="tier-sum">{}</p><ul>"#,
+                t.level,
+                escape(t.name),
+                escape(&state),
+                escape(t.summary)
+            ));
+            for u in &t.unlocks {
+                html.push_str(&format!(r#"<li title="{}"><span class="icon">{}</span><span class="what"><b>{}</b><small>{}</small></span></li>"#, escape(u.group), u.icon, escape(&u.name), escape(&u.detail)));
+            }
+            html.push_str("</ul>");
+            if t.level == keep.level + 1 {
+                match keep.upgrading {
+                    Some(left) => {
+                        let done = (1.0 - left / vs_game::keep::UPGRADE_SECS).clamp(0.0, 1.0);
+                        html.push_str(&format!(r#"<div class="tier-progress"><div style="width:{:.0}%"></div></div><p class="tier-sum">Upgrading… {:.0}s left</p>"#, done * 100.0, left.ceil()));
+                    }
+                    None => {
+                        let ok = keep.next_upgrade().is_some_and(|(c, _)| stock.0.can_afford(&c));
+                        html.push_str(&format!(
+                            r#"<button class="primary{}" data-ui="tech:upgrade" title="{}">Upgrade keep</button>"#,
+                            if ok { "" } else { " disabled" },
+                            if ok { "Workers bring the materials, then the upgrade takes a while" } else { "Not enough materials yet" }
+                        ));
+                    }
+                }
+            }
+            html.push_str("</div>");
+        }
+        html.push_str("</div>");
+        if html != self.last_tech
+            && let Some(body) = element("tech-body")
+        {
+            body.set_inner_html(&html);
+            self.last_tech = html;
+        }
     }
 
     /// Wait for the simulation worker's world (the mirror is built from it when it arrives).
@@ -278,6 +351,11 @@ impl State {
                 if let Some(input) = d.get_element_by_id("load-file").and_then(|e| e.dyn_into::<HtmlElement>().ok()) {
                     input.click();
                 }
+            }
+            (Some("tech"), Some("open"), _) if !self.in_menu() => self.set_tech_open(true),
+            (Some("tech"), Some("close"), _) => self.set_tech_open(false),
+            (Some("tech"), Some("upgrade"), _) => {
+                self.app.world.resource_mut::<vs_game::commands::CommandQueue>().push(vs_game::commands::PlayerCommand::UpgradeKeep);
             }
             (Some("saves"), Some("back"), _) => {
                 let back = self.saves_back;
@@ -535,6 +613,8 @@ async fn run() -> Result<(), String> {
         mp_waiting: false,
         awaiting_world: false,
         upgrading_to: None,
+        tech_open: false,
+        last_tech: String::new(),
     }));
     state.borrow_mut().me = Rc::downgrade(&state);
     set_text("game-version", &format!("v{}", vs_game::save::VERSION));
@@ -852,6 +932,9 @@ fn frame(s: &mut State) {
             s.last_jobs = jobs_html;
         }
         s.hud_timer = 0.1;
+        if s.tech_open {
+            s.render_tech();
+        }
         let hud = s.app.world.resource::<HudState>();
         let st = s.renderer.stats;
         set_text("hud-status", &hud.status);
@@ -1067,6 +1150,27 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         // Typing in a field (a job's worker count) isn't a game shortcut.
         if e.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()).is_some() {
             return;
+        }
+        // K opens and closes the tech tree; Esc closes it (before Esc means anything else).
+        let code = e.code();
+        if code == "KeyK" || code == "Escape" {
+            let mut handled = false;
+            with_state(&s, |st| {
+                if st.in_menu() {
+                    return;
+                }
+                if code == "KeyK" {
+                    st.set_tech_open(!st.tech_open);
+                    handled = true;
+                } else if st.tech_open {
+                    st.set_tech_open(false);
+                    handled = true;
+                }
+            });
+            if handled {
+                e.prevent_default();
+                return;
+            }
         }
         let Some(k) = map_key(&e.code()) else { return };
         with_state(&s, |st| {

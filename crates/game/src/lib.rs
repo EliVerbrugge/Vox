@@ -25,6 +25,7 @@ pub mod rng;
 pub mod replica;
 pub mod save;
 pub mod stats;
+pub mod tech;
 pub mod transport;
 pub mod storage;
 pub mod turrets;

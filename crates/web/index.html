@@ -60,6 +60,7 @@
         <button data-key="T" class="action"><kbd>T</kbd>Train worker</button>
         <button data-key="R" class="action" id="recall-button"><kbd>R</kbd><span id="recall-label">Recall workers</span></button>
         <button data-key="N" class="action"><kbd>N</kbd>Call wave</button>
+        <button data-ui="tech:open" class="action" title="Every keep level and what it unlocks"><kbd>K</kbd>Tech tree</button>
       </div>
     </div>
 
@@ -118,6 +119,15 @@
     </div>
 
     <div id="toast"></div>
+    <div id="tech-tree" class="screen">
+      <div class="screen-panel tech-panel">
+        <h2>Tech tree</h2>
+        <p class="tech-help">Upgrade the keep to unlock more. Click the keep, or upgrade from here.</p>
+        <div id="tech-body"></div>
+        <div class="tech-actions"><button data-ui="tech:close">Close (Esc)</button></div>
+      </div>
+    </div>
+
     <div id="upgrade-toast"><div class="ut-label"></div><div class="ut-bar"><div></div></div></div>
 
     <div id="main-menu" class="screen front">

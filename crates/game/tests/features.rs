@@ -729,3 +729,20 @@ fn the_keep_houses_ten_and_houses_make_room_for_more() {
     run(&mut app, 10.0);
     assert_eq!(pop(&mut app).units, 11, "room for more now");
 }
+
+#[test]
+fn the_tech_tree_lists_every_unlock_once_at_its_keep_level() {
+    use vs_game::controls::Tool;
+    let tiers = vs_game::tech::tiers();
+    assert_eq!(tiers.iter().map(|t| t.level).collect::<Vec<_>>(), [1, 2, 3]);
+    assert!(tiers[0].cost.is_none() && tiers[1].cost.is_some() && tiers[2].cost.is_some(), "upgrades cost something");
+    for t in Tool::ALL.iter().filter(|t| **t != Tool::Select) {
+        let at: Vec<u8> = tiers.iter().filter(|tier| tier.unlocks.iter().any(|u| u.name == t.name())).map(|tier| tier.level).collect();
+        let want = match t {
+            Tool::Building(k) => k.keep_level(),
+            _ => 1,
+        };
+        assert_eq!(at, [want], "{} is listed once, at keep level {want}", t.name());
+    }
+    assert!(tiers[0].unlocks.iter().any(|u| u.name == "Workers") && tiers[2].unlocks.iter().any(|u| u.name == "Boats"));
+}

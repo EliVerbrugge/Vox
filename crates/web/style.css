@@ -1048,3 +1048,141 @@ body.in-menu #upgrade-toast {
   background: var(--accent);
   transition: width 0.25s linear;
 }
+
+/* Tech tree: a column per keep level, wrapping on narrow screens. */
+#tech-tree {
+  z-index: 30;
+}
+.screen-panel.tech-panel {
+  width: min(1100px, 100%);
+  text-align: left;
+}
+.tech-panel h2 {
+  text-align: center;
+}
+.tech-help {
+  margin: -6px 0 12px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+.tech-tiers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  justify-content: center;
+  gap: 8px;
+}
+.tier {
+  flex: 1 1 260px;
+  max-width: 340px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: #ffffff08;
+}
+.tier.done {
+  border-color: #6fbf73aa;
+}
+.tier.current {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+.tier.locked {
+  opacity: 0.6;
+}
+.tier-arrow {
+  align-self: center;
+  color: var(--muted);
+  font-size: 20px;
+}
+.tier-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+.tier-head .lvl {
+  color: var(--muted);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+}
+.tier-head b {
+  font-size: 16px;
+}
+.tier-head .state {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+.tier.current .tier-head .state {
+  color: var(--accent);
+}
+.tier-sum {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.tier ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tier li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: #00000030;
+}
+.tier li .icon {
+  flex: none;
+  width: 22px;
+  text-align: center;
+}
+.tier li .what {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 13px;
+}
+.tier li small {
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.tier button {
+  margin-top: auto;
+}
+.tier-progress {
+  height: 6px;
+  margin-top: auto;
+  border-radius: 3px;
+  background: #00000070;
+  overflow: hidden;
+}
+.tier-progress div {
+  height: 100%;
+  background: var(--accent);
+}
+.tech-actions {
+  display: flex;
+  justify-content: center;
+  margin-top: 12px;
+}
+@media (max-width: 700px) {
+  .tier-arrow {
+    width: 100%;
+    text-align: center;
+    transform: rotate(90deg);
+  }
+}
