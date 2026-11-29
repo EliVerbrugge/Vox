@@ -90,7 +90,7 @@ fn materials_are_carried_to_blueprints() {
 fn cancelling_returns_delivered_goods() {
     let mut app = vs_game::build_app();
     run(&mut app, 0.5);
-    send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::LumberCamp, column: IVec2::new(-9, 8) });
+    send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::House, column: IVec2::new(-9, 8) });
     // Cancel while the wood is still being carried over.
     run(&mut app, 1.0);
     let orders: Vec<u32> = app.world.resource::<vs_game::orders::Orders>().list.iter().filter(|o| !o.permanent).map(|o| o.id).collect();

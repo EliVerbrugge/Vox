@@ -4,7 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use vs_core::glam::{Mat4, Vec3, Vec4Swizzles};
 use wgpu::util::DeviceExt;
 
-use crate::scene::{Instance, MeshData, MeshId, MeshOp, RenderQueue, Vertex};
+use crate::scene::{Instance, MAX_LIGHTS, MeshData, MeshId, MeshOp, RenderQueue, Vertex};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -22,6 +22,11 @@ struct Globals {
     ground_ambient: [f32; 4],
     fog: [f32; 4],
     shadow_params: [f32; 4],
+    /// x = number of point lights in use.
+    light_info: [f32; 4],
+    /// Point lights: xyz = position, w = radius; rgb = colour.
+    light_pos: [[f32; 4]; MAX_LIGHTS],
+    light_color: [[f32; 4]; MAX_LIGHTS],
 }
 
 struct GpuMesh {
@@ -392,6 +397,16 @@ impl Renderer {
         let radius = rq.shadow_radius.max(16.0);
         let light_vp = Self::light_view_proj(sun, rq.shadow_focus, radius);
         let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
+        // The point lights nearest the camera's focus (the rest are too far off to matter).
+        let mut lights = std::mem::take(&mut rq.lights);
+        lights.sort_by(|a, b| a.position.distance_squared(rq.shadow_focus).total_cmp(&b.position.distance_squared(rq.shadow_focus)));
+        lights.truncate(MAX_LIGHTS);
+        let mut light_pos = [[0.0; 4]; MAX_LIGHTS];
+        let mut light_color = [[0.0; 4]; MAX_LIGHTS];
+        for (i, l) in lights.iter().enumerate() {
+            light_pos[i] = [l.position.x, l.position.y, l.position.z, l.radius];
+            light_color[i] = rgb(l.color);
+        }
         let globals = Globals {
             view_proj: cam.view_proj(aspect).to_cols_array_2d(),
             light_view_proj: light_vp.to_cols_array_2d(),
@@ -402,6 +417,9 @@ impl Renderer {
             ground_ambient: rgb(l.ground_ambient),
             fog: [sky[0], sky[1], sky[2], 1.0 / (cam.far * 0.6)],
             shadow_params: [1.0 / SHADOW_SIZE as f32, 0.0, 0.0, 0.0],
+            light_info: [lights.len() as f32, 0.0, 0.0, 0.0],
+            light_pos,
+            light_color,
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 

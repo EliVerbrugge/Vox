@@ -7,7 +7,6 @@ use vs_core::App;
 use vs_core::glam::IVec2;
 use vs_game::buildings::{Building, BuildingKind};
 use vs_game::commands::PlayerCommand;
-use vs_game::storage::Store;
 use vs_game::resources::{FOOD, IRON, STONE, Stockpile, WOOD};
 use vs_game::turrets::TurretKind;
 
@@ -39,7 +38,7 @@ fn camps_farms_and_power() {
     let blast = BuildingKind::Turret(TurretKind::Blast);
     let orders = [
         (BuildingKind::Farm, IVec2::new(7, 7)),
-        (BuildingKind::LumberCamp, IVec2::new(-7, 7)),
+        (BuildingKind::House, IVec2::new(-7, 7)),
         (BuildingKind::Windmill, IVec2::new(7, -7)),
         (blast, IVec2::new(9, -7)),  // in range of the windmill
         (blast, IVec2::new(-12, 7)), // far from it
@@ -56,11 +55,6 @@ fn camps_farms_and_power() {
     for (_, b) in buildings(&mut app) {
         assert!(b.complete, "{} should be finished", b.kind.name());
     }
-
-    // The lumber camp stores wood (only).
-    let (camp, _) = find(&mut app, BuildingKind::LumberCamp, IVec2::new(-7, 7)).unwrap();
-    let store = app.world.get::<Store>(camp).expect("camp stores goods");
-    assert!(store.space_for(WOOD) > 0 && store.space_for(STONE) == 0);
 
     // Power: the turret near the windmill runs, the far one doesn't.
     let (near, _) = find(&mut app, blast, IVec2::new(9, -7)).unwrap();

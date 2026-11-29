@@ -222,12 +222,18 @@ impl VoxelNavGraph {
 
     /// Cost view for units that dig through walls (enemies).
     pub fn diggers(&self) -> NavView<'_> {
-        NavView { g: self, dig: true, max_drop: 8 }
+        NavView { g: self, dig: true, dry: false, max_drop: 8 }
     }
 
     /// Cost view for units that only walk (workers): no digging, short drops.
     pub fn walkers(&self) -> NavView<'_> {
-        NavView { g: self, dig: false, max_drop: 3 }
+        NavView { g: self, dig: false, dry: false, max_drop: 3 }
+    }
+
+    /// Walkers that keep their feet dry: they never step into water (bridges get them across),
+    /// though one already in the water can walk out.
+    pub fn dry_walkers(&self) -> NavView<'_> {
+        NavView { g: self, dig: false, dry: true, max_drop: 3 }
     }
 
     pub fn node_count(&self) -> usize {
@@ -280,6 +286,8 @@ fn scan_column(
 pub struct NavView<'a> {
     g: &'a VoxelNavGraph,
     dig: bool,
+    /// Never step from dry ground into water.
+    dry: bool,
     max_drop: i32,
 }
 
@@ -310,7 +318,7 @@ impl NavGraph for NavView<'_> {
             let mut walked = false;
             for m in g.column_nodes(ni) {
                 let to = g.nodes[m as usize];
-                if !g.walk_edge(from, to, self.max_drop) {
+                if !g.walk_edge(from, to, self.max_drop) || (self.dry && to.water && !from.water) {
                     continue;
                 }
                 // Diagonals only on the flat, and never cutting a corner.

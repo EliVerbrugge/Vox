@@ -44,6 +44,8 @@ pub enum BuildingKind {
     TradingPost,
     /// Turret upgrades are bought here, for gold.
     Workshop,
+    /// Lights up the ground around it at night; needs power.
+    Lamp,
 }
 
 impl BuildingKind {
@@ -60,6 +62,7 @@ impl BuildingKind {
             Self::House => "House",
             Self::TradingPost => "Trading post",
             Self::Workshop => "Tinkerer's workshop",
+            Self::Lamp => "Lamp post",
         }
     }
 
@@ -79,6 +82,7 @@ impl BuildingKind {
             Self::TradingPost => "⚖️",
             Self::Turret(TurretKind::Bolt) => "🏹",
             Self::Workshop => "🔧",
+            Self::Lamp => "💡",
         }
     }
 
@@ -98,6 +102,7 @@ impl BuildingKind {
             Self::House => "Room for 5 more workers or soldiers",
             Self::TradingPost => "Merchants buy and sell wood, stone, food and iron for gold",
             Self::Workshop => "Buy turret upgrades with gold: damage, range and fire rate",
+            Self::Lamp => "Lights up the night around it; needs power",
         }
     }
 
@@ -114,13 +119,19 @@ impl BuildingKind {
             Self::House => Cost::of(&[(WOOD, 20), (STONE, 5)]),
             Self::TradingPost => Cost::of(&[(WOOD, 40), (STONE, 15)]),
             Self::Workshop => Cost::of(&[(WOOD, 30), (STONE, 20), (IRON, 4)]),
+            Self::Lamp => Cost::of(&[(WOOD, 4), (IRON, 1)]),
         }
+    }
+
+    /// Drop-off camps are no longer built (pallets store goods now); old saves keep theirs.
+    pub fn retired(self) -> bool {
+        matches!(self, Self::LumberCamp | Self::MiningCamp)
     }
 
     /// Keep level needed before this can be built.
     pub fn keep_level(self) -> u8 {
         match self {
-            Self::Windmill | Self::TradingPost | Self::Workshop => crate::keep::ELECTRICITY_LEVEL,
+            Self::Windmill | Self::TradingPost | Self::Workshop | Self::Lamp => crate::keep::ELECTRICITY_LEVEL,
             Self::Turret(k) if k.power_need() > 0.0 => crate::keep::ELECTRICITY_LEVEL,
             Self::CartDepot | Self::Dock => crate::keep::LOGISTICS_LEVEL,
             _ => 1,
@@ -132,8 +143,9 @@ impl BuildingKind {
         match self {
             Self::LumberCamp | Self::MiningCamp | Self::TradingPost => IVec2::new(3, 3),
             Self::Farm => IVec2::new(4, 4),
-            Self::Windmill | Self::Turret(_) | Self::Pallet => IVec2::ONE,
-            Self::CartDepot | Self::Dock | Self::House | Self::Workshop => IVec2::new(2, 2),
+            Self::Windmill | Self::Turret(_) | Self::Pallet | Self::Lamp => IVec2::ONE,
+            Self::CartDepot | Self::Dock | Self::Workshop => IVec2::new(2, 2),
+            Self::House => IVec2::new(3, 3),
         }
     }
 
@@ -161,7 +173,7 @@ impl BuildingKind {
                     }
                 }
             }
-            Self::Pallet => out.push((IVec3::ZERO, b.planks)),
+            Self::Pallet => out.push((IVec3::ZERO, b.pallet)),
             Self::Windmill => {
                 for y in 0..4 {
                     out.push((IVec3::new(0, y, 0), b.planks));
@@ -183,6 +195,12 @@ impl BuildingKind {
                 out.push((IVec3::ZERO, b.turret_base));
                 out.push((IVec3::Y, b.turret_base));
             }
+            Self::Lamp => {
+                // A timber post with the lamp on top.
+                out.push((IVec3::ZERO, b.beam));
+                out.push((IVec3::Y, b.beam));
+                out.push((IVec3::new(0, 2, 0), b.lamp));
+            }
             Self::Workshop => {
                 // A stone-footed shed with dark plank walls, a timber roof and a brick chimney.
                 for z in 0..2 {
@@ -195,13 +213,24 @@ impl BuildingKind {
                 out.push((IVec3::new(0, 3, 0), b.dark_bricks));
             }
             Self::House => {
-                // A little cabin: plank walls two high under a dark beam roof.
-                for z in 0..2 {
-                    for x in 0..2 {
-                        out.push((IVec3::new(x, 0, z), b.planks));
-                        out.push((IVec3::new(x, 1, z), b.planks));
-                        out.push((IVec3::new(x, 2, z), b.beam));
+                // A cottage: plank walls two high round a room, timber corners, a doorway in the
+                // front, and a stepped red roof (eaves over the whole house, the ridge along the
+                // middle). Builders reach the roof's middle and the ridge from the doorway.
+                for z in 0..3 {
+                    for x in 0..3 {
+                        let edge = x != 1 || z != 1;
+                        let doorway = x == 1 && z == 0;
+                        if edge && !doorway {
+                            let corner = (x == 0 || x == 2) && (z == 0 || z == 2);
+                            let wall = if corner { b.beam } else { b.planks };
+                            out.push((IVec3::new(x, 0, z), wall));
+                            out.push((IVec3::new(x, 1, z), wall));
+                        }
+                        out.push((IVec3::new(x, 2, z), b.roof_tiles));
                     }
+                }
+                for x in 0..3 {
+                    out.push((IVec3::new(x, 3, 1), b.roof_tiles));
                 }
             }
             Self::TradingPost => {
@@ -274,6 +303,8 @@ pub const FARM_GROW_SECS: f32 = 80.0;
 pub const FARM_YIELD: u32 = 10;
 const WINDMILL_POWER: f32 = 5.0;
 const WINDMILL_RANGE: f32 = 16.0;
+/// Power a lamp post draws.
+pub const LAMP_POWER: f32 = 0.5;
 /// A finished building with less than this fraction of its blocks stops working.
 const RUIN_THRESHOLD: f32 = 0.6;
 /// What a camp stores, per resource it takes.
@@ -370,6 +401,9 @@ pub fn place_many(world: &mut World, kind: BuildingKind, columns: &[IVec2]) {
 
 /// Place one blueprint; its supply and construction go into order `group` (or a new one).
 fn place_in(world: &mut World, kind: BuildingKind, column: IVec2, group: Option<u32>) -> bool {
+    if kind.retired() {
+        return false;
+    }
     if world.resource::<crate::keep::Keep>().level < kind.keep_level() {
         return false;
     }
@@ -580,6 +614,9 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building) {
         BuildingKind::House => {}
         // Trading and upgrades happen through commands (see `trade.rs`, `workshop.rs`).
         BuildingKind::TradingPost | BuildingKind::Workshop => {}
+        BuildingKind::Lamp => {
+            ent.insert((PowerNode { produce: 0.0, consume: LAMP_POWER, radius: 0.0 }, Powered(false)));
+        }
         BuildingKind::Windmill => {
             ent.insert((Windmill, PowerNode { produce: WINDMILL_POWER, consume: 0.0, radius: WINDMILL_RANGE }));
         }

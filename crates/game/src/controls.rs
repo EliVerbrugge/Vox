@@ -44,7 +44,7 @@ pub enum Tool {
 
 impl Tool {
     /// Every tool, in menu order. The first ten have number-key shortcuts (1–9, 0).
-    pub const ALL: [Tool; 23] = [
+    pub const ALL: [Tool; 22] = [
         Tool::Select,
         Tool::Dig,
         Tool::Chop,
@@ -57,8 +57,6 @@ impl Tool {
         Tool::Building(BuildingKind::Farm),
         Tool::Block,
         Tool::Bridge,
-        Tool::Building(BuildingKind::LumberCamp),
-        Tool::Building(BuildingKind::MiningCamp),
         Tool::Building(BuildingKind::Windmill),
         Tool::Building(BuildingKind::Pallet),
         Tool::Building(BuildingKind::CartDepot),
@@ -68,6 +66,7 @@ impl Tool {
         Tool::Building(BuildingKind::House),
         Tool::Building(BuildingKind::TradingPost),
         Tool::Building(BuildingKind::Workshop),
+        Tool::Building(BuildingKind::Lamp),
     ];
 
     /// Number key for the tool at `index` in [`Tool::ALL`], if it has one.

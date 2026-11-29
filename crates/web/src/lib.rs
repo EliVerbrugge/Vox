@@ -783,6 +783,14 @@ fn frame(s: &mut State) {
         }
     }
 
+    // An open build menu follows the stock: entries light up as goods arrive.
+    if s.radial.open
+        && let Some(d) = doc()
+    {
+        let tools = s.app.world.resource::<HudState>().tools.clone();
+        s.radial.refresh(&d, &tools);
+    }
+
     // The selection box follows the mouse, so update it every frame.
     let rect = s.app.world.resource::<HudState>().select_rect;
     if let Some(el) = element("select-rect") {
@@ -838,6 +846,9 @@ fn frame(s: &mut State) {
             Some((c, [x, y])) => {
                 let vw = s.canvas.client_width() as f32;
                 let x = x.clamp(130.0_f32.min(vw * 0.5), (vw - 130.0).max(vw * 0.5));
+                // Choosing a new spot: dock the card above the tool bar instead of over the
+                // building, so it never hides where the player wants to click.
+                let (x, y) = if c.moving { (vw * 0.5, s.canvas.client_height() as f32 - 130.0) } else { (x, y) };
                 let _ = style.set_property("display", "block");
                 let _ = style.set_property("left", &format!("{x}px"));
                 let _ = style.set_property("top", &format!("{}px", y.max(110.0)));

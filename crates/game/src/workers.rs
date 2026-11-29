@@ -181,6 +181,10 @@ pub struct Worker {
     calm: f32,
     #[serde(skip)]
     last_hp: f32,
+    /// The order it last took a job from: it sticks with it while that order still wants
+    /// workers, rather than hopping between orders every job (0 = none).
+    #[serde(skip)]
+    last_order: u32,
 }
 
 impl Worker {
@@ -198,6 +202,7 @@ impl Worker {
             sheltered: false,
             calm: 0.0,
             last_hp: WORKER_HP,
+            last_order: 0,
         }
     }
 
@@ -211,6 +216,8 @@ const SPEED: f32 = 4.2;
 const JUMP_SPEED: f32 = 8.5;
 const REACH_XZ: f32 = 2.4;
 const REACH_Y: f32 = 3.4;
+/// A worker takes over a claimed dig block if it is at least this much closer than the claimer.
+const TAKEOVER_MARGIN: f32 = 6.0;
 pub const WORKER_HP: f32 = 10.0;
 pub const WORKER_HALF: Vec3 = Vec3::new(0.3, 0.6, 0.3);
 const START_WORKERS: usize = 6;
@@ -877,6 +884,8 @@ pub(crate) fn worker_ai(
     }
     let mut occupied: Vec<Aabb> = others.iter().map(|b| b.aabb()).collect();
     occupied.extend(workers.iter().filter(|(w, ..)| !w.sheltered).map(|(_, b, ..)| b.aabb()));
+    // Where each worker is, by agent id (to see who is nearer to a job).
+    let positions: std::collections::BTreeMap<u64, Vec3> = workers.iter().map(|(_, b, .., id)| (id.0 as u64, b.position)).collect();
     // Which dig layers are open: worked out again only when jobs come or go.
     let rev = jobs.board.revision();
     if dig_cache.as_ref().is_none_or(|(r, _)| *r != rev) {
@@ -998,6 +1007,7 @@ pub(crate) fn worker_ai(
                     }
                 }
                 let carrying = w.carrying;
+                let last_order = w.last_order;
                 let big_board = jobs.board.len() > BACKOFF_ABOVE_JOBS;
                 let searched = carrying.is_none() && tick >= w.next_search && (!big_board || searches_left > 0);
                 if searched && big_board {
@@ -1022,7 +1032,15 @@ pub(crate) fn worker_ai(
                             jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, j.group, &world, &reg, &stock, &stored, dig_tops, &blocks))
                         };
                         let list = &ctx.priorities.list;
-                        list.iter().filter(|o| on(o) < o.reserved.min(o.cap.unwrap_or(u32::MAX))).find_map(take).or_else(|| list.iter().filter(|o| o.cap.is_none_or(|cap| on(o) < cap)).find_map(take))
+                        let short = |o: &&crate::orders::Order| on(o) < o.reserved.min(o.cap.unwrap_or(u32::MAX));
+                        let below = |o: &&crate::orders::Order| o.cap.is_none_or(|cap| on(o) < cap);
+                        // Stay on the order it was working on while it still wants workers.
+                        let last = list.iter().find(|o| o.id == last_order);
+                        last.filter(short)
+                            .and_then(take)
+                            .or_else(|| list.iter().filter(short).find_map(take))
+                            .or_else(|| last.filter(below).and_then(take))
+                            .or_else(|| list.iter().filter(below).find_map(take))
                     }
                         .or_else(|| {
                             jobs.board.find_nearest_where(pos, tick, |j| {
@@ -1030,6 +1048,28 @@ pub(crate) fn worker_ai(
                             })
                         }),
                 };
+                // Nothing free: a dig block holding up its layer, claimed by a worker much
+                // further away, is taken over by this nearer one (the other goes idle and finds
+                // something else). Otherwise everyone waits while one walks across the map.
+                let job = job.or_else(|| {
+                    if carrying.is_some() || !searched || big_board {
+                        return None;
+                    }
+                    let (id, _) = jobs
+                        .board
+                        .iter()
+                        .filter_map(|(id, j)| match j.data {
+                            WorkJob::Dig(p) if j.claimed_by.is_some_and(|a| a != agent) && dig_tops.ready(p, j.group) => {
+                                let mine = p.as_vec3().distance(pos);
+                                let theirs = j.claimed_by.and_then(|a| positions.get(&a)).map_or(0.0, |q| p.as_vec3().distance(*q));
+                                (mine + TAKEOVER_MARGIN < theirs).then_some((id, mine))
+                            }
+                            _ => None,
+                        })
+                        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))?;
+                    jobs.board.release(id, 0);
+                    Some(id)
+                });
                 if job.is_none() && searched && big_board {
                     w.next_search = tick + SEARCH_BACKOFF_TICKS;
                 }
@@ -1040,6 +1080,7 @@ pub(crate) fn worker_ai(
                     match task_goal(task, carrying, &jobs, &forest, &stores, &sites, &blocks, pos).and_then(|g| nav.find_path(pos, g)) {
                         Some(path) => {
                             jobs.board.claim(id, agent);
+                            w.last_order = jobs.board.get(id).map_or(0, |j| j.group);
                             *busy.entry(jobs.board.get(id).map_or(0, |j| j.group)).or_default() += 1;
                             start(w, task, path);
                             w.work_left = work_time(&data, &world, &reg);

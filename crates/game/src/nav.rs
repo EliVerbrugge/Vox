@@ -54,7 +54,8 @@ pub enum Goal {
 }
 
 impl Navigation {
-    /// Walking path (workers) from a body's feet to `goal`, as world-space waypoints.
+    /// Walking path (workers, soldiers, carts) from a body's feet to `goal`, as world-space
+    /// waypoints. It never wades into water: rivers need a bridge.
     pub fn find_path(&self, from: Vec3, goal: Goal) -> Option<Vec<Vec3>> {
         let g = &self.graph;
         let start = g.node_under(from)?;
@@ -76,7 +77,7 @@ impl Navigation {
                 Goal::Near { radius, level, .. } => d <= radius && level.is_none_or(|y| (g.surface(n).y - y).abs() <= 1),
             }
         };
-        let view = g.walkers();
+        let view = g.dry_walkers();
         // Octile distance to the goal region (admissible: every horizontal step costs >= 1).
         let heuristic = |n: NodeId| {
             let d = ((g.node_column(n) - target).abs() - IVec2::splat(radius)).max(IVec2::ZERO).as_vec2();

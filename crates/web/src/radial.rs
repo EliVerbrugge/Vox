@@ -71,6 +71,27 @@ impl Radial {
         }
     }
 
+    /// Tools changed while the menu is open (goods arrived, so something became affordable):
+    /// redraw the ring with the new state, keeping the group and the hovered entry.
+    pub fn refresh(&mut self, doc: &Document, tools: &[ToolView]) {
+        if !self.open || self.tools.as_slice() == tools {
+            return;
+        }
+        self.tools = tools.to_vec();
+        let hovered = self.hovered;
+        self.show_group(doc, self.group);
+        // (Redrawing cleared the hover: point at the same entry again.)
+        self.hovered = hovered;
+        if let Ok(items) = doc.query_selector_all("#radial-ring .radial-item") {
+            for i in 0..items.length() {
+                if let Some(e) = items.item(i).and_then(|n| n.dyn_into::<HtmlElement>().ok()) {
+                    let _ = e.class_list().toggle_with_force("hover", Some(i as usize) == hovered);
+                }
+            }
+        }
+        self.show_info(doc, hovered);
+    }
+
     /// Switch the ring to the top level (`None`) or a group's entries.
     pub fn show_group(&mut self, doc: &Document, group: Option<&'static str>) {
         self.group = group;

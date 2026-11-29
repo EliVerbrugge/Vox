@@ -196,6 +196,21 @@ pub struct RenderQueue {
     pub shadow_radius: f32,
     /// Seconds, for shader animation (water).
     pub time: f32,
+    /// Point lights this frame (cleared after every frame; the nearest [`MAX_LIGHTS`] to the
+    /// camera are used).
+    pub(crate) lights: Vec<PointLight>,
+}
+
+/// Most point lights drawn at once.
+pub const MAX_LIGHTS: usize = 48;
+
+/// A light that shines all round, fading to nothing at `radius`. `color` is linear light
+/// (it can exceed 1 for a bright lamp).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointLight {
+    pub position: Vec3,
+    pub color: [f32; 3],
+    pub radius: f32,
 }
 
 impl RenderQueue {
@@ -221,6 +236,11 @@ impl RenderQueue {
 
     /// Draw `mesh` see-through this frame (e.g. a blueprint), `opacity` from 0 to 1. The
     /// instance's tint alpha is replaced by the opacity.
+    /// Light the scene from `light` this frame.
+    pub fn light(&mut self, light: PointLight) {
+        self.lights.push(light);
+    }
+
     pub fn draw_ghost(&mut self, mesh: MeshId, mut instance: Instance, opacity: f32) {
         instance.tint[3] = opacity.clamp(0.0, 1.0);
         self.ghosts.push((mesh, instance));
@@ -232,6 +252,7 @@ impl RenderQueue {
         self.mesh_ops.clear();
         self.draws.clear();
         self.ghosts.clear();
+        self.lights.clear();
     }
 
     /// Draws queued so far this frame, solid and see-through (the renderer drains them).

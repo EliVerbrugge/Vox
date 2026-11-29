@@ -79,12 +79,12 @@ pub fn lighting_at(t: f32) -> (Lighting, [f32; 3]) {
 
     let sunset = [1.75, 0.98, 0.52];
     let sun_color = mix3(day.sun_color, sunset, low);
-    let moon_color = [0.20, 0.25, 0.38];
+    let moon_color = [0.12, 0.15, 0.25];
     let lighting = Lighting {
         sun_dir: -toward,
         sun_color: mix3(moon_color, scale3(sun_color, light.max(0.0)), smoothstep(0.0, 0.15, light)),
-        sky_ambient: mix3([0.17, 0.21, 0.34], mix3(day.sky_ambient, [0.66, 0.50, 0.42], low * 0.8), light),
-        ground_ambient: mix3([0.09, 0.09, 0.12], day.ground_ambient, light),
+        sky_ambient: mix3([0.09, 0.11, 0.20], mix3(day.sky_ambient, [0.66, 0.50, 0.42], low * 0.8), light),
+        ground_ambient: mix3([0.05, 0.05, 0.07], day.ground_ambient, light),
         shadows: day.shadows,
     };
     let sky_day = [0.62, 0.80, 0.98];
@@ -105,15 +105,73 @@ pub struct DaylightPlugin;
 impl Plugin for DaylightPlugin {
     fn build(&self, app: &mut App) {
         app.world.init_resource::<LightPreview>();
-        app.frame.add_systems(apply_daylight.in_set(FrameSet::Draw));
+        app.frame.add_systems((apply_daylight, place_lights).in_set(FrameSet::Draw));
     }
 }
 
 fn apply_daylight(time: Res<Time>, preview: Res<LightPreview>, mut rq: ResMut<RenderQueue>) {
-    let (lighting, sky) = lighting_at((time_of_day(time.tick) + preview.0).fract());
+    let (lighting, sky) = lighting_at(drawn_time(&time, &preview));
     // Shadows stay however the renderer settings left them.
     rq.lighting = Lighting { shadows: rq.lighting.shadows, ..lighting };
     rq.sky_color = sky;
+}
+
+/// The time of day the lighting is drawn for (the simulation's, plus any preview offset).
+fn drawn_time(time: &Time, preview: &LightPreview) -> f32 {
+    (time_of_day(time.tick) + preview.0).fract()
+}
+
+/// How strongly lamps and torches show: faint by day, full at night.
+pub fn lamp_strength(t: f32) -> f32 {
+    0.12 + 0.88 * (1.0 - daylight(t))
+}
+
+/// Torches stand this far out from the keep's corners.
+const TORCH_OUT: f32 = 1.6;
+/// Torch light reach and colour (linear; dimmed by day).
+const TORCH_RADIUS: f32 = 9.0;
+const TORCH_COLOR: [f32; 3] = [1.9, 1.15, 0.5];
+/// Lamp post light: further and whiter than a torch.
+const LAMP_RADIUS: f32 = 13.0;
+const LAMP_COLOR: [f32; 3] = [2.2, 1.9, 1.3];
+
+/// Light sources: torches around the keep (always lit) and powered lamp posts. Torches are
+/// drawn here too (a post with a flickering flame).
+#[allow(clippy::too_many_arguments)]
+fn place_lights(
+    time: Res<Time>,
+    frame: Res<vs_core::FrameTime>,
+    preview: Res<LightPreview>,
+    mesh: Res<crate::draw::UnitMesh>,
+    keep: Option<Res<crate::keep::Keep>>,
+    nav: Option<Res<crate::nav::Navigation>>,
+    lamps: Query<(&crate::buildings::Building, &vs_power::Powered)>,
+    mut rq: ResMut<RenderQueue>,
+) {
+    let strength = lamp_strength(drawn_time(&time, &preview));
+    let t = frame.elapsed as f32;
+    let scale = |c: [f32; 3], s: f32| c.map(|v| v * s);
+    if let (Some(keep), Some(nav)) = (keep, nav) {
+        let c = keep.base.as_vec3() + Vec3::new(0.5, 0.0, 0.5);
+        let r = keep.half as f32 + TORCH_OUT;
+        for (i, (dx, dz)) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].into_iter().enumerate() {
+            let x = c.x + dx * r;
+            let z = c.z + dz * r;
+            let ground = nav.ground(x, z).unwrap_or(keep.base.y) as f32;
+            let foot = Vec3::new(x, ground, z);
+            crate::draw::cube(&mut rq, mesh.0, foot + Vec3::Y * 0.6, Vec3::new(0.12, 1.2, 0.12), vs_core::glam::Quat::IDENTITY, [0.35, 0.24, 0.14, 1.0]);
+            let flicker = 1.0 + 0.08 * (t * 9.0 + i as f32 * 1.7).sin() + 0.05 * (t * 23.0 + i as f32).sin();
+            let flame = foot + Vec3::Y * 1.3;
+            crate::draw::cube(&mut rq, mesh.0, flame, Vec3::splat(0.22 * flicker), vs_core::glam::Quat::IDENTITY, [1.0, 0.72, 0.25, 1.0]);
+            rq.light(vs_render::PointLight { position: flame + Vec3::Y * 0.3, color: scale(TORCH_COLOR, strength * flicker), radius: TORCH_RADIUS });
+        }
+    }
+    for (b, powered) in &lamps {
+        if b.kind == crate::buildings::BuildingKind::Lamp && b.complete && powered.0 {
+            let head = b.origin.as_vec3() + Vec3::new(0.5, 2.5, 0.5);
+            rq.light(vs_render::PointLight { position: head + Vec3::Y * 0.6, color: scale(LAMP_COLOR, strength), radius: LAMP_RADIUS });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -135,7 +193,7 @@ mod tests {
     fn nights_stay_bright_enough_to_play() {
         let (night, sky) = lighting_at(0.0);
         let brightness: f32 = night.sky_ambient.iter().sum::<f32>() + night.sun_color.iter().sum::<f32>();
-        assert!(brightness > 0.9, "night light {brightness}");
+        assert!(brightness > 0.45, "night light {brightness}");
         assert!(sky.iter().all(|c| *c < 0.3), "dark sky");
     }
 }

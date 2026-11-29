@@ -80,7 +80,8 @@ const TURRET_AGGRO: f32 = 6.0;
 /// How far in from the map edge waves appear.
 const CORNER_INSET: i32 = 20;
 const FIRST_INTERMISSION: f32 = 480.0;
-const INTERMISSION: f32 = 60.0;
+/// Build time between waves, once one is cleared.
+const INTERMISSION: f32 = 150.0;
 const SEPARATION_RADIUS: f32 = 0.9;
 /// How far archers shoot: further than frost and blast turrets reach, not as far as snipers.
 pub const ARCHER_RANGE: f32 = 20.0;

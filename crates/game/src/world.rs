@@ -58,17 +58,23 @@ pub struct Blocks {
     pub dark_planks: BlockId,
     pub birch_planks: BlockId,
     pub log_wall: BlockId,
+    /// Red roof tiles (houses).
+    pub roof_tiles: BlockId,
+    /// Pallet boards: a half-height slab (drawn by `draw.rs`), like crop beds.
+    pub pallet: BlockId,
+    /// The glass lamp on top of a lamp post.
+    pub lamp: BlockId,
 }
 
 impl Blocks {
     /// Stone blocks the player can build with (each costs a stone).
-    pub fn stone_building(&self) -> [BlockId; 9] {
-        [self.wall, self.turret_base, self.door, self.stone_bricks, self.cobblestone, self.stone_tiles, self.dark_bricks, self.sandstone_bricks, self.mossy_bricks]
+    pub fn stone_building(&self) -> [BlockId; 10] {
+        [self.wall, self.turret_base, self.door, self.stone_bricks, self.cobblestone, self.stone_tiles, self.dark_bricks, self.sandstone_bricks, self.mossy_bricks, self.roof_tiles]
     }
 
     /// Wooden blocks the player can build with (each costs a wood).
-    pub fn wood_building(&self) -> [BlockId; 5] {
-        [self.planks, self.beam, self.dark_planks, self.birch_planks, self.log_wall]
+    pub fn wood_building(&self) -> [BlockId; 7] {
+        [self.planks, self.beam, self.dark_planks, self.birch_planks, self.log_wall, self.pallet, self.lamp]
     }
 
     /// What a worker gets for digging out `b`.
@@ -284,7 +290,8 @@ impl Plugin for WorldPlugin {
             turret_base: def(BlockDef::solid("turret base", [0.45, 0.43, 0.50], 8)),
             planks: def(BlockDef::solid("planks", [0.74, 0.56, 0.34], 4).with_surface(Surface::Planks)),
             beam: def(BlockDef::solid("beam", [0.44, 0.30, 0.18], 4)),
-            crop_bed: def(BlockDef::solid("crop bed", [0.42, 0.29, 0.17], 2).with_sides([0.55, 0.40, 0.25])),
+            // Half-height slabs (drawn by `draw.rs`, not meshed): units walk over them.
+            crop_bed: def(BlockDef { solid: false, opaque: false, ..BlockDef::solid("crop bed", [0.42, 0.29, 0.17], 2) }),
             // Drawn as swinging panels (draw.rs), not as cubes: solid but not opaque.
             door: def(BlockDef { opaque: false, ..BlockDef::solid("door", [0.50, 0.33, 0.20], 7) }),
             water: def(BlockDef::liquid("water", [0.22, 0.52, 0.82])),
@@ -310,6 +317,9 @@ impl Plugin for WorldPlugin {
             dark_planks: def(BlockDef::solid("dark planks", [0.43, 0.30, 0.20], 4).with_surface(Surface::Planks)),
             birch_planks: def(BlockDef::solid("birch planks", [0.89, 0.79, 0.61], 4).with_surface(Surface::Planks)),
             log_wall: def(BlockDef::solid("log wall", [0.69, 0.53, 0.35], 5).with_sides([0.47, 0.34, 0.21]).with_surface(Surface::Bark)),
+            roof_tiles: def(BlockDef::solid("roof tiles", [0.74, 0.26, 0.19], 6).with_sides([0.60, 0.22, 0.17]).with_surface(Surface::Bricks)),
+            pallet: def(BlockDef { solid: false, opaque: false, ..BlockDef::solid("pallet", [0.70, 0.53, 0.33], 2) }),
+            lamp: def(BlockDef::solid("lamp", [1.0, 0.88, 0.52], 2).with_surface(Surface::Framed)),
         };
         let palette = TerrainPalette {
             stone: blocks.stone,
