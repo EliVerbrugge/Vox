@@ -61,6 +61,8 @@ struct State {
     multiplayer: bool,
     /// Multiplayer through the worker, before the server starts the game.
     mp_waiting: bool,
+    /// Waiting for the simulation worker to send the world of a game it started or loaded.
+    awaiting_world: bool,
 }
 
 impl State {
@@ -86,24 +88,52 @@ impl State {
     }
 
     fn start_game(&mut self, config: vs_game::maps::GameConfig) {
-        self.app = vs_game::build_app_with(&config);
+        self.show(menus::Screen::None);
+        // With a simulation worker it generates the world and sends it (see `sim_frame`).
         if let Some(sim) = &mut self.sim {
             sim.send(&vs_game::replica::ToSim::Start(config.clone()));
+            self.config = config;
+            self.await_world("Generating the world…");
+            return;
         }
+        self.app = vs_game::build_app_with(&config);
         self.config = config;
+        self.reset_views();
+    }
+
+    /// Wait for the simulation worker's world (the mirror is built from it when it arrives).
+    fn await_world(&mut self, what: &str) {
+        self.awaiting_world = true;
+        show_overlay(what);
+    }
+
+    /// Forget what was drawn for the previous game.
+    fn reset_views(&mut self) {
         self.renderer.clear_meshes();
         self.last_tool = None;
         self.last_resources.clear();
         self.last_gameover.clear();
-        self.show(menus::Screen::None);
+        self.last_jobs.clear();
+        self.minimap_version = u32::MAX;
     }
 
-    /// Switch to a game loaded from a save file (`app` loaded from `json`; with a simulation
-    /// worker, it loads the same file and `app` becomes the mirror).
-    fn load_game(&mut self, app: App, json: String) {
+    /// Continue a save game, given as the save file's text. With a simulation worker, the
+    /// worker loads it and sends its world back; otherwise it loads here.
+    fn load_json(&mut self, json: String) {
         if let Some(sim) = &mut self.sim {
             sim.send(&vs_game::replica::ToSim::Load(json));
+            self.show(menus::Screen::None);
+            self.await_world("Loading the saved game…");
+            return;
         }
+        match vs_game::save::load_json(&json) {
+            Ok(app) => self.load_game(app),
+            Err(e) => alert(&format!("Could not load that save: {e}")),
+        }
+    }
+
+    /// Switch to a game loaded from a save file (without a simulation worker).
+    fn load_game(&mut self, app: App) {
         self.config = app.world.resource::<vs_game::maps::GameConfig>().clone();
         self.app = app;
         self.renderer.clear_meshes();
@@ -187,9 +217,8 @@ impl State {
         let Some(file) = self.save_files.get(i).cloned() else { return };
         let me = self.me.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let result = disk::read(&file.name).await.and_then(|t| vs_game::save::load_json(&t).map(|app| (app, t)));
-            match (result, me.upgrade()) {
-                (Ok((app, json)), Some(s)) => s.borrow_mut().load_game(app, json),
+            match (disk::read(&file.name).await, me.upgrade()) {
+                (Ok(json), Some(s)) => s.borrow_mut().load_json(json),
                 (Err(e), _) => alert(&format!("Could not load {}: {e}", file.name)),
                 _ => {}
             }
@@ -458,7 +487,16 @@ async fn run() -> Result<(), String> {
         .and_then(|i| vs_game::maps::presets().into_iter().nth(i))
         .map(|p| vs_game::maps::GameConfig { map: p.map, enemies: menus::load_enemy_settings(), ..Default::default() })
         .unwrap_or_default();
-    let app = vs_game::build_app_with(&config);
+    // The simulation runs on a worker thread unless the page can't start one (or
+    // `?worker=0` asks it not to). The page's app is then a mirror for drawing, built from the
+    // world the worker sends; until then, an empty stand-in.
+    let sim = if menus::url_flag("worker").as_deref() == Some("0") { None } else { sim_link::SimLink::spawn() };
+    log::info!("simulation: {}", if sim.is_some() { "worker thread" } else { "main thread" });
+    let app = if sim.is_some() {
+        vs_game::replica::build_mirror(vs_game::replica::WorldSnapshot::empty(&config))
+    } else {
+        vs_game::build_app_with(&config)
+    };
 
     let state = Rc::new(RefCell::new(State {
         app,
@@ -482,18 +520,16 @@ async fn run() -> Result<(), String> {
         editor: None,
         saved: menus::load_saved(),
         net: None,
-        sim: None,
+        sim,
         sent_paused: None,
         multiplayer: false,
         mp_waiting: false,
+        awaiting_world: false,
     }));
     state.borrow_mut().me = Rc::downgrade(&state);
     set_text("game-version", &format!("v{}", vs_game::save::VERSION));
     // The simulation runs on a worker thread unless the page can't start one (or
     // `?worker=0` asks it not to): `app` is then only a mirror for drawing.
-    let sim = if menus::url_flag("worker").as_deref() == Some("0") { None } else { sim_link::SimLink::spawn() };
-    log::info!("simulation: {}", if sim.is_some() { "worker thread" } else { "main thread" });
-    state.borrow_mut().sim = sim;
     // `?mode=mp[&server=ws://…]`: join a multiplayer game.
     let multiplayer = net::server_url();
     install_input(&document, &canvas, state.clone())?;
@@ -516,6 +552,11 @@ async fn run() -> Result<(), String> {
                 let config = s.config.clone();
                 if let Some(sim) = &mut s.sim {
                     sim.send(&vs_game::replica::ToSim::Start(config));
+                    if shortcut.is_some() {
+                        s.await_world("Generating the world…");
+                    } else {
+                        s.awaiting_world = true;
+                    }
                 }
                 if shortcut.is_none() {
                     s.show(menus::Screen::Main);
@@ -597,17 +638,16 @@ fn frame(s: &mut State) {
         alert("This is a multiplayer game: restarting isn't possible (reload the page to leave).");
     }
     if s.app.world.resource::<SimControl>().restart_requested {
-        s.app = vs_game::build_app_with(&s.config);
+        s.app.world.resource_mut::<SimControl>().restart_requested = false;
+        s.close_radial();
         let config = s.config.clone();
         if let Some(sim) = &mut s.sim {
             sim.send(&vs_game::replica::ToSim::Start(config));
-            s.sent_paused = None;
+            s.await_world("Generating the world…");
+            return;
         }
-        s.renderer.clear_meshes();
-        s.last_tool = None;
-        s.last_resources.clear();
-        s.last_gameover.clear();
-        s.close_radial();
+        s.app = vs_game::build_app_with(&s.config);
+        s.reset_views();
         return;
     }
 
@@ -1174,10 +1214,9 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             let s = s.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 let text = wasm_bindgen_futures::JsFuture::from(file.text()).await.ok().and_then(|t| t.as_string());
-                let result = text.ok_or_else(|| "could not read the file".to_string()).and_then(|t| vs_game::save::load_json(&t).map(|app| (app, t)));
-                with_state(&s, |st| match result {
-                    Ok((app, json)) => st.load_game(app, json),
-                    Err(e) => alert(&format!("Could not load that save: {e}")),
+                with_state(&s, |st| match text {
+                    Some(json) => st.load_json(json),
+                    None => alert("Could not load that save: could not read the file"),
                 });
             });
         })?;
@@ -1425,18 +1464,18 @@ fn sim_frame(s: &mut State, dt: f32) {
                 }
             }
             FromSim::Saved(json) => s.write_save(json),
-            FromSim::Started(config) => {
-                // A multiplayer game began: the mirror starts from the same config.
-                s.app = vs_game::build_app_with(&config);
-                s.config = config;
-                s.renderer.clear_meshes();
-                s.last_tool = None;
-                s.last_resources.clear();
-                s.last_gameover.clear();
-                s.last_jobs.clear();
-                s.minimap_version = u32::MAX;
+            FromSim::World(snapshot) => {
+                // A game started or loaded (here or by the multiplayer server): the mirror is
+                // built from its world, without generating it again.
+                s.config = snapshot.config.clone();
+                s.app = vs_game::replica::build_mirror(*snapshot);
+                s.reset_views();
+                s.sent_paused = None;
+                if s.awaiting_world || s.mp_waiting {
+                    hide_overlay();
+                }
+                s.awaiting_world = false;
                 s.mp_waiting = false;
-                hide_overlay();
             }
             FromSim::Status(text) => {
                 if s.mp_waiting {

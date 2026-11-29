@@ -135,6 +135,11 @@ pub struct KeepPlugin;
 
 impl Plugin for KeepPlugin {
     fn build(&self, app: &mut App) {
+        app.fixed.add_systems(finish_upgrades.in_set(SimSet::Act));
+        // A mirror's world already has the keep (and its `Keep` comes with that world).
+        if app.world.contains_resource::<crate::replica::MirrorApp>() {
+            return;
+        }
         let settings = app.world.resource::<crate::maps::GameConfig>().world;
         let bounds = *app.world.resource::<WorldBounds>();
         let blocks = *app.world.resource::<Blocks>();
@@ -175,7 +180,6 @@ impl Plugin for KeepPlugin {
         cellar.items = app.world.resource::<crate::resources::Stockpile>().0.clone();
         app.world.spawn((KeepBuilding, id, cellar, Position(keep.center())));
         app.world.insert_resource(keep);
-        app.fixed.add_systems(finish_upgrades.in_set(SimSet::Act));
     }
 }
 

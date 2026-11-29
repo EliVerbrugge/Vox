@@ -6,7 +6,7 @@
 
 use crate::BlockId;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PalettedStorage {
     len: usize,
     palette: Vec<BlockId>,

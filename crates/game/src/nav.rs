@@ -29,6 +29,9 @@ pub struct Navigation {
     /// A field being computed a slice per tick on its own snapshot of `dig_graph`; replaces
     /// `field` and `field_graph` when done.
     pending: Option<(VoxelNavGraph, FlowFieldJob)>,
+    /// A mirror that doesn't simulate (see `replica`): only the walking graph is kept (the
+    /// enemy graph and flow field are the simulation's business).
+    mirror: bool,
 }
 
 /// Minimum seconds between flow-field rebuilds while the world is being edited.
@@ -177,7 +180,9 @@ impl Plugin for NavPlugin {
         let (vw, reg) = (app.world.resource::<VoxelWorld>(), app.world.resource::<BlockRegistry>());
         let origin = IVec2::new(min.x, min.z);
         let graph = VoxelNavGraph::build_with(vw, reg, origin, size, (min.y, max.y), &[door]);
-        let dig_graph = VoxelNavGraph::build(vw, reg, origin, size, (min.y, max.y));
+        let mirror = app.world.contains_resource::<crate::replica::MirrorApp>();
+        let enemy_size = if mirror { UVec2::ZERO } else { size };
+        let dig_graph = VoxelNavGraph::build(vw, reg, origin, enemy_size, (min.y, max.y));
         // Enemies converge on the ring of columns around the keep, at its floor level.
         let r = keep.half + 1;
         let mut goal_columns = Vec::new();
@@ -198,8 +203,11 @@ impl Plugin for NavPlugin {
             field_dirty: false,
             cooldown: 0.0,
             pending: None,
+            mirror,
         };
-        nav.rebuild_field();
+        if !mirror {
+            nav.rebuild_field();
+        }
         app.world.insert_resource(nav);
         app.world.init_resource::<Doors>();
         app.fixed.add_systems(update_navigation.in_set(SimSet::Cleanup));
@@ -207,7 +215,7 @@ impl Plugin for NavPlugin {
 }
 
 /// Positions of door blocks (for drawing them as panels). Kept up to date from block edits.
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Doors(pub BTreeSet<(i32, i32, i32)>);
 
 pub(crate) fn update_navigation(
@@ -243,7 +251,9 @@ fn apply_edits(world: &mut VoxelWorld, reg: &BlockRegistry, blocks: &crate::worl
     let columns: BTreeSet<(i32, i32)> = edits.iter().map(|e| (e.x, e.z)).collect();
     let columns: Vec<IVec2> = columns.into_iter().map(|(x, z)| IVec2::new(x, z)).collect();
     nav.graph.update_columns(world, reg, &columns);
-    nav.dig_graph.update_columns(world, reg, &columns);
+    if !nav.mirror {
+        nav.dig_graph.update_columns(world, reg, &columns);
+    }
     true
 }
 

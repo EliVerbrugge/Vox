@@ -1,11 +1,13 @@
 //! A mirror that only applies replicated frames ends up showing exactly what the simulation
-//! has (the setup used when the simulation runs on a worker thread).
+//! has (the setup used when the simulation runs on a worker thread). Mirrors are built the way
+//! the page builds them: from the simulation's world snapshot, without generating the world.
 
+use vs_core::App;
 use vs_game::commands::CommandQueue;
-use vs_game::replica::{Frame, Mirror, Replicator, fingerprint};
+use vs_game::replica::{Frame, FromSim, Mirror, SimCore, ToSim, WorldSnapshot, build_mirror, fingerprint};
 use vs_voxel::VoxelWorld;
 
-fn check_same(sim: &mut vs_core::App, mirror: &mut vs_core::App, when: &str) {
+fn check_same(sim: &mut App, mirror: &mut App, when: &str) {
     let (a, b) = (fingerprint(&mut sim.world), fingerprint(&mut mirror.world));
     let only_sim: Vec<_> = a.0.keys().filter(|k| !b.0.contains_key(k)).collect();
     let only_mirror: Vec<_> = b.0.keys().filter(|k| !a.0.contains_key(k)).collect();
@@ -15,16 +17,26 @@ fn check_same(sim: &mut vs_core::App, mirror: &mut vs_core::App, when: &str) {
     for ((ta, va), (tb, vb)) in a.1.iter().zip(&b.1) {
         assert_eq!((ta, va), (tb, vb), "{when}: resource {ta} differs");
     }
-    let blocks = |app: &vs_core::App| app.world.resource::<VoxelWorld>().changes().collect::<Vec<_>>();
-    assert!(blocks(sim) == blocks(mirror), "{when}: block changes differ");
+    // Every block either side changed is the same on both.
+    let (sw, mw) = (sim.world.resource::<VoxelWorld>(), mirror.world.resource::<VoxelWorld>());
+    let changed: Vec<_> = sw.changes().chain(mw.changes()).map(|(p, _)| p).collect();
+    let differ: Vec<_> = changed.iter().filter(|p| sw.get(**p) != mw.get(**p)).collect();
+    assert!(differ.is_empty(), "{when}: {} blocks differ, e.g. {:?}", differ.len(), differ.first());
+}
+
+/// The page's side of the handshake: the mirror built from the world the simulation sends.
+fn mirror_of(sim: &App) -> App {
+    let bytes = FromSim::World(Box::new(WorldSnapshot::capture(&sim.world))).encode();
+    let FromSim::World(snapshot) = FromSim::decode(&bytes).unwrap() else { panic!("a world") };
+    build_mirror(*snapshot)
 }
 
 #[test]
 fn a_mirror_fed_frames_matches_the_simulation() {
     let config = vs_game::determinism::check_config();
     let mut sim = vs_game::build_app_with(&config);
-    let mut replicator = Replicator::new(&mut sim.world);
-    let mut mirror = vs_game::build_app_with(&config);
+    let mut replicator = vs_game::replica::Replicator::new(&mut sim.world);
+    let mut mirror = mirror_of(&sim);
     let mut commands = vs_game::determinism::script(&mut sim);
     commands.reverse();
     let mut bytes_sent = 0usize;
@@ -55,37 +67,35 @@ fn a_mirror_fed_frames_matches_the_simulation() {
 fn a_mirror_of_a_loaded_game_matches_too() {
     let mut first = vs_game::build_app();
     vs_game::storage::add_to_keep(&mut first.world, vs_game::resources::STONE, 80);
+    vs_game::determinism::script(&mut first).into_iter().filter(|(t, _)| *t < 200).for_each(|(_, c)| first.world.resource_mut::<CommandQueue>().push(c));
     for _ in 0..1800 {
         first.run_tick();
     }
     let json = vs_game::save::to_json(&mut first.world);
-    let mut sim = vs_game::save::load_json(&json).unwrap();
-    let mut replicator = Replicator::new(&mut sim.world);
-    let mut mirror = vs_game::save::load_json(&json).unwrap();
-    for t in 1..=900u64 {
-        sim.run_tick();
-        if t % 2 == 0 {
-            Mirror::apply(&mut mirror.world, &Frame::decode(&replicator.capture(&mut sim.world).encode()).unwrap()).unwrap();
+    let mut core = SimCore::default();
+    let Some(FromSim::World(snapshot)) = core.handle(ToSim::Load(json)) else { panic!("a world") };
+    let mut mirror = build_mirror(*snapshot);
+    for _ in 0..900 {
+        if let Some(f) = core.advance(1.0 / 30.0) {
+            Mirror::apply(&mut mirror.world, &Frame::decode(&f.encode()).unwrap()).unwrap();
         }
     }
-    check_same(&mut sim, &mut mirror, "after loading");
+    check_same(core.app.as_mut().unwrap(), &mut mirror, "after loading");
 }
 
 #[test]
 fn the_sim_core_runs_a_game_for_a_mirror_through_messages() {
-    use vs_game::replica::{FromSim, SimCore, ToSim};
     let config = vs_game::maps::GameConfig::default();
     let mut core = SimCore::default();
-    let send = |core: &mut SimCore, m: ToSim| core.handle(ToSim::decode(&m.encode()).unwrap());
-    assert!(send(&mut core, ToSim::Start(config.clone())).is_none());
-    let mut mirror = vs_game::build_app_with(&config);
+    let send = |core: &mut SimCore, m: ToSim| core.handle(ToSim::decode(&m.encode()).unwrap()).map(|r| FromSim::decode(&r.encode()).unwrap());
+    let Some(FromSim::World(snapshot)) = send(&mut core, ToSim::Start(config.clone())) else { panic!("the world comes back") };
+    let mut mirror = build_mirror(*snapshot);
     let cmd = vs_game::commands::PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: vs_core::glam::IVec2::new(-30, -30), max: vs_core::glam::IVec2::new(30, 30) };
     send(&mut core, ToSim::Commands(vec![cmd]));
     // 21.6 s of real time in uneven steps, like a worker's timer.
     for i in 0..1200 {
         if let Some(f) = core.advance(if i % 3 == 0 { 0.03 } else { 0.012 }) {
-            let msg = FromSim::decode(&FromSim::Frame(f).encode()).unwrap();
-            let FromSim::Frame(f) = msg else { panic!("a frame") };
+            let FromSim::Frame(f) = FromSim::decode(&FromSim::Frame(f).encode()).unwrap() else { panic!("a frame") };
             Mirror::apply(&mut mirror.world, &f).unwrap();
         }
     }
@@ -99,4 +109,29 @@ fn the_sim_core_runs_a_game_for_a_mirror_through_messages() {
     // A save comes back and loads.
     let Some(FromSim::Saved(json)) = send(&mut core, ToSim::Save) else { panic!("a save") };
     assert!(vs_game::save::load_json(&json).is_ok());
+}
+
+#[test]
+fn a_mirror_is_built_without_generating_the_world() {
+    let sim = vs_game::build_app();
+    let snapshot = WorldSnapshot::capture(&sim.world);
+    let bytes = FromSim::World(Box::new(snapshot)).encode();
+    println!("world snapshot: {:.1} MB", bytes.len() as f64 / 1e6);
+    let start = std::time::Instant::now();
+    let FromSim::World(snapshot) = FromSim::decode(&bytes).unwrap() else { panic!("a world") };
+    let mirror = build_mirror(*snapshot);
+    let mirror_secs = start.elapsed().as_secs_f64();
+    let start = std::time::Instant::now();
+    let _again = vs_game::build_app();
+    let full_secs = start.elapsed().as_secs_f64();
+    println!("mirror from snapshot {mirror_secs:.2} s, generating a game {full_secs:.2} s");
+    // Same world, block for block, around the keep and far out.
+    let (a, b) = (sim.world.resource::<VoxelWorld>(), mirror.world.resource::<VoxelWorld>());
+    for (x, z) in [(0, 0), (40, -25), (-300, 310), (350, 0)] {
+        for y in 0..96 {
+            let p = vs_core::glam::IVec3::new(x, y, z);
+            assert_eq!(a.get(p), b.get(p), "block at {p}");
+        }
+    }
+    assert!(mirror_secs < full_secs, "building the mirror is cheaper than generating the game");
 }

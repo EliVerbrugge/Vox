@@ -88,8 +88,8 @@ impl Worker {
                 }
                 ServerMsg::Start { config, players, turn_ticks } => match config.to_config() {
                     Ok(c) => {
-                        self.core.set_app(vs_game::build_app_with(&c));
-                        self.post(&FromSim::Started(c));
+                        let world = self.core.set_app(vs_game::build_app_with(&c));
+                        self.post(&world);
                         session.lock = vs_net_protocol::Lockstep::new(turn_ticks);
                         session.started = true;
                         session.status = format!("Multiplayer · player {} of {players}", session.player);

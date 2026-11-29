@@ -67,12 +67,19 @@ pub fn build_app() -> App {
 
 /// A game with the given settings (map choice, …).
 pub fn build_app_with(config: &maps::GameConfig) -> App {
+    build_with(config, |_| {})
+}
+
+/// Build the app; `prepare` can add resources the plugins look for (e.g. a world to use
+/// instead of generating one, see `replica::build_mirror`).
+pub(crate) fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut bevy_ecs::world::World)) -> App {
     let mut app = App::new(FIXED_HZ);
     app.fixed.configure_sets((SimSet::Commands, SimSet::Act, CombatSet, SimSet::Cleanup).chain());
     app.frame.configure_sets((FrameSet::Controls, FrameSet::Draw).chain());
 
     // Plugins read the config while building (world size, keep size, …).
     app.world.insert_resource(config.clone());
+    prepare(&mut app.world);
     app.add_plugin(rng::RngPlugin { seed: 0x5eed_1234 })
         .add_plugin(resources::ResourcesPlugin)
         .add_plugin(world::WorldPlugin::for_config(config))

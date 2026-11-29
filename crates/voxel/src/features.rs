@@ -5,7 +5,7 @@ use vs_core::glam::IVec3;
 use crate::terrain::{TerrainGen, hash2};
 use crate::{BlockId, VoxelWorld};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Tree {
     /// Lowest log block.
     pub base: IVec3,

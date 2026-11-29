@@ -71,7 +71,7 @@ impl Blocks {
 }
 
 /// Where world generation put cave entrances (top of the ramp) and waterfalls (the lip).
-#[derive(Resource, Debug, Default, Clone)]
+#[derive(Resource, Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TerrainFeatures {
     pub cave_entrances: Vec<IVec3>,
     pub waterfalls: Vec<IVec3>,
@@ -102,10 +102,10 @@ impl WorldBounds {
 
 /// Iron and gold deposits from world generation (for the minimap; mined ones stay listed
 /// until `deposit_left` says otherwise).
-#[derive(Resource, Debug, Default, Clone)]
+#[derive(Resource, Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OreDeposits(pub Vec<OreDeposit>);
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OreDeposit {
     /// Centre column and the top of its mound.
     pub center: IVec3,
@@ -131,7 +131,7 @@ impl OreDeposit {
 }
 
 /// All trees, indexed by position in the list (the index is the tree's id).
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Forest {
     pub trees: Vec<Tree>,
 }
@@ -179,6 +179,59 @@ impl WorldPlugin {
         terrain.guarantee_ores((lo.x + 2, lo.z + 2), (hi.x - 2, hi.z - 2), MIN_IRON_DEPOSITS, MIN_GOLD_DEPOSITS);
         terrain.cache_ore_nodes((lo.x, lo.z), (hi.x, hi.z));
         Self { bounds, terrain }
+    }
+
+    /// Generate the world: terrain, caves and waterfalls, trees, and where the ore deposits are.
+    fn generate(&self, blocks: &Blocks, palette: &TerrainPalette) -> (VoxelWorld, TerrainFeatures, Forest, OreDeposits) {
+        let mut world = VoxelWorld::new();
+        let b = self.bounds;
+        // Each footprint's columns are worked out once and shared by the chunks stacked on it.
+        for cz in -b.half_chunks..b.half_chunks {
+            for cx in -b.half_chunks..b.half_chunks {
+                let columns = self.terrain.columns_for(IVec3::new(cx, 0, cz));
+                for cy in 0..b.height_chunks {
+                    let cp = IVec3::new(cx, cy, cz);
+                    world.insert_chunk(cp, self.terrain.generate_chunk_with(cp, palette, &columns));
+                }
+            }
+        }
+        // Cave entrances and waterfalls cross chunk borders, so they go in afterwards (before
+        // trees, which then don't grow in them).
+        let (caves, falls) = if self.terrain.features > 0 {
+            let clear = Some((0, 0, 40));
+            // 0.4.0 worlds had ramps down into the caves; now caves open as overhangs in slopes.
+            let caves = if self.terrain.features >= 2 {
+                vs_voxel::features::place_overhangs(&mut world, &self.terrain, b.min_block(), b.max_block(), clear)
+            } else {
+                vs_voxel::features::place_cave_entrances(&mut world, &self.terrain, b.min_block(), b.max_block(), clear)
+            };
+            (caves, vs_voxel::features::place_waterfalls(&mut world, &self.terrain, blocks.water, b.min_block(), b.max_block(), clear))
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        log::info!("{} cave entrances, {} waterfalls", caves.len(), falls.len());
+        let trees = place_trees(
+            &mut world,
+            &self.terrain,
+            &TreeParams { log: blocks.log, leaves: blocks.leaves, soil: blocks.grass, clear_area: Some((0, 0, 16)) },
+            b.min_block(),
+            b.max_block(),
+        );
+        // Generation edits are not gameplay edits.
+        world.take_edits();
+        log::info!("Generated {} chunks, {} trees", b.half_chunks * b.half_chunks * 4 * b.height_chunks, trees.len());
+        let (lo, hi) = (b.min_block(), b.max_block());
+        let deposits = self
+            .terrain
+            .ore_nodes_in((lo.x + 2, lo.z + 2), (hi.x - 2, hi.z - 2))
+            .into_iter()
+            .map(|n| OreDeposit {
+                center: IVec3::new(n.x, self.terrain.column(n.x, n.z).height, n.z),
+                radius: n.radius,
+                gold: n.kind == OreKind::Gold,
+            })
+            .collect();
+        (world, TerrainFeatures { cave_entrances: caves, waterfalls: falls }, Forest { trees }, OreDeposits(deposits))
     }
 }
 
@@ -244,65 +297,20 @@ impl Plugin for WorldPlugin {
                 sandstone: blocks.sandstone,
             }),
         };
-        let mut world = VoxelWorld::new();
         let b = self.bounds;
-        // Each footprint's columns are worked out once and shared by the chunks stacked on it.
-        for cz in -b.half_chunks..b.half_chunks {
-            for cx in -b.half_chunks..b.half_chunks {
-                let columns = self.terrain.columns_for(IVec3::new(cx, 0, cz));
-                for cy in 0..b.height_chunks {
-                    let cp = IVec3::new(cx, cy, cz);
-                    world.insert_chunk(cp, self.terrain.generate_chunk_with(cp, &palette, &columns));
-                }
-            }
-        }
-        // Cave entrances and waterfalls cross chunk borders, so they go in afterwards (before
-        // trees, which then don't grow in them).
-        let (caves, falls) = if self.terrain.features > 0 {
-            let clear = Some((0, 0, 40));
-            // 0.4.0 worlds had ramps down into the caves; now caves open as overhangs in slopes.
-            let caves = if self.terrain.features >= 2 {
-                vs_voxel::features::place_overhangs(&mut world, &self.terrain, b.min_block(), b.max_block(), clear)
-            } else {
-                vs_voxel::features::place_cave_entrances(&mut world, &self.terrain, b.min_block(), b.max_block(), clear)
-            };
-            (
-                caves,
-                vs_voxel::features::place_waterfalls(&mut world, &self.terrain, blocks.water, b.min_block(), b.max_block(), clear),
-            )
-        } else {
-            (Vec::new(), Vec::new())
+        // A mirror of a game simulated elsewhere gets that game's world instead of generating
+        // it again (see `replica::build_mirror`).
+        let (world, features, forest, deposits) = match app.world.remove_resource::<crate::replica::ProvidedWorld>() {
+            Some(p) => p.into_parts(),
+            None => self.generate(&blocks, &palette),
         };
-        log::info!("{} cave entrances, {} waterfalls", caves.len(), falls.len());
-        app.world.insert_resource(TerrainFeatures { cave_entrances: caves, waterfalls: falls });
-        let trees = place_trees(
-            &mut world,
-            &self.terrain,
-            &TreeParams { log: blocks.log, leaves: blocks.leaves, soil: blocks.grass, clear_area: Some((0, 0, 16)) },
-            b.min_block(),
-            b.max_block(),
-        );
-        // Generation edits are not gameplay edits.
-        world.take_edits();
-        log::info!("Generated {} chunks, {} trees", b.half_chunks * b.half_chunks * 4 * b.height_chunks, trees.len());
-
+        app.world.insert_resource(features);
         app.world.insert_resource(reg);
         app.world.insert_resource(blocks);
         app.world.insert_resource(b);
         app.world.insert_resource(world);
-        let (lo, hi) = (b.min_block(), b.max_block());
-        let deposits = self
-            .terrain
-            .ore_nodes_in((lo.x + 2, lo.z + 2), (hi.x - 2, hi.z - 2))
-            .into_iter()
-            .map(|n| OreDeposit {
-                center: IVec3::new(n.x, self.terrain.column(n.x, n.z).height, n.z),
-                radius: n.radius,
-                gold: n.kind == OreKind::Gold,
-            })
-            .collect();
-        app.world.insert_resource(OreDeposits(deposits));
-        app.world.insert_resource(Forest { trees });
+        app.world.insert_resource(deposits);
+        app.world.insert_resource(forest);
         // Same quads as the classic GreedyMesher (tests/meshing.rs checks), several times faster.
         app.world.insert_resource(ActiveMesher(Box::new(BinaryGreedyMesher)));
         app.world.insert_resource(ChunkMeshes::default());

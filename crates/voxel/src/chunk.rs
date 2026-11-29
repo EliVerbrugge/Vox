@@ -9,7 +9,7 @@ const VOLUME: usize = (CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE) as usize;
 /// Chunk coordinate (world voxel position divided by [`CHUNK_SIZE`], rounded down).
 pub type ChunkPos = IVec3;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Chunk {
     blocks: PalettedStorage,
 }

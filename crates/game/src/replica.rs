@@ -26,6 +26,9 @@ use crate::effects::{Effects, FxEvent};
 pub struct Frame {
     /// The simulation's tick after these changes.
     pub tick: u64,
+    /// The first frame of a game: lists every entity, so the mirror drops any it has that
+    /// aren't listed.
+    pub full: bool,
     /// Block changes, in order.
     pub edits: Vec<(IVec3, u16)>,
     /// Entities (by `NetId`) whose replicated components changed: an encoded record each.
@@ -179,6 +182,8 @@ replicated_resources! {
 pub struct Replicator {
     entities: BTreeMap<u32, Vec<u8>>,
     resources: BTreeMap<u8, Vec<u8>>,
+    /// Sent the first (full) frame.
+    started: bool,
 }
 
 impl Replicator {
@@ -192,7 +197,8 @@ impl Replicator {
 
     /// Everything that changed since the last call.
     pub fn capture(&mut self, world: &mut World) -> Frame {
-        let mut frame = Frame { tick: world.resource::<Time>().tick, ..Default::default() };
+        let mut frame = Frame { tick: world.resource::<Time>().tick, full: !self.started, ..Default::default() };
+        self.started = true;
         frame.edits = world.resource_mut::<VoxelWorld>().take_replica_log().into_iter().map(|(p, b)| (p, b.0)).collect();
 
         let mut q = world.query::<(Entity, &NetId)>();
@@ -249,6 +255,17 @@ impl Mirror {
                 vw.set(p, BlockId(b));
             }
             crate::nav::mirror_edits(world);
+        }
+        if frame.full {
+            // Everything the simulation has is listed: whatever else the mirror has (units its
+            // own setup spawned, a loaded game has others) goes.
+            let listed: std::collections::BTreeSet<u32> = frame.entities.iter().map(|(id, _)| *id).collect();
+            let stray: Vec<u32> = mirror.entities.keys().filter(|id| !listed.contains(id)).copied().collect();
+            for id in stray {
+                if let Some(e) = mirror.entities.remove(&id) {
+                    world.despawn(e);
+                }
+            }
         }
         for &id in &frame.despawned {
             if let Some(e) = mirror.entities.remove(&id) {
@@ -319,8 +336,9 @@ pub enum FromSim {
     Frame(Frame),
     /// A save game, as asked for.
     Saved(String),
-    /// A multiplayer game started with this config: build the mirror from it.
-    Started(crate::maps::GameConfig),
+    /// The world of a game that just started or loaded (single player or multiplayer): build
+    /// the mirror from it. Frames for that game follow.
+    World(Box<WorldSnapshot>),
     /// Something to tell the player (connection state, problems).
     Status(String),
     Failed(String),
@@ -358,19 +376,22 @@ pub struct SimCore {
 }
 
 impl SimCore {
-    /// Simulate `app` (freshly built or loaded) from now on.
-    pub fn set_app(&mut self, mut app: vs_core::App) {
+    /// Simulate `app` (freshly built or loaded) from now on. Returns its world, for the drawing
+    /// side to build its mirror from.
+    pub fn set_app(&mut self, mut app: vs_core::App) -> FromSim {
+        let world = FromSim::World(Box::new(WorldSnapshot::capture(&app.world)));
         self.replicator = Replicator::new(&mut app.world);
         self.app = Some(app);
         self.accumulator = 0.0;
+        world
     }
 
     /// Handle a request; anything to send back is returned.
     pub fn handle(&mut self, msg: ToSim) -> Option<FromSim> {
         match msg {
-            ToSim::Start(config) => self.set_app(crate::build_app_with(&config)),
+            ToSim::Start(config) => return Some(self.set_app(crate::build_app_with(&config))),
             ToSim::Load(json) => match crate::save::load_json(&json) {
-                Ok(app) => self.set_app(app),
+                Ok(app) => return Some(self.set_app(app)),
                 Err(e) => return Some(FromSim::Failed(format!("Could not load that save: {e}"))),
             },
             ToSim::Commands(cmds) => {
@@ -413,4 +434,88 @@ impl SimCore {
         let frame = self.replicator.capture(&mut app.world);
         (!frame.is_empty() || frame.tick > 0).then_some(frame)
     }
+}
+
+/// The world a game started with (generated or loaded), sent once so the drawing side doesn't
+/// have to generate it again: chunks and what world generation recorded about them.
+#[derive(Serialize, Deserialize)]
+pub struct WorldSnapshot {
+    pub config: crate::maps::GameConfig,
+    chunks: Vec<(IVec3, vs_voxel::Chunk)>,
+    features: crate::world::TerrainFeatures,
+    forest: crate::world::Forest,
+    deposits: crate::world::OreDeposits,
+    doors: crate::nav::Doors,
+    keep: crate::keep::Keep,
+}
+
+impl std::fmt::Debug for WorldSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WorldSnapshot({} chunks, {} trees)", self.chunks.len(), self.forest.trees.len())
+    }
+}
+
+impl WorldSnapshot {
+    /// The world of a built (or loaded) game, as it is now.
+    pub fn capture(world: &World) -> Self {
+        let vw = world.resource::<VoxelWorld>();
+        let mut chunks: Vec<(IVec3, vs_voxel::Chunk)> = vw.chunk_positions().filter_map(|cp| vw.chunk(cp).map(|c| (cp, c.clone()))).collect();
+        chunks.sort_unstable_by_key(|(cp, _)| (cp.x, cp.y, cp.z));
+        Self {
+            config: world.resource::<crate::maps::GameConfig>().clone(),
+            chunks,
+            features: world.resource::<crate::world::TerrainFeatures>().clone(),
+            forest: world.resource::<crate::world::Forest>().clone(),
+            deposits: world.resource::<crate::world::OreDeposits>().clone(),
+            doors: world.resource::<crate::nav::Doors>().clone(),
+            keep: world.resource::<crate::keep::Keep>().clone(),
+        }
+    }
+
+    /// No world at all (a stand-in until the real one arrives).
+    pub fn empty(config: &crate::maps::GameConfig) -> Self {
+        let w = config.world;
+        Self {
+            config: config.clone(),
+            chunks: Vec::new(),
+            features: Default::default(),
+            forest: Default::default(),
+            deposits: Default::default(),
+            doors: Default::default(),
+            keep: crate::keep::Keep { base: IVec3::new(0, 30, 0), half: w.keep_half, height: w.keep_height, hp: w.keep_hp, max_hp: w.keep_hp, level: 1, upgrading: None },
+        }
+    }
+}
+
+/// A world handed to `WorldPlugin` instead of generating one (see [`build_mirror`]).
+#[derive(Resource)]
+pub struct ProvidedWorld(WorldSnapshot);
+
+impl ProvidedWorld {
+    pub(crate) fn into_parts(self) -> (VoxelWorld, crate::world::TerrainFeatures, crate::world::Forest, crate::world::OreDeposits) {
+        let s = self.0;
+        let mut vw = VoxelWorld::new();
+        for (cp, c) in s.chunks {
+            vw.insert_chunk(cp, c);
+        }
+        (vw, s.features, s.forest, s.deposits)
+    }
+}
+
+/// Marks an app that mirrors a game simulated elsewhere: plugins skip what only the simulation
+/// needs (generating the world, placing the keep, the enemy flow field).
+#[derive(Resource)]
+pub struct MirrorApp;
+
+/// A mirror of the game whose world is `snapshot`: everything presentation and input need,
+/// built without generating the world again. Frames from the simulation (the first one lists
+/// every entity) bring the rest.
+pub fn build_mirror(snapshot: WorldSnapshot) -> vs_core::App {
+    let config = snapshot.config.clone();
+    crate::build_with(&config, |world| {
+        world.insert_resource(MirrorApp);
+        world.insert_resource(snapshot.keep.clone());
+        world.insert_resource(snapshot.doors.clone());
+        world.insert_resource(ProvidedWorld(snapshot));
+    })
 }
