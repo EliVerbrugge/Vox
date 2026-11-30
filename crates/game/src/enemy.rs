@@ -79,6 +79,8 @@ const TURRET_REACH: f32 = 1.8;
 const TURRET_AGGRO: f32 = 6.0;
 /// How far in from the map edge waves appear.
 const CORNER_INSET: i32 = 20;
+/// Waves start at most this many chunks out from the middle (see `spawn_corners`).
+const WAVE_REACH_CHUNKS: i32 = 12;
 const FIRST_INTERMISSION: f32 = 480.0;
 /// Build time between waves, once one is cleared.
 const INTERMISSION: f32 = 150.0;
@@ -115,7 +117,7 @@ fn wave_director(
     time: Res<Time>,
     mut waves: ResMut<Waves>,
     keep: Res<Keep>,
-    nav: Res<Navigation>,
+    mut nav: ResMut<Navigation>,
     mut rng: ResMut<Rng>,
     mut fx: ResMut<Effects>,
     mut ids: ResMut<vs_core::NetIds>,
@@ -126,6 +128,11 @@ fn wave_director(
     // Creative: no enemies, ever.
     if config.creative {
         return;
+    }
+    // Enemies follow the flow field: finish it now if it's still being worked out (it builds
+    // over the first seconds of a game rather than holding up the start).
+    if !enemies.is_empty() {
+        nav.ensure_field();
     }
     let settings = &config.enemies;
     let dt = time.fixed_dt;
@@ -147,6 +154,7 @@ fn wave_director(
             let nth = settings.wave_size(waves.wave).saturating_sub(left);
             let archer = settings.is_archer(waves.wave, nth);
             let hp = settings.wave_hp(waves.wave) * if archer { ARCHER_HEALTH } else { 1.0 };
+            nav.ensure_field();
             spawn_enemy(&mut commands, &keep, &nav, &mut rng, hp, archer, corner, config.world.spawn_radius, &mut fx, ids.allocate());
             WavePhase::Spawning { left: left - 1, timer: 0.5 }
         }
@@ -156,9 +164,12 @@ fn wave_director(
     };
 }
 
-/// Where waves come from: a point near each corner of the map, inset from the edge.
+/// Where waves come from: a point toward each corner of the map, inset from the edge, and no
+/// farther out than the corners of a 768-block map: on bigger maps waves still arrive in a
+/// minute or two, and the land beyond is room to expand.
 pub fn spawn_corners(bounds: &crate::world::WorldBounds) -> [Vec2; 4] {
-    let (lo, hi) = (bounds.min_block(), bounds.max_block());
+    let reach = crate::world::WorldBounds { half_chunks: bounds.half_chunks.min(WAVE_REACH_CHUNKS), ..*bounds };
+    let (lo, hi) = (reach.min_block(), reach.max_block());
     let inset = CORNER_INSET;
     let (x0, x1) = ((lo.x + inset) as f32, (hi.x - inset) as f32);
     let (z0, z1) = ((lo.z + inset) as f32, (hi.z - inset) as f32);

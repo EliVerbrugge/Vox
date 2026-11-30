@@ -28,6 +28,13 @@ impl Chunk {
         self.blocks.set(index(local), id);
     }
 
+    /// A chunk from its palette and every block's index into it (`CHUNK_SIZE³` entries, in
+    /// [`Chunk::decode_indices`] order).
+    pub fn from_indices(palette: Vec<BlockId>, indices: &[u16]) -> Self {
+        assert_eq!(indices.len(), VOLUME);
+        Self { blocks: PalettedStorage::from_indices(palette, indices) }
+    }
+
     /// The distinct blocks in this chunk; [`Chunk::decode_indices`] indexes into it.
     pub fn palette(&self) -> &[BlockId] {
         self.blocks.palette()

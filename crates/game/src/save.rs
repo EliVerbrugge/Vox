@@ -76,7 +76,7 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
     &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0)];
 
-/// 0.6.0: creative games (no enemies) and terrain generation 4 (mesas, arches, lakes). Older
+/// 0.6.0: creative games (no enemies) and terrain generation 4 (mesas, rock bridges, lakes). Older
 /// games were never creative; their worlds keep the generation they were saved with.
 fn migrate_to_0_6_0(save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
     save.entry("creative").or_insert(false.into());

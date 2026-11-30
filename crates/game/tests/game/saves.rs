@@ -171,3 +171,18 @@ fn commands_and_configs_survive_the_wire() {
         assert_eq!(rebuilt, wire, "{}", p.name);
     }
 }
+
+/// Saves store block ids: every released block keeps its id. New blocks go after these.
+#[test]
+fn released_block_ids_never_move() {
+    let app = vs_game::build_app();
+    let reg = app.world.resource::<vs_voxel::BlockRegistry>();
+    let mut released = vec!["air", "grass", "dirt", "stone", "sand", "iron ore", "gold ore", "log", "stone wall", "keep", "turret base", "planks", "beam", "crop bed", "door", "water", "leaves", "copper"];
+    released.extend(["flowing water"; 7]);
+    released.extend(["gravel", "clay", "snow", "slate", "granite", "mossy stone", "sandstone", "stone bricks", "cobblestone", "stone tiles", "dark bricks", "sandstone bricks", "mossy bricks", "dark planks", "birch planks", "log wall", "roof tiles", "pallet", "lamp"]);
+    // 0.6.0
+    released.extend(["red rock", "ochre rock"]);
+    for (i, name) in released.iter().enumerate() {
+        assert_eq!(reg.get(vs_voxel::BlockId(i as u16)).name, *name, "block id {i}");
+    }
+}

@@ -63,6 +63,23 @@ impl PalettedStorage {
         }
     }
 
+    /// Storage from a palette and every entry's index into it, packed in one go (much faster
+    /// than `set` per entry). The result is the same as `set`ting each entry in turn, as long
+    /// as `palette` lists blocks in the order they first appear in those `set`s.
+    pub fn from_indices(palette: Vec<BlockId>, indices: &[u16]) -> Self {
+        debug_assert!(!palette.is_empty() && indices.iter().all(|&i| (i as usize) < palette.len()));
+        let bits = bits_for(palette.len());
+        if bits == 0 {
+            return Self { len: indices.len(), palette, bits, data: Vec::new() };
+        }
+        let per_word = 64 / bits as usize;
+        let data = indices
+            .chunks(per_word)
+            .map(|c| c.iter().enumerate().fold(0u64, |w, (o, &v)| w | ((v as u64) << (o * bits as usize))))
+            .collect();
+        Self { len: indices.len(), palette, bits, data }
+    }
+
     /// Remove unused palette entries and shrink the bit width. Call occasionally, e.g. on save.
     pub fn compact(&mut self) {
         if self.bits == 0 {
@@ -151,6 +168,26 @@ fn mask(bits: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packing_at_once_matches_setting_one_by_one() {
+        for kinds in [1u16, 2, 3, 7, 40] {
+            let ids: Vec<BlockId> = (0..4096u32).map(|i| BlockId(((i * 2654435761) >> 7) as u16 % kinds + 5)).collect();
+            let mut one = PalettedStorage::new(4096, BlockId(0));
+            let mut palette = vec![BlockId(0)];
+            let mut indices = Vec::new();
+            for (i, &id) in ids.iter().enumerate() {
+                one.set(i, id);
+                let p = palette.iter().position(|&p| p == id).unwrap_or_else(|| {
+                    palette.push(id);
+                    palette.len() - 1
+                });
+                indices.push(p as u16);
+            }
+            let all = PalettedStorage::from_indices(palette, &indices);
+            assert_eq!((&one.palette, one.bits, &one.data), (&all.palette, all.bits, &all.data), "{kinds} kinds");
+        }
+    }
 
     #[test]
     fn grows_and_reads_back() {

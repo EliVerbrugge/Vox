@@ -27,6 +27,9 @@ pub struct GameConfig {
     pub creative: bool,
 }
 
+/// Biggest world: 36 chunks (1152 blocks) across.
+pub const MAX_HALF_CHUNKS: i32 = 18;
+
 /// The shape of the generated world. Part of the config (and of save games) so a saved game
 /// regenerates exactly the world it was played on, even after the defaults change.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -50,7 +53,7 @@ pub struct WorldSettings {
     pub ore_nodes: bool,
     /// Plateaus, caves and waterfalls, by generation (see `TerrainGen::features`): 0 none,
     /// 1 as in 0.4.0, 2 as in 0.5.0 (overhangs), 3 as 2 plus varied ground, 4 current (mesas with
-    /// caprock, arches, lakes, more waterfalls).
+    /// caprock and rock bridges, lakes, more waterfalls).
     pub terrain_features: u8,
     /// Rivers besides the main one (0 to 3), crossing it, so they connect.
     pub extra_rivers: u8,
@@ -59,19 +62,19 @@ pub struct WorldSettings {
 impl Default for WorldSettings {
     fn default() -> Self {
         Self {
-            half_chunks: 12,
-            river_x: 87.0,
-            river_amplitude: 39.0,
-            river_wavelength: 480.0,
+            half_chunks: 18,
+            river_x: 130.0,
+            river_amplitude: 58.0,
+            river_wavelength: 720.0,
             river_half_width: 9.0,
             river_islands: true,
             keep_half: 2,
             keep_height: 6,
             keep_hp: 300.0,
-            spawn_radius: 160.0,
+            spawn_radius: 240.0,
             ore_nodes: true,
             terrain_features: 4,
-            extra_rivers: 2,
+            extra_rivers: 3,
         }
     }
 }
@@ -113,7 +116,7 @@ impl WorldSettings {
     pub fn sanitized(self) -> Self {
         let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { lo };
         Self {
-            half_chunks: self.half_chunks.clamp(2, 12),
+            half_chunks: self.half_chunks.clamp(2, MAX_HALF_CHUNKS),
             river_x: f(self.river_x, -1000.0, 1000.0),
             river_amplitude: f(self.river_amplitude, 0.0, 100.0),
             river_wavelength: f(self.river_wavelength, 20.0, 2000.0),
@@ -122,7 +125,7 @@ impl WorldSettings {
             keep_half: self.keep_half.clamp(1, 4),
             keep_height: self.keep_height.clamp(3, 12),
             keep_hp: f(self.keep_hp, 10.0, 100_000.0),
-            spawn_radius: f(self.spawn_radius, 30.0, self.half_chunks.clamp(2, 12) as f32 * 32.0 - 8.0),
+            spawn_radius: f(self.spawn_radius, 30.0, self.half_chunks.clamp(2, MAX_HALF_CHUNKS) as f32 * 32.0 - 8.0),
             ore_nodes: self.ore_nodes,
             terrain_features: self.terrain_features.min(4),
             extra_rivers: self.extra_rivers.min(3),
@@ -225,7 +228,7 @@ pub fn painted_from_digits(digits: &str) -> Option<BiomeMap> {
 
 pub fn presets() -> Vec<Preset> {
     vec![
-        Preset { name: "River Valley", description: "Rolling hills, plateaus and three rivers that meet", map: MapChoice::RiverValley },
+        Preset { name: "River Valley", description: "A big map: mesas and rock bridges, lakes, and four rivers that meet", map: MapChoice::RiverValley },
         Preset { name: "Highlands", description: "A grassy hollow ringed by mountains, a river cutting through", map: MapChoice::Painted(highlands()) },
         Preset { name: "Lake Basin", description: "Open plains between two great lakes joined by a river", map: MapChoice::Painted(lake_basin()) },
         Preset { name: "Deep Woods", description: "A clearing in thick forest between two crossing streams", map: MapChoice::Painted(deep_woods()) },

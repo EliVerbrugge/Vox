@@ -53,17 +53,22 @@ fn old_world_generations_never_change() {
     assert_eq!(fingerprint(&GameConfig { map: vs_game::maps::MapChoice::Painted(m), world: v040, ..Default::default() }), 0x918d43d865353f96, "0.4.0 painted worlds");
 }
 
+/// 0.5.0's default map (768 blocks across, three rivers), which generations 2 and 3 were recorded on.
+fn v050() -> vs_game::maps::WorldSettings {
+    vs_game::maps::WorldSettings { half_chunks: 12, river_x: 87.0, river_amplitude: 39.0, river_wavelength: 480.0, spawn_radius: 160.0, extra_rivers: 2, ..Default::default() }
+}
+
 #[test]
 fn generation_2_worlds_never_change() {
     use vs_game::maps::{GameConfig, WorldSettings};
-    let world = WorldSettings { terrain_features: 2, ..Default::default() };
+    let world = WorldSettings { terrain_features: 2, ..v050() };
     assert_eq!(fingerprint(&GameConfig { world, ..Default::default() }), 0x955b2262879ae601, "terrain generation 2 (0.5.0 overhangs) changed: existing saves would break");
 }
 
 #[test]
 fn generation_3_worlds_never_change() {
     use vs_game::maps::{GameConfig, WorldSettings};
-    let world = WorldSettings { terrain_features: 3, ..Default::default() };
+    let world = WorldSettings { terrain_features: 3, ..v050() };
     assert_eq!(fingerprint(&GameConfig { world, ..Default::default() }), 0x9ee6ee58c52198e6, "terrain generation 3 (varied ground) changed: existing saves would break");
 }
 
@@ -75,30 +80,75 @@ fn current_world_generation_is_pinned() {
     assert_eq!(fp, CURRENT, "terrain generation 4 changed: once released, existing saves would break (fingerprint {fp:#x})");
 }
 
-/// Recorded for generation 4 (mesas, arches, lakes). Never change it once released.
-const CURRENT: u64 = 0x93a69b5da77e8ae2;
+/// Recorded for generation 4 (mesas, rock bridges, lakes). Never change it once released.
+const CURRENT: u64 = 0x3f121db66f1352b;
 
 #[test]
-fn generation_4_has_mesas_caprock_overhangs_arches_and_lakes() {
+fn generation_4_has_mesas_caprock_rock_bridges_rivers_and_lakes() {
     use vs_game::maps::GameConfig;
-    let t = vs_game::world::WorldPlugin::for_config(&GameConfig::default()).terrain;
-    let (mut ledge, mut arch, mut lake, mut mesa) = (0, 0, 0, 0);
-    for z in (-384..384).step_by(2) {
-        for x in (-384..384).step_by(2) {
+    let config = GameConfig::default();
+    let t = vs_game::world::WorldPlugin::for_config(&config).terrain;
+    let half = config.world.half_chunks * 32;
+    // Every other column of the whole map.
+    let n = half as usize; // samples per side
+    let at = |i: usize| -half + 2 * i as i32;
+    let (mut ledge, mut bridge, mut river, mut mesa) = (0, 0, 0, 0);
+    let mut lake = vec![false; n * n];
+    for zi in 0..n {
+        for xi in 0..n {
+            let (x, z) = (at(xi), at(zi));
             let c = t.column(x, z);
-            if let Some((lo, _)) = c.band {
-                if c.capped {
+            if let Some((lo, hi)) = c.band {
+                if hi - lo == 1 && c.capped {
                     // Caprock hangs well clear of the ground below it.
                     assert!(lo > c.height + 2, "air under the caprock at ({x}, {z})");
                     ledge += 1;
                 } else {
-                    arch += 1;
+                    bridge += 1;
                 }
             }
-            if c.river && c.river_distance == 0.0 { lake += 1 }
+            if c.river {
+                if c.river_distance == 0.0 { lake[zi * n + xi] = true } else { river += 1 }
+            }
             if c.strata { mesa += 1 }
         }
     }
-    let arches = t.arch_cache.as_ref().unwrap().values().flatten().count();
-    assert!(mesa > 5_000 && ledge > 500 && arch > 100 && arches >= 8 && lake > 5_000, "mesa {mesa}, caprock {ledge}, arch columns {arch} ({arches} arches), lake {lake}");
+    // Separate lakes, and how big each is.
+    let mut seen = vec![false; n * n];
+    let mut lakes = Vec::new();
+    for start in 0..n * n {
+        if !lake[start] || seen[start] {
+            continue;
+        }
+        let (mut size, mut todo) = (0, vec![start]);
+        seen[start] = true;
+        while let Some(i) = todo.pop() {
+            size += 1;
+            let (x, z) = (i % n, i / n);
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, nz) = (x as i64 + dx, z as i64 + dz);
+                if nx >= 0 && nz >= 0 && (nx as usize) < n && (nz as usize) < n {
+                    let j = nz as usize * n + nx as usize;
+                    if lake[j] && !seen[j] {
+                        seen[j] = true;
+                        todo.push(j);
+                    }
+                }
+            }
+        }
+        lakes.push(size);
+    }
+    let big_lakes = lakes.iter().filter(|&&s| s >= 150).count();
+    // Rock bridges: walkable underneath at mid-span.
+    let arches: Vec<_> = t.arch_cache.as_ref().unwrap().values().flatten().copied().collect();
+    for a in &arches {
+        let mid = a.length / 2;
+        let (x, z) = (a.x + a.dx * mid, a.z + a.dz * mid);
+        let c = t.column(x, z);
+        let (lo, hi) = c.band.unwrap_or_else(|| panic!("bridge at ({x}, {z}) has a deck"));
+        assert!(lo >= c.height + 4 && hi == a.top, "room to walk under the bridge at ({x}, {z}): ground {}, deck {lo}..={hi}", c.height);
+    }
+    println!("mesa {mesa}, caprock {ledge}, bridge columns {bridge} ({} bridges), river {river}, {} lakes ({big_lakes} big)", arches.len(), lakes.len());
+    assert!(mesa > 10_000 && ledge > 1_000 && bridge > 300 && arches.len() >= 12, "mesa {mesa}, caprock {ledge}, bridge columns {bridge} ({} bridges)", arches.len());
+    assert!(river > 10_000 && big_lakes >= 5, "river {river}, lakes {lakes:?}");
 }

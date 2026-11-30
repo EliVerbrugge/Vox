@@ -116,7 +116,10 @@ fn every_preset_map_is_playable() {
 #[test]
 fn soldiers_fight_off_enemies() {
     use vs_game::resources::{FOOD, IRON};
-    let mut app = vs_game::build_app();
+    // On 0.5.0's 768-block map, which this fight was tuned on: its river staggers the enemies'
+    // arrival (on the bigger map all four corners reach the keep together).
+    let world = vs_game::maps::WorldSettings { half_chunks: 12, river_x: 87.0, river_amplitude: 39.0, river_wavelength: 480.0, spawn_radius: 160.0, extra_rivers: 2, ..Default::default() };
+    let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { world, ..Default::default() });
     {
         // Goods go into the keep's cellar.
         vs_game::storage::add_to_keep(&mut app.world, IRON, 20);
@@ -298,7 +301,7 @@ fn big_world_with_wide_river_and_islands() {
     use vs_game::maps::WorldSettings;
     let app = vs_game::build_app();
     let s = WorldSettings::default();
-    assert_eq!(app.world.resource::<vs_game::world::WorldBounds>().half_chunks, 12, "768 blocks across");
+    assert_eq!(app.world.resource::<vs_game::world::WorldBounds>().half_chunks, 18, "1152 blocks across");
     assert_eq!(s.river_half_width, WorldSettings::LEGACY.river_half_width * 2.0, "river twice as wide");
     let terrain = vs_game::world::WorldPlugin::default().terrain;
     let (mut islands, mut rocks, mut widest, mut water) = (0, 0, 0, 0);

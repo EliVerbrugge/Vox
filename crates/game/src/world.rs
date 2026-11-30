@@ -325,11 +325,11 @@ impl Plugin for WorldPlugin {
             dark_planks: def(BlockDef::solid("dark planks", [0.43, 0.30, 0.20], 4).with_surface(Surface::Planks)),
             birch_planks: def(BlockDef::solid("birch planks", [0.89, 0.79, 0.61], 4).with_surface(Surface::Planks)),
             log_wall: def(BlockDef::solid("log wall", [0.69, 0.53, 0.35], 5).with_sides([0.47, 0.34, 0.21]).with_surface(Surface::Bark)),
-            red_rock: def(BlockDef::solid("red rock", [0.72, 0.38, 0.27], 5)),
-            ochre: def(BlockDef::solid("ochre rock", [0.82, 0.60, 0.33], 4)),
             roof_tiles: def(BlockDef::solid("roof tiles", [0.74, 0.26, 0.19], 6).with_sides([0.60, 0.22, 0.17]).with_surface(Surface::Bricks)),
             pallet: def(BlockDef { solid: false, opaque: false, ..BlockDef::solid("pallet", [0.70, 0.53, 0.33], 2) }),
             lamp: def(BlockDef::solid("lamp", [1.0, 0.88, 0.52], 2).with_surface(Surface::Framed)),
+            red_rock: def(BlockDef::solid("red rock", [0.72, 0.38, 0.27], 5)),
+            ochre: def(BlockDef::solid("ochre rock", [0.82, 0.60, 0.33], 4)),
         };
         let palette = TerrainPalette {
             stone: blocks.stone,

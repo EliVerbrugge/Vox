@@ -84,7 +84,9 @@ fn shore_spots(app: &App, from: IVec2) -> Vec<IVec2> {
 
 #[test]
 fn boats_ferry_goods_between_docks() {
-    let mut app = vs_game::build_app();
+    // On 0.5.0's 768-block map, where the river next to the keep is one long stretch of water.
+    let world = vs_game::maps::WorldSettings { half_chunks: 12, river_x: 87.0, river_amplitude: 39.0, river_wavelength: 480.0, spawn_radius: 160.0, extra_rivers: 2, ..Default::default() };
+    let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { world, ..Default::default() });
     add_to_keep(&mut app.world, WOOD, 150);
     add_to_keep(&mut app.world, STONE, 60);
     // Docks need the logistics upgrade.
