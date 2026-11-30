@@ -30,6 +30,8 @@ struct State {
     canvas: HtmlCanvasElement,
     last_time: f64,
     fps: f32,
+    /// Milliseconds the page spends per frame on the main thread (smoothed).
+    frame_cpu: f32,
     hud_timer: f32,
     last_tool: Option<usize>,
     radial: Radial,
@@ -39,6 +41,12 @@ struct State {
     last_jobs: String,
     last_materials: String,
     last_trades: String,
+    /// The simulation worker's latest timings (ms per tick, ms capturing, KB per frame).
+    sim_perf: Option<(f32, f32, f32)>,
+    /// Camera focus last sent to the simulation worker (for its meshing order).
+    sent_focus: Option<vs_core::glam::Vec3>,
+    /// The map list was opened for a creative game.
+    creative_pick: bool,
     /// This state itself, for async work (save files) to come back to.
     me: std::rc::Weak<RefCell<State>>,
     /// Save files listed on the saved-games screen, and where its Back button goes.
@@ -372,7 +380,13 @@ impl State {
                     self.app.world.resource_mut::<SimControl>().paused = false;
                 }
             }
-            (Some("survival"), ..) => {
+            (Some(mode @ ("survival" | "creative")), ..) => {
+                // The same map list for both; creative hides the enemy settings (there are none).
+                self.creative_pick = mode == "creative";
+                set_text("map-menu-title", if self.creative_pick { "Creative · choose a map" } else { "Choose a map" });
+                if let Some(es) = element("enemy-settings") {
+                    let _ = es.style().set_property("display", if self.creative_pick { "none" } else { "" });
+                }
                 self.saved = menus::load_saved();
                 menus::render_survival(&d, &self.saved);
                 menus::render_enemy_settings(&d, &menus::load_enemy_settings());
@@ -392,12 +406,12 @@ impl State {
             }
             (Some("play"), Some("preset"), Some(i)) => {
                 if let Some(p) = vs_game::maps::presets().into_iter().nth(i) {
-                    self.start_game(vs_game::maps::GameConfig { map: p.map, enemies: chosen_enemies(&d), ..Default::default() });
+                    self.start_game(vs_game::maps::GameConfig { map: p.map, enemies: chosen_enemies(&d), creative: self.creative_pick, ..Default::default() });
                 }
             }
             (Some("play"), Some("saved"), Some(i)) => {
                 if let Some(m) = self.saved.get(i).and_then(|(_, d)| vs_game::maps::painted_from_digits(d)) {
-                    self.start_game(vs_game::maps::GameConfig { map: vs_game::maps::MapChoice::Painted(m), enemies: chosen_enemies(&d), ..Default::default() });
+                    self.start_game(vs_game::maps::GameConfig { map: vs_game::maps::MapChoice::Painted(m), enemies: chosen_enemies(&d), creative: self.creative_pick, ..Default::default() });
                 }
             }
             (Some("edit"), Some("saved"), Some(i)) => {
@@ -582,7 +596,7 @@ async fn run() -> Result<(), String> {
     let shortcut = menus::url_shortcut();
     let config = shortcut
         .and_then(|i| vs_game::maps::presets().into_iter().nth(i))
-        .map(|p| vs_game::maps::GameConfig { map: p.map, enemies: menus::load_enemy_settings(), ..Default::default() })
+        .map(|p| vs_game::maps::GameConfig { map: p.map, enemies: menus::load_enemy_settings(), creative: menus::url_flag("mode").as_deref() == Some("creative"), ..Default::default() })
         .unwrap_or_default();
     // The simulation runs on a worker thread unless the page can't start one (or
     // `?worker=0` asks it not to). The page's app is then a mirror for drawing, built from the
@@ -599,6 +613,7 @@ async fn run() -> Result<(), String> {
         canvas: canvas.clone(),
         last_time: now(),
         fps: 60.0,
+        frame_cpu: 0.0,
         hud_timer: 0.0,
         last_tool: None,
         radial: Radial::default(),
@@ -607,6 +622,9 @@ async fn run() -> Result<(), String> {
         last_jobs: String::new(),
         last_materials: String::new(),
         last_trades: String::new(),
+        sim_perf: None,
+        sent_focus: None,
+        creative_pick: false,
         me: std::rc::Weak::new(),
         save_files: Vec::new(),
         saves_back: menus::Screen::Main,
@@ -783,6 +801,14 @@ fn frame(s: &mut State) {
         }
     }
 
+    // An open build menu follows the stock: entries light up as goods arrive.
+    if s.radial.open
+        && let Some(d) = doc()
+    {
+        let tools = s.app.world.resource::<HudState>().tools.clone();
+        s.radial.refresh(&d, &tools);
+    }
+
     // The selection box follows the mouse, so update it every frame.
     let rect = s.app.world.resource::<HudState>().select_rect;
     if let Some(el) = element("select-rect") {
@@ -838,6 +864,9 @@ fn frame(s: &mut State) {
             Some((c, [x, y])) => {
                 let vw = s.canvas.client_width() as f32;
                 let x = x.clamp(130.0_f32.min(vw * 0.5), (vw - 130.0).max(vw * 0.5));
+                // Choosing a new spot: dock the card above the tool bar instead of over the
+                // building, so it never hides where the player wants to click.
+                let (x, y) = if c.moving { (vw * 0.5, s.canvas.client_height() as f32 - 130.0) } else { (x, y) };
                 let _ = style.set_property("display", "block");
                 let _ = style.set_property("left", &format!("{x}px"));
                 let _ = style.set_property("top", &format!("{}px", y.max(110.0)));
@@ -1004,6 +1033,9 @@ fn frame(s: &mut State) {
             s.last_resources = resources;
         }
         set_text("recall-label", if hud.recalled { "Send workers out" } else { "Recall workers" });
+        if let Some(b) = element("call-wave") {
+            let _ = b.style().set_property("display", if hud.creative { "none" } else { "" });
+        }
         if let Some(b) = element("recall-button") {
             b.set_class_name(if hud.recalled { "action on" } else { "action" });
         }
@@ -1033,12 +1065,14 @@ fn frame(s: &mut State) {
         set_text(
             "hud-perf",
             &format!(
-                "{:.0} fps · {} draws · {} inst · {}k tris · {} meshes",
+                "{:.0} fps ({:.1} ms cpu) · {} draws · {} inst · {}k tris · {} meshes{}",
                 s.fps,
+                s.frame_cpu,
                 st.draw_calls,
                 st.instances,
                 st.triangles / 1000,
-                st.meshes
+                st.meshes,
+                s.sim_perf.map_or(String::new(), |(t, c, kb)| format!(" · sim {t:.2} ms/tick + {c:.2} ms frame ({kb:.1} KB)"))
             ),
         );
         let tool = hud.tool;
@@ -1050,6 +1084,8 @@ fn frame(s: &mut State) {
             }
         }
     }
+    // Main-thread time per frame (smoothed), next to fps: tells CPU-bound from GPU-bound.
+    s.frame_cpu += ((now() - t) as f32 - s.frame_cpu) * 0.05;
 }
 
 fn escape(s: &str) -> String {
@@ -1573,11 +1609,12 @@ fn draw_minimap(s: &mut State) {
         MarkerKind::Cart => ("#c08a50", 3.0),
         MarkerKind::Boat => ("#ffffff", 3.5),
         MarkerKind::Spawn => ("#ff3030", 6.0),
+        MarkerKind::Market => ("#3ee07a", 5.5),
         MarkerKind::Iron => ("#d9825b", 4.5),
         MarkerKind::Gold => ("#ffd21f", 4.5),
         MarkerKind::Keep => ("#ffffff", 5.0),
     };
-    let order = [MarkerKind::Spawn, MarkerKind::Worker, MarkerKind::Cart, MarkerKind::Boat, MarkerKind::Soldier, MarkerKind::Enemy, MarkerKind::Iron, MarkerKind::Gold, MarkerKind::Keep];
+    let order = [MarkerKind::Spawn, MarkerKind::Market, MarkerKind::Worker, MarkerKind::Cart, MarkerKind::Boat, MarkerKind::Soldier, MarkerKind::Enemy, MarkerKind::Iron, MarkerKind::Gold, MarkerKind::Keep];
     for kind in order {
         let (color, r) = style(kind);
         ctx.set_fill_style_str(color);
@@ -1585,7 +1622,7 @@ fn draw_minimap(s: &mut State) {
         for m in map.markers.iter().filter(|m| m.kind == kind) {
             let (x, y) = (m.at[0] as f64 * w, m.at[1] as f64 * h);
             ctx.begin_path();
-            if matches!(kind, MarkerKind::Iron | MarkerKind::Gold | MarkerKind::Keep | MarkerKind::Spawn) {
+            if matches!(kind, MarkerKind::Iron | MarkerKind::Gold | MarkerKind::Keep | MarkerKind::Spawn | MarkerKind::Market) {
                 // Diamonds for places, dots for units.
                 ctx.move_to(x, y - r);
                 ctx.line_to(x + r, y);
@@ -1696,6 +1733,8 @@ fn sim_frame(s: &mut State, dt: f32) {
                 set_text("net-status", &text);
             }
             FromSim::Failed(e) => alert(&e),
+            FromSim::Perf { tick_ms, capture_ms, frame_kb } => s.sim_perf = Some((tick_ms, capture_ms, frame_kb)),
+            FromSim::Meshes(meshes) => s.app.world.resource_mut::<vs_game::world::IncomingMeshes>().0.extend(vs_game::replica::unpack_meshes(meshes)),
             FromSim::Ready => {}
         }
     }
@@ -1708,6 +1747,12 @@ fn sim_frame(s: &mut State, dt: f32) {
     if s.sent_paused != Some(paused) && !s.multiplayer {
         sim.send(&ToSim::Paused(paused));
         s.sent_paused = Some(paused);
+    }
+    // The worker meshes chunks near what the camera looks at first.
+    let focus = s.app.world.resource::<RenderQueue>().shadow_focus;
+    if s.sent_focus.is_none_or(|f: vs_core::glam::Vec3| f.distance_squared(focus) > 16.0) {
+        sim.send(&ToSim::Focus(focus));
+        s.sent_focus = Some(focus);
     }
     s.app.run_frame(dt, 0.0);
 }

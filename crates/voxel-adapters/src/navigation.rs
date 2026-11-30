@@ -7,7 +7,7 @@
 
 use vs_core::glam::{IVec2, IVec3, UVec2, Vec3};
 use vs_nav::{NavGraph, NodeId};
-use vs_voxel::{BlockId, BlockRegistry, VoxelWorld};
+use vs_voxel::{BlockId, BlockRegistry, CHUNK_SIZE, VoxelWorld};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Surface {
@@ -55,25 +55,122 @@ impl VoxelNavGraph {
         y_range: (i32, i32),
         passable: &[BlockId],
     ) -> Self {
-        let cols = (size.x * size.y) as usize;
-        let mut per_col: Vec<Vec<Surface>> = Vec::with_capacity(cols);
-        let mut scratch = Vec::new();
-        for z in 0..size.y as i32 {
-            for x in 0..size.x as i32 {
-                per_col.push(scan_column(world, reg, origin.x + x, origin.y + z, y_range, passable, &mut scratch));
+        Self::build_several(world, reg, origin, size, y_range, &[passable]).pop().expect("one graph")
+    }
+
+    /// Several graphs of the same area, one per set of `passable` blocks (at most
+    /// [`MAX_PASSABLE_SETS`]), from one pass over the world: each the same as
+    /// [`VoxelNavGraph::build_with`] would make.
+    pub fn build_several(world: &VoxelWorld, reg: &BlockRegistry, origin: IVec2, size: UVec2, y_range: (i32, i32), passable: &[&[BlockId]]) -> Vec<Self> {
+        assert!(passable.len() <= MAX_PASSABLE_SETS);
+        let mut graphs: Vec<Self> = passable
+            .iter()
+            .map(|p| Self { origin, size, y_range, passable: p.to_vec(), col_start: Vec::new(), nodes: Vec::new(), node_col: Vec::new() })
+            .collect();
+        let rows = y_range.1 + HEADROOM_CAP as i32 - y_range.0 + 1;
+        if rows > 128 {
+            // Too tall for the bit masks: block by block.
+            let mut scratch = Vec::new();
+            for g in &mut graphs {
+                let mut per_col = Vec::with_capacity((size.x * size.y) as usize);
+                for z in 0..size.y as i32 {
+                    for x in 0..size.x as i32 {
+                        per_col.push(scan_column(world, reg, origin.x + x, origin.y + z, y_range, &g.passable, &mut scratch));
+                    }
+                }
+                g.pack(per_col);
             }
+            return graphs;
         }
-        let mut g = Self {
-            origin,
-            size,
-            y_range,
-            passable: passable.to_vec(),
-            col_start: Vec::new(),
-            nodes: Vec::new(),
-            node_col: Vec::new(),
-        };
-        g.pack(per_col);
-        g
+        // A band of columns one chunk deep at a time: decode each chunk once into bit masks of
+        // its columns, then read the surfaces off the masks, in column order.
+        let width = size.x as usize;
+        let mut buf = vec![0u16; (CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE) as usize];
+        let (z0, z1) = (origin.y, origin.y + size.y as i32);
+        let mut band_z = z0;
+        while band_z < z1 && width > 0 {
+            let band_end = ((band_z.div_euclid(CHUNK_SIZE) + 1) * CHUNK_SIZE).min(z1);
+            let mut bits = vec![ColumnBits::default(); (band_end - band_z) as usize * width];
+            let (cx0, cx1) = (origin.x.div_euclid(CHUNK_SIZE), (origin.x + size.x as i32 - 1).div_euclid(CHUNK_SIZE));
+            let (cy0, cy1) = (y_range.0.div_euclid(CHUNK_SIZE), (y_range.0 + rows - 1).div_euclid(CHUNK_SIZE));
+            let cz = band_z.div_euclid(CHUNK_SIZE);
+            for cy in cy0..=cy1 {
+                for cx in cx0..=cx1 {
+                    let Some(chunk) = world.chunk(IVec3::new(cx, cy, cz)) else { continue };
+                    // Per palette entry: solid, liquid, and which graphs treat it as open.
+                    let kinds: Vec<(bool, bool, u32)> = chunk
+                        .palette()
+                        .iter()
+                        .map(|&b| (reg.is_solid(b), reg.is_liquid(b), passable.iter().enumerate().fold(0, |m, (k, p)| m | ((p.contains(&b) as u32) << k))))
+                        .collect();
+                    if kinds.iter().all(|&(s, l, _)| !s && !l) {
+                        continue; // all air
+                    }
+                    let base = IVec3::new(cx, cy, cz) * CHUNK_SIZE;
+                    let (xa, xb) = (base.x.max(origin.x), (base.x + CHUNK_SIZE).min(origin.x + size.x as i32));
+                    let (ya, yb) = (base.y.max(y_range.0), (base.y + CHUNK_SIZE).min(y_range.0 + rows));
+                    // A run of bits for this chunk's part of the range, set in one go per column
+                    // where the whole chunk is one block.
+                    let set = |col: &mut ColumnBits, (s, l, p): (bool, bool, u32), bits: u128| {
+                        if s {
+                            col.solid |= bits;
+                            for (m, open) in col.open.iter_mut().enumerate() {
+                                if p & (1 << m) != 0 {
+                                    *open |= bits;
+                                }
+                            }
+                        }
+                        if l {
+                            col.liquid |= bits;
+                        }
+                    };
+                    if chunk.is_uniform().is_some() {
+                        let run = (((1u128 << (yb - ya - 1)) << 1) - 1) << (ya - y_range.0);
+                        for wz in band_z..band_end {
+                            let row = (wz - band_z) as usize * width;
+                            for wx in xa..xb {
+                                set(&mut bits[row + (wx - origin.x) as usize], kinds[0], run);
+                            }
+                        }
+                        continue;
+                    }
+                    chunk.decode_indices(&mut buf);
+                    // In the buffer's own order (x fastest, then z, then y).
+                    for wy in ya..yb {
+                        let bit = 1u128 << (wy - y_range.0);
+                        let ly = wy - base.y;
+                        for wz in band_z..band_end {
+                            let lz = wz - base.z;
+                            let src = &buf[(CHUNK_SIZE * (lz + CHUNK_SIZE * ly)) as usize..][..CHUNK_SIZE as usize];
+                            let row = (wz - band_z) as usize * width;
+                            for wx in xa..xb {
+                                let kind = kinds[src[(wx - base.x) as usize] as usize];
+                                if kind.0 || kind.1 {
+                                    set(&mut bits[row + (wx - origin.x) as usize], kind, bit);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let first = (band_z - z0) as usize * width;
+            for (k, g) in graphs.iter_mut().enumerate() {
+                for (i, c) in bits.iter().enumerate() {
+                    g.col_start.push(g.nodes.len() as u32);
+                    let before = g.nodes.len();
+                    surfaces_from_bits(c.solid & !c.open[k], c.liquid, y_range, &mut g.nodes);
+                    g.node_col.extend(std::iter::repeat_n((first + i) as u32, g.nodes.len() - before));
+                }
+            }
+            band_z = band_end;
+        }
+        for g in &mut graphs {
+            if width == 0 {
+                g.col_start.extend(std::iter::repeat_n(0, (size.x * size.y) as usize));
+            }
+            g.col_start.push(g.nodes.len() as u32);
+        }
+        graphs
     }
 
     fn pack(&mut self, per_col: Vec<Vec<Surface>>) {
@@ -222,12 +319,18 @@ impl VoxelNavGraph {
 
     /// Cost view for units that dig through walls (enemies).
     pub fn diggers(&self) -> NavView<'_> {
-        NavView { g: self, dig: true, max_drop: 8 }
+        NavView { g: self, dig: true, dry: false, max_drop: 8 }
     }
 
     /// Cost view for units that only walk (workers): no digging, short drops.
     pub fn walkers(&self) -> NavView<'_> {
-        NavView { g: self, dig: false, max_drop: 3 }
+        NavView { g: self, dig: false, dry: false, max_drop: 3 }
+    }
+
+    /// Walkers that keep their feet dry: they never step into water (bridges get them across),
+    /// though one already in the water can walk out.
+    pub fn dry_walkers(&self) -> NavView<'_> {
+        NavView { g: self, dig: false, dry: true, max_drop: 3 }
     }
 
     pub fn node_count(&self) -> usize {
@@ -244,6 +347,34 @@ impl VoxelNavGraph {
             1 => from.headroom >= JUMP_HEADROOM,
             d if d < 0 => -d <= max_drop && to.headroom as i32 >= -d + STAND_HEADROOM as i32,
             _ => false,
+        }
+    }
+}
+
+/// Most sets of passable blocks [`VoxelNavGraph::build_several`] takes at once.
+pub const MAX_PASSABLE_SETS: usize = 2;
+
+/// One column's solid and liquid cells as bits (bit i is the bottom of the range plus i), and
+/// per passable set, the solid cells that set opens.
+#[derive(Debug, Clone, Copy, Default)]
+struct ColumnBits {
+    solid: u128,
+    liquid: u128,
+    open: [u128; MAX_PASSABLE_SETS],
+}
+
+/// [`scan_column`] on bit masks: the same surfaces, pushed onto `out`.
+fn surfaces_from_bits(solid: u128, liquid: u128, (min_y, max_y): (i32, i32), out: &mut Vec<Surface>) {
+    let top = (max_y - min_y) as u32; // surfaces stand in cells 1..=top
+    let range = if top >= 127 { u128::MAX << 1 } else { ((1u128 << (top + 1)) - 1) & !1 };
+    // Free cells with solid ground just below, bottom first.
+    let mut tops = (solid << 1) & !solid & range;
+    while tops != 0 {
+        let i = tops.trailing_zeros();
+        tops &= tops - 1;
+        let free = (solid >> i).trailing_zeros().min(HEADROOM_CAP as u32) as u8;
+        if free >= STAND_HEADROOM {
+            out.push(Surface { y: min_y + i as i32, headroom: free, water: liquid & (1u128 << i) != 0 });
         }
     }
 }
@@ -280,6 +411,8 @@ fn scan_column(
 pub struct NavView<'a> {
     g: &'a VoxelNavGraph,
     dig: bool,
+    /// Never step from dry ground into water.
+    dry: bool,
     max_drop: i32,
 }
 
@@ -310,7 +443,7 @@ impl NavGraph for NavView<'_> {
             let mut walked = false;
             for m in g.column_nodes(ni) {
                 let to = g.nodes[m as usize];
-                if !g.walk_edge(from, to, self.max_drop) {
+                if !g.walk_edge(from, to, self.max_drop) || (self.dry && to.water && !from.water) {
                     continue;
                 }
                 // Diagonals only on the flat, and never cutting a corner.

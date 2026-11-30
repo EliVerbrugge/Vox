@@ -44,6 +44,8 @@ pub struct HudState {
     pub free_workers: u32,
     /// A keep upgrade in progress: the level it leads to, progress (0..1), seconds left.
     pub keep_upgrade: Option<(u8, f32, f32)>,
+    /// Creative game: no enemies (the UI hides "Call wave").
+    pub creative: bool,
     /// Building materials to pick from while the Wall or Block tool is active (else empty).
     pub materials: Vec<MaterialView>,
 }
@@ -91,6 +93,11 @@ pub const UI_BUILD_VEHICLE: u8 = 214;
 pub const UI_BUILDING_REPAIR: u8 = 215;
 pub const UI_BUILDING_REBUILD: u8 = 216;
 /// Trading post buttons: `UI_TRADE + good * 2` sells good (in [`crate::trade::GOODS`] order), `+ 1` buys.
+/// Blacksmith buttons: one fewer / one more smith.
+pub const UI_SMITH_LESS: u8 = 182;
+pub const UI_SMITH_MORE: u8 = 183;
+/// Trading post: send a trade cart to market `UI_MARKET + index`.
+pub const UI_MARKET: u8 = 184;
 pub const UI_TRADE: u8 = 240;
 /// Workshop buttons: `UI_UPGRADE + index` in [`crate::workshop::Upgrade::ALL`].
 pub const UI_UPGRADE: u8 = 250;
@@ -187,8 +194,12 @@ struct HudExtra<'w, 's> {
     registry: Res<'w, vs_voxel::BlockRegistry>,
     blocks: Res<'w, crate::world::Blocks>,
     time: Res<'w, vs_core::Time>,
+    config: Res<'w, crate::maps::GameConfig>,
     market: Res<'w, crate::trade::Market>,
     upgrades: Mine<'w, crate::workshop::TurretUpgrades>,
+    forges: Query<'w, 's, (&'static vs_core::NetId, &'static crate::forge::Forge)>,
+    markets: Res<'w, crate::markets::NeutralMarkets>,
+    traders: Query<'w, 's, &'static crate::markets::Trader>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -260,6 +271,10 @@ fn update_hud(
         WavePhase::GameOver => "The keep has fallen.".into(),
         _ => String::new(),
     };
+    h.creative = extra.config.creative;
+    if h.creative {
+        h.banner = "Creative · no enemies".into();
+    }
     // Goods workers are holding with no room for them anywhere.
     let full: Vec<&str> = crate::resources::ALL
         .iter()
@@ -350,6 +365,10 @@ fn update_hud(
             "Ruined: its pillar was broken".to_string()
         } else if !b.complete {
             "Under construction".to_string()
+        } else if let Some((_, f)) = extra.forges.iter().find(|(n, _)| *n == id) {
+            let bars = store.map_or(0, |s| s.items.get(crate::resources::BARS));
+            let more = if f.ordered { " (more on the way)" } else { "" };
+            format!("Smiths {}/{} · iron and wood for {} bars{more} · {bars} 🔩 here", f.assigned, crate::forge::MAX_SMITHS, f.ore)
         } else if let Some(t) = turret {
             let power = match powered {
                 Some(p) if !p.0 => " · NO POWER",
@@ -375,8 +394,13 @@ fn update_hud(
             repair,
             rebuild,
             actions: match b.kind {
-                crate::buildings::BuildingKind::TradingPost if b.complete => trade_buttons(&extra.market, &stock),
-                crate::buildings::BuildingKind::Workshop if b.complete => upgrade_buttons(&extra.upgrades, &stock),
+                crate::buildings::BuildingKind::TradingPost if b.complete => {
+                    let mut v = trade_buttons(&extra.market, &stock);
+                    v.extend(market_buttons(&extra.markets, &extra.traders, *id, b.center(), keep.level, &stock));
+                    v
+                }
+                crate::buildings::BuildingKind::Workshop if b.complete => upgrade_buttons(&extra.upgrades, &stock, keep.level),
+                crate::buildings::BuildingKind::Blacksmith if b.complete => smith_buttons(extra.forges.iter().find(|(n, _)| *n == id).map_or(0, |(_, f)| f.assigned)),
                 _ => Vec::new(),
             },
             can_destroy: true,
@@ -475,29 +499,71 @@ fn update_hud(
 fn trade_buttons(market: &crate::trade::Market, stock: &Stockpile) -> Vec<CardButton> {
     let gold = crate::resources::GOLD;
     let mut v = Vec::new();
-    for (i, &(r, ..)) in crate::trade::GOODS.iter().enumerate() {
+    for (i, &(r, _, _, g)) in crate::trade::GOODS.iter().enumerate() {
         let (icon, name) = (resource_icon(r), crate::resources::name(r).to_lowercase());
         let (sell, buy) = (market.sell_amount(i), market.buy_amount(i));
+        let a_gold = if g == 1 { "a gold".to_string() } else { format!("{g} gold") };
         v.push(CardButton {
             code: UI_TRADE + i as u8 * 2,
-            label: format!("Sell {sell} {icon} {name} → 1 🪙"),
-            title: format!("Merchants want {sell} {name} for a gold (more after each sale)"),
+            label: format!("Sell {sell} {icon} {name} → {g} 🪙"),
+            title: format!("Merchants want {sell} {name} for {a_gold} (more after each sale)"),
             style: "sell",
             available: stock.0.get(r) >= sell,
         });
         v.push(CardButton {
             code: UI_TRADE + i as u8 * 2 + 1,
-            label: format!("Buy {buy} {icon} {name} ← 1 🪙"),
-            title: format!("Merchants give {buy} {name} for a gold (fewer after each purchase)"),
+            label: format!("Buy {buy} {icon} {name} ← {g} 🪙"),
+            title: format!("Merchants give {buy} {name} for {a_gold} (fewer after each purchase)"),
             style: "buy",
-            available: stock.0.get(gold) >= 1,
+            available: stock.0.get(gold) >= g,
         });
     }
     v
 }
 
+/// A trading post's trade-cart buttons: one per neutral market.
+fn market_buttons(markets: &crate::markets::NeutralMarkets, traders: &Query<&crate::markets::Trader>, post: vs_core::NetId, at: vs_core::glam::Vec3, keep_level: u8, stock: &Stockpile) -> Vec<CardButton> {
+    use crate::markets::{distance, trade_cart_cost, trip_gold};
+    let cost = trade_cart_cost();
+    let unlocked = keep_level >= crate::keep::INDUSTRY_LEVEL;
+    markets
+        .0
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let d = distance(at, m);
+            let gold = trip_gold(d);
+            let mine: Vec<_> = traders.iter().filter(|t| t.post == post && t.market as usize == i).collect();
+            let carts = if mine.is_empty() { String::new() } else { format!(" · {} 🛒", mine.len()) };
+            let road = if mine.iter().any(|t| t.blocked) { " · ⚠ no road: bridge the river?" } else { "" };
+            let label = if unlocked {
+                format!("🛒 {} · {:.0} away · {gold} 🪙/trip{carts}{road}", m.name, d)
+            } else {
+                format!("🛒 {} · 🔒 keep level {}", m.name, crate::keep::INDUSTRY_LEVEL)
+            };
+            CardButton {
+                code: UI_MARKET + i as u8,
+                label,
+                title: format!("Send a trade cart ({}): it goes to {} and back for ever, bringing {gold} gold a trip. Carts can't wade: rivers need a bridge", cost_text(&cost), m.name),
+                style: "wide",
+                available: unlocked && stock.0.can_afford(&cost),
+            }
+        })
+        .collect()
+}
+
+/// A blacksmith's buttons: one smith fewer or more.
+fn smith_buttons(assigned: u8) -> Vec<CardButton> {
+    use crate::forge::{BAR_IRON, BAR_WOOD, FORGE_SECS, MAX_SMITHS};
+    let title = format!("Each smith forges a bar from {BAR_IRON} iron and {BAR_WOOD} wood every {FORGE_SECS:.0} s");
+    vec![
+        CardButton { code: UI_SMITH_LESS, label: "− Smith".into(), title: title.clone(), style: "sell", available: assigned > 0 },
+        CardButton { code: UI_SMITH_MORE, label: "+ Smith".into(), title, style: "buy", available: assigned < MAX_SMITHS },
+    ]
+}
+
 /// A workshop's buttons: the next level of each upgrade track.
-fn upgrade_buttons(upgrades: &crate::workshop::TurretUpgrades, stock: &Stockpile) -> Vec<CardButton> {
+fn upgrade_buttons(upgrades: &crate::workshop::TurretUpgrades, stock: &Stockpile, keep_level: u8) -> Vec<CardButton> {
     use crate::workshop::Upgrade;
     Upgrade::ALL
         .iter()
@@ -506,6 +572,8 @@ fn upgrade_buttons(upgrades: &crate::workshop::TurretUpgrades, stock: &Stockpile
             let level = upgrades.level(u);
             let (label, available) = if level >= Upgrade::MAX_LEVEL {
                 (format!("{} {level}/{} · done", u.name(), Upgrade::MAX_LEVEL), false)
+            } else if keep_level < Upgrade::keep_level(level + 1) {
+                (format!("{} {}/{} · 🔒 keep level {}", u.name(), level + 1, Upgrade::MAX_LEVEL, Upgrade::keep_level(level + 1)), false)
             } else {
                 let cost = u.cost(level + 1);
                 (format!("{} {}/{} · {}", u.name(), level + 1, Upgrade::MAX_LEVEL, cost_text(&cost)), stock.0.can_afford(&cost))
@@ -516,8 +584,9 @@ fn upgrade_buttons(upgrades: &crate::workshop::TurretUpgrades, stock: &Stockpile
 }
 
 pub fn resource_icon(r: vs_economy::ResourceId) -> &'static str {
-    use crate::resources::{FOOD, GOLD, IRON, STONE, WOOD};
+    use crate::resources::{BARS, FOOD, GOLD, IRON, STONE, WOOD};
     match r {
+        r if r == BARS => "🔩",
         r if r == STONE => "🪨",
         r if r == WOOD => "🪵",
         r if r == IRON => "⛓️",

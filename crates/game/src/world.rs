@@ -58,24 +58,33 @@ pub struct Blocks {
     pub dark_planks: BlockId,
     pub birch_planks: BlockId,
     pub log_wall: BlockId,
+    /// Mesa rock bands (terrain generation 4).
+    pub red_rock: BlockId,
+    pub ochre: BlockId,
+    /// Red roof tiles (houses).
+    pub roof_tiles: BlockId,
+    /// Pallet boards: a half-height slab (drawn by `draw.rs`), like crop beds.
+    pub pallet: BlockId,
+    /// The glass lamp on top of a lamp post.
+    pub lamp: BlockId,
 }
 
 impl Blocks {
     /// Stone blocks the player can build with (each costs a stone).
-    pub fn stone_building(&self) -> [BlockId; 9] {
-        [self.wall, self.turret_base, self.door, self.stone_bricks, self.cobblestone, self.stone_tiles, self.dark_bricks, self.sandstone_bricks, self.mossy_bricks]
+    pub fn stone_building(&self) -> [BlockId; 10] {
+        [self.wall, self.turret_base, self.door, self.stone_bricks, self.cobblestone, self.stone_tiles, self.dark_bricks, self.sandstone_bricks, self.mossy_bricks, self.roof_tiles]
     }
 
     /// Wooden blocks the player can build with (each costs a wood).
-    pub fn wood_building(&self) -> [BlockId; 5] {
-        [self.planks, self.beam, self.dark_planks, self.birch_planks, self.log_wall]
+    pub fn wood_building(&self) -> [BlockId; 7] {
+        [self.planks, self.beam, self.dark_planks, self.birch_planks, self.log_wall, self.pallet, self.lamp]
     }
 
     /// What a worker gets for digging out `b`.
     pub fn dig_yield(&self, b: BlockId) -> Option<(ResourceId, u32)> {
         match b {
             b if b == self.stone || self.stone_building().contains(&b) => Some((STONE, 1)),
-            b if [self.slate, self.granite, self.mossy_stone, self.sandstone].contains(&b) => Some((STONE, 1)),
+            b if [self.slate, self.granite, self.mossy_stone, self.sandstone, self.red_rock, self.ochre].contains(&b) => Some((STONE, 1)),
             b if b == self.iron_ore => Some((IRON, 1)),
             b if b == self.gold_ore => Some((GOLD, 1)),
             b if b == self.log || self.wood_building().contains(&b) => Some((WOOD, 1)),
@@ -192,6 +201,7 @@ impl WorldPlugin {
             ore_overrides: Vec::new(),
             ore_cache: None,
             features: w.terrain_features,
+            arch_cache: None,
         };
         if let crate::maps::MapChoice::Painted(m) = &config.map {
             terrain.biomes = Some(std::sync::Arc::new(w.fit(m)));
@@ -202,11 +212,12 @@ impl WorldPlugin {
         let (lo, hi) = (bounds.min_block(), bounds.max_block());
         terrain.guarantee_ores((lo.x + 2, lo.z + 2), (hi.x - 2, hi.z - 2), MIN_IRON_DEPOSITS, MIN_GOLD_DEPOSITS);
         terrain.cache_ore_nodes((lo.x, lo.z), (hi.x, hi.z));
+        terrain.cache_arches((lo.x, lo.z), (hi.x, hi.z));
         Self { bounds, terrain }
     }
 
     /// Generate the world: terrain, caves and waterfalls, trees, and where the ore deposits are.
-    fn generate(&self, blocks: &Blocks, palette: &TerrainPalette) -> (VoxelWorld, TerrainFeatures, Forest, OreDeposits) {
+    fn generate(&self, blocks: &Blocks, palette: &TerrainPalette) -> (VoxelWorld, TerrainFeatures, Forest, OreDeposits, crate::markets::NeutralMarkets) {
         let mut world = VoxelWorld::new();
         let b = self.bounds;
         // Each footprint's columns are worked out once and shared by the chunks stacked on it.
@@ -223,8 +234,11 @@ impl WorldPlugin {
         // trees, which then don't grow in them).
         let (caves, falls) = if self.terrain.features > 0 {
             let clear = Some((0, 0, 40));
-            // 0.4.0 worlds had ramps down into the caves; now caves open as overhangs in slopes.
-            let caves = if self.terrain.features >= 2 {
+            // 0.4.0 worlds had ramps down into the caves; 0.5.0 opened them as hollows in slopes;
+            // generation 4 has neither (its overhangs are real: caprock and arches).
+            let caves = if self.terrain.features >= 4 {
+                Vec::new()
+            } else if self.terrain.features >= 2 {
                 vs_voxel::features::place_overhangs(&mut world, &self.terrain, b.min_block(), b.max_block(), clear)
             } else {
                 vs_voxel::features::place_cave_entrances(&mut world, &self.terrain, b.min_block(), b.max_block(), clear)
@@ -234,6 +248,12 @@ impl WorldPlugin {
             (Vec::new(), Vec::new())
         };
         log::info!("{} cave entrances, {} waterfalls", caves.len(), falls.len());
+        // Neutral markets out in the wilds (generation 4 worlds; before trees, which then grow round them).
+        let markets = if self.terrain.features >= 4 && self.terrain.biomes.is_none() {
+            crate::markets::place_markets(&mut world, &self.terrain, &b, blocks)
+        } else {
+            Default::default()
+        };
         let trees = place_trees(
             &mut world,
             &self.terrain,
@@ -255,7 +275,7 @@ impl WorldPlugin {
                 gold: n.kind == OreKind::Gold,
             })
             .collect();
-        (world, TerrainFeatures { cave_entrances: caves, waterfalls: falls }, Forest { trees }, OreDeposits(deposits))
+        (world, TerrainFeatures { cave_entrances: caves, waterfalls: falls }, Forest { trees }, OreDeposits(deposits), markets)
     }
 }
 
@@ -284,7 +304,8 @@ impl Plugin for WorldPlugin {
             turret_base: def(BlockDef::solid("turret base", [0.45, 0.43, 0.50], 8)),
             planks: def(BlockDef::solid("planks", [0.74, 0.56, 0.34], 4).with_surface(Surface::Planks)),
             beam: def(BlockDef::solid("beam", [0.44, 0.30, 0.18], 4)),
-            crop_bed: def(BlockDef::solid("crop bed", [0.42, 0.29, 0.17], 2).with_sides([0.55, 0.40, 0.25])),
+            // Half-height slabs (drawn by `draw.rs`, not meshed): units walk over them.
+            crop_bed: def(BlockDef { solid: false, opaque: false, ..BlockDef::solid("crop bed", [0.42, 0.29, 0.17], 2) }),
             // Drawn as swinging panels (draw.rs), not as cubes: solid but not opaque.
             door: def(BlockDef { opaque: false, ..BlockDef::solid("door", [0.50, 0.33, 0.20], 7) }),
             water: def(BlockDef::liquid("water", [0.22, 0.52, 0.82])),
@@ -310,6 +331,11 @@ impl Plugin for WorldPlugin {
             dark_planks: def(BlockDef::solid("dark planks", [0.43, 0.30, 0.20], 4).with_surface(Surface::Planks)),
             birch_planks: def(BlockDef::solid("birch planks", [0.89, 0.79, 0.61], 4).with_surface(Surface::Planks)),
             log_wall: def(BlockDef::solid("log wall", [0.69, 0.53, 0.35], 5).with_sides([0.47, 0.34, 0.21]).with_surface(Surface::Bark)),
+            roof_tiles: def(BlockDef::solid("roof tiles", [0.74, 0.26, 0.19], 6).with_sides([0.60, 0.22, 0.17]).with_surface(Surface::Bricks)),
+            pallet: def(BlockDef { solid: false, opaque: false, ..BlockDef::solid("pallet", [0.70, 0.53, 0.33], 2) }),
+            lamp: def(BlockDef::solid("lamp", [1.0, 0.88, 0.52], 2).with_surface(Surface::Framed)),
+            red_rock: def(BlockDef::solid("red rock", [0.72, 0.38, 0.27], 5)),
+            ochre: def(BlockDef::solid("ochre rock", [0.82, 0.60, 0.33], 4)),
         };
         let palette = TerrainPalette {
             stone: blocks.stone,
@@ -327,12 +353,14 @@ impl Plugin for WorldPlugin {
                 granite: blocks.granite,
                 mossy_stone: blocks.mossy_stone,
                 sandstone: blocks.sandstone,
+                red_rock: blocks.red_rock,
+                ochre: blocks.ochre,
             }),
         };
         let b = self.bounds;
         // A mirror of a game simulated elsewhere gets that game's world instead of generating
         // it again (see `replica::build_mirror`).
-        let (world, features, forest, deposits) = match app.world.remove_resource::<crate::replica::ProvidedWorld>() {
+        let (world, features, forest, deposits, markets) = match app.world.remove_resource::<crate::replica::ProvidedWorld>() {
             Some(p) => p.into_parts(),
             None => self.generate(&blocks, &palette),
         };
@@ -342,6 +370,7 @@ impl Plugin for WorldPlugin {
         app.world.insert_resource(b);
         app.world.insert_resource(world);
         app.world.insert_resource(deposits);
+        app.world.insert_resource(markets);
         app.world.insert_resource(forest);
         // Same quads as the classic GreedyMesher (tests/meshing.rs checks), several times faster.
         app.world.insert_resource(ActiveMesher(Box::new(BinaryGreedyMesher)));
@@ -353,9 +382,71 @@ impl Plugin for WorldPlugin {
             rq.camera.far = 900.0;
         }
 
-        app.frame.add_systems((remesh_dirty_chunks, draw_chunks).chain().in_set(FrameSet::Draw));
+        app.world.init_resource::<IncomingMeshes>();
+        app.frame.add_systems((remesh_dirty_chunks, upload_incoming_meshes, draw_chunks).chain().in_set(FrameSet::Draw));
     }
 }
+
+/// Meshes the chunks that changed, nearest to a focus point first. The drawing side's job: done
+/// by the page itself when it runs the game, or by the simulation worker, which sends the
+/// meshes over (see `replica::FromSim::Meshes`) so the page's frames stay free.
+#[derive(Default)]
+pub struct ChunkRemesher {
+    /// Chunks to mesh, farthest first (so the nearest pops off the end).
+    pending: Vec<ChunkPos>,
+    queued: std::collections::HashSet<ChunkPos>,
+    quads: Vec<Quad>,
+    focus: Vec3,
+    /// New chunks came in or the focus moved since the last sort.
+    unsorted: bool,
+}
+
+impl ChunkRemesher {
+    /// Pick up the chunks edited since last time.
+    pub fn collect(&mut self, world: &mut VoxelWorld) {
+        for cp in world.take_dirty_chunks() {
+            if self.queued.insert(cp) {
+                self.pending.push(cp);
+                self.unsorted = true;
+            }
+        }
+    }
+
+    /// Mesh what's near `focus` first (re-sorting only when it moves a fair way).
+    pub fn set_focus(&mut self, focus: Vec3) {
+        if self.focus.distance_squared(focus) > 8.0 * 8.0 {
+            self.focus = focus;
+            self.unsorted = true;
+        }
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    /// Mesh the nearest waiting chunk: its position and mesh (`None`: nothing visible, so no
+    /// mesh). `None` when nothing is waiting.
+    pub fn next(&mut self, world: &VoxelWorld, registry: &BlockRegistry, mesher: &dyn Mesher) -> Option<(ChunkPos, Option<vs_render::MeshData>)> {
+        if self.unsorted {
+            let focus = self.focus;
+            let dist = |cp: &ChunkPos| (chunk_origin(*cp).as_vec3() + Vec3::splat(16.0) - focus).length_squared();
+            self.pending.sort_by(|a, b| dist(b).total_cmp(&dist(a)));
+            self.unsorted = false;
+        }
+        let cp = self.pending.pop()?;
+        self.queued.remove(&cp);
+        let volume = PaddedChunk::new(world, registry, cp);
+        self.quads.clear();
+        mesher.mesh(&volume, &mut self.quads);
+        // Nothing visible (all air, or buried): no mesh, no draw call.
+        let mesh = (!self.quads.is_empty()).then(|| quads_to_mesh(&self.quads, registry));
+        Some((cp, mesh))
+    }
+}
+
+/// Meshes made elsewhere (the simulation worker), waiting to be uploaded.
+#[derive(Resource, Default)]
+pub struct IncomingMeshes(pub Vec<(ChunkPos, Option<vs_render::MeshData>)>);
 
 fn remesh_dirty_chunks(
     mut world: ResMut<VoxelWorld>,
@@ -363,38 +454,40 @@ fn remesh_dirty_chunks(
     mesher: Res<ActiveMesher>,
     mut meshes: ResMut<ChunkMeshes>,
     mut rq: ResMut<RenderQueue>,
-    mut pending: Local<Vec<ChunkPos>>,
-    mut queued: Local<std::collections::HashSet<ChunkPos>>,
-    mut quads: Local<Vec<Quad>>,
+    mirror: Option<Res<crate::replica::MirrorApp>>,
+    mut remesher: Local<ChunkRemesher>,
 ) {
-    for cp in world.take_dirty_chunks() {
-        if queued.insert(cp) {
-            pending.push(cp);
-        }
-    }
-    if pending.is_empty() {
+    // A mirror's meshes come from the simulation worker (`upload_incoming_meshes`).
+    if mirror.is_some() {
+        world.take_dirty_chunks();
         return;
     }
-    // Nearest to what the camera looks at first, so the visible area fills in before the edges.
-    let focus = rq.shadow_focus;
-    let dist = |cp: &ChunkPos| (chunk_origin(*cp).as_vec3() + Vec3::splat(16.0) - focus).length_squared();
-    pending.sort_by(|a, b| dist(b).total_cmp(&dist(a)));
+    remesher.collect(&mut world);
+    remesher.set_focus(rq.shadow_focus);
     for _ in 0..REMESH_BUDGET {
-        let Some(cp) = pending.pop() else { break };
-        queued.remove(&cp);
-        let volume = PaddedChunk::new(&world, &registry, cp);
-        quads.clear();
-        mesher.0.mesh(&volume, &mut quads);
-        if quads.is_empty() {
-            // Nothing visible (all air, or buried): no mesh, no draw call.
+        let Some((cp, mesh)) = remesher.next(&world, &registry, mesher.0.as_ref()) else { break };
+        put_mesh(&mut meshes, &mut rq, cp, mesh);
+    }
+}
+
+/// Upload the meshes the simulation worker sent.
+fn upload_incoming_meshes(mut incoming: ResMut<IncomingMeshes>, mut meshes: ResMut<ChunkMeshes>, mut rq: ResMut<RenderQueue>) {
+    for (cp, mesh) in incoming.0.drain(..) {
+        put_mesh(&mut meshes, &mut rq, cp, mesh);
+    }
+}
+
+fn put_mesh(meshes: &mut ChunkMeshes, rq: &mut RenderQueue, cp: ChunkPos, mesh: Option<vs_render::MeshData>) {
+    match mesh {
+        Some(data) => {
+            let id = *meshes.0.entry(cp).or_insert_with(|| rq.alloc_mesh());
+            rq.upload(id, data);
+        }
+        None => {
             if let Some(id) = meshes.0.remove(&cp) {
                 rq.remove(id);
             }
-            continue;
         }
-        let data = quads_to_mesh(&quads, &registry);
-        let id = *meshes.0.entry(cp).or_insert_with(|| rq.alloc_mesh());
-        rq.upload(id, data);
     }
 }
 

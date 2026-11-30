@@ -45,6 +45,10 @@ pub enum BuildingKind {
     TradingPost,
     /// Turret upgrades are bought here, for gold.
     Workshop,
+    /// Lights up the ground around it at night; needs power.
+    Lamp,
+    /// Smiths forge metal bars from iron and wood (keep level 4).
+    Blacksmith,
 }
 
 impl BuildingKind {
@@ -61,6 +65,8 @@ impl BuildingKind {
             Self::House => "House",
             Self::TradingPost => "Trading post",
             Self::Workshop => "Tinkerer's workshop",
+            Self::Lamp => "Lamp post",
+            Self::Blacksmith => "Blacksmith",
         }
     }
 
@@ -80,6 +86,8 @@ impl BuildingKind {
             Self::TradingPost => "⚖️",
             Self::Turret(TurretKind::Bolt) => "🏹",
             Self::Workshop => "🔧",
+            Self::Lamp => "💡",
+            Self::Blacksmith => "🔨",
         }
     }
 
@@ -97,8 +105,10 @@ impl BuildingKind {
             Self::CartDepot => "Builds carts: 40 goods per trip, hauled automatically",
             Self::Dock => "On the shore: stores goods; builds boats that ferry 200 at a time",
             Self::House => "Room for 5 more workers or soldiers",
-            Self::TradingPost => "Merchants buy and sell wood, stone, food and iron for gold",
-            Self::Workshop => "Buy turret upgrades with gold: damage, range and fire rate",
+            Self::TradingPost => "Merchants buy and sell wood, stone, food, iron and metal bars for gold",
+            Self::Workshop => "Buy turret upgrades with gold (the top levels with metal bars): damage, range and fire rate",
+            Self::Lamp => "Lights up the night around it; needs power",
+            Self::Blacksmith => "Assign smiths to forge metal bars from iron and wood",
         }
     }
 
@@ -115,13 +125,21 @@ impl BuildingKind {
             Self::House => Cost::of(&[(WOOD, 20), (STONE, 5)]),
             Self::TradingPost => Cost::of(&[(WOOD, 40), (STONE, 15)]),
             Self::Workshop => Cost::of(&[(WOOD, 30), (STONE, 20), (IRON, 4)]),
+            Self::Lamp => Cost::of(&[(WOOD, 4), (IRON, 1)]),
+            Self::Blacksmith => Cost::of(&[(WOOD, 40), (STONE, 30), (IRON, 6)]),
         }
+    }
+
+    /// Drop-off camps are no longer built (pallets store goods now); old saves keep theirs.
+    pub fn retired(self) -> bool {
+        matches!(self, Self::LumberCamp | Self::MiningCamp)
     }
 
     /// Keep level needed before this can be built.
     pub fn keep_level(self) -> u8 {
         match self {
-            Self::Windmill | Self::TradingPost | Self::Workshop => crate::keep::ELECTRICITY_LEVEL,
+            Self::Windmill | Self::TradingPost | Self::Workshop | Self::Lamp => crate::keep::ELECTRICITY_LEVEL,
+            Self::Blacksmith | Self::Turret(TurretKind::Blast) => crate::keep::INDUSTRY_LEVEL,
             Self::Turret(k) if k.power_need() > 0.0 => crate::keep::ELECTRICITY_LEVEL,
             Self::CartDepot | Self::Dock => crate::keep::LOGISTICS_LEVEL,
             _ => 1,
@@ -133,8 +151,9 @@ impl BuildingKind {
         match self {
             Self::LumberCamp | Self::MiningCamp | Self::TradingPost => IVec2::new(3, 3),
             Self::Farm => IVec2::new(4, 4),
-            Self::Windmill | Self::Turret(_) | Self::Pallet => IVec2::ONE,
-            Self::CartDepot | Self::Dock | Self::House | Self::Workshop => IVec2::new(2, 2),
+            Self::Windmill | Self::Turret(_) | Self::Pallet | Self::Lamp => IVec2::ONE,
+            Self::CartDepot | Self::Dock | Self::Workshop => IVec2::new(2, 2),
+            Self::House | Self::Blacksmith => IVec2::new(3, 3),
         }
     }
 
@@ -162,7 +181,7 @@ impl BuildingKind {
                     }
                 }
             }
-            Self::Pallet => out.push((IVec3::ZERO, b.planks)),
+            Self::Pallet => out.push((IVec3::ZERO, b.pallet)),
             Self::Windmill => {
                 for y in 0..4 {
                     out.push((IVec3::new(0, y, 0), b.planks));
@@ -184,6 +203,12 @@ impl BuildingKind {
                 out.push((IVec3::ZERO, b.turret_base));
                 out.push((IVec3::Y, b.turret_base));
             }
+            Self::Lamp => {
+                // A timber post with the lamp on top.
+                out.push((IVec3::ZERO, b.beam));
+                out.push((IVec3::Y, b.beam));
+                out.push((IVec3::new(0, 2, 0), b.lamp));
+            }
             Self::Workshop => {
                 // A stone-footed shed with dark plank walls, a timber roof and a brick chimney.
                 for z in 0..2 {
@@ -196,12 +221,46 @@ impl BuildingKind {
                 out.push((IVec3::new(0, 3, 0), b.dark_bricks));
             }
             Self::House => {
-                // A little cabin: plank walls two high under a dark beam roof.
+                // A cottage: plank walls two high round a room, timber corners, a doorway in the
+                // front, and a stepped red roof (eaves over the whole house, the ridge along the
+                // middle). Builders reach the roof's middle and the ridge from the doorway.
+                for z in 0..3 {
+                    for x in 0..3 {
+                        let edge = x != 1 || z != 1;
+                        let doorway = x == 1 && z == 0;
+                        if edge && !doorway {
+                            let corner = (x == 0 || x == 2) && (z == 0 || z == 2);
+                            let wall = if corner { b.beam } else { b.planks };
+                            out.push((IVec3::new(x, 0, z), wall));
+                            out.push((IVec3::new(x, 1, z), wall));
+                        }
+                        out.push((IVec3::new(x, 2, z), b.roof_tiles));
+                    }
+                }
+                for x in 0..3 {
+                    out.push((IVec3::new(x, 3, 1), b.roof_tiles));
+                }
+            }
+            Self::Blacksmith => {
+                // An open-fronted smithy: a brick forge along the back with a chimney in one corner,
+                // two timber posts at the front, a plank roof over the front two rows. The middle
+                // of the floor stays open: the smith works there.
+                for (x, z) in [(0, 0), (2, 0)] {
+                    for y in 0..2 {
+                        out.push((IVec3::new(x, y, z), b.beam));
+                    }
+                }
+                for x in 0..2 {
+                    for y in 0..2 {
+                        out.push((IVec3::new(x, y, 2), b.dark_bricks));
+                    }
+                }
+                for y in 0..4 {
+                    out.push((IVec3::new(2, y, 2), b.dark_bricks));
+                }
                 for z in 0..2 {
-                    for x in 0..2 {
-                        out.push((IVec3::new(x, 0, z), b.planks));
-                        out.push((IVec3::new(x, 1, z), b.planks));
-                        out.push((IVec3::new(x, 2, z), b.beam));
+                    for x in 0..3 {
+                        out.push((IVec3::new(x, 2, z), b.dark_planks));
                     }
                 }
             }
@@ -275,6 +334,8 @@ pub const FARM_GROW_SECS: f32 = 80.0;
 pub const FARM_YIELD: u32 = 10;
 const WINDMILL_POWER: f32 = 5.0;
 const WINDMILL_RANGE: f32 = 16.0;
+/// Power a lamp post draws.
+pub const LAMP_POWER: f32 = 0.5;
 /// A finished building with less than this fraction of its blocks stops working.
 const RUIN_THRESHOLD: f32 = 0.6;
 /// What a camp stores, per resource it takes.
@@ -341,7 +402,47 @@ pub fn plan(kind: BuildingKind, column: IVec2, p: &Planner, taken: &[(IVec2, IVe
             return Err("Something is in the way");
         }
     }
+    if !builders_can_reach(&blocks, floor, p) {
+        return Err("Builders can't reach all of it from dry ground");
+    }
     Ok(Placement { origin, blocks, columns })
+}
+
+/// Can every block be built by a worker standing on dry ground beside it (the way workers
+/// build: from a neighbouring column, feet at most 3 below the block and 2 above it)? The
+/// building's own solid blocks count: they fill standing spots and take away headroom. A quick
+/// local check (not a full path search): it catches spits and corners only reachable by
+/// wading, which workers won't do.
+fn builders_can_reach(blocks: &[(IVec3, BlockId)], floor: i32, p: &Planner) -> bool {
+    let solid: BTreeSet<(i32, i32, i32)> = blocks.iter().filter(|(_, b)| p.reg.is_solid(*b)).map(|(q, _)| (q.x, q.y, q.z)).collect();
+    let is_solid = |x: i32, y: i32, z: i32| solid.contains(&(x, y, z));
+    // Where a worker would stand in column `c` once the building is up (None: nowhere usable).
+    let stand = |c: IVec2| -> Option<i32> {
+        let s = p.nav.surface_at(c)?;
+        if p.nav.is_water(c) {
+            return None;
+        }
+        // On top of the building's own foundation (it levels the ground to the floor), not on
+        // its walls or decks.
+        let mut feet = s.y;
+        while is_solid(c.x, feet, c.y) {
+            feet += 1;
+        }
+        (feet <= floor.max(s.y) && !is_solid(c.x, feet + 1, c.y)).then_some(feet)
+    };
+    let mut cache: std::collections::BTreeMap<(i32, i32), Option<i32>> = std::collections::BTreeMap::new();
+    blocks.iter().all(|(q, _)| {
+        (-1..=1).any(|dz| {
+            (-1..=1).any(|dx| {
+                if dx == 0 && dz == 0 {
+                    return false;
+                }
+                let c = IVec2::new(q.x + dx, q.z + dz);
+                let feet = *cache.entry((c.x, c.y)).or_insert_with(|| stand(c));
+                feet.is_some_and(|f| (-3..=2).contains(&(f - q.y)))
+            })
+        })
+    })
 }
 
 /// Footprints of all buildings (finished or not).
@@ -371,6 +472,9 @@ pub fn place_many(world: &mut World, player: PlayerId, kind: BuildingKind, colum
 
 /// Place one blueprint; its supply and construction go into order `group` (or a new one).
 fn place_in(world: &mut World, player: PlayerId, kind: BuildingKind, column: IVec2, group: Option<u32>) -> bool {
+    if kind.retired() {
+        return false;
+    }
     if world.resource::<PerPlayer<crate::keep::Keep>>()[player].level < kind.keep_level() {
         return false;
     }
@@ -583,8 +687,14 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building) {
         }
         // Houses only count (see `population_cap`).
         BuildingKind::House => {}
+        BuildingKind::Blacksmith => {
+            ent.insert((crate::forge::Forge::default(), crate::forge::forge_store(half), Position(center)));
+        }
         // Trading and upgrades happen through commands (see `trade.rs`, `workshop.rs`).
         BuildingKind::TradingPost | BuildingKind::Workshop => {}
+        BuildingKind::Lamp => {
+            ent.insert((PowerNode { produce: 0.0, consume: LAMP_POWER, radius: 0.0 }, Powered(false)));
+        }
         BuildingKind::Windmill => {
             ent.insert((Windmill, PowerNode { produce: WINDMILL_POWER, consume: 0.0, radius: WINDMILL_RANGE }));
         }

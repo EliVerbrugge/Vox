@@ -44,6 +44,8 @@ pub enum WorkJob {
     Harvest(IVec3),
     /// Carry this much of a resource from storage to the demand with this id.
     Supply(NetId, ResourceId, u32),
+    /// Forge a bar at the blacksmith whose footprint starts at this corner.
+    Smith(IVec3),
 }
 
 /// The job board plus the set of voxels already designated (so designations don't duplicate).
@@ -70,8 +72,8 @@ fn job_key(job: &WorkJob, forest: &Forest) -> IVec3 {
     match *job {
         WorkJob::Dig(p) | WorkJob::Build(p, _) | WorkJob::Construct(p, _) | WorkJob::Harvest(p) => p,
         WorkJob::Chop(i) => forest.trees[i].base,
-        // Supply trips don't occupy a voxel.
-        WorkJob::Supply(..) => IVec3::MIN,
+        // Supply trips and forging don't occupy a voxel.
+        WorkJob::Supply(..) | WorkJob::Smith(_) => IVec3::MIN,
     }
 }
 
@@ -185,6 +187,10 @@ pub struct Worker {
     calm: f32,
     #[serde(skip)]
     last_hp: f32,
+    /// The order it last took a job from: it sticks with it while that order still wants
+    /// workers, rather than hopping between orders every job (0 = none).
+    #[serde(skip)]
+    last_order: u32,
 }
 
 impl Worker {
@@ -202,6 +208,7 @@ impl Worker {
             sheltered: false,
             calm: 0.0,
             last_hp: WORKER_HP,
+            last_order: 0,
         }
     }
 
@@ -215,6 +222,8 @@ const SPEED: f32 = 4.2;
 const JUMP_SPEED: f32 = 8.5;
 const REACH_XZ: f32 = 2.4;
 const REACH_Y: f32 = 3.4;
+/// A worker takes over a claimed dig block if it is at least this much closer than the claimer.
+const TAKEOVER_MARGIN: f32 = 6.0;
 pub const WORKER_HP: f32 = 10.0;
 pub const WORKER_HALF: Vec3 = Vec3::new(0.3, 0.6, 0.3);
 const START_WORKERS: usize = 6;
@@ -842,6 +851,7 @@ pub struct WorkerContext<'w, 's> {
     fx: ResMut<'w, Effects>,
     keeps: Res<'w, PerPlayer<crate::keep::Keep>>,
     demands: Query<'w, 's, (&'static mut Demand, &'static NetId)>,
+    forges: Query<'w, 's, (&'static Building, &'static mut crate::forge::Forge, &'static NetId)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -892,6 +902,8 @@ pub(crate) fn worker_ai(
             *busy.entry(j.group).or_default() += 1;
         }
     }
+    // Where each worker is, by agent id (to see who is nearer to a job).
+    let positions: std::collections::BTreeMap<u64, Vec3> = workers.iter().map(|(_, b, _, _, id, _)| (id.0 as u64, b.position)).collect();
     // Which dig layers are open: worked out again only when jobs come or go.
     let rev = jobs.board.revision();
     let cache = &mut dig_cache[pi];
@@ -1017,6 +1029,7 @@ pub(crate) fn worker_ai(
                     }
                 }
                 let carrying = w.carrying;
+                let last_order = w.last_order;
                 let big_board = jobs.board.len() > BACKOFF_ABOVE_JOBS;
                 let searched = carrying.is_none() && tick >= w.next_search && (!big_board || searches_left > 0);
                 if searched && big_board {
@@ -1041,7 +1054,15 @@ pub(crate) fn worker_ai(
                             jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, j.group, &world, &reg, stock, &stored, dig_tops, &blocks))
                         };
                         let list = &ctx.priorities[player].list;
-                        list.iter().filter(|o| on(o) < o.reserved.min(o.cap.unwrap_or(u32::MAX))).find_map(take).or_else(|| list.iter().filter(|o| o.cap.is_none_or(|cap| on(o) < cap)).find_map(take))
+                        let short = |o: &&crate::orders::Order| on(o) < o.reserved.min(o.cap.unwrap_or(u32::MAX));
+                        let below = |o: &&crate::orders::Order| o.cap.is_none_or(|cap| on(o) < cap);
+                        // Stay on the order it was working on while it still wants workers.
+                        let last = list.iter().find(|o| o.id == last_order);
+                        last.filter(short)
+                            .and_then(take)
+                            .or_else(|| list.iter().filter(short).find_map(take))
+                            .or_else(|| last.filter(below).and_then(take))
+                            .or_else(|| list.iter().filter(below).find_map(take))
                     }
                         .or_else(|| {
                             jobs.board.find_nearest_where(pos, tick, |j| {
@@ -1049,6 +1070,28 @@ pub(crate) fn worker_ai(
                             })
                         }),
                 };
+                // Nothing free: a dig block holding up its layer, claimed by a worker much
+                // further away, is taken over by this nearer one (the other goes idle and finds
+                // something else). Otherwise everyone waits while one walks across the map.
+                let job = job.or_else(|| {
+                    if carrying.is_some() || !searched || big_board {
+                        return None;
+                    }
+                    let (id, _) = jobs
+                        .board
+                        .iter()
+                        .filter_map(|(id, j)| match j.data {
+                            WorkJob::Dig(p) if j.claimed_by.is_some_and(|a| a != agent) && dig_tops.ready(p, j.group) => {
+                                let mine = p.as_vec3().distance(pos);
+                                let theirs = j.claimed_by.and_then(|a| positions.get(&a)).map_or(0.0, |q| p.as_vec3().distance(*q));
+                                (mine + TAKEOVER_MARGIN < theirs).then_some((id, mine))
+                            }
+                            _ => None,
+                        })
+                        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))?;
+                    jobs.board.release(id, 0);
+                    Some(id)
+                });
                 if job.is_none() && searched && big_board {
                     w.next_search = tick + SEARCH_BACKOFF_TICKS;
                 }
@@ -1059,6 +1102,7 @@ pub(crate) fn worker_ai(
                     match task_goal(task, carrying, jobs, &forest, &stores, &sites, &blocks, player, pos).and_then(|g| nav.find_path(pos, g)) {
                         Some(path) => {
                             jobs.board.claim(id, agent);
+                            w.last_order = jobs.board.get(id).map_or(0, |j| j.group);
                             *busy.entry(jobs.board.get(id).map_or(0, |j| j.group)).or_default() += 1;
                             start(w, task, path);
                             w.work_left = work_time(&data, &world, &reg);
@@ -1240,6 +1284,21 @@ pub(crate) fn worker_ai(
                             jobs.reserved.remove(&origin);
                             w.task = Task::Idle;
                         }
+                        WorkJob::Smith(origin) => {
+                            // A bar into the blacksmith's store (or, if that is full, carried off).
+                            if let Some((_, mut forge, fid)) = ctx.forges.iter_mut().find(|(b, ..)| b.origin == origin)
+                                && forge.ore > 0
+                            {
+                                forge.ore -= 1;
+                                let fid = *fid;
+                                let kept = stores.iter_mut().find(|(_, _, n, _)| **n == fid).map_or(0, |(mut s, ..)| s.put(crate::resources::BARS, 1));
+                                if kept == 0 {
+                                    w.carrying = Some((crate::resources::BARS, 1));
+                                }
+                            }
+                            jobs.board.complete(id);
+                            w.task = Task::Idle;
+                        }
                         WorkJob::Supply(demand, r, n) => {
                             let carried = w.carrying.filter(|c| c.0 == r).map_or(0, |c| c.1);
                             let group = jobs.board.get(id).map_or(0, |j| j.group);
@@ -1346,7 +1405,7 @@ impl DigTops {
 fn job_ready(job: &WorkJob, group: u32, world: &VoxelWorld, reg: &BlockRegistry, stock: &Stockpile, stored: &vs_economy::Stock, dig_tops: &DigTops, blocks: &Blocks) -> bool {
     match *job {
         WorkJob::Dig(p) => dig_tops.ready(p, group),
-        WorkJob::Chop(_) | WorkJob::Harvest(_) => true,
+        WorkJob::Chop(_) | WorkJob::Harvest(_) | WorkJob::Smith(_) => true,
         WorkJob::Construct(p, _) => supported(world, reg, p),
         WorkJob::Build(p, b) => {
             let (r, n) = blocks.build_cost(b);
@@ -1362,6 +1421,7 @@ fn work_time(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry) -> f32 {
         WorkJob::Chop(_) | WorkJob::Harvest(_) => 3.0,
         WorkJob::Build(..) | WorkJob::Construct(..) => 1.0,
         WorkJob::Supply(..) => 0.3,
+        WorkJob::Smith(_) => crate::forge::FORGE_SECS,
     }
 }
 
@@ -1411,6 +1471,8 @@ fn task_goal(
             WorkJob::Build(p, _) | WorkJob::Construct(p, _) => Some(Goal::Reach { block: p, beside: true }),
             // Stand on the crop beds.
             WorkJob::Harvest(origin) => Some(Goal::Reach { block: origin + IVec3::new(1, 0, 1), beside: false }),
+            // At the anvil.
+            WorkJob::Smith(origin) => Some(Goal::Reach { block: crate::forge::anvil(origin), beside: false }),
             WorkJob::Supply(d, ..) => sites.get(&d).map(|&(site, radius)| Goal::Near { column: IVec2::new(site.x, site.z), radius, level: None }),
         },
     }
@@ -1427,6 +1489,7 @@ fn validate_jobs(
     mut all_jobs: ResMut<PerPlayer<Jobs>>,
     farms: Query<&Building, With<Farm>>,
     demands: Query<&NetId, With<Demand>>,
+    forges: Query<(&Building, &crate::forge::Forge)>,
 ) {
     if !time.tick.is_multiple_of(15) {
         return;
@@ -1443,6 +1506,7 @@ fn validate_jobs(
             WorkJob::Chop(i) => !forest.trees[i].standing(&world, blocks.log),
             WorkJob::Build(p, _) | WorkJob::Construct(p, _) => !replaceable(&world, &reg, &blocks, p),
             WorkJob::Harvest(origin) => !farms.iter().any(|b| b.origin == origin && b.complete),
+            WorkJob::Smith(origin) => !forges.iter().any(|(b, f)| b.origin == origin && b.complete && f.assigned > 0),
             WorkJob::Supply(d, ..) => !demands.iter().any(|id| *id == d),
         })
         .map(|(id, _)| id)

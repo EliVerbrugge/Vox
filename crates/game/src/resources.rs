@@ -8,8 +8,11 @@ pub const WOOD: ResourceId = ResourceId(1);
 pub const IRON: ResourceId = ResourceId(2);
 pub const GOLD: ResourceId = ResourceId(3);
 pub const FOOD: ResourceId = ResourceId(4);
+/// Metal bars, forged from iron at a blacksmith (keep level 4).
+pub const BARS: ResourceId = ResourceId(5);
 
-pub const ALL: [(ResourceId, &str); 5] = [(STONE, "Stone"), (WOOD, "Wood"), (IRON, "Iron"), (GOLD, "Gold"), (FOOD, "Food")];
+/// Every resource. (New ones go last: saves list amounts in this order.)
+pub const ALL: [(ResourceId, &str); 6] = [(STONE, "Stone"), (WOOD, "Wood"), (IRON, "Iron"), (GOLD, "Gold"), (FOOD, "Food"), (BARS, "Bars")];
 
 pub fn name(r: ResourceId) -> &'static str {
     ALL.iter().find(|(id, _)| *id == r).map_or("?", |(_, n)| n)

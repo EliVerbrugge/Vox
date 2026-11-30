@@ -184,3 +184,14 @@ fn enemies_swim_across_a_flooded_moat() {
     let after = p0::<Keep>(&app.world).hp;
     assert!(after < hp, "enemies swam the moat and reached the keep (keep hp {hp} -> {after})");
 }
+
+#[test]
+fn creative_games_have_no_enemies() {
+    use bevy_ecs::query::With;
+    let mut app = vs_game::build_app_with(&GameConfig { creative: true, ..Default::default() });
+    run(&mut app, 0.5);
+    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::CallWave);
+    run(&mut app, 240.0);
+    let enemies = app.world.query_filtered::<(), With<vs_game::enemy::Enemy>>().iter(&app.world).count();
+    assert_eq!(enemies, 0, "no waves in a creative game, called or not");
+}

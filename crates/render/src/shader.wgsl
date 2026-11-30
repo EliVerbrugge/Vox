@@ -12,6 +12,12 @@ struct Globals {
     fog: vec4<f32>,
     // x = 1 / shadow map size
     shadow_params: vec4<f32>,
+    // x = point lights in use
+    light_info: vec4<f32>,
+    // xyz = position, w = radius
+    light_pos: array<vec4<f32>, 48>,
+    // rgb = colour (linear)
+    light_color: array<vec4<f32>, 48>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -110,6 +116,43 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_ghost(i: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(shade(i, 0.0), i.variation);
+}
+
+// Light from the point lights (lamps, torches) reaching a surface at `p` with normal `n`:
+// smooth falloff to zero at each light's radius, brighter on faces turned toward it.
+fn point_lights(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let count = u32(g.light_info.x);
+    for (var k = 0u; k < count; k++) {
+        let lp = g.light_pos[k];
+        let to = lp.xyz - p;
+        let d = length(to);
+        if (d >= lp.w) {
+            continue;
+        }
+        let fall = 1.0 - d / lp.w;
+        let facing = 0.35 + 0.65 * max(dot(n, to / max(d, 0.001)), 0.0);
+        sum += g.light_color[k].rgb * fall * fall * facing;
+    }
+    return sum;
+}
+
+// Water height field at `p` (world xz) and time `t`: x = height scaled to 0..1, yz = slope
+// (d/dx, d/dz). Three wave trains: a long swell and two shorter, faster crossing chops.
+fn water_waves(p: vec2<f32>, t: f32) -> vec3<f32> {
+    var h = 0.0;
+    var grad = vec2<f32>(0.0);
+    var dirs = array<vec2<f32>, 3>(vec2<f32>(0.8, 0.6), vec2<f32>(-0.5, 0.87), vec2<f32>(0.2, -0.98));
+    var freq = array<f32, 3>(0.55, 1.3, 2.1);
+    var amp = array<f32, 3>(0.16, 0.08, 0.04);
+    var speed = array<f32, 3>(1.1, 1.9, 2.6);
+    for (var k = 0; k < 3; k++) {
+        let phase = dot(dirs[k], p) * freq[k] + t * speed[k];
+        h += amp[k] * sin(phase);
+        grad += dirs[k] * (amp[k] * freq[k] * cos(phase));
+    }
+    // h is within +-0.28: map to 0..1.
+    return vec3<f32>(h / 0.56 + 0.5, grad.x, grad.y);
 }
 
 fn hash2(p: vec2<f32>) -> f32 {
@@ -229,9 +272,15 @@ fn shade(i: VsOut, variation: f32) -> vec3<f32> {
     }
 
     let time = g.camera_pos.w;
-    if (i.water > 0.5) {
-        let w = sin(i.world_pos.x * 1.3 + time * 1.4) * sin(i.world_pos.z * 1.1 - time * 1.1);
-        albedo *= 0.92 + 0.08 * w;
+    // Water surfaces: rolling waves. Three wave trains in different directions give a height
+    // field; its slope bends the normal (so light and glints move with the waves) and the
+    // crests are lighter.
+    var wn = n;
+    if (i.water > 0.5 && n.y > 0.5) {
+        let p = i.world_pos.xz;
+        let w = water_waves(p, time);
+        wn = normalize(vec3<f32>(-w.y, 1.0, -w.z));
+        albedo *= 0.86 + 0.32 * smoothstep(0.35, 1.0, w.x);
     }
 
     let sun = -g.sun_dir.xyz;
@@ -239,18 +288,17 @@ fn shade(i: VsOut, variation: f32) -> vec3<f32> {
     let vis = sun_visibility(i.world_pos, n);
     let ambient = mix(g.ground_ambient.rgb, g.sky_ambient.rgb, n.y * 0.5 + 0.5);
     let ao = i.ao;
-    var rgb = albedo * (ambient * ao + g.sun_color.rgb * ndl * vis * (0.55 + 0.45 * ao));
+    var rgb = albedo * (ambient * ao + g.sun_color.rgb * ndl * vis * (0.55 + 0.45 * ao) + point_lights(i.world_pos, n) * (0.6 + 0.4 * ao));
 
     if (i.water > 0.5) {
         let view = normalize(g.camera_pos.xyz - i.world_pos);
-        let ripple = vec3<f32>(
-            0.08 * sin(i.world_pos.x * 2.1 + time * 2.0),
-            1.0,
-            0.08 * cos(i.world_pos.z * 1.7 - time * 1.6),
-        );
-        let wn = normalize(ripple);
-        let spec = pow(max(dot(reflect(-sun, wn), view), 0.0), 80.0);
-        rgb += g.sun_color.rgb * spec * 0.5 * vis;
+        // Wave faces turned toward the sun catch more light; glints ride the wave slopes; the
+        // sky shows in faces turned away from the viewer.
+        rgb *= 0.8 + 0.4 * max(dot(wn, sun), 0.0);
+        let spec = pow(max(dot(reflect(-sun, wn), view), 0.0), 60.0);
+        rgb += g.sun_color.rgb * spec * 0.7 * vis;
+        let facing = 1.0 - max(dot(wn, view), 0.0);
+        rgb += g.sky_ambient.rgb * pow(facing, 3.0) * 0.35;
     }
 
     let dist = distance(i.world_pos, g.camera_pos.xyz);

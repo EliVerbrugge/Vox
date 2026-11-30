@@ -231,11 +231,11 @@ pub fn url_flag(name: &str) -> Option<String> {
     web_sys::UrlSearchParams::new_with_str(&search).ok()?.get(name)
 }
 
-/// `?mode=survival` (optionally `&map=<preset index>`) skips the menus.
+/// `?mode=survival` or `?mode=creative` (optionally `&map=<preset index>`) skips the menus.
 pub fn url_shortcut() -> Option<usize> {
     let search = web_sys::window()?.location().search().ok()?;
     let params = web_sys::UrlSearchParams::new_with_str(&search).ok()?;
-    (params.get("mode").as_deref() == Some("survival")).then(|| params.get("map").and_then(|m| m.parse().ok()).unwrap_or(0))
+    matches!(params.get("mode").as_deref(), Some("survival" | "creative")).then(|| params.get("map").and_then(|m| m.parse().ok()).unwrap_or(0))
 }
 
 

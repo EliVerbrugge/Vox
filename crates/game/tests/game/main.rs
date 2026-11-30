@@ -10,6 +10,7 @@ mod determinism;
 mod economy;
 mod enemy_ai;
 mod features;
+mod industry;
 mod logistics;
 mod meshing;
 mod perf;

@@ -119,6 +119,7 @@ entity_records! {
         powered: vs_power::Powered,
         building: crate::buildings::Building,
         farm: crate::buildings::Farm,
+        forge: crate::forge::Forge,
         enemy: crate::enemy::Enemy,
         soldier: crate::military::Soldier,
         store: crate::storage::Store,
@@ -127,6 +128,7 @@ entity_records! {
         cart: crate::transport::Cart,
         boat: crate::transport::Boat,
         mount: crate::turrets::TurretMount,
+        trader: crate::markets::Trader,
         worker: crate::workers::Worker,
         owner: crate::players::Owner,
     }
@@ -146,10 +148,12 @@ macro_rules! replicated_resources {
     ($($tag:literal => $t:ty,)*) => {
         fn capture_resources(world: &World, last: &mut BTreeMap<u8, Vec<u8>>, out: &mut Vec<(u8, Vec<u8>)>) {
             $(
-                let bytes = postcard::to_allocvec(world.resource::<$t>()).expect("resources always encode");
-                if last.get(&$tag) != Some(&bytes) {
-                    last.insert($tag, bytes.clone());
-                    out.push(($tag, bytes));
+                if resource_due($tag, world) {
+                    let bytes = postcard::to_allocvec(world.resource::<$t>()).expect("resources always encode");
+                    if last.get(&$tag) != Some(&bytes) {
+                        last.insert($tag, bytes.clone());
+                        out.push(($tag, bytes));
+                    }
                 }
             )*
         }
@@ -336,6 +340,8 @@ pub enum ToSim {
     Save,
     /// Join the lockstep server at this address (the server starts the game).
     Multiplayer(String),
+    /// Where the camera looks: chunks near it are meshed first.
+    Focus(Vec3),
 }
 
 /// Messages from the simulation to the drawing side.
@@ -352,6 +358,32 @@ pub enum FromSim {
     /// Something to tell the player (connection state, problems).
     Status(String),
     Failed(String),
+    /// How the worker is doing, averaged over the last second: ms per tick simulating and
+    /// capturing frames, and KB of frame data sent per tick.
+    Perf { tick_ms: f32, capture_ms: f32, frame_kb: f32 },
+    /// Chunk meshes made for the drawing side (see [`RemoteMesh`]).
+    Meshes(Vec<RemoteMesh>),
+}
+
+/// A chunk mesh made by the simulation worker: chunk position, vertices (raw `Vertex` bytes)
+/// and indices. No vertices: the chunk has nothing visible (drop its mesh).
+pub type RemoteMesh = (IVec3, Vec<u8>, Vec<u32>);
+
+/// Turn received meshes back into mesh data, for `world::IncomingMeshes`.
+pub fn unpack_meshes(meshes: Vec<RemoteMesh>) -> Vec<(IVec3, Option<vs_render::MeshData>)> {
+    meshes
+        .into_iter()
+        .map(|(cp, vertices, indices)| {
+            let mesh = (!vertices.is_empty()).then(|| {
+                // (Copied into a fresh Vec: the bytes may not be aligned for `Vertex`.)
+                let n = vertices.len() / std::mem::size_of::<vs_render::Vertex>();
+                let mut v = vec![<vs_render::Vertex as bytemuck::Zeroable>::zeroed(); n];
+                bytemuck::cast_slice_mut::<vs_render::Vertex, u8>(&mut v).copy_from_slice(&vertices[..n * std::mem::size_of::<vs_render::Vertex>()]);
+                vs_render::MeshData { vertices: v, indices }
+            });
+            (cp, mesh)
+        })
+        .collect()
 }
 
 impl ToSim {
@@ -383,6 +415,10 @@ pub struct SimCore {
     replicator: Replicator,
     accumulator: f32,
     paused: bool,
+    /// Ticks run so far by [`SimCore::run_ticks`] (for a host's per-tick timings).
+    pub ticks_run: u64,
+    /// Meshes changed chunks for the drawing side ([`SimCore::mesh_chunks`]).
+    remesher: crate::world::ChunkRemesher,
 }
 
 impl SimCore {
@@ -393,7 +429,27 @@ impl SimCore {
         self.replicator = Replicator::new(&mut app.world);
         self.app = Some(app);
         self.accumulator = 0.0;
+        // Every chunk of the new world is still to be meshed.
+        self.remesher = crate::world::ChunkRemesher::default();
         world
+    }
+
+    /// Mesh changed chunks (nearest the drawing side's camera first) while `more()` says to go
+    /// on; the meshes, ready to send.
+    pub fn mesh_chunks(&mut self, mut more: impl FnMut() -> bool) -> Vec<RemoteMesh> {
+        let Some(app) = self.app.as_mut() else { return Vec::new() };
+        let world = &mut app.world;
+        let mut out = Vec::new();
+        world.resource_scope(|world, mut vw: Mut<VoxelWorld>| {
+            self.remesher.collect(&mut vw);
+            let (reg, mesher) = (world.resource::<vs_voxel::BlockRegistry>(), world.resource::<crate::world::ActiveMesher>());
+            while !self.remesher.is_idle() && more() {
+                let Some((cp, mesh)) = self.remesher.next(&vw, reg, mesher.0.as_ref()) else { break };
+                let (vertices, indices) = mesh.map_or((Vec::new(), Vec::new()), |m| (bytemuck::cast_slice(&m.vertices).to_vec(), m.indices));
+                out.push((cp, vertices, indices));
+            }
+        });
+        out
     }
 
     /// Handle a request; anything to send back is returned.
@@ -415,6 +471,7 @@ impl SimCore {
             ToSim::Paused(p) => self.paused = p,
             ToSim::Save => return self.app.as_mut().map(|app| FromSim::Saved(crate::save::to_json(&mut app.world))),
             ToSim::Multiplayer(_) => return Some(FromSim::Failed("multiplayer needs a network host".into())),
+            ToSim::Focus(f) => self.remesher.set_focus(f),
         }
         None
     }
@@ -422,7 +479,13 @@ impl SimCore {
     /// Single player: run the ticks that fit in `dt` seconds of real time, then capture what
     /// changed (`None` if nothing did).
     pub fn advance(&mut self, dt: f32) -> Option<Frame> {
-        let app = self.app.as_mut()?;
+        if self.run_ticks(dt) { self.capture() } else { None }
+    }
+
+    /// Run the ticks `dt` seconds of play are worth (none while paused). True if any ran; the
+    /// frame is then [`SimCore::capture`]d separately (so a host can time the two).
+    pub fn run_ticks(&mut self, dt: f32) -> bool {
+        let Some(app) = self.app.as_mut() else { return false };
         let fixed_dt = app.world.resource::<Time>().fixed_dt;
         if self.paused {
             self.accumulator = 0.0;
@@ -433,9 +496,10 @@ impl SimCore {
         while self.accumulator >= fixed_dt {
             app.run_tick();
             self.accumulator -= fixed_dt;
+            self.ticks_run += 1;
             ran = true;
         }
-        if ran { self.capture() } else { None }
+        ran
     }
 
     /// What changed since the last frame (after ticks run some other way, e.g. network turns).
@@ -455,6 +519,8 @@ pub struct WorldSnapshot {
     features: crate::world::TerrainFeatures,
     forest: crate::world::Forest,
     deposits: crate::world::OreDeposits,
+    #[serde(default)]
+    markets: crate::markets::NeutralMarkets,
     doors: crate::nav::Doors,
     keep: PerPlayer<crate::keep::Keep>,
 }
@@ -477,6 +543,7 @@ impl WorldSnapshot {
             features: world.resource::<crate::world::TerrainFeatures>().clone(),
             forest: world.resource::<crate::world::Forest>().clone(),
             deposits: world.resource::<crate::world::OreDeposits>().clone(),
+            markets: world.resource::<crate::markets::NeutralMarkets>().clone(),
             doors: world.resource::<crate::nav::Doors>().clone(),
             keep: world.resource::<PerPlayer<crate::keep::Keep>>().clone(),
         }
@@ -491,6 +558,7 @@ impl WorldSnapshot {
             features: Default::default(),
             forest: Default::default(),
             deposits: Default::default(),
+            markets: Default::default(),
             doors: Default::default(),
             keep: PerPlayer(vec![crate::keep::Keep { base: IVec3::new(0, 30, 0), half: w.keep_half, height: w.keep_height, hp: w.keep_hp, max_hp: w.keep_hp, level: 1, upgrading: None }]),
         }
@@ -502,13 +570,13 @@ impl WorldSnapshot {
 pub struct ProvidedWorld(WorldSnapshot);
 
 impl ProvidedWorld {
-    pub(crate) fn into_parts(self) -> (VoxelWorld, crate::world::TerrainFeatures, crate::world::Forest, crate::world::OreDeposits) {
+    pub(crate) fn into_parts(self) -> (VoxelWorld, crate::world::TerrainFeatures, crate::world::Forest, crate::world::OreDeposits, crate::markets::NeutralMarkets) {
         let s = self.0;
         let mut vw = VoxelWorld::new();
         for (cp, c) in s.chunks {
             vw.insert_chunk(cp, c);
         }
-        (vw, s.features, s.forest, s.deposits)
+        (vw, s.features, s.forest, s.deposits, s.markets)
     }
 }
 
@@ -528,4 +596,15 @@ pub fn build_mirror(snapshot: WorldSnapshot) -> vs_core::App {
         world.insert_resource(snapshot.doors.clone());
         world.insert_resource(ProvidedWorld(snapshot));
     })
+}
+
+/// Job boards bigger than this go to the drawing side only every [`BIG_BOARD_EVERY`] ticks:
+/// a huge order (tens of thousands of jobs) is megabytes a second otherwise, and the job panel
+/// and markers don't need it every tick.
+const BIG_BOARD: usize = 2000;
+const BIG_BOARD_EVERY: u64 = 30;
+
+/// Should the resource with this tag be captured this tick?
+fn resource_due(tag: u8, world: &World) -> bool {
+    tag != 3 || world.resource::<crate::players::PerPlayer<crate::workers::Jobs>>().0.iter().map(|j| j.board.len()).sum::<usize>() <= BIG_BOARD || world.resource::<Time>().tick.is_multiple_of(BIG_BOARD_EVERY)
 }

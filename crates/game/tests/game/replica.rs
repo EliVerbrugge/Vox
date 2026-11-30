@@ -135,3 +135,27 @@ fn a_mirror_is_built_without_generating_the_world() {
     }
     assert!(mirror_secs < full_secs, "building the mirror is cheaper than generating the game");
 }
+
+#[test]
+fn the_worker_meshes_every_chunk_then_just_the_ones_edits_touch() {
+    use vs_core::glam::IVec3;
+    use vs_game::replica::{SimCore, ToSim};
+    let mut core = SimCore::default();
+    let _world = core.handle(ToSim::Start(vs_game::maps::GameConfig::default())).expect("the world for the mirror");
+    // The whole world first (no time limit here).
+    let all = core.mesh_chunks(|| true);
+    assert!(all.len() > 500, "every chunk meshed: {}", all.len());
+    assert!(all.iter().any(|(_, v, i)| !v.is_empty() && !i.is_empty()), "with real geometry");
+    assert!(core.mesh_chunks(|| true).is_empty(), "nothing left to mesh");
+    // An edit: only its chunk (and neighbours whose faces it borders) again.
+    {
+        let app = core.app.as_mut().unwrap();
+        let surface = app.world.resource::<vs_game::nav::Navigation>().surface_at(vs_core::glam::IVec2::new(9, 9)).unwrap();
+        app.world.resource_mut::<vs_voxel::VoxelWorld>().set(surface - IVec3::Y, vs_voxel::BlockId::AIR);
+    }
+    let again = core.mesh_chunks(|| true);
+    assert!(!again.is_empty() && again.len() <= 4, "just the edited chunk (and touching ones): {}", again.len());
+    // The mirror side turns them back into meshes.
+    let meshes = vs_game::replica::unpack_meshes(again);
+    assert!(meshes.iter().any(|(_, m)| m.as_ref().is_some_and(|m| !m.vertices.is_empty())));
+}

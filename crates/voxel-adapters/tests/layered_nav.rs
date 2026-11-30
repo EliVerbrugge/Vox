@@ -123,3 +123,50 @@ fn update_columns_matches_rebuild() {
         }
     }
 }
+
+/// Building from chunk bit masks gives exactly the graph scanning block by block does: random
+/// rock, water and doors, over an area that doesn't line up with chunks, several graphs at once.
+#[test]
+fn one_pass_build_matches_scanning_each_column() {
+    let mut reg = BlockRegistry::new();
+    let stone = reg.register(BlockDef::solid("stone", [0.5; 3], 1));
+    let water = reg.register(BlockDef::liquid("water", [0.2; 3]));
+    let door = reg.register(BlockDef::solid("door", [0.4; 3], 1));
+    let leaves = reg.register(BlockDef { solid: false, ..BlockDef::solid("leaves", [0.3; 3], 1) });
+    let mut w = VoxelWorld::new();
+    let mut seed = 0x1234_5678u32;
+    let mut rnd = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    for z in -40..45 {
+        for x in -37..50 {
+            let ground = 20 + (rnd() % 12) as i32;
+            for y in 0..ground {
+                w.set(IVec3::new(x, y, z), stone);
+            }
+            for _ in 0..4 {
+                let y = (rnd() % 70) as i32;
+                let b = [stone, water, door, leaves, vs_voxel::BlockId::AIR][(rnd() % 5) as usize];
+                w.set(IVec3::new(x, y, z), b);
+            }
+        }
+    }
+    let (origin, size, y_range) = (IVec2::new(-35, -38), UVec2::new(80, 77), (3, 61));
+    let fast = VoxelNavGraph::build_several(&w, &reg, origin, size, y_range, &[&[door], &[]]);
+    for (g, passable) in fast.iter().zip([&[door][..], &[]]) {
+        // The reference: an empty graph whose every column is then re-scanned block by block.
+        let mut slow = VoxelNavGraph::build_with(&VoxelWorld::new(), &reg, origin, size, y_range, passable);
+        let all: Vec<IVec2> = (0..size.y as i32).flat_map(|z| (0..size.x as i32).map(move |x| origin + IVec2::new(x, z))).collect();
+        slow.update_columns(&w, &reg, &all);
+        assert_eq!(g.walkers().node_count(), slow.walkers().node_count());
+        for &c in &all {
+            assert_eq!(g.surfaces(c), slow.surfaces(c), "column {c}");
+        }
+        for n in 0..g.walkers().node_count() as u32 {
+            assert_eq!(g.node_column(n), slow.node_column(n));
+        }
+    }
+}

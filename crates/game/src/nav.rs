@@ -32,12 +32,16 @@ pub struct Navigation {
     /// A mirror that doesn't simulate (see `replica`): only the walking graph is kept (the
     /// enemy graph and flow field are the simulation's business).
     mirror: bool,
+    /// A creative game: no enemies, so no flow field to keep up.
+    no_enemies: bool,
+    /// A field has been finished (the first one builds over the first seconds of a game).
+    field_ready: bool,
 }
 
 /// Minimum seconds between flow-field rebuilds while the world is being edited.
 const FIELD_REBUILD_INTERVAL: f32 = 1.0;
-/// Flow-field work per tick (nodes expanded, roughly). A rebuild of the default 768-block map is
-/// about 2M units, so it is spread over ~1.7 s of ticks instead of stalling one frame. Counted
+/// Flow-field work per tick (nodes expanded, roughly). A rebuild of the default 1152-block map is
+/// a few million units, so it is spread over a few seconds of ticks instead of stalling one frame. Counted
 /// in work, not time, so every peer finishes on the same tick.
 const FIELD_WORK_PER_TICK: usize = 40_000;
 /// A* gives up after this many expansions (keeps worst-case cost per request bounded).
@@ -54,8 +58,15 @@ pub enum Goal {
 }
 
 impl Navigation {
-    /// Walking path (workers) from a body's feet to `goal`, as world-space waypoints.
+    /// Walking path (workers, soldiers, carts) from a body's feet to `goal`, as world-space
+    /// waypoints. It never wades into water: rivers need a bridge.
     pub fn find_path(&self, from: Vec3, goal: Goal) -> Option<Vec<Vec3>> {
+        self.find_path_within(from, goal, MAX_EXPANDED)
+    }
+
+    /// [`Navigation::find_path`] with its own search budget (`max_expanded` nodes), for long
+    /// trips across the map (trade carts).
+    pub fn find_path_within(&self, from: Vec3, goal: Goal, max_expanded: usize) -> Option<Vec<Vec3>> {
         let g = &self.graph;
         let start = g.node_under(from)?;
         let (target, radius) = match goal {
@@ -76,13 +87,13 @@ impl Navigation {
                 Goal::Near { radius, level, .. } => d <= radius && level.is_none_or(|y| (g.surface(n).y - y).abs() <= 1),
             }
         };
-        let view = g.walkers();
+        let view = g.dry_walkers();
         // Octile distance to the goal region (admissible: every horizontal step costs >= 1).
         let heuristic = |n: NodeId| {
             let d = ((g.node_column(n) - target).abs() - IVec2::splat(radius)).max(IVec2::ZERO).as_vec2();
             d.max_element() + (std::f32::consts::SQRT_2 - 1.0) * d.min_element()
         };
-        let nodes = astar(&view, start, &is_goal, &heuristic, MAX_EXPANDED)?;
+        let nodes = astar(&view, start, &is_goal, &heuristic, max_expanded)?;
         Some(nodes.into_iter().skip(1).map(|n| view.position(n)).collect())
     }
 
@@ -144,16 +155,24 @@ impl Navigation {
         (g, job)
     }
 
-    /// Compute the field for the current world in one go (at startup).
-    fn rebuild_field(&mut self) {
-        let (g, mut job) = self.start_field();
+    /// Make sure there is a field to follow: finish the first one now if it's still being
+    /// worked out a slice per tick (no change once one is done).
+    pub fn ensure_field(&mut self) {
+        if self.field_ready || self.mirror || self.no_enemies {
+            return;
+        }
+        let (g, mut job) = self.pending.take().unwrap_or_else(|| self.start_field());
         while !job.step(&g.diggers(), usize::MAX) {}
         self.field = job.finish();
         self.field_graph = g;
+        self.field_ready = true;
     }
 
     /// Advance the field computation by one tick's worth of work.
     fn step_field(&mut self) {
+        if self.no_enemies {
+            return;
+        }
         if self.pending.is_none() && self.field_dirty && self.cooldown <= 0.0 {
             self.pending = Some(self.start_field());
             self.field_dirty = false;
@@ -164,6 +183,7 @@ impl Navigation {
             let (g, job) = self.pending.take().unwrap();
             self.field = job.finish();
             self.field_graph = g;
+            self.field_ready = true;
         }
     }
 }
@@ -180,10 +200,16 @@ impl Plugin for NavPlugin {
         let door = app.world.resource::<crate::world::Blocks>().door;
         let (vw, reg) = (app.world.resource::<VoxelWorld>(), app.world.resource::<BlockRegistry>());
         let origin = IVec2::new(min.x, min.z);
-        let graph = VoxelNavGraph::build_with(vw, reg, origin, size, (min.y, max.y), &[door]);
         let mirror = app.world.contains_resource::<crate::replica::MirrorApp>();
-        let enemy_size = if mirror { UVec2::ZERO } else { size };
-        let dig_graph = VoxelNavGraph::build(vw, reg, origin, enemy_size, (min.y, max.y));
+        let creative = app.world.get_resource::<crate::maps::GameConfig>().is_some_and(|c| c.creative);
+        // Friendly units walk through doors; enemies (simulation only) don't. One pass for both.
+        let (graph, dig_graph) = if mirror {
+            (VoxelNavGraph::build_with(vw, reg, origin, size, (min.y, max.y), &[door]), VoxelNavGraph::build(vw, reg, origin, UVec2::ZERO, (min.y, max.y)))
+        } else {
+            let mut g = VoxelNavGraph::build_several(vw, reg, origin, size, (min.y, max.y), &[&[door], &[]]);
+            let dig = g.pop().expect("two graphs");
+            (g.pop().expect("two graphs"), dig)
+        };
         // Enemies converge on the ring of columns around the keep, at its floor level.
         let r = keep.half + 1;
         let mut goal_columns = Vec::new();
@@ -205,9 +231,12 @@ impl Plugin for NavPlugin {
             cooldown: 0.0,
             pending: None,
             mirror,
+            no_enemies: creative,
+            field_ready: false,
         };
-        if !mirror {
-            nav.rebuild_field();
+        // The enemy flow field builds a slice per tick from the start (see `ensure_field`).
+        if !mirror && !creative {
+            nav.pending = Some(nav.start_field());
         }
         app.world.insert_resource(nav);
         app.world.init_resource::<Doors>();

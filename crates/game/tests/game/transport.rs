@@ -2,7 +2,7 @@
 
 use crate::support::*;
 use bevy_ecs::query::With;
-use vs_core::glam::{IVec2, Vec2};
+use vs_core::glam::{IVec2, Vec2, Vec3};
 use vs_core::{App, NetId, Position};
 use vs_game::buildings::BuildingKind;
 use vs_game::commands::PlayerCommand;
@@ -84,19 +84,35 @@ fn shore_spots(app: &App, from: IVec2) -> Vec<IVec2> {
 
 #[test]
 fn boats_ferry_goods_between_docks() {
-    let mut app = vs_game::build_app();
+    // On 0.5.0's 768-block map, where the river next to the keep is one long stretch of water.
+    let world = vs_game::maps::WorldSettings { half_chunks: 12, river_x: 87.0, river_amplitude: 39.0, river_wavelength: 480.0, spawn_radius: 160.0, extra_rivers: 2, ..Default::default() };
+    let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { world, ..Default::default() });
     add_to_keep(&mut app.world, WOOD, 150);
     add_to_keep(&mut app.world, STONE, 60);
     // Docks need the logistics upgrade.
     p0_mut::<vs_game::keep::Keep>(&mut app.world).level = vs_game::keep::LOGISTICS_LEVEL;
     run(&mut app, 0.5);
+    // Workers can't wade across, so both docks go on the keep's side of the river.
+    let reachable = |app: &App, c: IVec2| {
+        let nav = app.world.resource::<Navigation>();
+        let from = p0::<vs_game::keep::Keep>(&app.world).spawn_point(0.0);
+        let from = Vec3::new(from.x, nav.ground(from.x, from.z).unwrap_or(0) as f32, from.z);
+        // (Dry ground all round it too, so builders have somewhere to stand.)
+        let dry_around = (-1..=1).all(|dz| (-1..=1).all(|dx| !nav.is_water(c + IVec2::new(dx, dz))));
+        dry_around && nav.find_path(from, vs_game::nav::Goal::Near { column: c, radius: 0, level: None }).is_some()
+    };
     let near = shore_spots(&app, IVec2::ZERO);
-    let home = place_somewhere(&mut app, BuildingKind::Dock, near.iter().copied().take(80)).expect("home dock placed");
+    let home_spots: Vec<IVec2> = near.iter().copied().filter(|c| reachable(&app, *c)).take(80).collect();
+    let home = place_somewhere(&mut app, BuildingKind::Dock, home_spots).expect("home dock placed");
     let home_at = buildings(&mut app, BuildingKind::Dock)[0].1.origin;
-    let far_spots: Vec<IVec2> = near.iter().copied().filter(|c| (c.y - home_at.z).abs() > 50 && (c.y - home_at.z).abs() < 110).collect();
-    let far = place_somewhere(&mut app, BuildingKind::Dock, far_spots.into_iter().take(80)).expect("far dock placed");
-    run(&mut app, 300.0);
-    assert!(complete(&mut app, home) && complete(&mut app, far), "both docks built");
+    let far_spots: Vec<IVec2> =
+        near.iter().copied().filter(|c| (c.y - home_at.z).abs() > 50 && (c.y - home_at.z).abs() < 110).filter(|c| reachable(&app, *c)).take(80).collect();
+    run(&mut app, 120.0);
+    assert!(complete(&mut app, home), "home dock built");
+    // (Spots with a corner only reachable by wading are refused, so the first that fits gets built.)
+    let far = place_somewhere(&mut app, BuildingKind::Dock, far_spots).expect("far dock placed");
+    run(&mut app, 150.0);
+    assert!(complete(&mut app, far), "far dock built");
     run(&mut app, 1.5); // berths assigned
     fill(&mut app, far, STONE, 150);
 

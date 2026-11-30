@@ -5,7 +5,7 @@ dist = "dist"
 # Rebuild when any crate changes, not just the web shell (tests and the native server aren't
 # part of the browser build, so editing them doesn't trigger one).
 [watch]
-watch = ["crates", "Cargo.toml"]
+watch = ["crates", "Cargo.toml", ".cargo"]
 ignore = ["crates/*/tests", "crates/server", "crates/game/src/bin"]
 
 [serve]

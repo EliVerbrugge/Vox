@@ -18,6 +18,8 @@ use crate::net::NetSession;
 
 /// How often the worker wakes up to run ticks (ms).
 const WAKE_MS: i32 = 8;
+/// Time spent meshing chunks per wake (ms).
+const MESH_MS: f64 = 6.0;
 
 struct Worker {
     scope: DedicatedWorkerGlobalScope,
@@ -26,6 +28,9 @@ struct Worker {
     last: f64,
     /// Connection status last sent to the page.
     status: String,
+    /// Timings since the last report: ms simulating, ms capturing, frame bytes, ticks, and when
+    /// the report period started.
+    perf: (f64, f64, usize, u64, f64),
 }
 
 impl Worker {
@@ -61,16 +66,44 @@ impl Worker {
         let t = self.now();
         let dt = (((t - self.last) / 1000.0) as f32).clamp(0.0, 0.25);
         self.last = t;
-        let frame = match self.net.take() {
+        let ticks_before = self.core.ticks_run;
+        let ran = match self.net.take() {
             Some(mut session) => {
                 let ran = self.pump(&mut session);
                 self.net = Some(session);
-                if ran { self.core.capture() } else { None }
+                ran
             }
-            None => self.core.advance(dt),
+            None => self.core.run_ticks(dt),
         };
+        let t_ticks = self.now();
+        let frame = if ran { self.core.capture() } else { None };
+        let t_capture = self.now();
         if let Some(f) = frame {
+            let bytes = f.entities.iter().map(|(_, b)| b.len()).sum::<usize>() + f.resources.iter().map(|(_, b)| b.len()).sum::<usize>();
             self.post(&FromSim::Frame(f));
+            self.perf.2 += bytes;
+        }
+        // Mesh changed chunks for the page (its frames stay free of it), a few ms a wake.
+        let perf = self.scope.performance();
+        let start = perf.as_ref().map_or(0.0, |p| p.now());
+        let meshes = self.core.mesh_chunks(|| perf.as_ref().is_some_and(|p| p.now() - start < MESH_MS));
+        if !meshes.is_empty() {
+            self.post(&FromSim::Meshes(meshes));
+        }
+        // Per-tick timings, reported once a second (shown in the page's performance line).
+        if ran {
+            self.perf.0 += t_ticks - t;
+            self.perf.1 += t_capture - t_ticks;
+            // (Network turns run ticks without `run_ticks`: count them as one tick a turn at least.)
+            self.perf.3 += (self.core.ticks_run - ticks_before).max(1);
+        }
+        if t_capture - self.perf.4 >= 1000.0 {
+            let (sim, cap, bytes, n, _) = self.perf;
+            if n > 0 {
+                let n = n as f64;
+                self.post(&FromSim::Perf { tick_ms: (sim / n) as f32, capture_ms: (cap / n) as f32, frame_kb: (bytes as f64 / n / 1024.0) as f32 });
+            }
+            self.perf = (0.0, 0.0, 0, 0, t_capture);
         }
     }
 
@@ -138,7 +171,7 @@ impl Worker {
 #[wasm_bindgen]
 pub fn sim_worker_main() {
     let scope: DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
-    let worker = Rc::new(RefCell::new(Worker { scope: scope.clone(), core: SimCore::default(), net: None, last: 0.0, status: String::new() }));
+    let worker = Rc::new(RefCell::new(Worker { scope: scope.clone(), core: SimCore::default(), net: None, last: 0.0, status: String::new(), perf: (0.0, 0.0, 0, 0, 0.0) }));
     {
         let w = worker.clone();
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {

@@ -12,8 +12,10 @@ pub mod determinism;
 pub mod draw;
 pub mod effects;
 pub mod enemy;
+pub mod forge;
 pub mod hud;
 pub mod keep;
+pub mod markets;
 pub mod maps;
 pub mod materials;
 pub mod menu;
@@ -100,6 +102,7 @@ pub(crate) fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut be
         .add_plugin(trade::TradePlugin)
         .add_plugin(transport::TransportPlugin)
         .add_plugin(workers::WorkersPlugin)
+        .add_plugin(forge::ForgePlugin)
         .add_plugin(turrets::TurretsPlugin)
         .add_plugin(workshop::WorkshopPlugin)
         .add_plugin(buildings::BuildingsPlugin)

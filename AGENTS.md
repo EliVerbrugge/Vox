@@ -93,6 +93,12 @@ batch of ticks the worker sends a `replica::Frame` that `Mirror::apply` writes i
 HUD and controls read ordinary components and resources. Commands, pause, save and load go over
 as `ToSim`. `?worker=0` runs everything on the page thread.
 
+The worker also meshes changed chunks (`world::ChunkRemesher`, nearest the page's camera first,
+a few ms per wake) and sends them as `FromSim::Meshes`; a mirror never meshes itself. The page's
+performance line shows page CPU per frame and the worker's ms per tick and frame size (a
+hidden or embedded pane throttles fps, so trust the CPU numbers there). Browser builds use
+wasm SIMD (`.cargo/config.toml`); `?mode=hashcheck` must still say PASS after changes to it.
+
 State that presentation or input reads must be replicated:
 
 - component: derive serde, add it to `entity_records!` in `replica.rs` (`#[serde(skip)]`

@@ -57,8 +57,6 @@ impl Tool {
         Tool::Building(BuildingKind::Farm),
         Tool::Block,
         Tool::Bridge,
-        Tool::Building(BuildingKind::LumberCamp),
-        Tool::Building(BuildingKind::MiningCamp),
         Tool::Building(BuildingKind::Windmill),
         Tool::Building(BuildingKind::Pallet),
         Tool::Building(BuildingKind::CartDepot),
@@ -68,6 +66,8 @@ impl Tool {
         Tool::Building(BuildingKind::House),
         Tool::Building(BuildingKind::TradingPost),
         Tool::Building(BuildingKind::Workshop),
+        Tool::Building(BuildingKind::Lamp),
+        Tool::Building(BuildingKind::Blacksmith),
     ];
 
     /// Number key for the tool at `index` in [`Tool::ALL`], if it has one.
@@ -703,7 +703,19 @@ pub fn tool_input(
                 }
             }
         }
+        if b.kind == BuildingKind::Blacksmith {
+            for (code, delta) in [(crate::hud::UI_SMITH_LESS, -1), (crate::hud::UI_SMITH_MORE, 1)] {
+                if input.key_pressed(Key::Ui(code)) {
+                    queue.push(PlayerCommand::AdjustSmiths { building: id, delta });
+                }
+            }
+        }
         if b.kind == BuildingKind::TradingPost {
+            for i in 0..5u8 {
+                if input.key_pressed(Key::Ui(crate::hud::UI_MARKET + i)) {
+                    queue.push(PlayerCommand::SendTradeCart { post: id, market: i });
+                }
+            }
             for (i, &(resource, ..)) in crate::trade::GOODS.iter().enumerate() {
                 for buy in [false, true] {
                     if input.key_pressed(Key::Ui(crate::hud::UI_TRADE + i as u8 * 2 + buy as u8)) {

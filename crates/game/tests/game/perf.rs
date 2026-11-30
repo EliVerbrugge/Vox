@@ -5,7 +5,7 @@ use std::time::Instant;
 #[test]
 #[ignore]
 fn timing() {
-    for (name, world) in [("legacy 256", vs_game::maps::WorldSettings::LEGACY), ("default (768)", vs_game::maps::WorldSettings::default())] {
+    for (name, world) in [("legacy 256", vs_game::maps::WorldSettings::LEGACY), ("0.5 default (768)", vs_game::maps::WorldSettings { half_chunks: 12, river_x: 87.0, river_amplitude: 39.0, river_wavelength: 480.0, spawn_radius: 160.0, extra_rivers: 2, ..Default::default() }), ("default (1152)", vs_game::maps::WorldSettings::default())] {
         let cfg = vs_game::maps::GameConfig { world, ..Default::default() };
         let t = Instant::now();
         let p = vs_game::world::WorldPlugin::for_config(&cfg);
@@ -71,4 +71,108 @@ fn mesher_speed() {
         std::hint::black_box(vs_voxel_adapters::PaddedChunk::new(world, reg, cp));
     }
     println!("PaddedChunk::new: {:?} per chunk", t.elapsed() / chunks.len() as u32);
+}
+
+/// What the simulation worker spends per tick: the tick itself vs capturing the frame for the
+/// page (every entity and replicated resource serialized and compared), in a busy game and with
+/// a huge job order.
+#[test]
+#[ignore]
+fn replication_cost() {
+    use crate::support::*;
+    use vs_core::glam::IVec2;
+    use vs_game::commands::PlayerCommand;
+    use vs_game::replica::Replicator;
+    let mut config = vs_game::maps::GameConfig::default();
+    config.enemies.first_wave = 40;
+    let mut app = vs_game::build_app_with(&config);
+    let mut rep = Replicator::new(&mut app.world);
+    let measure = |label: &str, app: &mut vs_core::App, rep: &mut Replicator, ticks: usize| {
+        let (mut sim, mut cap, mut bytes) = (std::time::Duration::ZERO, std::time::Duration::ZERO, 0usize);
+        for _ in 0..ticks {
+            let t = Instant::now();
+            app.run_tick();
+            sim += t.elapsed();
+            let t = Instant::now();
+            let f = rep.capture(&mut app.world);
+            cap += t.elapsed();
+            bytes += f.entities.iter().map(|(_, b)| b.len()).sum::<usize>() + f.resources.iter().map(|(_, b)| b.len()).sum::<usize>();
+        }
+        let n = ticks as f64;
+        println!(
+            "{label}: tick {:.2} ms, capture {:.2} ms, frame {:.1} KB (per tick, {} entities, {} jobs)",
+            sim.as_secs_f64() * 1000.0 / n,
+            cap.as_secs_f64() * 1000.0 / n,
+            bytes as f64 / n / 1024.0,
+            app.world.query::<&vs_core::NetId>().iter(&app.world).count(),
+            p0::<vs_game::workers::Jobs>(&app.world).board.len()
+        );
+    };
+    measure("quiet start", &mut app, &mut rep, 150);
+    send(&mut app, PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: IVec2::new(-60, -60), max: IVec2::new(60, 60) });
+    send(&mut app, PlayerCommand::CallWave);
+    measure("wave of 40 + chopping", &mut app, &mut rep, 600);
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(-70, -70), max: IVec2::new(-10, -10), floor: 10 });
+    measure("huge dig order", &mut app, &mut rep, 150);
+}
+
+/// Starting a game in the browser: the worker captures the world and sends it to the page
+/// (encoded), which decodes it and builds its mirror. Size and time of each step.
+#[test]
+#[ignore]
+fn world_handover() {
+    use vs_game::replica::{FromSim, WorldSnapshot};
+    for (name, world) in [("default", vs_game::maps::WorldSettings::default()), ("half_chunks 12", vs_game::maps::WorldSettings { half_chunks: 12, ..Default::default() })] {
+        let cfg = vs_game::maps::GameConfig { world, ..Default::default() };
+        let app = vs_game::build_app_with(&cfg);
+        let vw = app.world.resource::<vs_voxel::VoxelWorld>();
+        let (mut chunks, mut uniform) = (0, 0);
+        for cp in vw.chunk_positions() {
+            chunks += 1;
+            uniform += vw.chunk(cp).unwrap().is_uniform().is_some() as usize;
+        }
+        let t = Instant::now();
+        let msg = FromSim::World(Box::new(WorldSnapshot::capture(&app.world)));
+        let capture = t.elapsed();
+        let t = Instant::now();
+        let bytes = msg.encode();
+        let encode = t.elapsed();
+        let t = Instant::now();
+        let FromSim::World(snapshot) = FromSim::decode(&bytes).unwrap() else { unreachable!() };
+        let decode = t.elapsed();
+        let t = Instant::now();
+        let mut mirror = vs_game::replica::build_mirror(*snapshot);
+        let mirror_build = t.elapsed();
+        let frames: Vec<_> = (0..3)
+            .map(|_| {
+                let t = Instant::now();
+                mirror.run_frame(1.0 / 60.0, 0.0);
+                mirror.world.resource_mut::<vs_render::RenderQueue>().discard_frame();
+                t.elapsed()
+            })
+            .collect();
+        println!("{name}: {chunks} chunks ({uniform} uniform), message {:.1} MB; capture {capture:?}, encode {encode:?}, decode {decode:?}, build mirror {mirror_build:?}, its first frames {frames:?}", bytes.len() as f64 / 1e6);
+    }
+}
+
+/// Building the walking graphs of the default map (each game start, and each mirror).
+#[test]
+#[ignore]
+fn nav_graph_build() {
+    use vs_nav::NavGraph;
+    let app = vs_game::build_app();
+    let (vw, reg) = (app.world.resource::<vs_voxel::VoxelWorld>(), app.world.resource::<vs_voxel::BlockRegistry>());
+    let b = *app.world.resource::<vs_game::world::WorldBounds>();
+    let (min, max) = (b.min_block(), b.max_block());
+    let size = vs_core::glam::UVec2::new((max.x - min.x + 1) as u32, (max.z - min.z + 1) as u32);
+    let origin = vs_core::glam::IVec2::new(min.x, min.z);
+    for _ in 0..3 {
+        let t = Instant::now();
+        let g = vs_voxel_adapters::VoxelNavGraph::build(vw, reg, origin, size, (min.y, max.y));
+        let one = t.elapsed();
+        let t = Instant::now();
+        let two = vs_voxel_adapters::VoxelNavGraph::build_several(vw, reg, origin, size, (min.y, max.y), &[&[], &[]]);
+        println!("one graph {one:?}, two {:?} ({} nodes)", t.elapsed(), two[0].walkers().node_count());
+        drop(g);
+    }
 }

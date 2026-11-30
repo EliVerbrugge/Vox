@@ -32,7 +32,7 @@ impl Plugin for DrawPlugin {
         let mesh = rq.alloc_mesh();
         rq.upload(mesh, MeshData::cube([255, 255, 255, 255]));
         app.world.insert_resource(UnitMesh(mesh));
-        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_selection, draw_pallets, draw_vehicles, draw_blueprints).in_set(FrameSet::Draw));
+        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_selection, draw_pallets, draw_slabs, draw_vehicles, draw_blueprints).in_set(FrameSet::Draw));
     }
 }
 
@@ -174,6 +174,8 @@ fn draw_jobs(mesh: Res<UnitMesh>, jobs: crate::players::Mine<Jobs>, forest: Res<
             WorkJob::Build(p, _) => ghost(&mut rq, m, p),
             // (Building blocks are drawn from the blueprint itself, see `draw_blueprints`.)
             WorkJob::Construct(..) => {}
+            // Smiths at work show at the anvil.
+            WorkJob::Smith(_) => {}
             WorkJob::Harvest(origin) => {
                 let marker = origin.as_vec3() + Vec3::new(2.0, 2.6, 2.0);
                 cube(&mut rq, m, marker, Vec3::splat(0.45), Quat::IDENTITY, [1.0, 0.85, 0.3, 1.0]);
@@ -297,7 +299,7 @@ fn draw_buildings(
         let color = [0.35 + 0.6 * g, 0.62 + 0.18 * g, 0.22, 1.0];
         let h = 0.15 + 0.55 * g;
         for (p, _) in b.blocks.iter().filter(|(p, _)| p.y == b.origin.y) {
-            let c = p.as_vec3() + Vec3::new(0.5, 1.0 + h * 0.5, 0.5);
+            let c = p.as_vec3() + Vec3::new(0.5, 0.5 + h * 0.5, 0.5);
             cube(&mut rq, m, c, Vec3::new(0.55, h, 0.55), Quat::IDENTITY, color);
         }
     }
@@ -398,7 +400,7 @@ fn draw_pallets(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, pallets: Query
         for i in 0..crates {
             // Alternate a little so the stack reads as separate crates.
             let jog = if i % 2 == 0 { 0.03 } else { -0.03 };
-            let c = pos.0 + Vec3::new(jog, 0.38 + i as f32 * 0.78, -jog);
+            let c = pos.0 + Vec3::new(jog, -0.12 + i as f32 * 0.78, -jog);
             cube(&mut rq, m, c, Vec3::splat(0.74), Quat::IDENTITY, color);
         }
     }
@@ -482,4 +484,29 @@ fn outline_filter(cols: impl Iterator<Item = IVec2> + Clone) -> impl Fn(IVec2) -
     let n = cols.clone().count();
     let (lo, hi) = cols.fold((IVec2::MAX, IVec2::MIN), |(lo, hi), c| (lo.min(c), hi.max(c)));
     move |c: IVec2| n <= FULL_PREVIEW || c.x == lo.x || c.x == hi.x || c.y == lo.y || c.y == hi.y
+}
+
+/// Half-height blocks (crop beds, pallet boards): not meshed with the terrain, drawn here as
+/// slabs on the floor of their cell.
+fn draw_slabs(
+    mesh: Res<UnitMesh>,
+    mut rq: ResMut<RenderQueue>,
+    world: Res<vs_voxel::VoxelWorld>,
+    reg: Res<vs_voxel::BlockRegistry>,
+    blocks: Res<crate::world::Blocks>,
+    buildings: Query<&Building>,
+) {
+    let m = mesh.0;
+    for b in &buildings {
+        if !matches!(b.kind, crate::buildings::BuildingKind::Farm | crate::buildings::BuildingKind::Pallet) {
+            continue;
+        }
+        for &(p, id) in &b.blocks {
+            if (id != blocks.crop_bed && id != blocks.pallet) || world.get(p) != id {
+                continue;
+            }
+            let [r, g, bl] = reg.get(id).color;
+            cube(&mut rq, m, p.as_vec3() + Vec3::new(0.5, 0.25, 0.5), Vec3::new(1.0, 0.5, 1.0), Quat::IDENTITY, [r, g, bl, 1.0]);
+        }
+    }
 }
