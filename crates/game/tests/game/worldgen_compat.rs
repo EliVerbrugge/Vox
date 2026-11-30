@@ -152,3 +152,15 @@ fn generation_4_has_mesas_caprock_rock_bridges_rivers_and_lakes() {
     assert!(mesa > 10_000 && ledge > 1_000 && bridge > 300 && arches.len() >= 12, "mesa {mesa}, caprock {ledge}, bridge columns {bridge} ({} bridges)", arches.len());
     assert!(river > 10_000 && big_lakes >= 5, "river {river}, lakes {lakes:?}");
 }
+
+/// Recorded for a four-player world (a keep each round a ring, a bigger map). Never change it
+/// once released.
+const FOUR_PLAYERS: u64 = 0xfca00ba1d4d66d6e;
+
+#[test]
+fn multiplayer_worlds_are_pinned() {
+    use vs_game::maps::{GameConfig, WorldSettings};
+    let config = GameConfig { players: 4, world: WorldSettings::for_players(4), ..Default::default() };
+    let fp = fingerprint(&config);
+    assert_eq!(fp, FOUR_PLAYERS, "four-player world generation changed (fingerprint {fp:#x})");
+}

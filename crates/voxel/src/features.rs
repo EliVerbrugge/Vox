@@ -77,6 +77,10 @@ pub fn place_trees(world: &mut VoxelWorld, terrain: &TerrainGen, p: &TreeParams,
                 && (x - ax).pow(2) + (z - az).pow(2) < r * r {
                     continue;
                 }
+            // (Nor round the other players' keeps.)
+            if terrain.extra_flat.iter().any(|&(ax, az, _)| (x as f32 - ax) * (x as f32 - ax) + (z as f32 - az) * (z as f32 - az) < 16.0 * 16.0) {
+                continue;
+            }
             let chance = terrain.tree_chance(x, z);
             if hash2(x, z, seed ^ 7) > chance {
                 continue;

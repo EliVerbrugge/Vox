@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use bevy_ecs::prelude::*;
-use vs_core::glam::{IVec3, Mat4, Vec3};
+use vs_core::glam::{IVec2, IVec3, Mat4, Vec3};
 use vs_core::{App, Plugin};
 use vs_economy::ResourceId;
 use vs_mesh::{BinaryGreedyMesher, Mesher, Quad};
@@ -182,6 +182,8 @@ const REMESH_BUDGET: usize = 16;
 pub struct WorldPlugin {
     pub bounds: WorldBounds,
     pub terrain: TerrainGen,
+    /// Where each player's keep goes (x, z), in player order.
+    pub keep_sites: Vec<IVec2>,
 }
 
 impl WorldPlugin {
@@ -196,6 +198,7 @@ impl WorldPlugin {
             mountain_amplitude: 34.0,
             rivers: rivers(&w),
             flat_area: Some((0.0, 0.0, 12.0)),
+            extra_flat: Vec::new(),
             biomes: None,
             ore_nodes: w.ore_nodes.then_some(OreParams { cell: 44, chance: 0.22, gold_share: 0.34, keep_clear: 30.0 }),
             ore_overrides: Vec::new(),
@@ -207,13 +210,20 @@ impl WorldPlugin {
             terrain.biomes = Some(std::sync::Arc::new(w.fit(m)));
             terrain.rivers.clear();
         }
+        // A keep per player: one in the middle alone, or several on a ring.
+        let keep_sites = keep_sites(&terrain, &w, crate::players::count_in(config));
+        if keep_sites.len() > 1 {
+            let flat = |c: IVec2| (c.x as f32, c.y as f32, 12.0);
+            terrain.flat_area = Some(flat(keep_sites[0]));
+            terrain.extra_flat = keep_sites[1..].iter().map(|&c| flat(c)).collect();
+        }
         let bounds = WorldBounds { half_chunks: w.half_chunks, height_chunks: 3 };
         // Every map gets enough iron and gold, painted or not.
         let (lo, hi) = (bounds.min_block(), bounds.max_block());
         terrain.guarantee_ores((lo.x + 2, lo.z + 2), (hi.x - 2, hi.z - 2), MIN_IRON_DEPOSITS, MIN_GOLD_DEPOSITS);
         terrain.cache_ore_nodes((lo.x, lo.z), (hi.x, hi.z));
         terrain.cache_arches((lo.x, lo.z), (hi.x, hi.z));
-        Self { bounds, terrain }
+        Self { bounds, terrain, keep_sites }
     }
 
     /// Generate the world: terrain, caves and waterfalls, trees, and where the ore deposits are.
@@ -371,6 +381,7 @@ impl Plugin for WorldPlugin {
         app.world.insert_resource(world);
         app.world.insert_resource(deposits);
         app.world.insert_resource(markets);
+        app.world.insert_resource(KeepSites(self.keep_sites.clone()));
         app.world.insert_resource(forest);
         // Same quads as the classic GreedyMesher (tests/meshing.rs checks), several times faster.
         app.world.insert_resource(ActiveMesher(Box::new(BinaryGreedyMesher)));
@@ -526,4 +537,49 @@ fn rivers(w: &crate::maps::WorldSettings) -> Vec<RiverParams> {
         RiverParams { x_offset: half * 0.6, amplitude: half * 0.07, wavelength: half * 1.3, half_width: 6.0, islands: true, along_x: true, salt: 0xC3 },
     ];
     std::iter::once(main).chain(extra.into_iter().take(w.extra_rivers as usize)).collect()
+}
+
+/// Where each player's keep goes (x, z), in player order (see [`keep_sites`]).
+#[derive(Resource, Debug, Clone, PartialEq)]
+pub struct KeepSites(pub Vec<IVec2>);
+
+/// Keep sites for `players`: the middle of the map for one; otherwise evenly round a ring at a
+/// little over half the way to the edge (the first due east, then on round), each nudged to the
+/// nearest dry, fairly level ground clear of rivers, lakes and mesas.
+pub fn keep_sites(terrain: &TerrainGen, w: &crate::maps::WorldSettings, players: usize) -> Vec<IVec2> {
+    if players <= 1 {
+        return vec![IVec2::ZERO];
+    }
+    let half = (w.half_chunks * vs_voxel::CHUNK_SIZE) as f32;
+    let ring = half * 0.55;
+    // Is the ground round (x, z) good for a keep and its first buildings?
+    let good = |c: IVec2| {
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in (-28..=28).step_by(4) {
+            for dx in (-28..=28).step_by(4) {
+                let col = terrain.column(c.x + dx, c.y + dz);
+                if col.river || col.beach || col.strata || col.band.is_some() || col.height <= terrain.water_level {
+                    return false;
+                }
+                lo = lo.min(col.height);
+                hi = hi.max(col.height);
+            }
+        }
+        hi - lo <= 8
+    };
+    (0..players)
+        .map(|i| {
+            let a = i as f32 * std::f32::consts::TAU / players as f32;
+            let nominal = IVec2::new((vs_core::dmath::cos(a) * ring) as i32, (vs_core::dmath::sin(a) * ring) as i32);
+            // Spiral out from the ideal spot in 8-block steps; failing everything, the spot itself.
+            (0..=12)
+                .flat_map(|r| {
+                    let r = r * 8;
+                    (-r..=r).step_by(8).flat_map(move |dz| (-r..=r).step_by(8).map(move |dx| IVec2::new(dx, dz))).filter(move |d| d.x.abs().max(d.y.abs()) == r)
+                })
+                .map(|d| nominal + d)
+                .find(|&c| good(c))
+                .unwrap_or(nominal)
+        })
+        .collect()
 }

@@ -4,6 +4,9 @@
 
 use bevy_ecs::prelude::*;
 
+/// Most players in a match.
+pub const MAX_PLAYERS: usize = 8;
+
 /// A player in the match, counting from 0 (the server's join order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub struct PlayerId(pub u8);
@@ -126,5 +129,10 @@ pub fn set_local(world: &mut World, player: PlayerId) {
 
 /// How many players the game has (from its config).
 pub fn count(world: &World) -> usize {
-    world.resource::<crate::maps::GameConfig>().players.max(1) as usize
+    count_in(world.resource::<crate::maps::GameConfig>())
+}
+
+/// Players a game with this config has (at least one).
+pub fn count_in(config: &crate::maps::GameConfig) -> usize {
+    config.players.max(1) as usize
 }

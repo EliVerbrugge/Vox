@@ -79,6 +79,14 @@ pub fn build_app_with(config: &maps::GameConfig) -> App {
     build_with(config, |_| {})
 }
 
+/// [`build_app_with`], controlled by `player` (a multiplayer client): input, HUD and camera are
+/// that player's, starting at their keep.
+pub fn build_app_as(config: &maps::GameConfig, player: players::PlayerId) -> App {
+    let mut app = build_with(config, |world| world.insert_resource(players::LocalPlayer(player)));
+    players::set_local(&mut app.world, player);
+    app
+}
+
 /// Build the app; `prepare` can add resources the plugins look for (e.g. a world to use
 /// instead of generating one, see `replica::build_mirror`).
 pub(crate) fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut bevy_ecs::world::World)) -> App {

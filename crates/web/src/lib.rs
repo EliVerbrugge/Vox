@@ -1660,7 +1660,8 @@ fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
             }
             ServerMsg::Start { config, players, turn_ticks } => match config.to_config() {
                 Ok(c) => {
-                    s.app = vs_game::build_app_with(&c);
+                    // This client plays as the player the server numbered it.
+                    s.app = vs_game::build_app_as(&c, vs_game::players::PlayerId(session.player));
                     s.config = c;
                     s.renderer.clear_meshes();
                     s.last_tool = None;

@@ -115,11 +115,14 @@ impl Lockstep {
         while ran < max_turns {
             let Some((_, cmds)) = self.turns.pop_front() else { break };
             {
+                let players = vs_game::players::count_in(app.world.resource::<vs_game::maps::GameConfig>());
                 let mut queue = app.world.resource_mut::<CommandQueue>();
-                // Everyone still shares player 0's colony (one keep); per-player colonies come
-                // with multi-keep maps.
-                for (_, c) in cmds {
-                    queue.push_as(vs_game::players::PlayerId(0), c);
+                // Each command acts for the player who sent it (a number past the game's players
+                // would be a server bug: ignored).
+                for (p, c) in cmds {
+                    if (p as usize) < players {
+                        queue.push_as(vs_game::players::PlayerId(p), c);
+                    }
                 }
             }
             for _ in 0..self.turn_ticks {

@@ -118,6 +118,10 @@ soldiers and trading. Single player keeps working and stays deterministic.
      for 250 ms (checking frame times, not `document.hidden`, which some embedded views get
      wrong).
 2. **Per-player state.** Players, keeps, waves and flow fields, ownership checks, multi-keep worldgen. Done when 4 bot clients survive independent waves.
+   - **Step 1 (refactor, done):** `PlayerId`, `Owner` on units, buildings, stores, demands and vehicles, `PerPlayer<T>` for each player's keep, stock, jobs, orders, stats and upgrades; commands carry their player and are checked for ownership. One-player games unchanged (golden hashes identical).
+   - **Step 2 (done, 0.7.0):** a keep per player round a ring (`world::keep_sites`: evenly spaced, nudged to dry, level ground), every flattened keep site respected by terrain, lakes, mesas, ores, trees and markets; the map grows with the players (`WorldSettings::for_players`: 1152 blocks up to 2, 1280 for 3-4, 1408 for 5-8). The server numbers players 0, 1, … and sends the scaled world; each client plays as its number (`build_app_as`) and turns run each command for its sender. Saves hold every player (`other_players`, `owner` on entities). Single-player worlds and saves are unchanged; a four-player world has a pinned fingerprint.
+   - **Step 3:** waves per player, a flow field per keep, elimination, the two modes (last keep standing, co-op survive N waves).
+   - **Step 4:** HUD and population for the local player only (they count everyone's units now), lobby mode choice, the 4-bot test.
 3. **Robustness.** Snapshot and rejoin, catch-up, desync resync. Done when snapshot → restore → continue gives identical hashes, and reconnecting mid-match works.
 4. **Soldiers and PvP.** Factions, melee, breaking blocks.
 5. **Trading.** UI plus a property test that total resources are conserved.

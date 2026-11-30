@@ -523,6 +523,9 @@ pub struct WorldSnapshot {
     markets: crate::markets::NeutralMarkets,
     doors: crate::nav::Doors,
     keep: PerPlayer<crate::keep::Keep>,
+    /// The player the drawing side controls.
+    #[serde(default)]
+    local: crate::players::PlayerId,
 }
 
 impl std::fmt::Debug for WorldSnapshot {
@@ -546,6 +549,7 @@ impl WorldSnapshot {
             markets: world.resource::<crate::markets::NeutralMarkets>().clone(),
             doors: world.resource::<crate::nav::Doors>().clone(),
             keep: world.resource::<PerPlayer<crate::keep::Keep>>().clone(),
+            local: world.get_resource::<crate::players::LocalPlayer>().map_or_else(Default::default, |l| l.0),
         }
     }
 
@@ -561,6 +565,7 @@ impl WorldSnapshot {
             markets: Default::default(),
             doors: Default::default(),
             keep: PerPlayer(vec![crate::keep::Keep { base: IVec3::new(0, 30, 0), half: w.keep_half, height: w.keep_height, hp: w.keep_hp, max_hp: w.keep_hp, level: 1, upgrading: None }]),
+            local: Default::default(),
         }
     }
 }
@@ -590,12 +595,16 @@ pub struct MirrorApp;
 /// every entity) bring the rest.
 pub fn build_mirror(snapshot: WorldSnapshot) -> vs_core::App {
     let config = snapshot.config.clone();
-    crate::build_with(&config, |world| {
+    let local = snapshot.local;
+    let mut app = crate::build_with(&config, |world| {
+        world.insert_resource(crate::players::LocalPlayer(local));
         world.insert_resource(MirrorApp);
         world.insert_resource(snapshot.keep.clone());
         world.insert_resource(snapshot.doors.clone());
         world.insert_resource(ProvidedWorld(snapshot));
-    })
+    });
+    crate::players::set_local(&mut app.world, local);
+    app
 }
 
 /// Job boards bigger than this go to the drawing side only every [`BIG_BOARD_EVERY`] ticks:

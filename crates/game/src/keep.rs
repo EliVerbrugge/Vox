@@ -159,13 +159,17 @@ impl Plugin for KeepPlugin {
         let settings = app.world.resource::<crate::maps::GameConfig>().world;
         let bounds = *app.world.resource::<WorldBounds>();
         let blocks = *app.world.resource::<Blocks>();
+        let sites = app.world.get_resource::<crate::world::KeepSites>().map_or(vec![vs_core::glam::IVec2::ZERO], |s| s.0.clone());
+        let mut keeps = Vec::new();
+        for (i, site) in sites.into_iter().enumerate() {
+        let player = PlayerId(i as u8);
         let surface = {
             let reg = app.world.resource::<BlockRegistry>();
             let world = app.world.resource::<VoxelWorld>();
-            world.top_where(0, 0, bounds.min_block().y, bounds.max_block().y, |b| reg.is_solid(b)).unwrap_or(0)
+            world.top_where(site.x, site.y, bounds.min_block().y, bounds.max_block().y, |b| reg.is_solid(b)).unwrap_or(0)
         };
         let keep = Keep {
-            base: IVec3::new(0, surface + 1, 0),
+            base: IVec3::new(site.x, surface + 1, site.y),
             half: settings.keep_half,
             height: settings.keep_height,
             hp: settings.keep_hp,
@@ -181,7 +185,7 @@ impl Plugin for KeepPlugin {
         // Make sure the ground right around the keep is solid and level for workers.
         for z in -keep.half - 2..=keep.half + 2 {
             for x in -keep.half - 2..=keep.half + 2 {
-                let p = IVec3::new(x, surface, z);
+                let p = IVec3::new(site.x + x, surface, site.y + z);
                 let id = world.get(p);
                 if id.is_air() || id == blocks.water {
                     world.set(p, blocks.dirt);
@@ -193,9 +197,11 @@ impl Plugin for KeepPlugin {
         let id = app.world.resource_mut::<vs_core::NetIds>().allocate();
         // The keep's cellar starts with the game's starting goods.
         let mut cellar = Store::multi(u32::MAX, crate::storage::CELLAR_CAPACITY, keep.half as f32 + 0.5);
-        cellar.items = app.world.resource::<PerPlayer<crate::resources::Stockpile>>()[PlayerId(0)].0.clone();
-        app.world.spawn((KeepBuilding, id, cellar, Position(keep.center()), Owner(PlayerId(0))));
-        app.world.insert_resource(PerPlayer(vec![keep]));
+        cellar.items = app.world.resource::<PerPlayer<crate::resources::Stockpile>>()[player].0.clone();
+        app.world.spawn((KeepBuilding, id, cellar, Position(keep.center()), Owner(player)));
+        keeps.push(keep);
+        }
+        app.world.insert_resource(PerPlayer(keeps));
     }
 }
 

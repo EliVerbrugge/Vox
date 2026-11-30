@@ -65,6 +65,8 @@ pub struct TerrainGen {
     pub rivers: Vec<RiverParams>,
     /// Area flattened to `base_height` (e.g. the starting keep site): centre x, z and radius.
     pub flat_area: Option<(f32, f32, f32)>,
+    /// More flattened keep sites (one per player beyond the first in a multiplayer match).
+    pub extra_flat: Vec<(f32, f32, f32)>,
     /// A painted biome map. When set it decides hills, mountains, water and forests (and the
     /// procedural river/mountain mask are not used).
     pub biomes: Option<Arc<BiomeMap>>,
@@ -137,6 +139,29 @@ pub struct Column {
 }
 
 impl TerrainGen {
+    /// Every flattened keep site: the first, then any more.
+    pub fn flat_areas(&self) -> impl Iterator<Item = (f32, f32, f32)> + '_ {
+        self.flat_area.into_iter().chain(self.extra_flat.iter().copied())
+    }
+
+    /// The nearest keep site to (fx, fz) and the distance to its centre (the first on ties).
+    fn nearest_flat(&self, fx: f32, fz: f32) -> Option<((f32, f32, f32), f32)> {
+        let mut best: Option<((f32, f32, f32), f32)> = None;
+        for a in self.flat_areas() {
+            let (cx, cz, _) = a;
+            let d = ((fx - cx) * (fx - cx) + (fz - cz) * (fz - cz)).sqrt();
+            if best.is_none_or(|(_, b)| d < b) {
+                best = Some((a, d));
+            }
+        }
+        best
+    }
+
+    /// Distance to the nearest keep site's centre (infinite if there are none).
+    pub fn keep_distance(&self, fx: f32, fz: f32) -> f32 {
+        self.nearest_flat(fx, fz).map_or(f32::INFINITY, |(_, d)| d)
+    }
+
     pub fn column(&self, x: i32, z: i32) -> Column {
         self.column_with(x, z, None)
     }
@@ -184,9 +209,7 @@ impl TerrainGen {
         let margin = NODE_MARGIN;
         let x = cx * p.cell + margin + (hash3(cx, 1, cz, s) * (p.cell - 2 * margin) as f32) as i32;
         let z = cz * p.cell + margin + (hash3(cx, 2, cz, s) * (p.cell - 2 * margin) as f32) as i32;
-        if let Some((fx, fz, _)) = self.flat_area
-            && ((x as f32 - fx) * (x as f32 - fx) + (z as f32 - fz) * (z as f32 - fz)) < p.keep_clear * p.keep_clear
-        {
+        if self.flat_areas().any(|(fx, fz, _)| ((x as f32 - fx) * (x as f32 - fx) + (z as f32 - fz) * (z as f32 - fz)) < p.keep_clear * p.keep_clear) {
             return None;
         }
         let base = self.base_column(x, z);
@@ -307,7 +330,7 @@ impl TerrainGen {
     /// the start area.
     fn plateau(&self, fx: f32, fz: f32, h: f32) -> f32 {
         let s = self.seed;
-        let keep_d = self.flat_area.map_or(f32::INFINITY, |(cx, cz, _)| ((fx - cx) * (fx - cx) + (fz - cz) * (fz - cz)).sqrt());
+        let keep_d = self.keep_distance(fx, fz);
         let away = smoothstep(55.0, 80.0, keep_d);
         if away <= 0.0 {
             return h;
@@ -333,9 +356,7 @@ impl TerrainGen {
             return None;
         }
         let (fx, fz) = (x as f32, z as f32);
-        if let Some((cx, cz, _)) = self.flat_area
-            && (fx - cx) * (fx - cx) + (fz - cz) * (fz - cz) < 45.0 * 45.0
-        {
+        if self.flat_areas().any(|(cx, cz, _)| (fx - cx) * (fx - cx) + (fz - cz) * (fz - cz) < 45.0 * 45.0) {
             return None;
         }
         if fbm(fx / 90.0, fz / 90.0, self.seed ^ 0xC0C0, 2) < -0.1 {
@@ -388,8 +409,7 @@ impl TerrainGen {
             h = self.plateau(fx, fz, h);
         }
 
-        if let Some((cx, cz, r)) = self.flat_area {
-            let d = ((fx - cx) * (fx - cx) + (fz - cz) * (fz - cz)).sqrt();
+        if let Some(((_, _, r), d)) = self.nearest_flat(fx, fz) {
             let t = smoothstep(r, r * 2.0, d);
             h = self.base_height + (h - self.base_height) * t;
         }
@@ -471,8 +491,7 @@ impl TerrainGen {
             wl + 1.0,                                                    // sand
         ];
         let mut h: f32 = heights.iter().zip(w.iter()).map(|(h, w)| h * w).sum();
-        if let Some((cx, cz, r)) = self.flat_area {
-            let d = ((fx - cx) * (fx - cx) + (fz - cz) * (fz - cz)).sqrt();
+        if let Some(((_, _, r), d)) = self.nearest_flat(fx, fz) {
             let t = smoothstep(r, r * 2.0, d);
             h = base + (h - base) * t;
         }
@@ -786,7 +805,7 @@ impl TerrainGen {
     /// if this column is just outside one.
     fn mesa(&self, fx: f32, fz: f32, h: f32) -> (f32, bool, Option<(i32, i32)>) {
         let s = self.seed;
-        let keep_d = self.flat_area.map_or(f32::INFINITY, |(cx, cz, _)| ((fx - cx) * (fx - cx) + (fz - cz) * (fz - cz)).sqrt());
+        let keep_d = self.keep_distance(fx, fz);
         let away = smoothstep(60.0, 95.0, keep_d);
         if away <= 0.0 {
             return (h, false, None);
@@ -819,7 +838,7 @@ impl TerrainGen {
     /// Generation 4 lakes: basins in the open plains, away from the start and the mountains.
     /// Returns the new height and whether the column is lake water.
     fn lake(&self, fx: f32, fz: f32, h: f32, mountain: f32) -> (f32, bool) {
-        let keep_d = self.flat_area.map_or(f32::INFINITY, |(cx, cz, _)| ((fx - cx) * (fx - cx) + (fz - cz) * (fz - cz)).sqrt());
+        let keep_d = self.keep_distance(fx, fz);
         if keep_d < 70.0 || mountain > 0.15 {
             return (h, false);
         }

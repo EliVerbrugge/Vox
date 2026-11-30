@@ -14,6 +14,7 @@ mod industry;
 mod logistics;
 mod meshing;
 mod perf;
+mod players;
 mod replica;
 mod saves;
 mod smoke;

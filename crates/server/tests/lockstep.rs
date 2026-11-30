@@ -23,6 +23,8 @@ struct Report {
     desyncs: usize,
     /// (when, next turn to run), sampled as the client goes.
     progress: Vec<(Instant, u32)>,
+    /// Workers each player had at the end.
+    workers: Vec<u32>,
 }
 
 /// Play until `turns` turns have run. `script`: commands to issue at given turns. `nap`: stop
@@ -71,6 +73,8 @@ async fn client(url: String, turns: u32, script: Vec<(u32, PlayerCommand)>, nap:
             tokio::time::sleep(how_long).await;
         }
         if lock.next_turn() >= turns {
+            let players = vs_game::players::count(&app.world) as u8;
+            report.lock().unwrap().workers = (0..players).map(|p| vs_game::players::count_owned::<vs_game::workers::Worker>(&mut app.world, vs_game::players::PlayerId(p))).collect();
             // Give the server a moment to compare the last hashes.
             tokio::time::sleep(Duration::from_millis(200)).await;
             break;
@@ -93,9 +97,9 @@ async fn two_clients_stay_in_lockstep() {
     let url = start_server(2, 3).await;
     let (a, b) = (Arc::new(Mutex::new(Report::default())), Arc::new(Mutex::new(Report::default())));
     const TURNS: u32 = 900; // one minute of game time
-    // Player 1 gives the orders; player 2 just watches. Both must end in the same state.
+    // Player 0 gives the orders; player 1 trains two workers. Both must end in the same state.
     let ta = tokio::spawn(client(url.clone(), TURNS, script(), None, a.clone()));
-    let tb = tokio::spawn(client(url, TURNS, vec![(150, PlayerCommand::RecruitSoldier)], None, b.clone()));
+    let tb = tokio::spawn(client(url, TURNS, vec![(150, PlayerCommand::TrainWorker), (160, PlayerCommand::TrainWorker)], None, b.clone()));
     tokio::time::timeout(Duration::from_secs(120), async {
         ta.await.unwrap();
         tb.await.unwrap();
@@ -110,6 +114,10 @@ async fn two_clients_stay_in_lockstep() {
     // The orders really did something.
     let unique: std::collections::BTreeSet<_> = a.hashes.iter().map(|h| h.1).collect();
     assert_eq!(unique.len(), a.hashes.len());
+    // Each client plays as its own player (6 workers each to start): player 0 trained one,
+    // player 1 two, and both games agree.
+    assert_eq!(a.workers, [7, 8], "each trained their own workers");
+    assert_eq!(a.workers, b.workers);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

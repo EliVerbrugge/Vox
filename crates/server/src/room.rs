@@ -19,7 +19,6 @@ pub struct Room {
     config: ConfigWire,
     /// Connected players, in join order.
     players: Vec<PlayerId>,
-    next_id: PlayerId,
     started: bool,
     turn: u32,
     /// Commands for the next turn, in arrival order.
@@ -37,7 +36,6 @@ impl Room {
             needed: needed.max(1),
             config,
             players: Vec::new(),
-            next_id: 1,
             started: false,
             turn: 0,
             pending: Vec::new(),
@@ -72,14 +70,20 @@ impl Room {
         if self.started {
             return refuse("game already running (joining mid-game comes later)".into());
         }
-        let id = self.next_id;
-        self.next_id += 1;
+        // The lowest free number: when the game starts, players are 0, 1, 2, … with no gaps.
+        let id = (0..=u8::MAX).find(|i| !self.players.contains(i)).unwrap_or(u8::MAX);
         self.players.push(id);
         let connected = self.players.len() as u8;
         let mut out = vec![(To::One(id), ServerMsg::Welcome { player: id, connected, needed: self.needed }), (To::All, ServerMsg::Lobby { connected, needed: self.needed })];
         if connected >= self.needed {
             self.started = true;
-            out.push((To::All, ServerMsg::Start { config: self.config.clone(), players: connected, turn_ticks: TURN_TICKS }));
+            // A keep each: the map (unless the host chose one) grows with the number of players.
+            let mut config = self.config.clone();
+            config.players = connected;
+            if config.world == vs_game::maps::WorldSettings::default() {
+                config.world = vs_game::maps::WorldSettings::for_players(connected);
+            }
+            out.push((To::All, ServerMsg::Start { config, players: connected, turn_ticks: TURN_TICKS }));
         }
         (Ok(id), out)
     }

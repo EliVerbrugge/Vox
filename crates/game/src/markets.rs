@@ -96,6 +96,10 @@ pub fn place_markets(world: &mut VoxelWorld, terrain: &TerrainGen, bounds: &Worl
             let a = (k as f32 * 7.0 + ring) * std::f32::consts::TAU / 16.0;
             let c = IVec2::new((vs_core::dmath::cos(a) * ring) as i32, (vs_core::dmath::sin(a) * ring) as i32);
             let far_from = |p: IVec2, d: f32| (p - c).as_vec2().length() >= d;
+            // (Away from every keep: several in a multiplayer match.)
+            if terrain.keep_distance(c.x as f32, c.y as f32) < MIN_DISTANCE * 0.65 {
+                continue;
+            }
             if c.as_vec2().length() < MIN_DISTANCE || !sites.iter().all(|&s| far_from(s, SPACING)) || !corners.iter().all(|k| (k.as_ivec2() - c).as_vec2().length() >= 90.0) {
                 continue;
             }

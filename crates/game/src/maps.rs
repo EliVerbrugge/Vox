@@ -30,8 +30,8 @@ pub struct GameConfig {
     pub creative: bool,
 }
 
-/// Biggest world: 36 chunks (1152 blocks) across.
-pub const MAX_HALF_CHUNKS: i32 = 18;
+/// Biggest world: 44 chunks (1408 blocks) across (a match of 5 to 8 players).
+pub const MAX_HALF_CHUNKS: i32 = 22;
 
 /// The shape of the generated world. Part of the config (and of save games) so a saved game
 /// regenerates exactly the world it was played on, even after the defaults change.
@@ -83,6 +83,26 @@ impl Default for WorldSettings {
 }
 
 impl WorldSettings {
+    /// The default world for a match of `players`: the map grows with them (up to 2 players the
+    /// usual 1152 blocks across, 3-4 players 1280, 5-8 players 1408), its rivers in proportion.
+    pub fn for_players(players: u8) -> Self {
+        let d = Self::default();
+        let half_chunks = match players {
+            0..=2 => d.half_chunks,
+            3..=4 => 20,
+            _ => MAX_HALF_CHUNKS,
+        };
+        let s = half_chunks as f32 / d.half_chunks as f32;
+        Self {
+            half_chunks,
+            river_x: d.river_x * s,
+            river_amplitude: d.river_amplitude * s,
+            river_wavelength: d.river_wavelength * s,
+            spawn_radius: d.spawn_radius * s,
+            ..d
+        }
+    }
+
     /// Every world before 0.2.0: 256 blocks across, a narrow river, a 3×3 keep.
     pub const LEGACY: WorldSettings = WorldSettings {
         half_chunks: 4,
