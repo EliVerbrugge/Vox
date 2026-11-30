@@ -22,8 +22,8 @@ pub struct Navigation {
     /// Snapshot the flow field was computed on (node ids in `field` refer to this).
     field_graph: VoxelNavGraph,
     pub field: FlowField,
-    goal_columns: Vec<IVec2>,
-    keep_floor: i32,
+    /// Where enemies head: the ring of columns round each standing keep, with that keep's floor.
+    goals: Vec<(IVec2, i32)>,
     field_dirty: bool,
     cooldown: f32,
     /// A field being computed a slice per tick on its own snapshot of `dig_graph`; replaces
@@ -141,14 +141,25 @@ impl Navigation {
         Vec2::new(to.x - from.x, to.z - from.z).normalize_or_zero()
     }
 
+    /// Head for the keeps still standing: when one falls, the field is worked out again without
+    /// it, and its attackers go on to the next nearest. (Once none stand, nothing changes.)
+    pub fn set_keeps(&mut self, keeps: &crate::players::PerPlayer<Keep>) {
+        let goals = keep_goals(keeps);
+        if !goals.is_empty() && goals != self.goals {
+            self.goals = goals;
+            self.field_dirty = true;
+        }
+    }
+
     /// Start computing a field for the current world (enemies keep following the old one).
     fn start_field(&mut self) -> (VoxelNavGraph, FlowFieldJob) {
         let g = self.dig_graph.clone();
         let goals: Vec<NodeId> = self
-            .goal_columns
+            .goals
             .iter()
-            .flat_map(|&c| g.surfaces(c).iter().map(move |s| (c, s.y)))
-            .filter(|&(_, y)| (y - self.keep_floor).abs() <= 1)
+            .flat_map(|&(c, floor)| g.surfaces(c).iter().map(move |s| (c, s.y, floor)))
+            .filter(|&(_, y, floor)| (y - floor).abs() <= 1)
+            .map(|(c, y, _)| (c, y))
             .filter_map(|(c, y)| g.node_at(c, y))
             .collect();
         let job = FlowFieldJob::new(&g.diggers(), &goals);
@@ -193,8 +204,7 @@ pub struct NavPlugin;
 impl Plugin for NavPlugin {
     fn build(&self, app: &mut App) {
         let bounds = *app.world.resource::<WorldBounds>();
-        // (One field, to the first keep, for now; a field per keep comes with per-player waves.)
-        let keep = app.world.resource::<crate::players::PerPlayer<Keep>>()[crate::players::PlayerId(0)].clone();
+        let keeps = app.world.resource::<crate::players::PerPlayer<Keep>>().clone();
         let (min, max) = (bounds.min_block(), bounds.max_block());
         let size = UVec2::new((max.x - min.x + 1) as u32, (max.z - min.z + 1) as u32);
         let door = app.world.resource::<crate::world::Blocks>().door;
@@ -210,23 +220,12 @@ impl Plugin for NavPlugin {
             let dig = g.pop().expect("two graphs");
             (g.pop().expect("two graphs"), dig)
         };
-        // Enemies converge on the ring of columns around the keep, at its floor level.
-        let r = keep.half + 1;
-        let mut goal_columns = Vec::new();
-        for z in -r..=r {
-            for x in -r..=r {
-                if x.abs() == r || z.abs() == r {
-                    goal_columns.push(IVec2::new(keep.base.x + x, keep.base.z + z));
-                }
-            }
-        }
         let mut nav = Navigation {
             field_graph: dig_graph.clone(),
             dig_graph,
             graph,
             field: FlowField::default(),
-            goal_columns,
-            keep_floor: keep.base.y,
+            goals: keep_goals(&keeps),
             field_dirty: false,
             cooldown: 0.0,
             pending: None,
@@ -298,4 +297,21 @@ pub(crate) fn mirror_edits(world: &mut World) {
             });
         });
     });
+}
+
+/// Where enemies converge: the ring of columns just outside each standing keep, at its floor
+/// level (one field leads to whichever is nearest).
+fn keep_goals(keeps: &crate::players::PerPlayer<Keep>) -> Vec<(IVec2, i32)> {
+    let mut goals = Vec::new();
+    for (_, keep) in keeps.iter().filter(|(_, k)| !k.destroyed()) {
+        let r = keep.half + 1;
+        for z in -r..=r {
+            for x in -r..=r {
+                if x.abs() == r || z.abs() == r {
+                    goals.push((IVec2::new(keep.base.x + x, keep.base.z + z), keep.base.y));
+                }
+            }
+        }
+    }
+    goals
 }

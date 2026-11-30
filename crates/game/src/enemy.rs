@@ -41,7 +41,7 @@ pub enum WavePhase {
     GameOver,
 }
 
-#[derive(Resource, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Waves {
     pub wave: u32,
     pub phase: WavePhase,
@@ -82,6 +82,8 @@ const TURRET_AGGRO: f32 = 6.0;
 const CORNER_INSET: i32 = 20;
 /// Waves start at most this many chunks out from the middle (see `spawn_corners`).
 const WAVE_REACH_CHUNKS: i32 = 12;
+/// In a match, how far beyond a player's keep their waves appear (see `spawn_points`).
+const MATCH_SPAWN_DISTANCE: f32 = 170.0;
 const FIRST_INTERMISSION: f32 = 480.0;
 /// Build time between waves, once one is cleared.
 const INTERMISSION: f32 = 150.0;
@@ -97,10 +99,18 @@ pub struct EnemyPlugin;
 
 impl Plugin for EnemyPlugin {
     fn build(&self, app: &mut App) {
-        app.world.insert_resource(Waves { wave: 0, phase: WavePhase::Intermission { remaining: FIRST_INTERMISSION } });
+        let n = crate::players::count(&app.world);
+        app.world.insert_resource(PerPlayer::<Waves>::new(n));
         app.world.init_resource::<BlockDamage>();
         app.fixed.add_systems((wave_director, enemy_ai).chain().in_set(SimSet::Act));
         app.fixed.add_systems(enemy_deaths.in_set(SimSet::Cleanup));
+    }
+}
+
+impl Default for Waves {
+    /// A game's start: a long build phase before the first wave.
+    fn default() -> Self {
+        Self { wave: 0, phase: WavePhase::Intermission { remaining: FIRST_INTERMISSION } }
     }
 }
 
@@ -111,12 +121,22 @@ impl Waves {
             self.phase = WavePhase::Intermission { remaining: 0.0 };
         }
     }
+
+    /// The current wave has been beaten (it's the build phase before the next one).
+    pub fn cleared(&self) -> bool {
+        matches!(self.phase, WavePhase::Intermission { .. })
+    }
 }
 
+/// Which player's wave an enemy belongs to.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct WaveOf(pub PlayerId);
+
+#[allow(clippy::too_many_arguments)]
 fn wave_director(
     mut commands: Commands,
     time: Res<Time>,
-    mut waves: ResMut<Waves>,
+    mut all_waves: ResMut<PerPlayer<Waves>>,
     keeps: Res<PerPlayer<Keep>>,
     mut nav: ResMut<Navigation>,
     mut rng: ResMut<Rng>,
@@ -124,7 +144,7 @@ fn wave_director(
     mut ids: ResMut<vs_core::NetIds>,
     config: Res<GameConfig>,
     bounds: Res<crate::world::WorldBounds>,
-    enemies: Query<(), With<Enemy>>,
+    enemies: Query<&WaveOf, With<Enemy>>,
 ) {
     // Creative: no enemies, ever.
     if config.creative {
@@ -135,35 +155,43 @@ fn wave_director(
     if !enemies.is_empty() {
         nav.ensure_field();
     }
+    // The field leads to the keeps still standing.
+    nav.set_keeps(&keeps);
     let settings = &config.enemies;
     let dt = time.fixed_dt;
-    if keeps.0.iter().all(Keep::destroyed) {
-        waves.phase = WavePhase::GameOver;
-        return;
+    let players = keeps.len();
+    // Each player has their own waves, coming at their own keep.
+    for p in 0..players {
+        let player = PlayerId(p as u8);
+        let keep = &keeps[player];
+        let waves = &mut all_waves[player];
+        if keep.destroyed() || waves.phase == WavePhase::GameOver {
+            waves.phase = WavePhase::GameOver;
+            continue;
+        }
+        waves.phase = match waves.phase {
+            WavePhase::Intermission { remaining } if remaining - dt <= 0.0 => {
+                waves.wave += 1;
+                log::info!("Wave {} incoming", waves.wave);
+                WavePhase::Spawning { left: settings.wave_size(waves.wave), timer: 0.0 }
+            }
+            WavePhase::Intermission { remaining } => WavePhase::Intermission { remaining: remaining - dt },
+            WavePhase::Spawning { left: 0, .. } => WavePhase::Fighting,
+            WavePhase::Spawning { left, timer } if timer <= 0.0 => {
+                // Each enemy comes from the next of the player's spawn points in turn.
+                let corner = spawn_points(&bounds, &keeps, player)[(left % 4) as usize];
+                let nth = settings.wave_size(waves.wave).saturating_sub(left);
+                let archer = settings.is_archer(waves.wave, nth);
+                let hp = settings.wave_hp(waves.wave) * if archer { ARCHER_HEALTH } else { 1.0 };
+                nav.ensure_field();
+                spawn_enemy(&mut commands, keep, &nav, &mut rng, hp, archer, corner, config.world.spawn_radius, &mut fx, ids.allocate(), player);
+                WavePhase::Spawning { left: left - 1, timer: 0.5 }
+            }
+            WavePhase::Spawning { left, timer } => WavePhase::Spawning { left, timer: timer - dt },
+            WavePhase::Fighting if !enemies.iter().any(|w| w.0 == player) => WavePhase::Intermission { remaining: INTERMISSION },
+            other => other,
+        };
     }
-    let keep = &keeps[PlayerId(0)];
-    waves.phase = match waves.phase {
-        WavePhase::Intermission { remaining } if remaining - dt <= 0.0 => {
-            waves.wave += 1;
-            log::info!("Wave {} incoming", waves.wave);
-            WavePhase::Spawning { left: settings.wave_size(waves.wave), timer: 0.0 }
-        }
-        WavePhase::Intermission { remaining } => WavePhase::Intermission { remaining: remaining - dt },
-        WavePhase::Spawning { left: 0, .. } => WavePhase::Fighting,
-        WavePhase::Spawning { left, timer } if timer <= 0.0 => {
-            // Each enemy comes from the next corner of the map in turn.
-            let corner = spawn_corners(&bounds)[(left % 4) as usize];
-            let nth = settings.wave_size(waves.wave).saturating_sub(left);
-            let archer = settings.is_archer(waves.wave, nth);
-            let hp = settings.wave_hp(waves.wave) * if archer { ARCHER_HEALTH } else { 1.0 };
-            nav.ensure_field();
-            spawn_enemy(&mut commands, keep, &nav, &mut rng, hp, archer, corner, config.world.spawn_radius, &mut fx, ids.allocate());
-            WavePhase::Spawning { left: left - 1, timer: 0.5 }
-        }
-        WavePhase::Spawning { left, timer } => WavePhase::Spawning { left, timer: timer - dt },
-        WavePhase::Fighting if enemies.is_empty() => WavePhase::Intermission { remaining: INTERMISSION },
-        other => other,
-    };
 }
 
 /// Where waves come from: a point toward each corner of the map, inset from the edge, and no
@@ -178,8 +206,28 @@ pub fn spawn_corners(bounds: &crate::world::WorldBounds) -> [Vec2; 4] {
     [Vec2::new(x0, z0), Vec2::new(x1, z0), Vec2::new(x1, z1), Vec2::new(x0, z1)]
 }
 
+/// Where a player's waves come from. Alone: the four map corners ([`spawn_corners`]). In a
+/// match: four points spread over an arc beyond their keep, away from the middle (so the
+/// nearest keep to them is that player's), kept inside the map.
+pub fn spawn_points(bounds: &crate::world::WorldBounds, keeps: &PerPlayer<Keep>, player: PlayerId) -> [Vec2; 4] {
+    if keeps.len() <= 1 {
+        return spawn_corners(bounds);
+    }
+    let k = keeps[player].center();
+    let at = Vec2::new(k.x, k.z);
+    let out = at.try_normalize().unwrap_or(Vec2::X);
+    let (lo, hi) = (bounds.min_block(), bounds.max_block());
+    let inset = CORNER_INSET as f32;
+    [-0.7f32, -0.23, 0.23, 0.7].map(|a| {
+        let (c, s) = (dmath::cos(a), dmath::sin(a));
+        let dir = Vec2::new(out.x * c - out.y * s, out.x * s + out.y * c);
+        let p = at + dir * MATCH_SPAWN_DISTANCE;
+        Vec2::new(p.x.clamp(lo.x as f32 + inset, hi.x as f32 - inset), p.y.clamp(lo.z as f32 + inset, hi.z as f32 - inset))
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
-fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, archer: bool, corner: Vec2, radius: f32, fx: &mut Effects, id: NetId) {
+fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, archer: bool, corner: Vec2, radius: f32, fx: &mut Effects, id: NetId, wave_of: PlayerId) {
     // A reachable spot near the corner (right at the corner may be water or a mountain), widening
     // the search a little each try.
     let mut spots: Vec<Vec2> = (0..24)
@@ -196,14 +244,14 @@ fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut
     }));
     for p in spots {
         let Some(pos) = nav.enemy_spawn(IVec2::new(p.x.floor() as i32, p.y.floor() as i32)) else { continue };
-        commands.spawn(enemy_bundle(id, pos, Health::new(hp), archer));
+        commands.spawn(enemy_bundle(id, pos, Health::new(hp), archer, wave_of));
         fx.poof(pos + Vec3::Y * 0.8, [0.55, 0.45, 0.5, 1.0]);
         return;
     }
 }
 
 /// Everything an enemy entity consists of (also used when loading a save game).
-pub(crate) fn enemy_bundle(id: NetId, pos: Vec3, health: Health, ranged: bool) -> impl Bundle {
+pub(crate) fn enemy_bundle(id: NetId, pos: Vec3, health: Health, ranged: bool, wave_of: PlayerId) -> impl Bundle {
     (
         Enemy { stuck: 0.0, attack_cooldown: 0.0, ranged },
         id,
@@ -212,6 +260,7 @@ pub(crate) fn enemy_bundle(id: NetId, pos: Vec3, health: Health, ranged: bool) -
         Status::default(),
         CharacterBody::new(pos, ENEMY_HALF),
         Position(pos),
+        WaveOf(wave_of),
     )
 }
 

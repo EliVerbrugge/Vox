@@ -95,7 +95,9 @@ pub fn ring(r: i32) -> Vec<IVec2> {
 
 /// No waves for the rest of the test (an undefended keep falls to the first one).
 pub fn hold_off_waves(app: &mut App) {
-    app.world.resource_mut::<vs_game::enemy::Waves>().phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+    for (_, w) in app.world.resource_mut::<vs_game::players::PerPlayer<vs_game::enemy::Waves>>().iter_mut() {
+        w.phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+    }
 }
 
 /// Player 0's share of a per-player resource (`PerPlayer<T>`): the single player's keep,

@@ -22,6 +22,9 @@ pub struct GameStats {
     pub over: bool,
     /// Simulated seconds survived (frozen at game over).
     pub survived_secs: f32,
+    /// Won the match (last keep standing, or a co-op win).
+    #[serde(default)]
+    pub won: bool,
 }
 
 pub struct StatsPlugin;
@@ -34,8 +37,31 @@ impl Plugin for StatsPlugin {
     }
 }
 
-/// A player is out when their keep falls; the game stops once every player is out.
-fn end_game(time: Res<Time>, keeps: Res<PerPlayer<Keep>>, mut stats: ResMut<PerPlayer<GameStats>>, mut sim: ResMut<SimControl>) {
+/// A player is out when their keep falls; the game stops once every player is out, or once the
+/// match is won ([`crate::maps::MatchMode`]).
+fn end_game(
+    time: Res<Time>,
+    config: Res<crate::maps::GameConfig>,
+    keeps: Res<PerPlayer<Keep>>,
+    mut waves: ResMut<PerPlayer<Waves>>,
+    mut stats: ResMut<PerPlayer<GameStats>>,
+    mut sim: ResMut<SimControl>,
+) {
+    if let Some(winners) = match_won(&config, &keeps, &waves) && !stats.0.iter().all(|s| s.over) {
+        for (p, s) in stats.iter_mut() {
+            if !s.over {
+                s.survived_secs = time.tick as f32 * time.fixed_dt;
+            }
+            s.over = true;
+            s.won = winners.contains(&p);
+        }
+        for (_, w) in waves.iter_mut() {
+            w.phase = crate::enemy::WavePhase::GameOver;
+        }
+        sim.paused = true;
+        log::info!("Match won by {winners:?}");
+        return;
+    }
     let mut changed = false;
     for (p, s) in stats.iter_mut() {
         if s.over {
@@ -73,4 +99,19 @@ pub fn summary(stats: &GameStats, waves: &Waves, stock: &Stockpile, workers_aliv
         rows.push((format!("{name} gathered"), stock.1.get(r).to_string()));
     }
     rows
+}
+
+/// The players who have won the match, once it's decided by its mode (`None`: play on).
+pub fn match_won(config: &crate::maps::GameConfig, keeps: &PerPlayer<Keep>, waves: &PerPlayer<Waves>) -> Option<Vec<crate::players::PlayerId>> {
+    use crate::maps::MatchMode;
+    let standing: Vec<_> = keeps.iter().filter(|(_, k)| !k.destroyed()).map(|(p, _)| p).collect();
+    match config.mode {
+        MatchMode::Survival => None,
+        // (A match of one can't have a last keep standing.)
+        MatchMode::LastKeepStanding => (keeps.len() > 1 && standing.len() <= 1).then_some(standing),
+        MatchMode::Coop { waves: n } => {
+            let beaten = |p: &crate::players::PlayerId| waves.get(*p).is_some_and(|w| w.wave >= n && w.cleared());
+            (n > 0 && !standing.is_empty() && standing.iter().all(beaten)).then_some(standing)
+        }
+    }
 }

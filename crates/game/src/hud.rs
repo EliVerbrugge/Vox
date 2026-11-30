@@ -205,7 +205,7 @@ struct HudExtra<'w, 's> {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_hud(
     mut hud: ResMut<HudState>,
-    waves: Res<Waves>,
+    waves: crate::players::Mine<Waves>,
     keep: Mine<Keep>,
     stock: Mine<Stockpile>,
     jobs: Mine<Jobs>,

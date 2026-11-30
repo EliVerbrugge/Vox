@@ -28,6 +28,21 @@ pub struct GameConfig {
     /// Creative: no enemies at all (building, gathering and costs as usual).
     #[serde(default)]
     pub creative: bool,
+    /// How a match with several players is won.
+    #[serde(default)]
+    pub mode: MatchMode,
+}
+
+/// How a match is won.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum MatchMode {
+    /// Each player plays until their keep falls (a game alone).
+    #[default]
+    Survival,
+    /// The last keep standing wins.
+    LastKeepStanding,
+    /// Everyone still standing wins together once each of them has beaten this many waves.
+    Coop { waves: u32 },
 }
 
 /// Biggest world: 44 chunks (1408 blocks) across (a match of 5 to 8 players).
@@ -343,6 +358,8 @@ pub struct ConfigWire {
     pub players: u8,
     #[serde(default)]
     pub creative: bool,
+    #[serde(default)]
+    pub mode: MatchMode,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -357,7 +374,7 @@ impl From<&GameConfig> for ConfigWire {
             MapChoice::RiverValley => MapWire::RiverValley,
             MapChoice::Painted(m) => MapWire::Painted(m.to_digits()),
         };
-        Self { map, enemies: c.enemies, world: c.world, players: c.players, creative: c.creative }
+        Self { map, enemies: c.enemies, world: c.world, players: c.players, creative: c.creative, mode: c.mode }
     }
 }
 
@@ -368,6 +385,6 @@ impl ConfigWire {
             MapWire::RiverValley => MapChoice::RiverValley,
             MapWire::Painted(d) => MapChoice::Painted(painted_from_digits(d).ok_or("damaged painted map")?),
         };
-        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized(), players: self.players.min(8), creative: self.creative })
+        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized(), players: self.players.min(8), creative: self.creative, mode: self.mode })
     }
 }

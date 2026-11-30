@@ -175,7 +175,7 @@ macro_rules! replicated_resources {
 
 replicated_resources! {
     0 => PerPlayer<crate::keep::Keep>,
-    1 => crate::enemy::Waves,
+    1 => PerPlayer<crate::enemy::Waves>,
     2 => PerPlayer<crate::resources::Stockpile>,
     3 => PerPlayer<crate::workers::Jobs>,
     4 => PerPlayer<crate::orders::Orders>,

@@ -188,6 +188,9 @@ pub struct SaveGame {
     /// Creative mode (no enemies).
     #[serde(default)]
     creative: bool,
+    /// How the match is won (0.7.0).
+    #[serde(default)]
+    mode: crate::maps::MatchMode,
     keep_level: u8,
     #[serde(default)]
     keep_upgrading: Option<f32>,
@@ -248,6 +251,9 @@ struct SavedPlayer {
     jobs: Vec<SavedJob>,
     keep_store: Vec<u32>,
     turret_upgrades: crate::workshop::TurretUpgrades,
+    /// Their wave count and phase (0.7.0).
+    #[serde(default)]
+    waves: Option<Waves>,
 }
 
 fn is_zero(n: &u8) -> bool {
@@ -406,7 +412,7 @@ pub fn save(world: &mut World) -> SaveGame {
         MapChoice::Painted(m) => SavedMap::Painted(m.to_digits()),
     };
     let enemies = world.resource::<GameConfig>().enemies;
-    let waves = world.resource::<Waves>();
+    let waves = &world.resource::<PerPlayer<Waves>>()[PlayerId(0)];
     let (wave, phase) = (waves.wave, waves.phase);
     let players = crate::players::count(world);
     let first = save_player(world, PlayerId(0));
@@ -416,6 +422,7 @@ pub fn save(world: &mut World) -> SaveGame {
         map,
         enemy_settings: enemies,
         creative: world.resource::<GameConfig>().creative,
+        mode: world.resource::<GameConfig>().mode,
         world: world.resource::<GameConfig>().world,
         keep_level: first.keep_level,
         keep_upgrading: first.keep_upgrading,
@@ -465,8 +472,9 @@ pub fn save(world: &mut World) -> SaveGame {
     }
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Soldier, Option<&Owner>)>();
     save.soldiers = q.iter(world).map(|(id, body, h, s, o)| SavedUnit { guard: s.guard.map(f3), ..unit(id, body, h, o) }).collect();
-    let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Enemy)>();
-    save.enemies = q.iter(world).map(|(id, body, h, e)| SavedUnit { archer: e.ranged, ..unit(id, body, h, None) }).collect();
+    // (An enemy's `owner` is whose wave it came in.)
+    let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Enemy, Option<&crate::enemy::WaveOf>)>();
+    save.enemies = q.iter(world).map(|(id, body, h, e, w)| SavedUnit { archer: e.ranged, owner: w.map_or(0, |w| w.0.0), ..unit(id, body, h, None) }).collect();
     let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>, Has<crate::turrets::Ruin>, Option<&crate::forge::Forge>, Option<&Owner>)>();
     save.buildings = q
         .iter(world)
@@ -555,6 +563,7 @@ fn save_player(world: &mut World, p: PlayerId) -> SavedPlayer {
         jobs,
         keep_store,
         turret_upgrades: world.resource::<PerPlayer<crate::workshop::TurretUpgrades>>()[p],
+        waves: Some(world.resource::<PerPlayer<Waves>>()[p].clone()),
     }
 }
 
@@ -573,6 +582,9 @@ fn load_player(world: &mut World, p: PlayerId, s: &SavedPlayer) {
     world.resource_mut::<PerPlayer<WorkerOrders>>()[p].recall = s.recall;
     world.resource_mut::<PerPlayer<Orders>>()[p] = Orders::restore(s.orders.clone(), s.last_order_id);
     world.resource_mut::<PerPlayer<crate::workshop::TurretUpgrades>>()[p] = s.turret_upgrades;
+    if let Some(w) = &s.waves {
+        world.resource_mut::<PerPlayer<Waves>>()[p] = w.clone();
+    }
     load_jobs(world, p, &s.jobs);
     let mut q = world.query_filtered::<(&mut Store, &Owner), With<crate::keep::KeepBuilding>>();
     if let Some((mut cellar, _)) = q.iter_mut(world).find(|(_, o)| o.0 == p) {
@@ -615,7 +627,7 @@ pub fn config_of(save: &SaveGame) -> Result<GameConfig, String> {
         SavedMap::Painted(d) => MapChoice::Painted(crate::maps::painted_from_digits(d).ok_or("damaged map in save file")?),
     };
     let players = (1 + save.other_players.len()).min(crate::players::MAX_PLAYERS) as u8;
-    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized(), world: save.world.sanitized(), players, creative: save.creative })
+    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized(), world: save.world.sanitized(), players, creative: save.creative, mode: save.mode })
 }
 
 /// Read a save file's JSON, upgrading it from older versions of the game.
@@ -656,9 +668,8 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
     world.insert_resource(Rng::from_state(save.rng));
     world.resource_mut::<NetIds>().resume_after(save.last_net_id);
     {
-        let mut waves = world.resource_mut::<Waves>();
-        waves.wave = save.wave;
-        waves.phase = save.phase;
+        let mut waves = world.resource_mut::<PerPlayer<Waves>>();
+        waves[PlayerId(0)] = Waves { wave: save.wave, phase: save.phase };
     }
     // Player 0's share is at the top level of the file (as in single-player saves).
     let first = SavedPlayer {
@@ -675,6 +686,7 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
         jobs: Vec::new(),
         keep_store: save.keep_store.clone(),
         turret_upgrades: save.turret_upgrades,
+        waves: None,
     };
     let players = crate::players::count(world);
     for (i, s) in std::iter::once(&first).chain(&save.other_players).enumerate().take(players) {
@@ -702,7 +714,7 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
         }
     }
     for u in &save.enemies {
-        world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), Health { hp: u.hp, max: u.max_hp }, u.archer));
+        world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), Health { hp: u.hp, max: u.max_hp }, u.archer, PlayerId(u.owner)));
     }
     for s in &save.buildings {
         let b = Building {

@@ -124,7 +124,9 @@ fn bridges_have_a_deck_parapets_and_piers_and_get_built() {
     let mut app = vs_game::build_app();
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 3000);
     // No waves while it gets built (an undefended keep falls to the first one).
-    app.world.resource_mut::<vs_game::enemy::Waves>().phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+    for (_, w) in app.world.resource_mut::<vs_game::players::PerPlayer<vs_game::enemy::Waves>>().iter_mut() {
+        w.phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+    }
     run(&mut app, 0.5);
     let (river, toward) = river_bank(&app);
     let (near, far) = {

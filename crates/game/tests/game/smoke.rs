@@ -119,7 +119,7 @@ fn waves_attack_and_turrets_fight() {
     send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Bolt), column: IVec2::new(5, 5) });
     send(&mut app, PlayerCommand::CallWave);
     run(&mut app, 8.0);
-    assert_eq!(app.world.resource::<Waves>().wave, 1);
+    assert_eq!(p0::<Waves>(&app.world).wave, 1);
 
     let keep = p0::<Keep>(&app.world).center();
     let mean_dist = |app: &mut App| -> (usize, f32) {

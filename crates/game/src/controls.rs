@@ -607,7 +607,7 @@ pub fn tool_input(
     stock: crate::players::Mine<Stockpile>,
     mut controls: ResMut<Controls>,
     mut queue: ResMut<CommandQueue>,
-    waves: Res<Waves>,
+    waves: crate::players::Mine<Waves>,
     menu: Res<Menu>,
     workers: Query<(Entity, &Position, &CharacterBody, &NetId), With<crate::military::Selectable>>,
     soldiers: Query<(), With<crate::military::Soldier>>,

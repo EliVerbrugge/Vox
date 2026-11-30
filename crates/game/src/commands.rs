@@ -173,7 +173,7 @@ pub fn apply_commands(world: &mut World) {
             PlayerCommand::CancelOrder { order } => crate::orders::cancel(world, p, order),
             PlayerCommand::TrainWorker => crate::workers::train(world, p),
             PlayerCommand::RecruitSoldier => crate::military::recruit(world, p),
-            PlayerCommand::CallWave => world.resource_mut::<crate::enemy::Waves>().start_now(),
+            PlayerCommand::CallWave => world.resource_mut::<PerPlayer<crate::enemy::Waves>>()[p].start_now(),
             PlayerCommand::SetRecall(on) => world.resource_mut::<PerPlayer<crate::workers::WorkerOrders>>()[p].recall = on,
             PlayerCommand::Trade { post, resource, buy } if owns(world, post) => crate::trade::trade(world, p, post, resource, buy),
             PlayerCommand::Research { workshop, upgrade } if owns(world, workshop) => crate::workshop::research(world, p, workshop, upgrade),

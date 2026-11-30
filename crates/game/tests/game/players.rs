@@ -113,3 +113,107 @@ fn a_multiplayer_game_saves_and_loads_every_player() {
     run(&mut loaded, 90.0);
     assert!(complete(&mut loaded, farm));
 }
+
+/// A match with waves (not creative), `players` keeps, won the given way.
+fn wave_match(players: u8, mode: vs_game::maps::MatchMode) -> App {
+    vs_game::build_app_with(&GameConfig { players, world: WorldSettings::for_players(players), mode, ..Default::default() })
+}
+
+fn waves_of(app: &App, p: u8) -> vs_game::enemy::Waves {
+    app.world.resource::<PerPlayer<vs_game::enemy::Waves>>()[PlayerId(p)].clone()
+}
+
+#[test]
+fn each_player_has_their_own_waves_coming_at_their_own_keep() {
+    use vs_game::enemy::{Enemy, WaveOf, WavePhase};
+    let mut app = wave_match(2, vs_game::maps::MatchMode::LastKeepStanding);
+    run(&mut app, 0.5);
+    // Player 1 calls their wave early; player 0 is still building.
+    send_as(&mut app, 1, PlayerCommand::CallWave);
+    run(&mut app, 8.0);
+    assert_eq!(waves_of(&app, 1).wave, 1);
+    assert_eq!(waves_of(&app, 0).wave, 0);
+    assert!(matches!(waves_of(&app, 0).phase, WavePhase::Intermission { .. }));
+    let k = keeps(&app);
+    let mut q = app.world.query::<(&WaveOf, &vs_physics::CharacterBody, &Enemy)>();
+    let enemies: Vec<_> = q.iter(&app.world).map(|(w, b, _)| (w.0, b.position)).collect();
+    assert!(!enemies.is_empty(), "player 1's wave came");
+    let d = |p: Vec3Like, k: &Keep| Vec2::new(p.x - k.base.x as f32, p.z - k.base.z as f32).length();
+    for (owner, pos) in &enemies {
+        assert_eq!(*owner, PlayerId(1));
+        // Out beyond player 1's keep, nearer it than player 0's.
+        assert!(d(*pos, &k[1]) < d(*pos, &k[0]), "spawned on player 1's side: {pos}");
+    }
+    // They march on player 1's keep.
+    let before: f32 = enemies.iter().map(|(_, p)| d(*p, &k[1])).sum::<f32>() / enemies.len() as f32;
+    run(&mut app, 25.0);
+    let mut q = app.world.query::<(&vs_physics::CharacterBody, &Enemy)>();
+    let now: Vec<f32> = q.iter(&app.world).map(|(b, _)| d(b.position, &k[1])).collect();
+    let after = now.iter().sum::<f32>() / now.len().max(1) as f32;
+    assert!(after < before - 30.0, "closing in on player 1's keep: {before:.0} -> {after:.0} blocks");
+}
+
+type Vec3Like = vs_core::glam::Vec3;
+
+#[test]
+fn the_last_keep_standing_wins() {
+    let mut app = wave_match(3, vs_game::maps::MatchMode::LastKeepStanding);
+    run(&mut app, 0.5);
+    let stats = |app: &App| app.world.resource::<PerPlayer<vs_game::stats::GameStats>>().0.clone();
+    app.world.resource_mut::<PerPlayer<Keep>>()[PlayerId(1)].hp = 0.0;
+    run(&mut app, 0.5);
+    let s = stats(&app);
+    assert!(s[1].over && !s[0].over && !s[2].over, "player 1 is out; the match goes on");
+    assert_eq!(waves_of(&app, 1).phase, vs_game::enemy::WavePhase::GameOver, "no more waves for them");
+    app.world.resource_mut::<PerPlayer<Keep>>()[PlayerId(0)].hp = 0.0;
+    run(&mut app, 0.5);
+    let s = stats(&app);
+    assert!(s.iter().all(|s| s.over), "decided");
+    assert_eq!(s.iter().map(|s| s.won).collect::<Vec<_>>(), [false, false, true], "player 2 wins");
+}
+
+#[test]
+fn coop_players_win_together_after_n_waves() {
+    use vs_game::enemy::{WavePhase, Waves};
+    let mut app = wave_match(2, vs_game::maps::MatchMode::Coop { waves: 3 });
+    run(&mut app, 0.5);
+    let set = |app: &mut App, p: u8, wave: u32| app.world.resource_mut::<PerPlayer<Waves>>()[PlayerId(p)] = Waves { wave, phase: WavePhase::Intermission { remaining: 100.0 } };
+    set(&mut app, 0, 3);
+    set(&mut app, 1, 2);
+    run(&mut app, 0.5);
+    let won = |app: &App| app.world.resource::<PerPlayer<vs_game::stats::GameStats>>().0.iter().map(|s| (s.over, s.won)).collect::<Vec<_>>();
+    assert_eq!(won(&app), [(false, false), (false, false)], "player 1 hasn't beaten wave 3 yet");
+    set(&mut app, 1, 3);
+    run(&mut app, 0.5);
+    assert_eq!(won(&app), [(true, true), (true, true)], "both win");
+}
+
+#[test]
+fn when_a_keep_falls_its_attackers_go_for_the_next_nearest() {
+    let mut app = wave_match(2, vs_game::maps::MatchMode::Survival);
+    run(&mut app, 3.0);
+    let k = keeps(&app);
+    // Follow the enemies' field from beside player 1's keep.
+    let walk = |app: &mut App| {
+        app.world.resource_mut::<vs_game::nav::Navigation>().ensure_field();
+        let nav = app.world.resource::<vs_game::nav::Navigation>();
+        let start = vs_core::glam::Vec3::new(k[1].base.x as f32 + 12.5, 0.0, k[1].base.z as f32 + 0.5);
+        let mut at = vs_core::glam::Vec3::new(start.x, nav.ground(start.x, start.z).unwrap_or(0) as f32 + 1.0, start.z);
+        for _ in 0..300 {
+            match nav.flow_step(at) {
+                Some(next) => at = next,
+                None => break,
+            }
+        }
+        at
+    };
+    let to = |p: vs_core::glam::Vec3, k: &Keep| Vec2::new(p.x - k.base.x as f32, p.z - k.base.z as f32).length();
+    let end = walk(&mut app);
+    assert!(to(end, &k[1]) < 6.0, "while it stands, enemies by player 1's keep go for it");
+    app.world.resource_mut::<PerPlayer<Keep>>()[PlayerId(1)].hp = 0.0;
+    // (The field is worked out again a slice per tick: a few seconds on this map.)
+    run(&mut app, 12.0);
+    let end = walk(&mut app);
+    let (start_d, end_d) = (to(vs_core::glam::Vec3::new(k[1].base.x as f32, 0.0, k[1].base.z as f32), &k[0]), to(end, &k[0]));
+    assert!(end_d < start_d - 150.0, "with it fallen, they head for player 0's keep: {start_d:.0} -> {end_d:.0} blocks from it");
+}

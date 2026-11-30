@@ -244,7 +244,7 @@ impl State {
 
     /// Store a save game: in the save folder, or as a download.
     fn write_save(&mut self, json: String) {
-        let wave = self.app.world.resource::<vs_game::enemy::Waves>().wave;
+        let wave = vs_game::players::mine::<vs_game::enemy::Waves>(&self.app.world).wave;
         let mins = self.app.world.resource::<vs_core::Time>().tick / (vs_game::FIXED_HZ as u64 * 60);
         if !disk::supported() {
             if let Err(e) = download(&format!("voxel-siege-wave{wave}-{mins}min.json"), &json) {
@@ -774,6 +774,8 @@ fn frame(s: &mut State) {
         let _ = el.style().set_property("display", if game_over.is_some() && !s.in_menu() { "flex" } else { "none" });
     }
     if let Some(rows) = game_over {
+        let won = vs_game::players::mine::<vs_game::stats::GameStats>(&s.app.world).won;
+        set_text("gameover-title", if won { "Victory!" } else { "The keep has fallen" });
         let html: String = rows.iter().map(|(k, v)| format!("<tr><td>{}</td><td>{}</td></tr>", escape(k), escape(v))).collect();
         if html != s.last_gameover {
             if let Some(t) = element("gameover-stats") {

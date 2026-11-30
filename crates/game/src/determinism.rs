@@ -69,8 +69,7 @@ pub fn sim_hash(world: &mut World) -> u64 {
         h.u32(k.level as u32);
         h.f32(k.upgrading.unwrap_or(-1.0));
     }
-    {
-        let w = world.resource::<Waves>();
+    for (_, w) in world.resource::<PerPlayer<Waves>>().iter() {
         h.u32(w.wave);
         match w.phase {
             WavePhase::Intermission { remaining } => {
