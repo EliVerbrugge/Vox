@@ -118,6 +118,7 @@ entity_records! {
         powered: vs_power::Powered,
         building: crate::buildings::Building,
         farm: crate::buildings::Farm,
+        forge: crate::forge::Forge,
         enemy: crate::enemy::Enemy,
         soldier: crate::military::Soldier,
         store: crate::storage::Store,
@@ -126,6 +127,7 @@ entity_records! {
         cart: crate::transport::Cart,
         boat: crate::transport::Boat,
         mount: crate::turrets::TurretMount,
+        trader: crate::markets::Trader,
         worker: crate::workers::Worker,
     }
     markers {
@@ -511,6 +513,8 @@ pub struct WorldSnapshot {
     features: crate::world::TerrainFeatures,
     forest: crate::world::Forest,
     deposits: crate::world::OreDeposits,
+    #[serde(default)]
+    markets: crate::markets::NeutralMarkets,
     doors: crate::nav::Doors,
     keep: crate::keep::Keep,
 }
@@ -533,6 +537,7 @@ impl WorldSnapshot {
             features: world.resource::<crate::world::TerrainFeatures>().clone(),
             forest: world.resource::<crate::world::Forest>().clone(),
             deposits: world.resource::<crate::world::OreDeposits>().clone(),
+            markets: world.resource::<crate::markets::NeutralMarkets>().clone(),
             doors: world.resource::<crate::nav::Doors>().clone(),
             keep: world.resource::<crate::keep::Keep>().clone(),
         }
@@ -547,6 +552,7 @@ impl WorldSnapshot {
             features: Default::default(),
             forest: Default::default(),
             deposits: Default::default(),
+            markets: Default::default(),
             doors: Default::default(),
             keep: crate::keep::Keep { base: IVec3::new(0, 30, 0), half: w.keep_half, height: w.keep_height, hp: w.keep_hp, max_hp: w.keep_hp, level: 1, upgrading: None },
         }
@@ -558,13 +564,13 @@ impl WorldSnapshot {
 pub struct ProvidedWorld(WorldSnapshot);
 
 impl ProvidedWorld {
-    pub(crate) fn into_parts(self) -> (VoxelWorld, crate::world::TerrainFeatures, crate::world::Forest, crate::world::OreDeposits) {
+    pub(crate) fn into_parts(self) -> (VoxelWorld, crate::world::TerrainFeatures, crate::world::Forest, crate::world::OreDeposits, crate::markets::NeutralMarkets) {
         let s = self.0;
         let mut vw = VoxelWorld::new();
         for (cp, c) in s.chunks {
             vw.insert_chunk(cp, c);
         }
-        (vw, s.features, s.forest, s.deposits)
+        (vw, s.features, s.forest, s.deposits, s.markets)
     }
 }
 

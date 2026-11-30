@@ -217,7 +217,7 @@ impl WorldPlugin {
     }
 
     /// Generate the world: terrain, caves and waterfalls, trees, and where the ore deposits are.
-    fn generate(&self, blocks: &Blocks, palette: &TerrainPalette) -> (VoxelWorld, TerrainFeatures, Forest, OreDeposits) {
+    fn generate(&self, blocks: &Blocks, palette: &TerrainPalette) -> (VoxelWorld, TerrainFeatures, Forest, OreDeposits, crate::markets::NeutralMarkets) {
         let mut world = VoxelWorld::new();
         let b = self.bounds;
         // Each footprint's columns are worked out once and shared by the chunks stacked on it.
@@ -248,6 +248,12 @@ impl WorldPlugin {
             (Vec::new(), Vec::new())
         };
         log::info!("{} cave entrances, {} waterfalls", caves.len(), falls.len());
+        // Neutral markets out in the wilds (generation 4 worlds; before trees, which then grow round them).
+        let markets = if self.terrain.features >= 4 && self.terrain.biomes.is_none() {
+            crate::markets::place_markets(&mut world, &self.terrain, &b, blocks)
+        } else {
+            Default::default()
+        };
         let trees = place_trees(
             &mut world,
             &self.terrain,
@@ -269,7 +275,7 @@ impl WorldPlugin {
                 gold: n.kind == OreKind::Gold,
             })
             .collect();
-        (world, TerrainFeatures { cave_entrances: caves, waterfalls: falls }, Forest { trees }, OreDeposits(deposits))
+        (world, TerrainFeatures { cave_entrances: caves, waterfalls: falls }, Forest { trees }, OreDeposits(deposits), markets)
     }
 }
 
@@ -354,7 +360,7 @@ impl Plugin for WorldPlugin {
         let b = self.bounds;
         // A mirror of a game simulated elsewhere gets that game's world instead of generating
         // it again (see `replica::build_mirror`).
-        let (world, features, forest, deposits) = match app.world.remove_resource::<crate::replica::ProvidedWorld>() {
+        let (world, features, forest, deposits, markets) = match app.world.remove_resource::<crate::replica::ProvidedWorld>() {
             Some(p) => p.into_parts(),
             None => self.generate(&blocks, &palette),
         };
@@ -364,6 +370,7 @@ impl Plugin for WorldPlugin {
         app.world.insert_resource(b);
         app.world.insert_resource(world);
         app.world.insert_resource(deposits);
+        app.world.insert_resource(markets);
         app.world.insert_resource(forest);
         // Same quads as the classic GreedyMesher (tests/meshing.rs checks), several times faster.
         app.world.insert_resource(ActiveMesher(Box::new(BinaryGreedyMesher)));

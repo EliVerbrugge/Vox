@@ -31,17 +31,17 @@ fn camps_farms_and_power() {
         vs_game::storage::add_to_keep(&mut app.world, STONE, 100);
         vs_game::storage::add_to_keep(&mut app.world, IRON, 10);
     }
-    // Windmills and blast turrets need the electricity upgrade.
+    // Windmills and frost turrets need the electricity upgrade.
     app.world.resource_mut::<vs_game::keep::Keep>().level = vs_game::keep::ELECTRICITY_LEVEL;
     run(&mut app, 0.5);
 
-    let blast = BuildingKind::Turret(TurretKind::Blast);
+    let frost = BuildingKind::Turret(TurretKind::Frost);
     let orders = [
         (BuildingKind::Farm, IVec2::new(7, 7)),
         (BuildingKind::House, IVec2::new(-7, 7)),
         (BuildingKind::Windmill, IVec2::new(7, -7)),
-        (blast, IVec2::new(9, -7)),  // in range of the windmill
-        (blast, IVec2::new(-12, 7)), // far from it
+        (frost, IVec2::new(9, -7)),  // in range of the windmill
+        (frost, IVec2::new(-12, 7)), // far from it
     ];
     let wood_before = app.world.resource::<Stockpile>().0.get(WOOD);
     for (kind, column) in orders {
@@ -57,8 +57,8 @@ fn camps_farms_and_power() {
     }
 
     // Power: the turret near the windmill runs, the far one doesn't.
-    let (near, _) = find(&mut app, blast, IVec2::new(9, -7)).unwrap();
-    let (far, _) = find(&mut app, blast, IVec2::new(-12, 7)).unwrap();
+    let (near, _) = find(&mut app, frost, IVec2::new(9, -7)).unwrap();
+    let (far, _) = find(&mut app, frost, IVec2::new(-12, 7)).unwrap();
     assert!(app.world.get::<Turret>(near).unwrap().enabled, "powered by the windmill");
     assert!(!app.world.get::<Turret>(far).unwrap().enabled, "out of range: no power");
 
@@ -112,7 +112,9 @@ fn trading_posts_swap_goods_for_gold_at_prices_that_shift_and_recover() {
     app.world.resource_mut::<vs_game::controls::Controls>().selected_building = Some(post);
     run_with_frames(&mut app, 0.1);
     let trades = app.world.resource::<vs_game::hud::HudState>().building.as_ref().expect("card shown").actions.clone();
-    assert_eq!(trades.len(), 8);
+    // (Five goods, then a trade-cart button per neutral market.)
+    let markets = app.world.resource::<vs_game::markets::NeutralMarkets>().0.len();
+    assert_eq!(trades.len(), 10 + markets);
     assert_eq!(trades[0].label, "Sell 8 🪵 wood → 1 🪙");
     assert!(trades[0].available && !trades[1].available, "wood to sell, no gold to buy with");
 
@@ -190,6 +192,6 @@ fn the_workshop_sells_turret_upgrades_for_gold_that_improve_every_turret() {
     run_with_frames(&mut app, 0.1);
     let buttons = app.world.resource::<vs_game::hud::HudState>().building.as_ref().expect("card shown").actions.clone();
     assert_eq!(buttons.len(), 3);
-    assert!(buttons[0].label.starts_with("Heavier shot 3/3") && !buttons[0].available, "{}", buttons[0].label);
-    assert!(buttons[1].label.starts_with("Better sights 1/3") && buttons[1].available, "{}", buttons[1].label);
+    assert!(buttons[0].label.starts_with("Heavier shot 3/5") && !buttons[0].available, "{}", buttons[0].label);
+    assert!(buttons[1].label.starts_with("Better sights 1/5") && buttons[1].available, "{}", buttons[1].label);
 }

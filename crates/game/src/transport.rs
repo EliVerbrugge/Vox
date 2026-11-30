@@ -193,6 +193,8 @@ fn assign_berths(time: Res<Time>, nav: Res<Navigation>, mut docks: Query<(&mut D
 }
 
 type StoreQuery<'w, 's> = Query<'w, 's, (&'static mut Store, &'static Position, &'static NetId), (Without<Cart>, Without<Boat>)>;
+/// Carts, trade carts among them.
+type CartQuery<'w, 's> = Query<'w, 's, (&'static mut Cart, &'static mut CharacterBody, &'static mut Position, &'static NetId, Option<&'static mut crate::markets::Trader>), Without<Store>>;
 
 #[allow(clippy::too_many_arguments)]
 fn cart_ai(
@@ -206,14 +208,16 @@ fn cart_ai(
     mut jobs: ResMut<Jobs>,
     mut stores: StoreQuery,
     mut demands: Query<(&mut Demand, &NetId)>,
-    mut carts: Query<(&mut Cart, &mut CharacterBody, &mut Position, &NetId), Without<Store>>,
+    mut carts: CartQuery,
+    posts: Query<(&NetId, &Building)>,
+    markets: Res<crate::markets::NeutralMarkets>,
     mut scratch: Local<Vec<Aabb>>,
 ) {
     let dt = time.fixed_dt;
     let plan_now = time.tick.is_multiple_of(PLAN_EVERY);
     let home = keep.center();
     let is_home = |p: Vec3| Vec2::new(p.x - home.x, p.z - home.z).length() <= HOME_RADIUS;
-    for (mut cart, mut body, mut position, id) in &mut carts {
+    for (mut cart, mut body, mut position, id, trader) in &mut carts {
         let cart = &mut *cart;
         let agent = id.0 as u64;
 
@@ -247,6 +251,13 @@ fn cart_ai(
             cart.leg = Leg::Idle;
             cart.path.clear();
             cart.stuck = 0.0;
+        }
+
+        // --- Trade carts: back and forth between their post and a market. ----------------------
+        if let Some(mut t) = trader
+            && trade_leg(cart, &mut t, pos, dt, &nav, &posts, &markets, &mut stores)
+        {
+            continue;
         }
 
         // --- Legs. ---------------------------------------------------------------------------
@@ -371,6 +382,81 @@ fn go(cart: &mut Cart, nav: &Navigation, from: Vec3, leg: Leg, target: Option<(i
         }
         None => cart.leg = Leg::Idle,
     }
+}
+
+
+/// A trade cart's turn: go to the market, pick up its gold, bring it to the stores nearest the
+/// trading post, and go again. Returns false if its post or market is gone (it then works as
+/// an ordinary cart).
+#[allow(clippy::too_many_arguments)]
+fn trade_leg(
+    cart: &mut Cart,
+    trader: &mut crate::markets::Trader,
+    pos: Vec3,
+    dt: f32,
+    nav: &Navigation,
+    posts: &Query<(&NetId, &Building)>,
+    markets: &crate::markets::NeutralMarkets,
+    stores: &mut StoreQuery,
+) -> bool {
+    use crate::markets::{RETRY_SECS, STOP_RADIUS, TRIP_SEARCH, trip_gold};
+    let post = posts
+        .iter()
+        .find(|(n, b)| **n == trader.post && b.kind == crate::buildings::BuildingKind::TradingPost && b.complete)
+        .map(|(_, b)| b.center());
+    let (Some(post), Some(market)) = (post, markets.0.get(trader.market as usize)) else { return false };
+    if !cart.path.is_empty() {
+        return true;
+    }
+    if trader.wait > 0.0 {
+        trader.wait -= dt;
+        return true;
+    }
+    let column = |p: Vec3| IVec2::new(p.x.floor() as i32, p.z.floor() as i32);
+    let target = if trader.outbound { column(market.center.as_vec3()) } else { column(post) };
+    let here = column(pos);
+    if (here - target).abs().max_element() <= STOP_RADIUS + 1 {
+        if trader.outbound {
+            // The market pays for the trip.
+            cart.cargo = Some((crate::resources::GOLD, trip_gold(crate::markets::distance(post, market))));
+            trader.outbound = false;
+        } else {
+            // Home: the gold goes into the stores nearest the post (lowest id first on ties).
+            if let Some((r, n)) = cart.cargo {
+                let mut order: Vec<(f32, NetId)> = stores.iter().filter(|(s, ..)| s.space_for(r) > 0).map(|(_, p, id)| (p.0.distance_squared(post), *id)).collect();
+                order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                let mut left = n;
+                for (_, id) in order {
+                    if left == 0 {
+                        break;
+                    }
+                    if let Some((mut s, ..)) = stores.iter_mut().find(|(.., i)| **i == id) {
+                        left -= s.put(r, left);
+                    }
+                }
+                cart.cargo = (left > 0).then_some((r, left));
+                if left > 0 {
+                    // Nowhere to put it yet: try again in a while.
+                    trader.wait = RETRY_SECS;
+                    return true;
+                }
+            }
+            trader.outbound = true;
+        }
+        return true;
+    }
+    match nav.find_path_within(pos, Goal::Near { column: target, radius: STOP_RADIUS, level: None }, TRIP_SEARCH) {
+        Some(p) if !p.is_empty() => {
+            cart.path = p;
+            trader.blocked = false;
+        }
+        _ => {
+            // No road (a river in the way?): look again later.
+            trader.blocked = true;
+            trader.wait = RETRY_SECS;
+        }
+    }
+    true
 }
 
 fn release(cart: &mut Cart, jobs: &mut Jobs) {

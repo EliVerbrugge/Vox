@@ -10,7 +10,7 @@ use vs_voxel::VoxelWorld;
 
 use crate::SimSet;
 
-use crate::resources::{IRON, STONE, WOOD};
+use crate::resources::{BARS, IRON, STONE, WOOD};
 use crate::world::Blocks;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -40,7 +40,8 @@ impl TurretKind {
     pub fn cost(self) -> Cost {
         match self {
             TurretKind::Frost => Cost::of(&[(STONE, 10), (WOOD, 10)]),
-            TurretKind::Blast => Cost::of(&[(STONE, 12), (WOOD, 10), (IRON, 3)]),
+            // (Its shells need forged metal: keep level 4 and a blacksmith.)
+            TurretKind::Blast => Cost::of(&[(STONE, 12), (WOOD, 10), (IRON, 2), (BARS, 3)]),
             TurretKind::Sniper => Cost::of(&[(STONE, 15), (WOOD, 10), (IRON, 4)]),
             TurretKind::Bolt => Cost::of(&[(STONE, 8), (WOOD, 8)]),
         }

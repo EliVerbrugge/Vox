@@ -108,6 +108,12 @@ pub fn sim_hash(world: &mut World) -> u64 {
                 h.u32(r.0 as u32);
                 h.u32(n);
             }
+            WorkJob::Smith(p) => {
+                h.u32(0x5317);
+                h.i32(p.x);
+                h.i32(p.y);
+                h.i32(p.z);
+            }
         }
     }
     // Where goods are stored, and what demands still need.

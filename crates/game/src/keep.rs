@@ -1,6 +1,6 @@
 //! The keep: the player's heart. Workers deliver resources to it; if it falls, the game is lost.
 //! It can be upgraded; each level unlocks more of the game (level 2: electricity, level 3:
-//! logistics).
+//! logistics, level 4: industry and commerce).
 
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec3, Vec3};
@@ -14,11 +14,13 @@ use crate::storage::{Demand, DemandAction, Store};
 use crate::world::{Blocks, WorldBounds};
 
 /// Highest keep level.
-pub const MAX_LEVEL: u8 = 3;
+pub const MAX_LEVEL: u8 = 4;
 /// Keep level that unlocks windmills and powered turrets.
 pub const ELECTRICITY_LEVEL: u8 = 2;
 /// Keep level that unlocks cart depots, docks and boats.
 pub const LOGISTICS_LEVEL: u8 = 3;
+/// Keep level that unlocks the blacksmith (metal bars), blast turrets and trade carts.
+pub const INDUSTRY_LEVEL: u8 = 4;
 pub const UPGRADE_SECS: f32 = 45.0;
 const UPGRADE_HP: f32 = 100.0;
 
@@ -40,8 +42,9 @@ pub struct Keep {
 /// What upgrading the keep to `level` costs, and what it unlocks (`None` past the top level).
 pub fn upgrade_to(level: u8) -> Option<(Cost, &'static str)> {
     match level {
-        2 => Some((Cost::of(&[(STONE, 40), (WOOD, 30), (IRON, 8)]), "Unlocks electricity and trade: windmills, powered turrets (frost, blast, sniper), trading posts and the tinkerer's workshop")),
+        2 => Some((Cost::of(&[(STONE, 40), (WOOD, 30), (IRON, 8)]), "Unlocks electricity and trade: windmills, powered turrets (frost, sniper), trading posts and the tinkerer's workshop")),
         3 => Some((Cost::of(&[(STONE, 60), (WOOD, 60), (IRON, 12), (GOLD, 4)]), "Unlocks logistics: cart depots, docks and boats")),
+        4 => Some((Cost::of(&[(STONE, 80), (WOOD, 80), (IRON, 20), (GOLD, 10)]), "Unlocks industry and commerce: the blacksmith (metal bars), blast turrets, more turret upgrades, and trade carts to the markets")),
         _ => None,
     }
 }
@@ -125,6 +128,12 @@ impl Keep {
                 for dy in 1..3 {
                     out.push((IVec3::new(x, self.height + dy, z), b.planks));
                 }
+            }
+        }
+        if self.level >= INDUSTRY_LEVEL {
+            // A smokestack of dark brick on one corner tower: the keep runs the forges.
+            for dy in 1..4 {
+                out.push((IVec3::new(h, self.height + t + dy, h), b.dark_bricks));
             }
         }
         out.into_iter().map(|(p, id)| (self.base + p, id)).collect()

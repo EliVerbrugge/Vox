@@ -80,8 +80,8 @@ fn current_world_generation_is_pinned() {
     assert_eq!(fp, CURRENT, "terrain generation 4 changed: once released, existing saves would break (fingerprint {fp:#x})");
 }
 
-/// Recorded for generation 4 (mesas, rock bridges, lakes). Never change it once released.
-const CURRENT: u64 = 0x3f121db66f1352b;
+/// Recorded for generation 4 (mesas, rock bridges, lakes, neutral markets). Never change it once released.
+const CURRENT: u64 = 0x8fedfc9b4cf52541;
 
 #[test]
 fn generation_4_has_mesas_caprock_rock_bridges_rivers_and_lakes() {

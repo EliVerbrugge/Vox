@@ -43,6 +43,8 @@ pub enum WorkJob {
     Harvest(IVec3),
     /// Carry this much of a resource from storage to the demand with this id.
     Supply(NetId, ResourceId, u32),
+    /// Forge a bar at the blacksmith whose footprint starts at this corner.
+    Smith(IVec3),
 }
 
 /// The job board plus the set of voxels already designated (so designations don't duplicate).
@@ -68,8 +70,8 @@ fn job_key(job: &WorkJob, forest: &Forest) -> IVec3 {
     match *job {
         WorkJob::Dig(p) | WorkJob::Build(p, _) | WorkJob::Construct(p, _) | WorkJob::Harvest(p) => p,
         WorkJob::Chop(i) => forest.trees[i].base,
-        // Supply trips don't occupy a voxel.
-        WorkJob::Supply(..) => IVec3::MIN,
+        // Supply trips and forging don't occupy a voxel.
+        WorkJob::Supply(..) | WorkJob::Smith(_) => IVec3::MIN,
     }
 }
 
@@ -843,6 +845,7 @@ pub struct WorkerContext<'w, 's> {
     fx: ResMut<'w, Effects>,
     keep: Res<'w, crate::keep::Keep>,
     demands: Query<'w, 's, (&'static mut Demand, &'static NetId)>,
+    forges: Query<'w, 's, (&'static Building, &'static mut crate::forge::Forge, &'static NetId)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1262,6 +1265,21 @@ pub(crate) fn worker_ai(
                             jobs.reserved.remove(&origin);
                             w.task = Task::Idle;
                         }
+                        WorkJob::Smith(origin) => {
+                            // A bar into the blacksmith's store (or, if that is full, carried off).
+                            if let Some((_, mut forge, fid)) = ctx.forges.iter_mut().find(|(b, ..)| b.origin == origin)
+                                && forge.ore > 0
+                            {
+                                forge.ore -= 1;
+                                let fid = *fid;
+                                let kept = stores.iter_mut().find(|(.., n)| **n == fid).map_or(0, |(mut s, ..)| s.put(crate::resources::BARS, 1));
+                                if kept == 0 {
+                                    w.carrying = Some((crate::resources::BARS, 1));
+                                }
+                            }
+                            jobs.board.complete(id);
+                            w.task = Task::Idle;
+                        }
                         WorkJob::Supply(demand, r, n) => {
                             let carried = w.carrying.filter(|c| c.0 == r).map_or(0, |c| c.1);
                             let group = jobs.board.get(id).map_or(0, |j| j.group);
@@ -1367,7 +1385,7 @@ impl DigTops {
 fn job_ready(job: &WorkJob, group: u32, world: &VoxelWorld, reg: &BlockRegistry, stock: &Stockpile, stored: &vs_economy::Stock, dig_tops: &DigTops, blocks: &Blocks) -> bool {
     match *job {
         WorkJob::Dig(p) => dig_tops.ready(p, group),
-        WorkJob::Chop(_) | WorkJob::Harvest(_) => true,
+        WorkJob::Chop(_) | WorkJob::Harvest(_) | WorkJob::Smith(_) => true,
         WorkJob::Construct(p, _) => supported(world, reg, p),
         WorkJob::Build(p, b) => {
             let (r, n) = blocks.build_cost(b);
@@ -1383,6 +1401,7 @@ fn work_time(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry) -> f32 {
         WorkJob::Chop(_) | WorkJob::Harvest(_) => 3.0,
         WorkJob::Build(..) | WorkJob::Construct(..) => 1.0,
         WorkJob::Supply(..) => 0.3,
+        WorkJob::Smith(_) => crate::forge::FORGE_SECS,
     }
 }
 
@@ -1431,6 +1450,8 @@ fn task_goal(
             WorkJob::Build(p, _) | WorkJob::Construct(p, _) => Some(Goal::Reach { block: p, beside: true }),
             // Stand on the crop beds.
             WorkJob::Harvest(origin) => Some(Goal::Reach { block: origin + IVec3::new(1, 0, 1), beside: false }),
+            // At the anvil.
+            WorkJob::Smith(origin) => Some(Goal::Reach { block: crate::forge::anvil(origin), beside: false }),
             WorkJob::Supply(d, ..) => sites.get(&d).map(|&(site, radius)| Goal::Near { column: IVec2::new(site.x, site.z), radius, level: None }),
         },
     }
@@ -1447,6 +1468,7 @@ fn validate_jobs(
     mut jobs: ResMut<Jobs>,
     farms: Query<&Building, With<Farm>>,
     demands: Query<&NetId, With<Demand>>,
+    forges: Query<(&Building, &crate::forge::Forge)>,
 ) {
     if !time.tick.is_multiple_of(15) {
         return;
@@ -1462,6 +1484,7 @@ fn validate_jobs(
             WorkJob::Chop(i) => !forest.trees[i].standing(&world, blocks.log),
             WorkJob::Build(p, _) | WorkJob::Construct(p, _) => !replaceable(&world, &reg, &blocks, p),
             WorkJob::Harvest(origin) => !farms.iter().any(|b| b.origin == origin && b.complete),
+            WorkJob::Smith(origin) => !forges.iter().any(|(b, f)| b.origin == origin && b.complete && f.assigned > 0),
             WorkJob::Supply(d, ..) => !demands.iter().any(|id| *id == d),
         })
         .map(|(id, _)| id)

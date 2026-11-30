@@ -226,6 +226,9 @@ struct SavedCart {
     id: u32,
     pos: F3,
     cargo: Option<(u8, u32)>,
+    /// A trade cart's post and market (0.6.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trader: Option<crate::markets::Trader>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -281,6 +284,7 @@ enum SavedWork {
     Construct(P3, u16),
     Harvest(P3),
     Supply(u32, u8, u32),
+    Smith(P3),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -326,6 +330,9 @@ struct SavedBuilding {
     /// A turret ruin waiting to be rebuilt or cleared.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     ruined: bool,
+    /// A blacksmith's smiths, iron on hand and order (0.6.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forge: Option<crate::forge::Forge>,
 }
 
 fn p3(p: IVec3) -> P3 {
@@ -363,6 +370,7 @@ pub fn save(world: &mut World) -> SaveGame {
             WorkJob::Construct(p, b) => SavedWork::Construct(p3(p), b.0),
             WorkJob::Harvest(p) => SavedWork::Harvest(p3(p)),
             WorkJob::Supply(d, r, n) => SavedWork::Supply(d.0, r.0, n),
+            WorkJob::Smith(p) => SavedWork::Smith(p3(p)),
         },
         site: f3(j.site),
     });
@@ -419,10 +427,10 @@ pub fn save(world: &mut World) -> SaveGame {
     save.soldiers = q.iter(world).map(|(id, body, h, s)| SavedUnit { guard: s.guard.map(f3), ..unit(id, body, h) }).collect();
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Enemy)>();
     save.enemies = q.iter(world).map(|(id, body, h, e)| SavedUnit { archer: e.ranged, ..unit(id, body, h) }).collect();
-    let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>, Has<crate::turrets::Ruin>)>();
+    let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>, Has<crate::turrets::Ruin>, Option<&crate::forge::Forge>)>();
     save.buildings = q
         .iter(world)
-        .map(|(id, b, farm, store, ruined)| SavedBuilding {
+        .map(|(id, b, farm, store, ruined, forge)| SavedBuilding {
             id: id.0,
             kind: b.kind,
             origin: p3(b.origin),
@@ -432,6 +440,7 @@ pub fn save(world: &mut World) -> SaveGame {
             supplied: b.supplied,
             store: store.map(store_items),
             ruined,
+            forge: forge.cloned(),
         })
         .collect();
     // Query order is storage order; sort so equal games give equal files.
@@ -455,8 +464,8 @@ pub fn save(world: &mut World) -> SaveGame {
         })
         .collect();
     save.demands.sort_by_key(|d| d.id);
-    let mut q = world.query::<(&NetId, &CharacterBody, &crate::transport::Cart)>();
-    save.carts = q.iter(world).map(|(id, b, c)| SavedCart { id: id.0, pos: f3(b.position), cargo: c.cargo.map(|(r, n)| (r.0, n)) }).collect();
+    let mut q = world.query::<(&NetId, &CharacterBody, &crate::transport::Cart, Option<&crate::markets::Trader>)>();
+    save.carts = q.iter(world).map(|(id, b, c, t)| SavedCart { id: id.0, pos: f3(b.position), cargo: c.cargo.map(|(r, n)| (r.0, n)), trader: t.cloned() }).collect();
     save.carts.sort_by_key(|c| c.id);
     let mut q = world.query::<(&NetId, &Position, &crate::transport::Boat)>();
     save.boats = q.iter(world).map(|(id, p, b)| SavedBoat { id: id.0, pos: f3(p.0), cargo: stock_items(&b.cargo) }).collect();
@@ -543,6 +552,7 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
                 SavedWork::Construct(p, b) => WorkJob::Construct(iv(p), BlockId(b)),
                 SavedWork::Harvest(p) => WorkJob::Harvest(iv(p)),
                 SavedWork::Supply(d, r, n) => WorkJob::Supply(NetId(d), ResourceId(r as _), n),
+                SavedWork::Smith(p) => WorkJob::Smith(iv(p)),
             };
             board.post_in(j.group, work, v3(j.site));
         }
@@ -595,6 +605,9 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
         if let (Some(items), Some(mut store)) = (&s.store, world.get_mut::<Store>(e)) {
             store.items = items_stock(items);
         }
+        if let (Some(saved), Some(mut forge)) = (&s.forge, world.get_mut::<crate::forge::Forge>(e)) {
+            *forge = saved.clone();
+        }
     }
     {
         let mut q = world.query_filtered::<&mut Store, With<crate::keep::KeepBuilding>>();
@@ -616,7 +629,11 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
         ));
     }
     for c in &save.carts {
-        crate::transport::spawn_cart(world, NetId(c.id), v3(c.pos), c.cargo.map(|(r, n)| (ResourceId(r as _), n)));
+        let cargo = c.cargo.map(|(r, n)| (ResourceId(r as _), n));
+        match &c.trader {
+            Some(t) => crate::markets::spawn_trader(world, NetId(c.id), v3(c.pos), cargo, t.clone()),
+            None => crate::transport::spawn_cart(world, NetId(c.id), v3(c.pos), cargo),
+        }
     }
     world.resource_mut::<crate::water::WaterSim>().active = save.water.iter().map(|&[x, y, z]| (x, y, z)).collect();
     world.insert_resource(save.market.clone());

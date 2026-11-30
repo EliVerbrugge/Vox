@@ -1,4 +1,4 @@
-//! Minimap: a small top-down picture of the world plus markers (keep, ore deposits, units,
+//! Minimap: a small top-down picture of the world plus markers (keep, ore deposits, markets, units,
 //! enemies, the camera's view). Presentation only; the web layer draws it.
 
 #![allow(clippy::disallowed_methods)] // presentation only: not simulation state
@@ -34,6 +34,8 @@ pub enum MarkerKind {
     Cart,
     Boat,
     Spawn,
+    /// A neutral market.
+    Market,
 }
 
 /// A point on the minimap, in 0..1 map coordinates (x right, y down = +z).
@@ -92,6 +94,7 @@ fn update_minimap(
     reg: Res<BlockRegistry>,
     blocks: Res<Blocks>,
     deposits: Res<OreDeposits>,
+    markets: Res<crate::markets::NeutralMarkets>,
     keep: Res<Keep>,
     bounds: Res<WorldBounds>,
     camera: Res<RtsCamera>,
@@ -129,6 +132,9 @@ fn update_minimap(
     }
     for p in &boats {
         markers.push(Marker { kind: MarkerKind::Boat, at: m.to_map(p.0) });
+    }
+    for mk in &markets.0 {
+        markers.push(Marker { kind: MarkerKind::Market, at: m.to_map(mk.center.as_vec3()) });
     }
     for c in crate::enemy::spawn_corners(&bounds) {
         markers.push(Marker { kind: MarkerKind::Spawn, at: m.to_map(Vec3::new(c.x, 0.0, c.y)) });

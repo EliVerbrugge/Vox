@@ -46,6 +46,8 @@ pub enum BuildingKind {
     Workshop,
     /// Lights up the ground around it at night; needs power.
     Lamp,
+    /// Smiths forge metal bars from iron and wood (keep level 4).
+    Blacksmith,
 }
 
 impl BuildingKind {
@@ -63,6 +65,7 @@ impl BuildingKind {
             Self::TradingPost => "Trading post",
             Self::Workshop => "Tinkerer's workshop",
             Self::Lamp => "Lamp post",
+            Self::Blacksmith => "Blacksmith",
         }
     }
 
@@ -83,6 +86,7 @@ impl BuildingKind {
             Self::Turret(TurretKind::Bolt) => "🏹",
             Self::Workshop => "🔧",
             Self::Lamp => "💡",
+            Self::Blacksmith => "🔨",
         }
     }
 
@@ -100,9 +104,10 @@ impl BuildingKind {
             Self::CartDepot => "Builds carts: 40 goods per trip, hauled automatically",
             Self::Dock => "On the shore: stores goods; builds boats that ferry 200 at a time",
             Self::House => "Room for 5 more workers or soldiers",
-            Self::TradingPost => "Merchants buy and sell wood, stone, food and iron for gold",
-            Self::Workshop => "Buy turret upgrades with gold: damage, range and fire rate",
+            Self::TradingPost => "Merchants buy and sell wood, stone, food, iron and metal bars for gold",
+            Self::Workshop => "Buy turret upgrades with gold (the top levels with metal bars): damage, range and fire rate",
             Self::Lamp => "Lights up the night around it; needs power",
+            Self::Blacksmith => "Assign smiths to forge metal bars from iron and wood",
         }
     }
 
@@ -120,6 +125,7 @@ impl BuildingKind {
             Self::TradingPost => Cost::of(&[(WOOD, 40), (STONE, 15)]),
             Self::Workshop => Cost::of(&[(WOOD, 30), (STONE, 20), (IRON, 4)]),
             Self::Lamp => Cost::of(&[(WOOD, 4), (IRON, 1)]),
+            Self::Blacksmith => Cost::of(&[(WOOD, 40), (STONE, 30), (IRON, 6)]),
         }
     }
 
@@ -132,6 +138,7 @@ impl BuildingKind {
     pub fn keep_level(self) -> u8 {
         match self {
             Self::Windmill | Self::TradingPost | Self::Workshop | Self::Lamp => crate::keep::ELECTRICITY_LEVEL,
+            Self::Blacksmith | Self::Turret(TurretKind::Blast) => crate::keep::INDUSTRY_LEVEL,
             Self::Turret(k) if k.power_need() > 0.0 => crate::keep::ELECTRICITY_LEVEL,
             Self::CartDepot | Self::Dock => crate::keep::LOGISTICS_LEVEL,
             _ => 1,
@@ -145,7 +152,7 @@ impl BuildingKind {
             Self::Farm => IVec2::new(4, 4),
             Self::Windmill | Self::Turret(_) | Self::Pallet | Self::Lamp => IVec2::ONE,
             Self::CartDepot | Self::Dock | Self::Workshop => IVec2::new(2, 2),
-            Self::House => IVec2::new(3, 3),
+            Self::House | Self::Blacksmith => IVec2::new(3, 3),
         }
     }
 
@@ -231,6 +238,29 @@ impl BuildingKind {
                 }
                 for x in 0..3 {
                     out.push((IVec3::new(x, 3, 1), b.roof_tiles));
+                }
+            }
+            Self::Blacksmith => {
+                // An open-fronted smithy: a brick forge along the back with a chimney in one corner,
+                // two timber posts at the front, a plank roof over the front two rows. The middle
+                // of the floor stays open: the smith works there.
+                for (x, z) in [(0, 0), (2, 0)] {
+                    for y in 0..2 {
+                        out.push((IVec3::new(x, y, z), b.beam));
+                    }
+                }
+                for x in 0..2 {
+                    for y in 0..2 {
+                        out.push((IVec3::new(x, y, 2), b.dark_bricks));
+                    }
+                }
+                for y in 0..4 {
+                    out.push((IVec3::new(2, y, 2), b.dark_bricks));
+                }
+                for z in 0..2 {
+                    for x in 0..3 {
+                        out.push((IVec3::new(x, 2, z), b.dark_planks));
+                    }
                 }
             }
             Self::TradingPost => {
@@ -652,6 +682,9 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building) {
         }
         // Houses only count (see `population_cap`).
         BuildingKind::House => {}
+        BuildingKind::Blacksmith => {
+            ent.insert((crate::forge::Forge::default(), crate::forge::forge_store(half), Position(center)));
+        }
         // Trading and upgrades happen through commands (see `trade.rs`, `workshop.rs`).
         BuildingKind::TradingPost | BuildingKind::Workshop => {}
         BuildingKind::Lamp => {

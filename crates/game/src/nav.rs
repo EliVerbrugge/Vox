@@ -61,6 +61,12 @@ impl Navigation {
     /// Walking path (workers, soldiers, carts) from a body's feet to `goal`, as world-space
     /// waypoints. It never wades into water: rivers need a bridge.
     pub fn find_path(&self, from: Vec3, goal: Goal) -> Option<Vec<Vec3>> {
+        self.find_path_within(from, goal, MAX_EXPANDED)
+    }
+
+    /// [`Navigation::find_path`] with its own search budget (`max_expanded` nodes), for long
+    /// trips across the map (trade carts).
+    pub fn find_path_within(&self, from: Vec3, goal: Goal, max_expanded: usize) -> Option<Vec<Vec3>> {
         let g = &self.graph;
         let start = g.node_under(from)?;
         let (target, radius) = match goal {
@@ -87,7 +93,7 @@ impl Navigation {
             let d = ((g.node_column(n) - target).abs() - IVec2::splat(radius)).max(IVec2::ZERO).as_vec2();
             d.max_element() + (std::f32::consts::SQRT_2 - 1.0) * d.min_element()
         };
-        let nodes = astar(&view, start, &is_goal, &heuristic, MAX_EXPANDED)?;
+        let nodes = astar(&view, start, &is_goal, &heuristic, max_expanded)?;
         Some(nodes.into_iter().skip(1).map(|n| view.position(n)).collect())
     }
 

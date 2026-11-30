@@ -1,6 +1,6 @@
 //! The tinkerer's workshop: turret upgrades bought with gold. Each upgrade is one of three
-//! tracks (damage, range, fire rate), three levels each, and improves every turret at once,
-//! built or yet to be built.
+//! tracks (damage, range, fire rate), five levels each, and improves every turret at once,
+//! built or yet to be built. Levels 4 and 5 need forged metal bars (keep level 4).
 
 use bevy_ecs::prelude::*;
 use vs_combat::{Turret, TurretStats};
@@ -9,7 +9,7 @@ use vs_economy::Cost;
 
 use crate::SimSet;
 use crate::buildings::{Building, BuildingKind};
-use crate::resources::{GOLD, IRON, Stockpile};
+use crate::resources::{BARS, GOLD, IRON, Stockpile};
 use crate::turrets::{TurretKind, TurretMount};
 
 /// An upgrade track.
@@ -25,7 +25,9 @@ pub enum Upgrade {
 
 impl Upgrade {
     pub const ALL: [Upgrade; 3] = [Upgrade::Damage, Upgrade::Range, Upgrade::FireRate];
-    pub const MAX_LEVEL: u8 = 3;
+    pub const MAX_LEVEL: u8 = 5;
+    /// Levels above this need the keep at [`crate::keep::INDUSTRY_LEVEL`] (they cost bars).
+    pub const IRON_LEVELS: u8 = 3;
 
     pub fn name(self) -> &'static str {
         match self {
@@ -43,13 +45,20 @@ impl Upgrade {
         }
     }
 
-    /// What reaching `level` (1..=3) costs.
+    /// What reaching `level` (1..=5) costs.
     pub fn cost(self, level: u8) -> Cost {
         match level {
             1 => Cost::of(&[(GOLD, 3)]),
             2 => Cost::of(&[(GOLD, 6), (IRON, 2)]),
-            _ => Cost::of(&[(GOLD, 10), (IRON, 4)]),
+            3 => Cost::of(&[(GOLD, 10), (IRON, 4)]),
+            4 => Cost::of(&[(GOLD, 14), (BARS, 4)]),
+            _ => Cost::of(&[(GOLD, 20), (BARS, 8)]),
         }
+    }
+
+    /// Keep level needed to buy `level`.
+    pub fn keep_level(level: u8) -> u8 {
+        if level > Self::IRON_LEVELS { crate::keep::INDUSTRY_LEVEL } else { 1 }
     }
 }
 
@@ -122,7 +131,7 @@ pub fn research(world: &mut World, workshop: NetId, upgrade: Upgrade) {
         q.iter(world).any(|(n, b)| *n == workshop && b.kind == BuildingKind::Workshop && b.complete)
     };
     let level = world.resource::<TurretUpgrades>().level(upgrade);
-    if !ok || level >= Upgrade::MAX_LEVEL {
+    if !ok || level >= Upgrade::MAX_LEVEL || world.resource::<crate::keep::Keep>().level < Upgrade::keep_level(level + 1) {
         return;
     }
     let cost = upgrade.cost(level + 1);

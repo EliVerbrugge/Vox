@@ -1609,11 +1609,12 @@ fn draw_minimap(s: &mut State) {
         MarkerKind::Cart => ("#c08a50", 3.0),
         MarkerKind::Boat => ("#ffffff", 3.5),
         MarkerKind::Spawn => ("#ff3030", 6.0),
+        MarkerKind::Market => ("#3ee07a", 5.5),
         MarkerKind::Iron => ("#d9825b", 4.5),
         MarkerKind::Gold => ("#ffd21f", 4.5),
         MarkerKind::Keep => ("#ffffff", 5.0),
     };
-    let order = [MarkerKind::Spawn, MarkerKind::Worker, MarkerKind::Cart, MarkerKind::Boat, MarkerKind::Soldier, MarkerKind::Enemy, MarkerKind::Iron, MarkerKind::Gold, MarkerKind::Keep];
+    let order = [MarkerKind::Spawn, MarkerKind::Market, MarkerKind::Worker, MarkerKind::Cart, MarkerKind::Boat, MarkerKind::Soldier, MarkerKind::Enemy, MarkerKind::Iron, MarkerKind::Gold, MarkerKind::Keep];
     for kind in order {
         let (color, r) = style(kind);
         ctx.set_fill_style_str(color);
@@ -1621,7 +1622,7 @@ fn draw_minimap(s: &mut State) {
         for m in map.markers.iter().filter(|m| m.kind == kind) {
             let (x, y) = (m.at[0] as f64 * w, m.at[1] as f64 * h);
             ctx.begin_path();
-            if matches!(kind, MarkerKind::Iron | MarkerKind::Gold | MarkerKind::Keep | MarkerKind::Spawn) {
+            if matches!(kind, MarkerKind::Iron | MarkerKind::Gold | MarkerKind::Keep | MarkerKind::Spawn | MarkerKind::Market) {
                 // Diamonds for places, dots for units.
                 ctx.move_to(x, y - r);
                 ctx.line_to(x + r, y);

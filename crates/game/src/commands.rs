@@ -83,6 +83,10 @@ pub enum PlayerCommand {
     Trade { post: NetId, resource: vs_economy::ResourceId, buy: bool },
     /// Buy the next level of a turret upgrade at a tinkerer's workshop.
     Research { workshop: NetId, upgrade: crate::workshop::Upgrade },
+    /// One more (`delta` 1) or one fewer (-1) smith at a blacksmith.
+    AdjustSmiths { building: NetId, delta: i8 },
+    /// Order a trade cart at a trading post, for the neutral market with this index.
+    SendTradeCart { post: NetId, market: u8 },
 }
 
 #[derive(Resource, Debug, Default)]
@@ -143,6 +147,8 @@ pub fn apply_commands(world: &mut World) {
             PlayerCommand::SetRecall(on) => world.resource_mut::<crate::workers::WorkerOrders>().recall = on,
             PlayerCommand::Trade { post, resource, buy } => crate::trade::trade(world, post, resource, buy),
             PlayerCommand::Research { workshop, upgrade } => crate::workshop::research(world, workshop, upgrade),
+            PlayerCommand::AdjustSmiths { building, delta } => crate::forge::adjust_smiths(world, building, delta),
+            PlayerCommand::SendTradeCart { post, market } => crate::markets::send_cart(world, post, market),
         }
     }
 }

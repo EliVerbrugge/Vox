@@ -128,7 +128,7 @@ pub struct Column {
     /// Part of an ore deposit: the top few blocks are this ore.
     pub ore: Option<OreKind>,
     /// Rock floating above the ground here, `lo..=hi` (generation 4): a mesa's caprock jutting
-    /// out over its cliff, or the span of a stone arch. There is air between it and `height`.
+    /// out over its cliff, or a rock bridge. There is air between it and `height`.
     pub band: Option<(i32, i32)>,
     /// Mesa rock: coloured in horizontal bands (generation 4).
     pub strata: bool,

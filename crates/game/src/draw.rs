@@ -174,6 +174,8 @@ fn draw_jobs(mesh: Res<UnitMesh>, jobs: Res<Jobs>, forest: Res<Forest>, mut rq: 
             WorkJob::Build(p, _) => ghost(&mut rq, m, p),
             // (Building blocks are drawn from the blueprint itself, see `draw_blueprints`.)
             WorkJob::Construct(..) => {}
+            // Smiths at work show at the anvil.
+            WorkJob::Smith(_) => {}
             WorkJob::Harvest(origin) => {
                 let marker = origin.as_vec3() + Vec3::new(2.0, 2.6, 2.0);
                 cube(&mut rq, m, marker, Vec3::splat(0.45), Quat::IDENTITY, [1.0, 0.85, 0.3, 1.0]);

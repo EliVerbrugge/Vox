@@ -455,8 +455,8 @@ fn second_keep_upgrade_unlocks_logistics() {
     run(&mut app, 50.0);
     let keep = app.world.resource::<Keep>().clone();
     assert_eq!(keep.level, LOGISTICS_LEVEL);
-    assert_eq!(keep.level, MAX_LEVEL);
-    assert!(keep.next_upgrade().is_none(), "fully upgraded");
+    assert!(keep.next_upgrade().is_some_and(|(_, unlocks)| unlocks.contains("industry")), "next up: industry");
+    assert_eq!(MAX_LEVEL, vs_game::keep::INDUSTRY_LEVEL);
     let planks = app.world.resource::<Blocks>().planks;
     assert_eq!(app.world.resource::<VoxelWorld>().get(keep.base + IVec3::new(0, keep.height + 1, keep.half)), planks, "lookout posts built");
 
@@ -722,8 +722,8 @@ fn the_keep_houses_ten_and_houses_make_room_for_more() {
 fn the_tech_tree_lists_every_unlock_once_at_its_keep_level() {
     use vs_game::controls::Tool;
     let tiers = vs_game::tech::tiers();
-    assert_eq!(tiers.iter().map(|t| t.level).collect::<Vec<_>>(), [1, 2, 3]);
-    assert!(tiers[0].cost.is_none() && tiers[1].cost.is_some() && tiers[2].cost.is_some(), "upgrades cost something");
+    assert_eq!(tiers.iter().map(|t| t.level).collect::<Vec<_>>(), [1, 2, 3, 4]);
+    assert!(tiers[0].cost.is_none() && tiers[1..].iter().all(|t| t.cost.is_some()), "upgrades cost something");
     for t in Tool::ALL.iter().filter(|t| **t != Tool::Select) {
         let at: Vec<u8> = tiers.iter().filter(|tier| tier.unlocks.iter().any(|u| u.name == t.name())).map(|tier| tier.level).collect();
         let want = match t {
@@ -733,6 +733,7 @@ fn the_tech_tree_lists_every_unlock_once_at_its_keep_level() {
         assert_eq!(at, [want], "{} is listed once, at keep level {want}", t.name());
     }
     assert!(tiers[0].unlocks.iter().any(|u| u.name == "Workers") && tiers[2].unlocks.iter().any(|u| u.name == "Boats"));
+    assert!(tiers[3].unlocks.iter().any(|u| u.name == "Trade carts") && tiers[3].unlocks.iter().any(|u| u.name == "Blacksmith"));
 }
 
 #[test]

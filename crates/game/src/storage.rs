@@ -124,6 +124,10 @@ pub enum DemandAction {
     BuildBoat(u32),
     /// Repair the turret (building) with this id: its damage is cleared.
     Repair(u32),
+    /// A batch of iron and wood for the blacksmith with this id.
+    Smelt(u32),
+    /// A trade cart at the trading post with this id, for the market with this index.
+    BuildTradeCart(u32, u8),
 }
 
 impl DemandAction {
@@ -136,6 +140,8 @@ impl DemandAction {
             DemandAction::BuildCart(_) => "Build cart",
             DemandAction::BuildBoat(_) => "Build boat",
             DemandAction::Repair(_) => "Repair",
+            DemandAction::Smelt(_) => "Iron and wood for the forge",
+            DemandAction::BuildTradeCart(..) => "Build trade cart",
         }
     }
 }
@@ -325,6 +331,8 @@ fn fulfil_demands(world: &mut World) {
             DemandAction::BuildCart(depot) => crate::transport::cart_built(world, NetId(depot)),
             DemandAction::BuildBoat(dock) => crate::transport::boat_built(world, NetId(dock)),
             DemandAction::Repair(id) => crate::turrets::repaired(world, NetId(id)),
+            DemandAction::Smelt(id) => crate::forge::batch_delivered(world, NetId(id)),
+            DemandAction::BuildTradeCart(post, market) => crate::markets::trade_cart_built(world, NetId(post), market),
         }
     }
 }

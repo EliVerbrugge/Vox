@@ -1,5 +1,6 @@
 //! Trading posts: travelling merchants buy and sell goods for gold at any finished trading
-//! post, on the spot (no hauling). Every trade is for one gold. Selling the same good again
+//! post, on the spot (no hauling). Every trade is for one gold (metal bars: a pack of them for
+//! several). Selling the same good again
 //! and again makes merchants want more of it per gold; buying it makes them give less. Prices
 //! drift back to normal over time.
 
@@ -9,12 +10,12 @@ use vs_economy::ResourceId;
 
 use crate::SimSet;
 use crate::buildings::{Building, BuildingKind};
-use crate::resources::{FOOD, GOLD, IRON, STONE, Stockpile, WOOD};
+use crate::resources::{BARS, FOOD, GOLD, IRON, STONE, Stockpile, WOOD};
 use crate::storage::Store;
 
-/// Goods merchants deal in: how many they want for one gold, and how many they give for one,
-/// at normal prices.
-pub const GOODS: [(ResourceId, u32, u32); 4] = [(WOOD, 8, 5), (STONE, 8, 5), (FOOD, 5, 3), (IRON, 3, 2)];
+/// Goods merchants deal in: how many they want and how many they give for one trade, at normal
+/// prices, and the gold a trade is for.
+pub const GOODS: [(ResourceId, u32, u32, u32); 5] = [(WOOD, 8, 5, 1), (STONE, 8, 5, 1), (FOOD, 5, 3, 1), (IRON, 3, 2, 1), (BARS, 5, 3, 15)];
 
 /// Each recent trade in a good moves its price this many percent.
 const STEP_PERCENT: u32 = 12;
@@ -26,18 +27,40 @@ const RECOVER_SECS: u32 = 15;
 /// Recent trading per good (in [`GOODS`] order): how much it's been sold and bought lately.
 #[derive(Resource, Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Market {
+    #[serde(with = "per_good")]
     pub sold: [u32; GOODS.len()],
+    #[serde(with = "per_good")]
     pub bought: [u32; GOODS.len()],
 }
 
+/// A count per good, stored as a list: saves from before a good was added have fewer (the
+/// missing ones are 0).
+mod per_good {
+    use super::GOODS;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &[u32; GOODS.len()], s: S) -> Result<S::Ok, S::Error> {
+        v.as_slice().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u32; GOODS.len()], D::Error> {
+        let list = Vec::<u32>::deserialize(d)?;
+        let mut out = [0; GOODS.len()];
+        for (o, v) in out.iter_mut().zip(list) {
+            *o = v;
+        }
+        Ok(out)
+    }
+}
+
 impl Market {
-    /// Goods asked for one gold when selling good `i` now.
+    /// Goods asked for a trade's gold when selling good `i` now.
     pub fn sell_amount(&self, i: usize) -> u32 {
         let base = GOODS[i].1;
         (base * (100 + STEP_PERCENT * self.sold[i])).div_ceil(100)
     }
 
-    /// Goods given for one gold when buying good `i` now (at least one).
+    /// Goods given for a trade's gold when buying good `i` now (at least one).
     pub fn buy_amount(&self, i: usize) -> u32 {
         let base = GOODS[i].2;
         (base * 100 / (100 + STEP_PERCENT * self.bought[i])).max(1)
@@ -64,7 +87,7 @@ fn recover_prices(time: Res<Time>, mut market: ResMut<Market>) {
     }
 }
 
-/// Command handler: one trade of good `resource` for one gold (`buy`: gold for goods).
+/// Command handler: one trade of good `resource` for its gold (`buy`: gold for goods).
 /// Needs a finished trading post with that id; refused if the goods (or gold) aren't there.
 pub fn trade(world: &mut World, post: NetId, resource: ResourceId, buy: bool) {
     let Some(i) = GOODS.iter().position(|g| g.0 == resource) else { return };
@@ -74,7 +97,8 @@ pub fn trade(world: &mut World, post: NetId, resource: ResourceId, buy: bool) {
     };
     let Some(at) = at else { return };
     let market = world.resource::<Market>().clone();
-    let (give, give_n, get, get_n) = if buy { (GOLD, 1, resource, market.buy_amount(i)) } else { (resource, market.sell_amount(i), GOLD, 1) };
+    let gold = GOODS[i].3;
+    let (give, give_n, get, get_n) = if buy { (GOLD, gold, resource, market.buy_amount(i)) } else { (resource, market.sell_amount(i), GOLD, gold) };
     if world.resource::<Stockpile>().0.get(give) < give_n || !take_from_stores(world, give, give_n) {
         return;
     }
