@@ -45,6 +45,26 @@ pub enum MatchMode {
     Coop { waves: u32 },
 }
 
+impl MatchMode {
+    /// From `last-keep`, `coop:N` or `survival` (command lines, links).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "last-keep" => Some(Self::LastKeepStanding),
+            "survival" => Some(Self::Survival),
+            _ => s.strip_prefix("coop:").and_then(|n| n.parse().ok()).filter(|n| *n > 0).map(|waves| Self::Coop { waves }),
+        }
+    }
+
+    /// For players, e.g. "co-op: survive 10 waves".
+    pub fn label(self) -> String {
+        match self {
+            Self::Survival => "survival".into(),
+            Self::LastKeepStanding => "last keep standing".into(),
+            Self::Coop { waves } => format!("co-op: survive {waves} waves"),
+        }
+    }
+}
+
 /// Biggest world: 44 chunks (1408 blocks) across (a match of 5 to 8 players).
 pub const MAX_HALF_CHUNKS: i32 = 22;
 

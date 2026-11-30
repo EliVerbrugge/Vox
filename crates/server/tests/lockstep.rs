@@ -9,11 +9,29 @@ use vs_core::glam::IVec2;
 use vs_game::commands::{CommandQueue, DesignationKind, PlayerCommand};
 use vs_net_protocol::{ClientMsg, Lockstep, PROTOCOL, ServerMsg, decode, encode, version};
 
+/// Tests that time how the clients keep pace run one at a time: sharing the machine with another
+/// game would slow them for reasons that have nothing to do with the server.
+static TIMED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn timed() -> tokio::sync::MutexGuard<'static, ()> {
+    TIMED.lock().await
+}
+
+/// A small map (384 blocks across): every client simulates the whole world, and these tests are
+/// about the server, not the size of the map.
+fn small_world() -> vs_game::maps::WorldSettings {
+    vs_game::maps::WorldSettings { half_chunks: 6, river_x: 60.0, river_amplitude: 18.0, river_wavelength: 240.0, spawn_radius: 100.0, extra_rivers: 1, ..Default::default() }
+}
+
 async fn start_server(players: u8, turn_ms: u64) -> String {
+    start_server_with(players, turn_ms, vs_game::maps::GameConfig { world: small_world(), ..Default::default() }).await
+}
+
+async fn start_server_with(players: u8, turn_ms: u64, config: vs_game::maps::GameConfig) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let config = (&vs_game::maps::GameConfig::default()).into();
-    tokio::spawn(vs_server::serve(listener, vs_server::Options { players, turn_ms, config, static_dir: None }));
+    let config = (&config).into();
+    tokio::spawn(vs_server::serve(listener, vs_server::Options { players, turn_ms, config, static_dir: None, host_picks_mode: true }));
     format!("ws://{addr}/ws")
 }
 
@@ -23,15 +41,19 @@ struct Report {
     desyncs: usize,
     /// (when, next turn to run), sampled as the client goes.
     progress: Vec<(Instant, u32)>,
+    /// The player number the server gave this client.
+    me: usize,
     /// Workers each player had at the end.
     workers: Vec<u32>,
+    /// Workers each player trained and lost.
+    trained_lost: Vec<(u32, u32)>,
 }
 
 /// Play until `turns` turns have run. `script`: commands to issue at given turns. `nap`: stop
 /// reading for a while at this turn (a throttled background tab).
 async fn client(url: String, turns: u32, script: Vec<(u32, PlayerCommand)>, nap: Option<(u32, Duration)>, report: Arc<Mutex<Report>>) {
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.expect("connect");
-    ws.send(Message::Text(encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version() }).into())).await.unwrap();
+    ws.send(Message::Text(encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version(), mode: None }).into())).await.unwrap();
     let mut app = None;
     let mut lock = Lockstep::default();
     let mut script = script.into_iter().peekable();
@@ -39,6 +61,7 @@ async fn client(url: String, turns: u32, script: Vec<(u32, PlayerCommand)>, nap:
     while let Some(Ok(msg)) = ws.next().await {
         let Message::Text(text) = msg else { continue };
         match decode::<ServerMsg>(&text).unwrap() {
+            ServerMsg::Welcome { player, .. } => report.lock().unwrap().me = player as usize,
             ServerMsg::Start { config, turn_ticks, .. } => {
                 app = Some(vs_game::build_app_with(&config.to_config().unwrap()));
                 lock = Lockstep::new(turn_ticks);
@@ -75,6 +98,7 @@ async fn client(url: String, turns: u32, script: Vec<(u32, PlayerCommand)>, nap:
         if lock.next_turn() >= turns {
             let players = vs_game::players::count(&app.world) as u8;
             report.lock().unwrap().workers = (0..players).map(|p| vs_game::players::count_owned::<vs_game::workers::Worker>(&mut app.world, vs_game::players::PlayerId(p))).collect();
+            report.lock().unwrap().trained_lost = app.world.resource::<vs_game::players::PerPlayer<vs_game::stats::GameStats>>().0.iter().map(|s| (s.workers_trained, s.workers_lost)).collect();
             // Give the server a moment to compare the last hashes.
             tokio::time::sleep(Duration::from_millis(200)).await;
             break;
@@ -94,10 +118,11 @@ fn script() -> Vec<(u32, PlayerCommand)> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_clients_stay_in_lockstep() {
+    let _one_at_a_time = timed().await;
     let url = start_server(2, 3).await;
     let (a, b) = (Arc::new(Mutex::new(Report::default())), Arc::new(Mutex::new(Report::default())));
     const TURNS: u32 = 900; // one minute of game time
-    // Player 0 gives the orders; player 1 trains two workers. Both must end in the same state.
+    // One client gives the orders; the other trains two workers. Both must end in the same state.
     let ta = tokio::spawn(client(url.clone(), TURNS, script(), None, a.clone()));
     let tb = tokio::spawn(client(url, TURNS, vec![(150, PlayerCommand::TrainWorker), (160, PlayerCommand::TrainWorker)], None, b.clone()));
     tokio::time::timeout(Duration::from_secs(120), async {
@@ -114,14 +139,18 @@ async fn two_clients_stay_in_lockstep() {
     // The orders really did something.
     let unique: std::collections::BTreeSet<_> = a.hashes.iter().map(|h| h.1).collect();
     assert_eq!(unique.len(), a.hashes.len());
-    // Each client plays as its own player (6 workers each to start): player 0 trained one,
-    // player 1 two, and both games agree.
-    assert_eq!(a.workers, [7, 8], "each trained their own workers");
+    // Each client plays as its own player (6 workers each to start; who joined first, and so is
+    // player 0, is a race): the watcher trained two and, having called no wave, kept them all;
+    // the other trained one and called its wave, which may have cost it some. Both games agree.
+    assert_ne!(a.me, b.me);
+    assert_eq!(a.workers[b.me], 8, "the watcher trained their own workers (trained, lost: {:?})", a.trained_lost);
+    assert!(a.workers[a.me] <= 7, "the other's orders were their own: {:?}", a.workers);
     assert_eq!(a.workers, b.workers);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stalled_client_does_not_stall_the_other() {
+    let _one_at_a_time = timed().await;
     let url = start_server(2, 5).await;
     let (a, b) = (Arc::new(Mutex::new(Report::default())), Arc::new(Mutex::new(Report::default())));
     let nap = Duration::from_millis(1500);
@@ -160,7 +189,113 @@ async fn a_stalled_client_does_not_stall_the_other() {
 async fn wrong_versions_are_refused() {
     let url = start_server(2, 50).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    ws.send(Message::Text(encode(&ClientMsg::Hello { protocol: PROTOCOL, version: "0.0.1".into() }).into())).await.unwrap();
+    ws.send(Message::Text(encode(&ClientMsg::Hello { protocol: PROTOCOL, version: "0.0.1".into(), mode: None }).into())).await.unwrap();
     let Some(Ok(Message::Text(t))) = ws.next().await else { panic!("no reply") };
     assert!(matches!(decode::<ServerMsg>(&t).unwrap(), ServerMsg::Refused(_)));
+}
+
+/// What a bot saw by the end: its number, its state hashes, and every player's waves beaten
+/// and wins as its own game had them.
+#[derive(Default, Debug)]
+struct BotReport {
+    me: u8,
+    hashes: Vec<(u64, u64)>,
+    desyncs: usize,
+    waves: Vec<u32>,
+    won: Vec<bool>,
+}
+
+/// A bot player: builds two bolt turrets beside its own keep, calls its own wave, and plays
+/// until the match is decided (or `turns` run out).
+async fn bot(url: String, turns: u32, report: Arc<Mutex<BotReport>>) {
+    use vs_game::players::{PerPlayer, PlayerId};
+    let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.expect("connect");
+    ws.send(Message::Text(encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version(), mode: None }).into())).await.unwrap();
+    let (mut app, mut lock, mut me, mut ordered) = (None, Lockstep::default(), 0u8, false);
+    while let Some(Ok(msg)) = ws.next().await {
+        let Message::Text(text) = msg else { continue };
+        match decode::<ServerMsg>(&text).unwrap() {
+            ServerMsg::Welcome { player, .. } => me = player,
+            ServerMsg::Start { config, turn_ticks, .. } => {
+                app = Some(vs_game::build_app_as(&config.to_config().unwrap(), PlayerId(me)));
+                lock = Lockstep::new(turn_ticks);
+            }
+            ServerMsg::Turn { n, cmds } => lock.push_turn(n, cmds),
+            ServerMsg::Desync { .. } => report.lock().unwrap().desyncs += 1,
+            ServerMsg::Refused(why) => panic!("refused: {why}"),
+            _ => {}
+        }
+        let Some(app) = app.as_mut() else { continue };
+        if !ordered && lock.next_turn() >= 5 {
+            ordered = true;
+            let k = app.world.resource::<PerPlayer<vs_game::keep::Keep>>()[PlayerId(me)].base;
+            let mut q = app.world.resource_mut::<CommandQueue>();
+            for d in [IVec2::new(5, 0), IVec2::new(-5, 0)] {
+                let kind = vs_game::buildings::BuildingKind::Turret(vs_game::turrets::TurretKind::Bolt);
+                q.push(PlayerCommand::PlaceBuilding { kind, column: IVec2::new(k.x, k.z) + d });
+            }
+            q.push(PlayerCommand::CallWave);
+        }
+        if let Some(m) = lock.outgoing_commands(app) {
+            ws.send(Message::Text(encode(&m).into())).await.unwrap();
+        }
+        lock.run(app, 8);
+        for h in lock.outgoing_hashes() {
+            if let ClientMsg::Hash { tick, hash } = h {
+                report.lock().unwrap().hashes.push((tick, hash));
+            }
+            ws.send(Message::Text(encode(&h).into())).await.unwrap();
+        }
+        let decided = app.world.resource::<PerPlayer<vs_game::stats::GameStats>>().0.iter().all(|s| s.over);
+        if decided || lock.next_turn() >= turns {
+            {
+                let mut r = report.lock().unwrap();
+                r.me = me;
+                r.waves = app.world.resource::<PerPlayer<vs_game::enemy::Waves>>().0.iter().map(|w| w.wave).collect();
+                r.won = app.world.resource::<PerPlayer<vs_game::stats::GameStats>>().0.iter().map(|s| s.won).collect();
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            break;
+        }
+    }
+}
+
+/// Phase 2's goal: four bot players in one match, each fighting off its own wave at its own
+/// keep, all in step: a co-op match won together.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn four_bots_survive_their_own_waves_together() {
+    let _one_at_a_time = timed().await;
+    // A compact four-keep map, short weak first waves, co-op to one wave beaten.
+    let config = vs_game::maps::GameConfig {
+        players: 4,
+        world: vs_game::maps::WorldSettings { half_chunks: 9, river_x: 90.0, river_amplitude: 25.0, river_wavelength: 360.0, spawn_radius: 120.0, extra_rivers: 1, ..Default::default() },
+        enemies: vs_game::maps::EnemySettings { first_wave: 2, health: 3.0, ..Default::default() },
+        mode: vs_game::maps::MatchMode::Coop { waves: 1 },
+        ..Default::default()
+    };
+    let url = start_server_with(4, 3, config).await;
+    let reports: Vec<_> = (0..4).map(|_| Arc::new(Mutex::new(BotReport::default()))).collect();
+    let bots: Vec<_> = reports.iter().map(|r| tokio::spawn(bot(url.clone(), 6000, r.clone()))).collect();
+    tokio::time::timeout(Duration::from_secs(300), async {
+        for b in bots {
+            b.await.unwrap();
+        }
+    })
+    .await
+    .expect("finished in time");
+    let r: Vec<_> = reports.iter().map(|r| std::mem::take(&mut *r.lock().unwrap())).collect();
+    let mut mes: Vec<u8> = r.iter().map(|r| r.me).collect();
+    mes.sort();
+    assert_eq!(mes, [0, 1, 2, 3], "four players");
+    for b in &r {
+        println!("player {}: waves {:?}, won {:?}", b.me, b.waves, b.won);
+        assert_eq!(b.desyncs, 0, "no desync");
+        assert_eq!(b.waves, [1, 1, 1, 1], "everyone beat their own first wave");
+        assert_eq!(b.won, [true; 4], "a co-op win for all four");
+    }
+    let n = r.iter().map(|b| b.hashes.len()).min().unwrap();
+    assert!(n >= 5, "hashes compared: {n}");
+    for b in &r[1..] {
+        assert_eq!(b.hashes[..n], r[0].hashes[..n], "every client computed the same states");
+    }
 }

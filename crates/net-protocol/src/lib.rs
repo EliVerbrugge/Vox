@@ -28,8 +28,14 @@ pub type PlayerId = u8;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ClientMsg {
-    /// First message after connecting.
-    Hello { protocol: u32, version: String },
+    /// First message after connecting. `mode`: how this player would like the match won (the
+    /// first to join picks, unless the server was started with a fixed mode).
+    Hello {
+        protocol: u32,
+        version: String,
+        #[serde(default)]
+        mode: Option<vs_game::maps::MatchMode>,
+    },
     /// Commands the player issued; the server puts them in its next turn.
     Commands(Vec<PlayerCommand>),
     /// The simulation's state hash after `tick`.

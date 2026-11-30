@@ -36,11 +36,18 @@ pub fn server_url() -> Option<String> {
         return None;
     }
     let host = w.location().hostname().ok().filter(|h| !h.is_empty()).unwrap_or_else(|| "127.0.0.1".into());
-    Some(params.get("server").unwrap_or_else(|| format!("ws://{host}:9000/ws")))
+    let url = params.get("server").unwrap_or_else(|| format!("ws://{host}:9000/ws"));
+    // How this player would like the match won rides along (`&match=coop:10`): the server
+    // ignores the query, the client sends it in its hello.
+    Some(match params.get("match") {
+        Some(m) if vs_game::maps::MatchMode::parse(&m).is_some() => format!("{url}?match={m}"),
+        _ => url,
+    })
 }
 
 impl NetSession {
     pub fn connect(url: &str) -> Result<Self, String> {
+        let mode = url.split_once("?match=").and_then(|(_, m)| vs_game::maps::MatchMode::parse(m));
         let ws = WebSocket::new(url).map_err(|e| format!("can't open {url}: {e:?}"))?;
         let inbox: Rc<RefCell<VecDeque<ServerMsg>>> = Rc::default();
         let (open, closed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
@@ -63,7 +70,7 @@ impl NetSession {
             let ws2 = ws.clone();
             let on_open = Closure::<dyn FnMut()>::new(move || {
                 open.set(true);
-                let _ = ws2.send_with_str(&encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version() }));
+                let _ = ws2.send_with_str(&encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version(), mode }));
             });
             ws.set_onopen(Some(on_open.as_ref().unchecked_ref()));
             on_open.forget();

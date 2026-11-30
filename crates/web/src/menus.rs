@@ -14,6 +14,8 @@ pub enum Screen {
     None,
     Main,
     Survival,
+    /// Joining a multiplayer game: how it should be won.
+    Multiplayer,
     Editor,
     /// Saved games in the save folder.
     Saves,
@@ -47,7 +49,7 @@ fn escape(s: &str) -> String {
 }
 
 pub fn show(doc: &Document, screen: Screen) {
-    for (id, s) in [("main-menu", Screen::Main), ("survival-menu", Screen::Survival), ("editor", Screen::Editor), ("saves-menu", Screen::Saves)] {
+    for (id, s) in [("main-menu", Screen::Main), ("survival-menu", Screen::Survival), ("editor", Screen::Editor), ("saves-menu", Screen::Saves), ("mp-menu", Screen::Multiplayer)] {
         if let Some(e) = el(doc, id) {
             let _ = e.style().set_property("display", if screen == s { "flex" } else { "none" });
         }

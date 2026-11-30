@@ -17,6 +17,10 @@ pub enum To {
 pub struct Room {
     needed: u8,
     config: ConfigWire,
+    /// The first player to join picks how the match is won (unless the host fixed it).
+    host_picks: bool,
+    /// The config before anyone picked (a new game after everyone left starts from it).
+    base: ConfigWire,
     /// Connected players, in join order.
     players: Vec<PlayerId>,
     started: bool,
@@ -31,9 +35,12 @@ pub struct Room {
 }
 
 impl Room {
-    pub fn new(needed: u8, config: ConfigWire) -> Self {
+    /// A room for `needed` players. `host_picks`: the first to join chooses the match mode.
+    pub fn new(needed: u8, config: ConfigWire, host_picks: bool) -> Self {
         Self {
             needed: needed.max(1),
+            host_picks,
+            base: config.clone(),
             config,
             players: Vec::new(),
             started: false,
@@ -57,7 +64,7 @@ impl Room {
     pub fn join(&mut self, hello: &ClientMsg) -> (Result<PlayerId, String>, Vec<(To, ServerMsg)>) {
         let refuse = |why: String| (Err(why.clone()), vec![]);
         match hello {
-            ClientMsg::Hello { protocol, version } => {
+            ClientMsg::Hello { protocol, version, .. } => {
                 if *protocol != PROTOCOL {
                     return refuse(format!("protocol {protocol}, server speaks {PROTOCOL}"));
                 }
@@ -72,6 +79,13 @@ impl Room {
         }
         // The lowest free number: when the game starts, players are 0, 1, 2, … with no gaps.
         let id = (0..=u8::MAX).find(|i| !self.players.contains(i)).unwrap_or(u8::MAX);
+        // The host (the first to join) picks how the match is won.
+        if let ClientMsg::Hello { mode: Some(mode), .. } = hello
+            && self.players.is_empty()
+            && self.host_picks
+        {
+            self.config.mode = *mode;
+        }
         self.players.push(id);
         let connected = self.players.len() as u8;
         let mut out = vec![(To::One(id), ServerMsg::Welcome { player: id, connected, needed: self.needed }), (To::All, ServerMsg::Lobby { connected, needed: self.needed })];
@@ -93,7 +107,7 @@ impl Room {
     pub fn leave(&mut self, id: PlayerId) -> Vec<(To, ServerMsg)> {
         self.players.retain(|p| *p != id);
         if self.players.is_empty() {
-            *self = Room::new(self.needed, self.config.clone());
+            *self = Room::new(self.needed, self.base.clone(), self.host_picks);
             return vec![];
         }
         if !self.started {
@@ -154,12 +168,12 @@ mod tests {
     use super::*;
 
     fn hello() -> ClientMsg {
-        ClientMsg::Hello { protocol: PROTOCOL, version: vs_net_protocol::version() }
+        ClientMsg::Hello { protocol: PROTOCOL, version: vs_net_protocol::version(), mode: None }
     }
 
     #[test]
     fn starts_when_full_and_spots_desyncs() {
-        let mut room = Room::new(2, (&vs_game::maps::GameConfig::default()).into());
+        let mut room = Room::new(2, (&vs_game::maps::GameConfig::default()).into(), true);
         let (a, _) = room.join(&hello());
         assert!(!room.started() && room.next_turn().is_none(), "waits in the lobby");
         let (b, out) = room.join(&hello());
@@ -182,5 +196,23 @@ mod tests {
         room.leave(a);
         room.leave(b);
         assert!(!room.started());
+    }
+
+    #[test]
+    fn the_first_to_join_picks_the_mode_and_a_world_for_the_players() {
+        use vs_game::maps::{MatchMode, WorldSettings};
+        let with = |mode| ClientMsg::Hello { protocol: PROTOCOL, version: vs_net_protocol::version(), mode: Some(mode) };
+        let start_of = |out: Vec<(To, ServerMsg)>| out.into_iter().find_map(|(_, m)| if let ServerMsg::Start { config, .. } = m { Some(config) } else { None });
+        let mut room = Room::new(3, (&vs_game::maps::GameConfig::default()).into(), true);
+        let _ = room.join(&with(MatchMode::Coop { waves: 10 }));
+        let _ = room.join(&with(MatchMode::Survival));
+        let config = start_of(room.join(&hello()).1).expect("started");
+        assert_eq!(config.mode, MatchMode::Coop { waves: 10 }, "the host's choice; later ones don't count");
+        assert_eq!((config.players, config.world), (3, WorldSettings::for_players(3)));
+        // A server started with a fixed mode keeps it.
+        let fixed = vs_game::maps::GameConfig { mode: MatchMode::LastKeepStanding, ..Default::default() };
+        let mut room = Room::new(1, (&fixed).into(), false);
+        let config = start_of(room.join(&with(MatchMode::Survival)).1).expect("started");
+        assert_eq!(config.mode, MatchMode::LastKeepStanding);
     }
 }

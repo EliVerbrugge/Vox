@@ -36,6 +36,8 @@ pub enum MarkerKind {
     Spawn,
     /// A neutral market.
     Market,
+    /// Another player's keep.
+    RivalKeep,
 }
 
 /// A point on the minimap, in 0..1 map coordinates (x right, y down = +z).
@@ -95,6 +97,7 @@ fn update_minimap(
     blocks: Res<Blocks>,
     deposits: Res<OreDeposits>,
     markets: Res<crate::markets::NeutralMarkets>,
+    keeps: Res<crate::players::PerPlayer<Keep>>,
     keep: crate::players::Mine<Keep>,
     bounds: Res<WorldBounds>,
     camera: Res<RtsCamera>,
@@ -136,8 +139,13 @@ fn update_minimap(
     for mk in &markets.0 {
         markers.push(Marker { kind: MarkerKind::Market, at: m.to_map(mk.center.as_vec3()) });
     }
-    for c in crate::enemy::spawn_corners(&bounds) {
+    for c in crate::enemy::spawn_points(&bounds, &keeps, keep.player()) {
         markers.push(Marker { kind: MarkerKind::Spawn, at: m.to_map(Vec3::new(c.x, 0.0, c.y)) });
+    }
+    for (p, k) in keeps.iter() {
+        if p != keep.player() && !k.destroyed() {
+            markers.push(Marker { kind: MarkerKind::RivalKeep, at: m.to_map(k.center()) });
+        }
     }
     markers.push(Marker { kind: MarkerKind::Keep, at: m.to_map(keep.center()) });
     m.markers = markers;

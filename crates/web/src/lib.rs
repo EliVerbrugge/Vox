@@ -317,10 +317,13 @@ impl State {
         match (parts.next(), parts.next(), parts.next().and_then(|n| n.parse::<usize>().ok())) {
             (Some("main-menu"), ..) => self.show(menus::Screen::Main),
             (Some("save-game"), ..) => self.save_game(),
-            (Some("multiplayer"), ..) => {
-                // Join the local server's game (reload with ?mode=mp).
+            (Some("multiplayer"), ..) => self.show(menus::Screen::Multiplayer),
+            (Some("mp"), Some(kind), _) => {
+                // Join the server's game (reload with ?mode=mp), saying how we'd like it won.
+                let rest: Vec<&str> = action.splitn(2, ':').collect();
+                let choice = rest.get(1).copied().unwrap_or(kind);
                 if let Some(w) = web_sys::window() {
-                    let _ = w.location().set_search("mode=mp");
+                    let _ = w.location().set_search(&format!("mode=mp&match={choice}"));
                 }
             }
             (Some("load-game"), ..) if self.multiplayer => {
@@ -1612,11 +1615,12 @@ fn draw_minimap(s: &mut State) {
         MarkerKind::Boat => ("#ffffff", 3.5),
         MarkerKind::Spawn => ("#ff3030", 6.0),
         MarkerKind::Market => ("#3ee07a", 5.5),
+        MarkerKind::RivalKeep => ("#ff8a3d", 5.0),
         MarkerKind::Iron => ("#d9825b", 4.5),
         MarkerKind::Gold => ("#ffd21f", 4.5),
         MarkerKind::Keep => ("#ffffff", 5.0),
     };
-    let order = [MarkerKind::Spawn, MarkerKind::Market, MarkerKind::Worker, MarkerKind::Cart, MarkerKind::Boat, MarkerKind::Soldier, MarkerKind::Enemy, MarkerKind::Iron, MarkerKind::Gold, MarkerKind::Keep];
+    let order = [MarkerKind::Spawn, MarkerKind::Market, MarkerKind::RivalKeep, MarkerKind::Worker, MarkerKind::Cart, MarkerKind::Boat, MarkerKind::Soldier, MarkerKind::Enemy, MarkerKind::Iron, MarkerKind::Gold, MarkerKind::Keep];
     for kind in order {
         let (color, r) = style(kind);
         ctx.set_fill_style_str(color);
@@ -1624,7 +1628,7 @@ fn draw_minimap(s: &mut State) {
         for m in map.markers.iter().filter(|m| m.kind == kind) {
             let (x, y) = (m.at[0] as f64 * w, m.at[1] as f64 * h);
             ctx.begin_path();
-            if matches!(kind, MarkerKind::Iron | MarkerKind::Gold | MarkerKind::Keep | MarkerKind::Spawn | MarkerKind::Market) {
+            if matches!(kind, MarkerKind::Iron | MarkerKind::Gold | MarkerKind::Keep | MarkerKind::Spawn | MarkerKind::Market | MarkerKind::RivalKeep) {
                 // Diamonds for places, dots for units.
                 ctx.move_to(x, y - r);
                 ctx.line_to(x + r, y);
@@ -1663,6 +1667,7 @@ fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
             ServerMsg::Start { config, players, turn_ticks } => match config.to_config() {
                 Ok(c) => {
                     // This client plays as the player the server numbered it.
+                    let mode = c.mode.label();
                     s.app = vs_game::build_app_as(&c, vs_game::players::PlayerId(session.player));
                     s.config = c;
                     s.renderer.clear_meshes();
@@ -1673,7 +1678,7 @@ fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
                     s.minimap_version = u32::MAX;
                     session.lock = vs_net_protocol::Lockstep::new(turn_ticks);
                     session.started = true;
-                    session.status = format!("Multiplayer · player {} of {players}", session.player);
+                    session.status = format!("Multiplayer · player {} of {players} · {mode}", session.player);
                 }
                 Err(e) => session.status = format!("Can't start: {e}"),
             },

@@ -126,7 +126,7 @@ impl Worker {
                         self.post(&world);
                         session.lock = vs_net_protocol::Lockstep::new(turn_ticks);
                         session.started = true;
-                        session.status = format!("Multiplayer · player {} of {players}", session.player);
+                        session.status = format!("Multiplayer · player {} of {players} · {}", session.player, c.mode.label());
                     }
                     Err(e) => session.status = format!("Can't start: {e}"),
                 },

@@ -8,7 +8,7 @@ use crate::controls::{Controls, Tool, cost_text};
 use crate::enemy::{Enemy, WavePhase, Waves};
 use crate::keep::Keep;
 use crate::menu::Menu;
-use crate::players::Mine;
+use crate::players::{Mine, Owner, PlayerId};
 use crate::resources::{ALL, Stockpile};
 use crate::workers::{Jobs, Worker, train_cost};
 
@@ -189,7 +189,7 @@ impl Plugin for HudPlugin {
 #[derive(bevy_ecs::system::SystemParam)]
 struct HudExtra<'w, 's> {
     power: Res<'w, vs_power::PowerStats>,
-    demands: Query<'w, 's, &'static crate::storage::Demand>,
+    demands: Query<'w, 's, (&'static crate::storage::Demand, Option<&'static Owner>)>,
     damage: Res<'w, crate::enemy::BlockDamage>,
     registry: Res<'w, vs_voxel::BlockRegistry>,
     blocks: Res<'w, crate::world::Blocks>,
@@ -224,21 +224,29 @@ fn update_hud(
         Option<&crate::storage::Store>,
         Option<&crate::turrets::TurretMount>,
         Has<crate::turrets::Ruin>,
+        Option<&Owner>,
     )>,
-    workers: Query<&Worker>,
-    stores: Query<(&crate::storage::Store, Has<crate::keep::KeepBuilding>)>,
-    soldiers: Query<(), With<crate::military::Soldier>>,
-    enemies: Query<(), With<Enemy>>,
+    all_workers: Query<(&Worker, Option<&Owner>)>,
+    all_stores: Query<(&crate::storage::Store, Has<crate::keep::KeepBuilding>, Option<&Owner>)>,
+    all_soldiers: Query<Option<&Owner>, With<crate::military::Soldier>>,
+    all_enemies: Query<Option<&crate::enemy::WaveOf>, With<Enemy>>,
 ) {
+    // The local player's share: their units, stores and houses, the enemies of their waves.
+    let me = waves.player();
+    let mine = |o: Option<&Owner>| o.map_or(PlayerId(0), |o| o.0) == me;
+    let workers: Vec<&Worker> = all_workers.iter().filter(|(_, o)| mine(*o)).map(|(w, _)| w).collect();
+    let stores: Vec<(&crate::storage::Store, bool)> = all_stores.iter().filter(|(.., o)| mine(*o)).map(|(s, k, _)| (s, k)).collect();
+    let soldiers = all_soldiers.iter().filter(|o| mine(*o)).count();
+    let enemies = all_enemies.iter().filter(|w| w.map_or(PlayerId(0), |w| w.0) == me).count();
     let h = &mut *hud;
     h.status.clear();
     let _ = write!(
         h.status,
         "Wave {} · Enemies {} · Workers {} · Soldiers {} · Jobs {}",
         waves.wave,
-        enemies.iter().count(),
-        workers.iter().count(),
-        soldiers.iter().count(),
+        enemies,
+        workers.len(),
+        soldiers,
         jobs.board.len()
     );
     let _ = write!(h.status, " · {}", crate::daylight::clock_text(extra.time.tick));
@@ -254,14 +262,18 @@ fn update_hud(
         value: format!("{:.0}/{:.0}", extra.power.supply, extra.power.demand),
         warn: extra.power.unmet > 0.0,
     });
-    let pop = crate::population::count(workers.iter().count() + soldiers.iter().count(), buildings.iter().map(|(b, ..)| b), extra.demands.iter());
+    let pop = crate::population::count(
+        workers.len() + soldiers,
+        buildings.iter().filter(|(.., o)| mine(*o)).map(|(b, ..)| b),
+        extra.demands.iter().filter(|(_, o)| mine(*o)).map(|(d, _)| d),
+    );
     h.resources.push(ResourceView {
         icon: "🏠",
         name: "Population (workers and soldiers; the keep has room for 10, each house 5 more)",
         value: format!("{}/{}", pop.units + pop.queued, pop.cap),
         warn: !pop.has_room(),
     });
-    h.game_over = stats.over.then(|| crate::stats::summary(&stats, &waves, &stock, workers.iter().count()));
+    h.game_over = stats.over.then(|| crate::stats::summary(&stats, &waves, &stock, workers.len()));
 
     h.banner = match waves.phase {
         WavePhase::Intermission { remaining } => {
@@ -329,7 +341,7 @@ fn update_hud(
             s.0 += j.site;
             s.1 += 1;
         }
-        let worker_count = workers.iter().count() as u32;
+        let worker_count = workers.len() as u32;
         h.free_workers = priorities.free();
         h.keep_upgrade = keep.upgrading.map(|left| (keep.level + 1, (1.0 - left / crate::keep::UPGRADE_SECS).clamp(0.0, 1.0), left));
         h.orders = priorities
@@ -354,7 +366,7 @@ fn update_hud(
             })
             .collect();
     }
-    h.building = controls.selected_building.and_then(|id| buildings.iter().find(|(_, n, ..)| **n == id)).map(|(b, id, turret, farm, powered, store, mount, ruined)| {
+    h.building = controls.selected_building.and_then(|id| buildings.iter().find(|(_, n, ..)| **n == id)).map(|(b, id, turret, farm, powered, store, mount, ruined, _)| {
         let health = mount.map(|m| crate::turrets::health(m, &extra.damage, &extra.registry, &extra.blocks));
         let repair = health.filter(|h| *h < 1.0).map(|h| {
             let cost = crate::turrets::repair_cost(h);

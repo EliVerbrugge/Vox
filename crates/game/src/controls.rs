@@ -246,6 +246,9 @@ const MAX_DISTANCE: f32 = 140.0;
 const CLICK_PIXELS: f32 = 6.0;
 pub const WALL_HEIGHT: i32 = 3;
 
+/// Units the player can pick (workers and soldiers), with their owner.
+type SelectableQuery<'w, 's> = Query<'w, 's, (Entity, &'static Position, &'static CharacterBody, Option<&'static crate::players::Owner>, &'static NetId), With<crate::military::Selectable>>;
+
 pub struct ControlsPlugin;
 
 impl Plugin for ControlsPlugin {
@@ -609,7 +612,7 @@ pub fn tool_input(
     mut queue: ResMut<CommandQueue>,
     waves: crate::players::Mine<Waves>,
     menu: Res<Menu>,
-    workers: Query<(Entity, &Position, &CharacterBody, &NetId), With<crate::military::Selectable>>,
+    workers: SelectableQuery,
     soldiers: Query<(), With<crate::military::Soldier>>,
     keep: crate::players::Mine<Keep>,
     buildings_q: Query<(&Building, &NetId)>,
@@ -861,9 +864,12 @@ pub fn tool_input(
             let vp = view_proj(&rq, &input);
             if start_px.distance(input.cursor) <= CLICK_PIXELS {
                 let (origin, dir) = cursor_ray(&rq, &input);
+                // (Only your own units: other players' aren't yours to order.)
+                let me = keep.player();
                 let hit = workers
                     .iter()
-                    .filter_map(|(e, _, b, _)| crate::draw::ray_aabb(origin, dir, &b.aabb().inflate(0.2)).map(|t| (t, e)))
+                    .filter(|(.., o, _)| o.map_or(crate::players::PlayerId(0), |o| o.0) == me)
+                    .filter_map(|(e, _, b, ..)| crate::draw::ray_aabb(origin, dir, &b.aabb().inflate(0.2)).map(|t| (t, e)))
                     .min_by(|a, b| a.0.total_cmp(&b.0));
                 c.selection = hit.map(|(_, e)| vec![e]).unwrap_or_default();
                 // No unit under the cursor: maybe a building.
@@ -890,8 +896,10 @@ pub fn tool_input(
                 };
             } else {
                 let (lo, hi) = (start_px.min(input.cursor), start_px.max(input.cursor));
+                let me = keep.player();
                 c.selection = workers
                     .iter()
+                    .filter(|(.., o, _)| o.map_or(crate::players::PlayerId(0), |o| o.0) == me)
                     .filter(|(_, p, ..)| world_to_screen(vp, &input, p.0).is_some_and(|s| s.cmpge(lo).all() && s.cmple(hi).all()))
                     .map(|(e, ..)| e)
                     .collect();

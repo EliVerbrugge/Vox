@@ -121,6 +121,7 @@ entity_records! {
         farm: crate::buildings::Farm,
         forge: crate::forge::Forge,
         enemy: crate::enemy::Enemy,
+        wave_of: crate::enemy::WaveOf,
         soldier: crate::military::Soldier,
         store: crate::storage::Store,
         demand: crate::storage::Demand,

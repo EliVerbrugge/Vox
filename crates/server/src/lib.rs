@@ -34,6 +34,8 @@ pub struct Options {
     pub config: ConfigWire,
     /// Serve the built web client from here.
     pub static_dir: Option<PathBuf>,
+    /// The first player to join picks the match mode (otherwise `config` decides).
+    pub host_picks_mode: bool,
 }
 
 enum Event {
@@ -47,7 +49,7 @@ type Clients = BTreeMap<PlayerId, mpsc::UnboundedSender<String>>;
 /// Serve until the listener fails.
 pub async fn serve(listener: tokio::net::TcpListener, opts: Options) -> std::io::Result<()> {
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(room_task(rx, Room::new(opts.players, opts.config), opts.turn_ms));
+    tokio::spawn(room_task(rx, Room::new(opts.players, opts.config, opts.host_picks_mode), opts.turn_ms));
     let mut app = Router::new().route("/ws", get(ws_handler)).with_state(tx);
     if let Some(dir) = opts.static_dir {
         // SharedArrayBuffer (WASM threads) needs these on every page.
