@@ -262,12 +262,26 @@ impl EnemySettings {
         self.health + self.health_per_wave * wave.saturating_sub(1) as f32
     }
 
+    /// How many brutes (big, much tougher enemies) wave `wave` has: none before wave
+    /// [`BRUTES_FROM`], then one, and another every five waves.
+    pub fn brute_count(&self, wave: u32) -> u32 {
+        if wave < BRUTES_FROM { 0 } else { 1 + (wave - BRUTES_FROM) / 5 }
+    }
+
+    /// Is the `nth` enemy of wave `wave` (counting from 0) a brute? They come last.
+    pub fn is_brute(&self, wave: u32, nth: u32) -> bool {
+        nth >= self.wave_size(wave).saturating_sub(self.brute_count(wave))
+    }
+
     /// Is the `nth` enemy of wave `wave` (counting from 0) an archer? Every third one is, from
     /// wave [`archers_from`](Self::archers_from) on.
     pub fn is_archer(&self, wave: u32, nth: u32) -> bool {
         self.archers_from > 0 && wave >= self.archers_from && nth % 3 == 2
     }
 }
+
+/// First wave with a brute.
+pub const BRUTES_FROM: u32 = 10;
 
 pub struct Preset {
     pub name: &'static str,

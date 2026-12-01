@@ -73,7 +73,7 @@ fn a_fortress_has_four_heavy_guns_that_go_with_it() {
     use vs_game::turrets::{FortressGun, TurretKind, fortress_stats};
     let mut app = rich_app(vs_game::keep::INDUSTRY_LEVEL, true);
     let fort = place_somewhere(&mut app, BuildingKind::Fortress, ring_spots(14, 40)).expect("fortress placed");
-    run(&mut app, 300.0);
+    run(&mut app, 900.0);
     assert!(complete(&mut app, fort), "fortress built");
     let guns: Vec<(FortressGun, Turret)> = {
         let mut q = app.world.query::<(&FortressGun, &Turret)>();

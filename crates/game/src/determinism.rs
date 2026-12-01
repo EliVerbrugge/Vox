@@ -149,13 +149,16 @@ pub fn sim_hash(world: &mut World) -> u64 {
     let mut q = world.query::<(&NetId, Option<&Position>, Option<&CharacterBody>, Option<&Health>, Option<&crate::military::Soldier>, Option<&crate::enemy::Enemy>)>();
     let mut ents: Vec<_> = q
         .iter(world)
-        .map(|(id, p, b, hp, s, e)| (*id, p.map(|p| p.0), b.map(|b| (b.position, b.velocity)), hp.map(|h| h.hp), s.and_then(|s| s.guard), e.is_some_and(|e| e.ranged)))
+        .map(|(id, p, b, hp, s, e)| (*id, p.map(|p| p.0), b.map(|b| (b.position, b.velocity)), hp.map(|h| h.hp), s.and_then(|s| s.guard), e.map_or((false, false), |e| (e.ranged, e.big))))
         .collect();
     ents.sort_by_key(|e| e.0);
     for (id, p, b, hp, guard, archer) in ents {
         h.u32(id.0);
-        if archer {
+        if archer.0 {
             h.u32(0xa5c4);
+        }
+        if archer.1 {
+            h.u32(0xb1c5);
         }
         if let Some(g) = guard {
             h.f32(g.x);

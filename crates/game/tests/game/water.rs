@@ -147,7 +147,7 @@ fn bridges_have_a_deck_parapets_and_piers_and_get_built() {
     assert!(jobs as i32 > span * 5, "deck, parapets and piers ({jobs} blocks for a span of {span})");
 
     let left = |app: &App| p0::<vs_game::workers::Jobs>(&app.world).board.iter().filter(|(_, j)| matches!(j.data, vs_game::workers::WorkJob::Build(..))).count();
-    for _ in 0..180 {
+    for _ in 0..400 {
         run(&mut app, 10.0);
         if left(&app) == 0 {
             break;
@@ -159,6 +159,10 @@ fn bridges_have_a_deck_parapets_and_piers_and_get_built() {
     let nav = app.world.resource::<Navigation>();
     let deck = nav.surface_at(near).unwrap().y.max(nav.surface_at(far).unwrap().y) - 1;
     let mid = IVec2::new((near.x + far.x) / 2, near.y);
+    // The span arches up between its piers (for boats): the deck at the middle is some way above the banks'.
+    let top = nav.surface_at(mid).map(|s| s.y).unwrap();
+    assert!((deck + 1..=deck + 1 + vs_game::workers::BRIDGE_ARCH).contains(&top), "the middle is at most one arch above the banks' deck ({top} vs {deck})");
+    let deck = top - 1;
     assert_eq!(nav.surface_at(mid).map(|s| s.y), Some(deck + 1), "you can walk across the middle");
     for across in [-1, 0, 1] {
         assert_eq!(block(&app, mid.x, deck, mid.y + across), blocks.stone_bricks, "paved deck, three wide");

@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use bevy_ecs::prelude::*;
-use vs_core::glam::{IVec2, Vec2, Vec3};
+use vs_core::glam::{IVec2, IVec3, Vec2, Vec3};
 use vs_core::{Aabb, App, NetId, Plugin, Position, Time};
 use vs_economy::{Cost, ResourceId, Stock};
 use vs_jobs::JobId;
@@ -135,10 +135,12 @@ pub fn build_vehicle(world: &mut World, player: PlayerId, at: NetId) {
         return;
     };
     let radius = b.kind.footprint().max_element() / 2 + 1;
+    // Round the footprint's middle, so the ring sits just outside the deck on every side.
+    let site = b.origin + IVec3::new((b.kind.footprint().x - 1) / 2, 0, (b.kind.footprint().y - 1) / 2);
     if depot {
         crate::storage::request(world, player, &cart_cost(), b.origin, radius, DemandAction::BuildCart(at.0));
     } else if dock.is_some_and(|d| d.berth.is_some()) {
-        crate::storage::request(world, player, &boat_cost(), b.origin, radius, DemandAction::BuildBoat(at.0));
+        crate::storage::request(world, player, &boat_cost(), site, radius, DemandAction::BuildBoat(at.0));
     }
 }
 
@@ -821,8 +823,8 @@ fn water_path(nav: &Navigation, a: IVec2, b: IVec2) -> Option<Vec<Vec2>> {
         }
         for d in DIRS {
             let n = c + d;
-            let diagonal_ok = d.x == 0 || d.y == 0 || (nav.is_water(IVec2::new(c.x + d.x, c.y)) && nav.is_water(IVec2::new(c.x, c.y + d.y)));
-            if inside(n) && came[idx(n)] == u32::MAX && nav.is_water(n) && diagonal_ok {
+            let diagonal_ok = d.x == 0 || d.y == 0 || (nav.boat_water(IVec2::new(c.x + d.x, c.y)) && nav.boat_water(IVec2::new(c.x, c.y + d.y)));
+            if inside(n) && came[idx(n)] == u32::MAX && nav.boat_water(n) && diagonal_ok {
                 came[idx(n)] = idx(c) as u32;
                 queue.push_back(n);
             }

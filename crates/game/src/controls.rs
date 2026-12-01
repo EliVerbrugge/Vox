@@ -140,7 +140,7 @@ impl Tool {
         match self {
             Tool::Select => "Command",
             Tool::Dig | Tool::Level | Tool::Chop | Tool::Deconstruct => "Work",
-            Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge => "Construction",
+            Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge | Tool::Building(BuildingKind::Lamp) => "Construction",
             Tool::Building(BuildingKind::Turret(_) | BuildingKind::Fortress) => "Defense",
             Tool::Building(_) => "Economy",
         }

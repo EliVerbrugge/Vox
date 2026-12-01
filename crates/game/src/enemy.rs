@@ -30,6 +30,9 @@ pub struct Enemy {
     attack_cooldown: f32,
     /// An archer: shoots from range instead of fighting hand to hand.
     pub ranged: bool,
+    /// A brute (from wave [`crate::maps::BRUTES_FROM`]): much bigger, tougher and harder-hitting.
+    #[serde(default)]
+    pub big: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -71,6 +74,14 @@ impl BlockDamage {
 
 const JUMP_SPEED: f32 = 8.5;
 pub const ENEMY_HALF: Vec3 = Vec3::new(0.35, 0.8, 0.35);
+/// Brutes stand twice as tall and a little wider.
+pub const BRUTE_HALF: Vec3 = Vec3::new(0.45, 1.5, 0.45);
+/// A brute's health, as a multiple of an ordinary enemy's in its wave.
+const BRUTE_HEALTH: f32 = 12.0;
+/// Its blows (against units, the keep and structures) count for this many ordinary ones.
+const BRUTE_DAMAGE: f32 = 3.0;
+/// And it walks at this fraction of the usual speed.
+const BRUTE_SPEED: f32 = 0.75;
 const ATTACK_INTERVAL: f32 = 0.8;
 /// The keep takes this much more than units per hit.
 const KEEP_DAMAGE_FACTOR: f32 = 1.5;
@@ -96,6 +107,13 @@ const ARCHER_INTERVAL: f32 = 2.0;
 const ARCHER_HEALTH: f32 = 0.7;
 
 pub struct EnemyPlugin;
+
+impl Enemy {
+    /// How hard it hits compared with an ordinary enemy.
+    fn damage_factor(&self) -> f32 {
+        if self.big { BRUTE_DAMAGE } else { 1.0 }
+    }
+}
 
 impl Plugin for EnemyPlugin {
     fn build(&self, app: &mut App) {
@@ -182,10 +200,11 @@ fn wave_director(
                 // each wave), so its enemies arrive bunched up rather than from every side.
                 let corner = spawn_points(&bounds, &keeps, player)[((waves.wave + left % 2) % 4) as usize];
                 let nth = settings.wave_size(waves.wave).saturating_sub(left);
-                let archer = settings.is_archer(waves.wave, nth);
-                let hp = settings.wave_hp(waves.wave) * if archer { ARCHER_HEALTH } else { 1.0 };
+                let big = settings.is_brute(waves.wave, nth);
+                let archer = !big && settings.is_archer(waves.wave, nth);
+                let hp = settings.wave_hp(waves.wave) * if archer { ARCHER_HEALTH } else if big { BRUTE_HEALTH } else { 1.0 };
                 nav.ensure_field();
-                spawn_enemy(&mut commands, keep, &nav, &mut rng, hp, archer, corner, config.world.spawn_radius, &mut fx, ids.allocate(), player);
+                spawn_enemy(&mut commands, keep, &nav, &mut rng, hp, (archer, big), corner, config.world.spawn_radius, &mut fx, ids.allocate(), player);
                 WavePhase::Spawning { left: left - 1, timer: 0.5 }
             }
             WavePhase::Spawning { left, timer } => WavePhase::Spawning { left, timer: timer - dt },
@@ -228,7 +247,7 @@ pub fn spawn_points(bounds: &crate::world::WorldBounds, keeps: &PerPlayer<Keep>,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, archer: bool, corner: Vec2, radius: f32, fx: &mut Effects, id: NetId, wave_of: PlayerId) {
+fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, (archer, big): (bool, bool), corner: Vec2, radius: f32, fx: &mut Effects, id: NetId, wave_of: PlayerId) {
     // A reachable spot near the corner (right at the corner may be water or a mountain), widening
     // the search a little each try.
     let mut spots: Vec<Vec2> = (0..24)
@@ -245,21 +264,21 @@ fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut
     }));
     for p in spots {
         let Some(pos) = nav.enemy_spawn(IVec2::new(p.x.floor() as i32, p.y.floor() as i32)) else { continue };
-        commands.spawn(enemy_bundle(id, pos, Health::new(hp), archer, wave_of));
+        commands.spawn(enemy_bundle(id, pos, Health::new(hp), (archer, big), wave_of));
         fx.poof(pos + Vec3::Y * 0.8, [0.55, 0.45, 0.5, 1.0]);
         return;
     }
 }
 
 /// Everything an enemy entity consists of (also used when loading a save game).
-pub(crate) fn enemy_bundle(id: NetId, pos: Vec3, health: Health, ranged: bool, wave_of: PlayerId) -> impl Bundle {
+pub(crate) fn enemy_bundle(id: NetId, pos: Vec3, health: Health, (ranged, big): (bool, bool), wave_of: PlayerId) -> impl Bundle {
     (
-        Enemy { stuck: 0.0, attack_cooldown: 0.0, ranged },
+        Enemy { stuck: 0.0, attack_cooldown: 0.0, ranged, big },
         id,
         Hostile,
         health,
         Status::default(),
-        CharacterBody::new(pos, ENEMY_HALF),
+        CharacterBody::new(pos, if big { BRUTE_HALF } else { ENEMY_HALF }),
         Position(pos),
         WaveOf(wave_of),
     )
@@ -312,7 +331,7 @@ fn enemy_ai(
         let at_keep = keep.distance_xz(body.position) < 1.2 && (body.position.y - keep.base.y as f32).abs() < 3.0;
         if at_keep {
             if enemy.attack_cooldown <= 0.0 && !keep.destroyed() {
-                keep.hp = (keep.hp - settings.damage * KEEP_DAMAGE_FACTOR).max(0.0);
+                keep.hp = (keep.hp - settings.damage * enemy.damage_factor() * KEEP_DAMAGE_FACTOR).max(0.0);
                 enemy.attack_cooldown = ATTACK_INTERVAL;
             }
         } else if enemy.ranged && archer_shoots(&mut enemy, &body, &world, &registry, keep, &mut workers, &pillars, &mut digs, &mut fx, settings) {
@@ -338,12 +357,15 @@ fn enemy_ai(
                 .map(|(_, b)| b);
             if let Some((_, mut h, _, _)) = victim {
                 if enemy.attack_cooldown <= 0.0 {
-                    h.damage(settings.damage);
+                    h.damage(settings.damage * enemy.damage_factor());
                     enemy.attack_cooldown = ATTACK_INTERVAL;
                 }
             } else if let Some(b) = pillar {
                 if enemy.attack_cooldown <= 0.0 {
                     digs.push(b.floor().as_ivec3());
+                    if enemy.big {
+                        digs.push(b.floor().as_ivec3());
+                    }
                     enemy.attack_cooldown = ATTACK_INTERVAL;
                 }
             } else {
@@ -370,12 +392,12 @@ fn enemy_ai(
                         }
                     }
                 }
-                wish = (dir + push * 1.1).normalize_or_zero() * settings.speed * status.speed_multiplier();
+                wish = (dir + push * 1.1).normalize_or_zero() * settings.speed * status.speed_multiplier() * if enemy.big { BRUTE_SPEED } else { 1.0 };
 
                 // Stuck against a wall: dig through whatever is in the way.
                 if enemy.stuck > 0.7 && enemy.attack_cooldown <= 0.0 {
                     let feet = body.position.floor().as_ivec3();
-                    let ahead = (body.position + Vec3::new(dir.x, 0.0, dir.y) * (ENEMY_HALF.x + 0.45)).floor().as_ivec3();
+                    let ahead = (body.position + Vec3::new(dir.x, 0.0, dir.y) * (body.half_extents.x + 0.45)).floor().as_ivec3();
                     let ahead = IVec3::new(ahead.x, feet.y, ahead.z);
                     // The path leads up more than a jump (out of a trench, up a cliff): cut a
                     // staircase. Leave the block ahead at foot level as the step, clear the two
@@ -389,6 +411,9 @@ fn enemy_ai(
                     };
                     if let Some(&v) = order.iter().find(|&&v| registry.is_solid(world.get(v))) {
                         digs.push(v);
+                        if enemy.big {
+                            digs.push(v);
+                        }
                         enemy.attack_cooldown = ATTACK_INTERVAL;
                     }
                 }

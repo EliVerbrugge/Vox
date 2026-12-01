@@ -87,6 +87,7 @@ fn boats_ferry_goods_between_docks() {
     // On 0.5.0's 768-block map, where the river next to the keep is one long stretch of water.
     let world = vs_game::maps::WorldSettings { half_chunks: 12, river_x: 87.0, river_amplitude: 39.0, river_wavelength: 480.0, spawn_radius: 160.0, extra_rivers: 2, ..Default::default() };
     let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { world, ..Default::default() });
+    no_waves(&mut app);
     add_to_keep(&mut app.world, WOOD, 150);
     add_to_keep(&mut app.world, STONE, 60);
     // Docks need the logistics upgrade.
@@ -107,20 +108,20 @@ fn boats_ferry_goods_between_docks() {
     let home_at = buildings(&mut app, BuildingKind::Dock)[0].1.origin;
     let far_spots: Vec<IVec2> =
         near.iter().copied().filter(|c| (c.y - home_at.z).abs() > 50 && (c.y - home_at.z).abs() < 110).filter(|c| reachable(&app, *c)).take(80).collect();
-    run(&mut app, 120.0);
+    run(&mut app, 240.0);
     assert!(complete(&mut app, home), "home dock built");
     // (Spots with a corner only reachable by wading are refused, so the first that fits gets built.)
     let far = place_somewhere(&mut app, BuildingKind::Dock, far_spots).expect("far dock placed");
-    run(&mut app, 150.0);
+    run(&mut app, 300.0);
     assert!(complete(&mut app, far), "far dock built");
     run(&mut app, 1.5); // berths assigned
     fill(&mut app, far, STONE, 150);
 
     send(&mut app, PlayerCommand::BuildVehicle { at: home });
-    run(&mut app, 300.0);
+    run(&mut app, 600.0);
     let mut q = app.world.query::<&Boat>();
     assert_eq!(q.iter(&app.world).count(), 1, "boat launched");
-    run(&mut app, 120.0);
+    run(&mut app, 240.0);
     let (far_left, home_got) = (store_of(&mut app, far).items.get(STONE), store_of(&mut app, home).items.get(STONE));
     assert!(far_left < 150 && home_got >= 100, "stone ferried home: far {far_left}, home {home_got}");
     // The boat stays on the water.
@@ -159,7 +160,7 @@ fn naval_turrets_float_near_a_dock() {
     };
     let spots: Vec<IVec2> = shore_spots(&app, IVec2::ZERO).into_iter().filter(|c| reachable(&app, *c)).take(80).collect();
     let dock = place_somewhere(&mut app, BuildingKind::Dock, spots).expect("dock placed");
-    run(&mut app, 120.0);
+    run(&mut app, 240.0);
     assert!(complete(&mut app, dock), "dock built");
     let at = buildings(&mut app, BuildingKind::Dock)[0].1.origin;
     let at = IVec2::new(at.x, at.z);
@@ -169,7 +170,7 @@ fn naval_turrets_float_near_a_dock() {
     // Near it: the dock floats it out once the materials are in.
     let near = water_near(&app, at, vs_game::buildings::NAVAL_DOCK_RANGE);
     let id = place_somewhere(&mut app, naval, near).expect("naval turret placed near the dock");
-    run(&mut app, 90.0);
+    run(&mut app, 300.0);
     {
         let (_, b) = buildings(&mut app, naval).into_iter().find(|(n, _)| *n == id).unwrap();
         let mut q = app.world.query::<&Demand>();
@@ -218,21 +219,28 @@ fn boats_run_routes_between_docks() {
     let a = place_somewhere(&mut app, BuildingKind::Dock, spots).expect("first dock");
     let a_at = buildings(&mut app, BuildingKind::Dock)[0].1.origin;
     let far_spots: Vec<IVec2> = near.iter().copied().filter(|c| (c.y - a_at.z).abs() > 50 && (c.y - a_at.z).abs() < 110).filter(|c| reachable(&app, *c)).take(80).collect();
-    run(&mut app, 120.0);
+    run(&mut app, 240.0);
     let b = place_somewhere(&mut app, BuildingKind::Dock, far_spots).expect("second dock");
-    run(&mut app, 150.0);
+    run(&mut app, 300.0);
     assert!(complete(&mut app, a) && complete(&mut app, b), "docks built");
     run(&mut app, 1.5); // berths
     fill(&mut app, a, STONE, 150);
     fill(&mut app, a, WOOD, 120);
     send(&mut app, PlayerCommand::BuildVehicle { at: a });
-    run(&mut app, 120.0);
+    run(&mut app, 240.0);
     assert_eq!(app.world.query::<&Boat>().iter(&app.world).count(), 1, "boat launched");
     // Stone only, up to 60, to the far dock.
     send(&mut app, PlayerCommand::SetRoute { from: a, to: Some(b) });
     send(&mut app, PlayerCommand::SetRouteCap { from: a, resource: STONE, cap: 60 });
-    run(&mut app, 120.0);
+    run(&mut app, 240.0);
     let far = store_of(&mut app, b);
     assert_eq!(far.items.get(STONE), 60, "the far dock got its 60 stone");
     assert_eq!(far.items.get(WOOD), 0, "and no wood (not on the route)");
+}
+
+/// No waves while a slow build is going on (an undefended keep falls to the first one).
+fn no_waves(app: &mut App) {
+    for (_, w) in app.world.resource_mut::<vs_game::players::PerPlayer<vs_game::enemy::Waves>>().iter_mut() {
+        w.phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+    }
 }

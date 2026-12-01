@@ -142,7 +142,7 @@ impl BuildingKind {
             Self::Lamp => Cost::of(&[(WOOD, 4), (IRON, 1)]),
             Self::Blacksmith => Cost::of(&[(WOOD, 40), (STONE, 30), (IRON, 6)]),
             Self::TownCenter => Cost::of(&[(WOOD, 120), (STONE, 150), (IRON, 20), (GOLD, 10)]),
-            Self::Fortress => Cost::of(&[(STONE, 240), (WOOD, 60), (IRON, 30), (BARS, 12)]),
+            Self::Fortress => Cost::of(&[(STONE, 420), (WOOD, 80), (IRON, 30), (BARS, 12)]),
         }
     }
 
@@ -168,9 +168,11 @@ impl BuildingKind {
             Self::LumberCamp | Self::MiningCamp | Self::TradingPost => IVec2::new(3, 3),
             Self::Farm => IVec2::new(4, 4),
             Self::Windmill | Self::Turret(_) | Self::Pallet | Self::Lamp => IVec2::ONE,
-            Self::CartDepot | Self::Dock | Self::Workshop => IVec2::new(2, 2),
+            Self::CartDepot | Self::Workshop => IVec2::new(2, 2),
+            Self::Dock => IVec2::new(4, 4),
             Self::House | Self::Blacksmith => IVec2::new(3, 3),
-            Self::TownCenter | Self::Fortress => IVec2::new(5, 5),
+            Self::TownCenter => IVec2::new(5, 5),
+            Self::Fortress => IVec2::new(7, 7),
         }
     }
 
@@ -237,14 +239,24 @@ impl BuildingKind {
                     out.push((IVec3::new(0, y, 0), b.planks));
                 }
             }
-            Self::CartDepot | Self::Dock => {
-                // Two posts on opposite corners holding up a plank roof (depot) or deck (dock).
+            Self::CartDepot => {
+                // Two posts on opposite corners holding up a plank roof.
                 // Nothing solid fills the floor, so workers can always reach every block.
-                let post = if self == Self::Dock { b.beam } else { b.planks };
-                out.push((IVec3::new(0, 0, 0), post));
-                out.push((IVec3::new(1, 0, 1), post));
+                out.push((IVec3::new(0, 0, 0), b.planks));
+                out.push((IVec3::new(1, 0, 1), b.planks));
                 for z in 0..2 {
                     for x in 0..2 {
+                        out.push((IVec3::new(x, 1, z), b.planks));
+                    }
+                }
+            }
+            Self::Dock => {
+                // A plank deck on four timber corner posts, with room on it for pallets of goods.
+                for (x, z) in [(0, 0), (3, 0), (0, 3), (3, 3)] {
+                    out.push((IVec3::new(x, 0, z), b.beam));
+                }
+                for z in 0..4 {
+                    for x in 0..4 {
                         out.push((IVec3::new(x, 1, z), b.planks));
                     }
                 }
@@ -321,23 +333,24 @@ impl BuildingKind {
                 out.push((IVec3::new(2, 5, 2), b.lamp));
             }
             Self::Fortress => {
-                // Stone walls three high round an open yard, battlements along the top, and a
-                // tower two higher on each corner for the guns.
-                for z in 0..5 {
-                    for x in 0..5 {
-                        let edge = x == 0 || x == 4 || z == 0 || z == 4;
+                // Stone walls four high round an open yard, battlements along the top, and a
+                // tower three higher on each corner for the guns.
+                for z in 0..7 {
+                    for x in 0..7 {
+                        let edge = x == 0 || x == 6 || z == 0 || z == 6;
                         if !edge {
                             continue;
                         }
-                        for y in 0..3 {
+                        for y in 0..4 {
                             out.push((IVec3::new(x, y, z), b.stone_bricks));
                         }
-                        let corner = (x == 0 || x == 4) && (z == 0 || z == 4);
+                        let corner = (x == 0 || x == 6) && (z == 0 || z == 6);
                         if corner {
-                            out.push((IVec3::new(x, 3, z), b.dark_bricks));
-                            out.push((IVec3::new(x, 4, z), b.dark_bricks));
+                            for y in 4..6 {
+                                out.push((IVec3::new(x, y, z), b.dark_bricks));
+                            }
                         } else if (x + z) % 2 == 0 {
-                            out.push((IVec3::new(x, 3, z), b.wall));
+                            out.push((IVec3::new(x, 4, z), b.wall));
                         }
                     }
                 }
@@ -576,7 +589,7 @@ pub(crate) fn supply_site(world: &mut World, player: PlayerId, kind: BuildingKin
     if kind == BuildingKind::Turret(TurretKind::Naval) {
         let at = IVec2::new(origin.x, origin.z);
         if let Some(d) = dock_centres(world, player).into_iter().min_by_key(|d| ((*d - at).length_squared(), d.x, d.y)) {
-            return (IVec3::new(d.x, origin.y, d.y), 2);
+            return (IVec3::new(d.x, origin.y, d.y), BuildingKind::Dock.footprint().max_element() / 2 + 1);
         }
     }
     (origin, kind.footprint().max_element() / 2 + 1)
@@ -1017,7 +1030,7 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building, owner: 
         }
         BuildingKind::Fortress => {
             // A gun on each corner tower (its id was handed out when the fortress was finished).
-            let corners = [IVec3::new(0, 5, 0), IVec3::new(4, 5, 0), IVec3::new(4, 5, 4), IVec3::new(0, 5, 4)];
+            let corners = [IVec3::new(0, 6, 0), IVec3::new(6, 6, 0), IVec3::new(6, 6, 6), IVec3::new(0, 6, 6)];
             for ((&kind, corner), id) in crate::turrets::FORTRESS_GUNS.iter().zip(corners).zip(&b.guns) {
                 let head = (b.origin + corner).as_vec3() + Vec3::new(0.5, 0.6, 0.5);
                 commands.spawn((Turret::new(crate::turrets::fortress_stats(kind)), crate::turrets::FortressGun { kind }, Position(head), *id, Owner(owner)));

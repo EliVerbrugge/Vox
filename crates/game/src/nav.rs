@@ -123,6 +123,15 @@ impl Navigation {
         self.graph.top(column).is_some_and(|n| self.graph.surface(n).water)
     }
 
+    /// Can a boat float through this column: open water on top, or water under something
+    /// (a bridge) with a boat's height of clear air above the surface.
+    pub fn boat_water(&self, column: IVec2) -> bool {
+        // (Water below, and the topmost standing place well clear of the surface.)
+        self.is_water(column)
+            || self.graph.surfaces(column).last().is_some_and(|top| top.y >= crate::world::WATER_LEVEL + 4)
+                && self.graph.surfaces(column).iter().any(|s| s.water)
+    }
+
     /// Map extent in world columns: (min corner, size).
     pub fn extent(&self) -> (IVec2, UVec2) {
         (self.graph.origin, self.graph.size)

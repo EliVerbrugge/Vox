@@ -199,3 +199,25 @@ fn creative_games_have_no_enemies() {
     let enemies = app.world.query_filtered::<(), With<vs_game::enemy::Enemy>>().iter(&app.world).count();
     assert_eq!(enemies, 0, "no waves in a creative game, called or not");
 }
+
+#[test]
+fn brutes_come_from_wave_ten_big_and_tough() {
+    let s = EnemySettings::default();
+    let brutes = |wave| (0..s.wave_size(wave)).filter(|&n| s.is_brute(wave, n)).count();
+    assert_eq!(brutes(9), 0, "none before wave 10");
+    assert_eq!((brutes(10), brutes(14), brutes(15)), (1, 1, 2), "one from wave 10, another every five waves");
+    // One turns up in play, towering over the rest, with far more health.
+    let enemies = EnemySettings { first_wave: 3, per_wave: 0, ..Default::default() };
+    let mut app = vs_game::build_app_with(&GameConfig { enemies, ..Default::default() });
+    for (_, w) in app.world.resource_mut::<vs_game::players::PerPlayer<vs_game::enemy::Waves>>().iter_mut() {
+        w.wave = 9;
+        w.phase = vs_game::enemy::WavePhase::Intermission { remaining: 0.0 };
+    }
+    run(&mut app, 10.0);
+    let mut q = app.world.query::<(&vs_game::enemy::Enemy, &vs_combat::Health, &vs_physics::CharacterBody)>();
+    let all: Vec<_> = q.iter(&app.world).map(|(e, h, b)| (e.big, h.max, b.half_extents.y)).collect();
+    let big: Vec<_> = all.iter().filter(|e| e.0).collect();
+    assert_eq!(big.len(), 1, "one brute in wave 10: {all:?}");
+    let normal = all.iter().find(|e| !e.0).expect("others too");
+    assert!(big[0].1 > normal.1 * 5.0 && big[0].2 > normal.2 * 1.5, "tougher and taller: {big:?} vs {normal:?}");
+}

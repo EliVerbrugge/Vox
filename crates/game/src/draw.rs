@@ -124,7 +124,7 @@ fn draw_units(
     for (body, h, s, enemy) in &enemies {
         let hurt = (h.hp / h.max).clamp(0.0, 1.0);
         // Archers are purple; the rest red.
-        let mut tint = if enemy.ranged { [0.55, 0.16 + 0.2 * (1.0 - hurt), 0.7, 1.0] } else { [0.85, 0.18 + 0.2 * (1.0 - hurt), 0.15, 1.0] };
+        let mut tint = if enemy.big { [0.5, 0.1 + 0.2 * (1.0 - hurt), 0.1, 1.0] } else if enemy.ranged { [0.55, 0.16 + 0.2 * (1.0 - hurt), 0.7, 1.0] } else { [0.85, 0.18 + 0.2 * (1.0 - hurt), 0.15, 1.0] };
         if s.slowed() {
             tint = [0.45, 0.55, 1.0, 1.0];
         }
@@ -133,6 +133,14 @@ fn draw_units(
         }
         let c = body.aabb().center();
         cube(&mut rq, m, c, body.half_extents * 2.0, Quat::IDENTITY, tint);
+        if enemy.big {
+            // Broad shoulders and a dark horned helm.
+            cube(&mut rq, m, c + Vec3::Y * (body.half_extents.y * 0.45), Vec3::new(1.5, 0.5, 0.8), Quat::IDENTITY, [0.3, 0.08, 0.08, 1.0]);
+            cube(&mut rq, m, c + Vec3::Y * (body.half_extents.y + 0.1), Vec3::new(0.7, 0.35, 0.7), Quat::IDENTITY, [0.15, 0.12, 0.12, 1.0]);
+            for side in [-0.4, 0.4] {
+                cube(&mut rq, m, c + Vec3::new(side, body.half_extents.y + 0.4, 0.0), Vec3::new(0.12, 0.4, 0.12), Quat::IDENTITY, [0.9, 0.88, 0.8, 1.0]);
+            }
+        }
         if enemy.ranged {
             // A bow at its side: a tall thin stave and its string.
             cube(&mut rq, m, c + Vec3::new(0.48, 0.15, 0.0), Vec3::new(0.08, 1.3, 0.12), Quat::IDENTITY, [0.45, 0.3, 0.15, 1.0]);
@@ -437,6 +445,23 @@ fn draw_selection(
 fn draw_pallets(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, pallets: Query<(&crate::storage::Store, &Position, &Building)>) {
     let m = mesh.0;
     for (store, pos, b) in &pallets {
+        if b.kind == crate::buildings::BuildingKind::Dock {
+            // Each resource on hand sits on its own pallet on the deck (up to four), stacked
+            // like a pallet's crates.
+            let (lo, _) = b.footprint();
+            let deck_top = b.origin.y as f32 + 2.0;
+            let held: Vec<_> = crate::resources::ALL.iter().map(|(r, _)| *r).filter(|r| store.items.get(*r) > 0).take(4).collect();
+            for (slot, r) in held.into_iter().enumerate() {
+                let (sx, sz) = ((slot % 2) as f32, (slot / 2) as f32);
+                let base = Vec3::new(lo.x as f32 + 1.0 + sx * 2.0, deck_top, lo.y as f32 + 1.0 + sz * 2.0);
+                let crates = store.items.get(r).div_ceil(25).min(8);
+                for i in 0..crates {
+                    let jog = if i % 2 == 0 { 0.03 } else { -0.03 };
+                    cube(&mut rq, m, base + Vec3::new(0.5 + jog, 0.37 + i as f32 * 0.78, 0.5 - jog), Vec3::splat(0.74), Quat::IDENTITY, resource_color(r));
+                }
+            }
+            continue;
+        }
         if b.kind != crate::buildings::BuildingKind::Pallet {
             continue;
         }

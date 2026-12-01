@@ -75,7 +75,13 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 /// Upgrades, oldest first: each one turns any older file into the format of its version.
 /// Never edit or remove an entry once released; add a new one instead.
 pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
-    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0)];
+    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0)];
+
+/// 0.10.0: brutes (wave 10 and on), a 4×4 dock and a 7×7 fortress. Older games had no brutes
+/// (`brute` defaults to false) and their buildings keep the blocks they were built with.
+fn migrate_to_0_10_0(_save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    Ok(())
+}
 
 /// 0.9.0: supply routes, town centers and fortresses. Older games had no routes (no `route` on
 /// buildings) and no fortress guns (an empty `guns` list): what the defaults give.
@@ -370,6 +376,9 @@ struct SavedUnit {
     /// Enemies: an archer (ranged).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     archer: bool,
+    /// Enemies: a brute (0.10.0; older games had none).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    brute: bool,
     /// The player it belongs to (0.7.0; older saves: player 0).
     #[serde(default, skip_serializing_if = "is_zero")]
     owner: u8,
@@ -487,6 +496,7 @@ pub fn save(world: &mut World) -> SaveGame {
         sheltered: false,
         guard: None,
         archer: false,
+        brute: false,
         owner: owner_of(o),
     };
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Worker, Option<&Owner>)>();
@@ -497,7 +507,7 @@ pub fn save(world: &mut World) -> SaveGame {
     save.soldiers = q.iter(world).map(|(id, body, h, s, o)| SavedUnit { guard: s.guard.map(f3), ..unit(id, body, h, o) }).collect();
     // (An enemy's `owner` is whose wave it came in.)
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Enemy, Option<&crate::enemy::WaveOf>)>();
-    save.enemies = q.iter(world).map(|(id, body, h, e, w)| SavedUnit { archer: e.ranged, owner: w.map_or(0, |w| w.0.0), ..unit(id, body, h, None) }).collect();
+    save.enemies = q.iter(world).map(|(id, body, h, e, w)| SavedUnit { archer: e.ranged, brute: e.big, owner: w.map_or(0, |w| w.0.0), ..unit(id, body, h, None) }).collect();
     let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>, Has<crate::turrets::Ruin>, Option<&crate::forge::Forge>, Option<&Owner>, Option<&crate::routes::Route>)>();
     save.buildings = q
         .iter(world)
@@ -741,7 +751,7 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
         }
     }
     for u in &save.enemies {
-        world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), Health { hp: u.hp, max: u.max_hp }, u.archer, PlayerId(u.owner)));
+        world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), Health { hp: u.hp, max: u.max_hp }, (u.archer, u.brute), PlayerId(u.owner)));
     }
     for s in &save.buildings {
         let b = Building {

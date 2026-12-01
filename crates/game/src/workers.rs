@@ -315,6 +315,8 @@ fn spawn_worker(world: &mut World, owner: PlayerId, near: Vec3) {
 pub const MAX_AREA: i32 = 1024;
 /// Bridges get a pier about this often (blocks), arches between.
 pub const BRIDGE_SPAN: i32 = 8;
+/// How far a bridge over water arches up in the middle (blocks), so boats fit underneath.
+pub const BRIDGE_ARCH: i32 = 3;
 
 pub fn clamp_rect(min: IVec2, max: IVec2) -> (IVec2, IVec2) {
     let (lo, hi) = (min.min(max), min.max(max));
@@ -524,8 +526,16 @@ impl Planner<'_> {
         } else {
             Vec::new()
         };
+        // Over water the deck arches up between supports (a block per column away from the columns
+        // next to a pier or bank, at most `BRIDGE_ARCH`), leaving headroom for boats. Piers and banks stay at
+        // the base level, where builders can reach down their blocks.
+        let wet = n >= 10 && cols.iter().any(|&c| self.nav.is_water(c));
+        let support_dist = |i: i32| piers.iter().map(|&p| (p - i).abs()).chain([i, n - 1 - i]).min().unwrap_or(0);
+        // (Flat for a column either side of a support, so the pier's blocks stay within a builder's reach.)
+        let rise = |i: i32| if wet { (support_dist(i) - 1).clamp(0, BRIDGE_ARCH) } else { 0 };
         for (i, &c) in cols.iter().enumerate() {
             let i = i as i32;
+            let deck = deck + rise(i);
             for across in -1..=1 {
                 put(at(c, across, deck), paving);
             }
@@ -540,7 +550,7 @@ impl Planner<'_> {
             }
             // Supports: the banks (ends) and piers. Each column's distance to the nearest one
             // shapes the arches under the deck.
-            let to_support = piers.iter().map(|&p| (p - i).abs()).chain([i, n - 1 - i]).min().unwrap_or(0);
+            let to_support = support_dist(i);
             if piers.contains(&i) {
                 // A pier, as wide as the deck, down to solid ground. In a river it's built down
                 // to the waterline: the stone placed there sinks a foundation to the bed.
@@ -557,7 +567,10 @@ impl Planner<'_> {
                     }
                 }
             } else {
-                for depth in 1..=(3 - to_support).max(0) {
+                // (Under a raised deck only the first layer: lower ones are out of a builder's reach.)
+                let arch_depth = if rise(i) > 0 { 1 } else { 3 };
+                let depth_here = if rise(i) > 0 { 1 } else { (3 - to_support).max(0).min(arch_depth) };
+                for depth in 1..=depth_here {
                     for across in -2..=2 {
                         let p = at(c, across, deck - depth);
                         // Arches stop at the water.
@@ -1205,11 +1218,15 @@ pub(crate) fn worker_ai(
                         // beside it would finish sooner than this one can walk there is turned down
                         // and the next nearest looked at (see `worth_sending`). Big boards skip the
                         // check: it scans the board, and with that much work everyone is wanted.
+                        let haul = |site: Vec3| {
+                            let d = stores.iter().filter(|(.., o)| o.0 == player).map(|(_, p, ..)| p.0.distance(site)).fold(f32::MAX, f32::min);
+                            if d == f32::MAX { 0.0 } else { 2.0 * d / SPEED }
+                        };
                         let pick = |accept: &dyn Fn(&vs_jobs::Job<WorkJob>) -> bool, costed: bool| -> Option<JobId> {
                             let mut declined: Vec<JobId> = Vec::new();
                             loop {
                                 let id = jobs.board.find_nearest_with_id(pos, tick, |id, j| !declined.contains(&id) && accept(j))?;
-                                if !costed || !patient || big_board || worth_sending(&jobs.board, id, pos, &idle_at, tick, &world, &reg) {
+                                if !costed || !patient || big_board || worth_sending(&jobs.board, id, pos, &idle_at, tick, &world, &reg, &haul) {
                                     return Some(id);
                                 }
                                 declined.push(id);
@@ -1598,7 +1615,8 @@ fn job_ready(job: &WorkJob, group: u32, world: &VoxelWorld, reg: &BlockRegistry,
 /// the first will reach in a moment is not, but joining a big dig always is. With nobody working
 /// near the job there is nothing to weigh, and the worker goes. (Before that, the job goes to
 /// whichever idle worker is nearest: see `idle` below.)
-fn worth_sending(board: &vs_jobs::JobBoard<WorkJob>, id: JobId, from: Vec3, idle: &[Vec3], tick: u64, world: &VoxelWorld, reg: &BlockRegistry) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn worth_sending(board: &vs_jobs::JobBoard<WorkJob>, id: JobId, from: Vec3, idle: &[Vec3], tick: u64, world: &VoxelWorld, reg: &BlockRegistry, haul: &dyn Fn(Vec3) -> f32) -> bool {
     let Some(job) = board.get(id) else { return false };
     // Another worker with nothing to do who is clearly nearer gets it: whichever idle worker the
     // loop reaches first must not walk across the map for a job someone is standing beside.
@@ -1611,6 +1629,9 @@ fn worth_sending(board: &vs_jobs::JobBoard<WorkJob>, id: JobId, from: Vec3, idle
         return true;
     }
     let (mut workers, mut backlog) = (0u32, 0.0f32);
+    // Building a block also means fetching its material: a round trip to the nearest store, which
+    // for a bridge far from the keep dwarfs the building itself (so many more workers are wanted).
+    let haul_secs = if matches!(job.data, WorkJob::Build(..)) { haul(job.site) } else { 0.0 };
     for (_, other) in board.iter() {
         if other.group != job.group || other.site.distance_squared(job.site) > CLUSTER_RADIUS * CLUSTER_RADIUS {
             continue;
@@ -1620,7 +1641,7 @@ fn worth_sending(board: &vs_jobs::JobBoard<WorkJob>, id: JobId, from: Vec3, idle
         if !held && other.retry_at > tick {
             continue;
         }
-        backlog += work_time(&other.data, world, reg);
+        backlog += work_time(&other.data, world, reg) + if matches!(other.data, WorkJob::Build(..)) { haul_secs } else { 0.0 };
         workers += u32::from(held);
     }
     if workers == 0 {
@@ -1823,7 +1844,7 @@ mod tests {
     }
 
     fn worth(b: &JobBoard<WorkJob>, id: JobId, from_x: f32, idle: &[Vec3]) -> bool {
-        worth_sending(b, id, Vec3::new(from_x, 0.0, 0.0), idle, 0, &VoxelWorld::new(), &BlockRegistry::new())
+        worth_sending(b, id, Vec3::new(from_x, 0.0, 0.0), idle, 0, &VoxelWorld::new(), &BlockRegistry::new(), &|_| 0.0)
     }
 
     #[test]
