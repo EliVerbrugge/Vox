@@ -30,7 +30,7 @@ pub struct Enemy {
     attack_cooldown: f32,
     /// An archer: shoots from range instead of fighting hand to hand.
     pub ranged: bool,
-    /// A brute (from wave [`crate::maps::BRUTES_FROM`]): much bigger, tougher and harder-hitting.
+    /// A brute (from `brutes_from`): much bigger, tougher and harder-hitting.
     #[serde(default)]
     pub big: bool,
 }
@@ -76,8 +76,6 @@ const JUMP_SPEED: f32 = 8.5;
 pub const ENEMY_HALF: Vec3 = Vec3::new(0.35, 0.8, 0.35);
 /// Brutes stand twice as tall and a little wider.
 pub const BRUTE_HALF: Vec3 = Vec3::new(0.45, 1.5, 0.45);
-/// A brute's health, as a multiple of an ordinary enemy's in its wave.
-const BRUTE_HEALTH: f32 = 12.0;
 /// Its blows (against units, the keep and structures) count for this many ordinary ones.
 const BRUTE_DAMAGE: f32 = 3.0;
 /// And it walks at this fraction of the usual speed.
@@ -202,7 +200,7 @@ fn wave_director(
                 let nth = settings.wave_size(waves.wave).saturating_sub(left);
                 let big = settings.is_brute(waves.wave, nth);
                 let archer = !big && settings.is_archer(waves.wave, nth);
-                let hp = settings.wave_hp(waves.wave) * if archer { ARCHER_HEALTH } else if big { BRUTE_HEALTH } else { 1.0 };
+                let hp = settings.wave_hp(waves.wave) * if archer { ARCHER_HEALTH } else if big { settings.brute_health } else { 1.0 };
                 nav.ensure_field();
                 spawn_enemy(&mut commands, keep, &nav, &mut rng, hp, (archer, big), corner, config.world.spawn_radius, &mut fx, ids.allocate(), player);
                 WavePhase::Spawning { left: left - 1, timer: 0.5 }

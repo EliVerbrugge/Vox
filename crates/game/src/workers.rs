@@ -1578,12 +1578,14 @@ impl DigTops {
         Self(m, orders)
     }
 
-    /// A block may be dug once its order's higher layers are all done (the whole layer is
-    /// cleared before anyone goes deeper) and nothing higher is still designated in its own or
-    /// any neighbouring column (overlapping orders). Pits deepen evenly, so workers never end
-    /// up at the bottom of a shaft they can't climb out of.
+    /// A block may be dug once its order's layers more than one above it are done and nothing
+    /// higher is still designated in its own or any neighbouring column (overlapping orders, and
+    /// the last blocks of the layer above). Pits deepen evenly (never more than a step between
+    /// neighbours), so workers never end up at the bottom of a shaft they can't climb out of, and
+    /// the workers who finish early start the next layer where it's clear instead of all
+    /// standing by while one finishes the last block.
     fn ready(&self, p: IVec3, group: u32) -> bool {
-        self.1.get(&group).is_none_or(|&top| p.y >= top)
+        self.1.get(&group).is_none_or(|&top| p.y + 1 >= top)
             && (-1..=1).all(|dz| (-1..=1).all(|dx| self.0.get(&IVec2::new(p.x + dx, p.z + dz)).is_none_or(|&top| top <= p.y)))
     }
 }

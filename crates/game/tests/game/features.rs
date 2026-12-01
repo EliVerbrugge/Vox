@@ -176,7 +176,7 @@ fn raising_a_job_moves_workers_to_it_even_when_the_jobs_are_alike() {
     let mut app = vs_game::build_app();
     run(&mut app, 0.5);
     // Two digs of the same kind side by side (a worker with a half load digs whatever is near).
-    let floor = |app: &App, c: IVec2| app.world.resource::<Navigation>().surface_at(c).unwrap().y - 3;
+    let floor = |app: &App, c: IVec2| app.world.resource::<Navigation>().surface_at(c).unwrap().y - 8;
     let (fa, fb) = (floor(&app, IVec2::new(9, -6)), floor(&app, IVec2::new(9, 4)));
     send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -9), max: IVec2::new(11, -4), floor: fa });
     send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, 1), max: IVec2::new(11, 6), floor: fb });
@@ -192,7 +192,7 @@ fn raising_a_job_moves_workers_to_it_even_when_the_jobs_are_alike() {
     assert!(on(&app, top) > on(&app, first), "workers on the top dig: {} vs {}", on(&app, top), on(&app, first));
     // Raise the first dig above the other: the workers follow.
     send(&mut app, PlayerCommand::ShiftOrder { order: first, delta: -1 });
-    run(&mut app, 12.0);
+    run(&mut app, 5.0);
     assert_eq!(p0::<Orders>(&app.world).list.iter().find(|o| !o.permanent).map(|o| o.id), Some(first));
     assert!(on(&app, first) > on(&app, top), "workers moved to the raised dig: {} vs {}", on(&app, first), on(&app, top));
 }
@@ -612,7 +612,7 @@ fn rivers_connect_across_the_map() {
 }
 
 #[test]
-fn digs_finish_each_layer_before_going_deeper() {
+fn digs_go_down_a_layer_at_a_time() {
     use vs_game::workers::{Jobs, WorkJob};
     let mut app = vs_game::build_app();
     run(&mut app, 0.5);
@@ -629,7 +629,7 @@ fn digs_finish_each_layer_before_going_deeper() {
         for z in -3..=3 {
             for x in 8..=12 {
                 let s = nav.surface_at(IVec2::new(x, z)).unwrap().y;
-                assert!(s >= layer, "column ({x},{z}) dug to {s} while layer {layer} isn't finished");
+                assert!(s >= layer - 1, "column ({x},{z}) dug to {s} while layer {layer} is more than a layer above it");
             }
         }
     }

@@ -137,3 +137,26 @@ fn waves_attack_and_turrets_fight() {
     // and the simulation keeps progressing.
     run(&mut app, 60.0);
 }
+
+/// When one worker is left finishing a layer, the others start the next where it's clear
+/// instead of standing about waiting.
+#[test]
+fn diggers_do_not_queue_up_behind_the_last_block_of_a_layer() {
+    let mut app = vs_game::build_app();
+    for (_, w) in app.world.resource_mut::<vs_game::players::PerPlayer<vs_game::enemy::Waves>>().iter_mut() {
+        w.phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+    }
+    run(&mut app, 0.5);
+    let (lo, hi) = (IVec2::new(7, -8), IVec2::new(18, 8));
+    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
+    send(&mut app, PlayerCommand::DigArea { min: lo, max: hi, floor: ground - 4 });
+    run(&mut app, 3.0);
+    for _ in 0..40 {
+        run(&mut app, 3.0);
+        let mut wq = app.world.query::<&vs_game::workers::Worker>();
+        let idle = wq.iter(&app.world).filter(|w| w.task == vs_game::workers::Task::Idle).count();
+        let jobs = app.world.resource::<vs_game::players::PerPlayer<vs_game::workers::Jobs>>();
+        let free = jobs[vs_game::players::PlayerId(0)].board.iter().filter(|(_, j)| j.claimed_by.is_none()).count();
+        assert!(free < 30 || idle <= 2, "{idle} workers idle with {free} blocks still to dig");
+    }
+}

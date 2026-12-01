@@ -212,6 +212,21 @@ pub struct EnemySettings {
     /// (Settings remembered by the menu from before archers get them; saves are migrated.)
     #[serde(default = "archers_default")]
     pub archers_from: u32,
+    /// First wave with a brute (a big enemy), then one more every five waves. 0: no brutes.
+    /// (Settings remembered by the menu from before brutes get them; saves are migrated.)
+    #[serde(default = "brutes_default")]
+    pub brutes_from: u32,
+    /// A brute's health, as a multiple of an ordinary enemy's in its wave.
+    #[serde(default = "brute_health_default")]
+    pub brute_health: f32,
+}
+
+fn brutes_default() -> u32 {
+    10
+}
+
+fn brute_health_default() -> f32 {
+    12.0
 }
 
 fn archers_default() -> u32 {
@@ -220,22 +235,22 @@ fn archers_default() -> u32 {
 
 impl Default for EnemySettings {
     fn default() -> Self {
-        Self { health: 6.0, health_per_wave: 2.0, speed: 3.5, first_wave: 8, per_wave: 5, damage: 3.0, structure_damage: 2, archers_from: 3 }
+        Self { health: 6.0, health_per_wave: 2.0, speed: 3.5, first_wave: 8, per_wave: 5, damage: 3.0, structure_damage: 2, archers_from: 3, brutes_from: 10, brute_health: 12.0 }
     }
 }
 
 impl EnemySettings {
     /// The values every game used before enemy settings existed (save format < 0.1.0).
     pub const LEGACY: EnemySettings =
-        EnemySettings { health: 4.0, health_per_wave: 1.0, speed: 3.0, first_wave: 8, per_wave: 4, damage: 2.0, structure_damage: 1, archers_from: 0 };
+        EnemySettings { health: 4.0, health_per_wave: 1.0, speed: 3.0, first_wave: 8, per_wave: 4, damage: 2.0, structure_damage: 1, archers_from: 0, brutes_from: 0, brute_health: 12.0 };
 
     /// Named difficulty presets for the menu.
     pub fn presets() -> [(&'static str, EnemySettings); 3] {
         let normal = EnemySettings::default();
         [
-            ("Easy", EnemySettings { health: 4.0, health_per_wave: 1.0, speed: 3.0, damage: 2.0, structure_damage: 1, first_wave: 6, per_wave: 4, archers_from: 4 }),
+            ("Easy", EnemySettings { health: 4.0, health_per_wave: 1.0, speed: 3.0, damage: 2.0, structure_damage: 1, first_wave: 6, per_wave: 4, archers_from: 4, brutes_from: 14, brute_health: 8.0 }),
             ("Normal", normal),
-            ("Hard", EnemySettings { health: 9.0, health_per_wave: 3.0, speed: 4.2, damage: 4.0, structure_damage: 3, first_wave: 10, per_wave: 7, archers_from: 2 }),
+            ("Hard", EnemySettings { health: 9.0, health_per_wave: 3.0, speed: 4.2, damage: 4.0, structure_damage: 3, first_wave: 10, per_wave: 7, archers_from: 2, brutes_from: 7, brute_health: 16.0 }),
         ]
     }
 
@@ -251,6 +266,8 @@ impl EnemySettings {
             damage: f(self.damage, 0.0, 100.0),
             structure_damage: self.structure_damage.clamp(1, 20),
             archers_from: self.archers_from.min(1000),
+            brutes_from: self.brutes_from.min(1000),
+            brute_health: f(self.brute_health, 1.0, 100.0),
         }
     }
 
@@ -263,9 +280,9 @@ impl EnemySettings {
     }
 
     /// How many brutes (big, much tougher enemies) wave `wave` has: none before wave
-    /// [`BRUTES_FROM`], then one, and another every five waves.
+    /// `brutes_from`, then one, and another every five waves.
     pub fn brute_count(&self, wave: u32) -> u32 {
-        if wave < BRUTES_FROM { 0 } else { 1 + (wave - BRUTES_FROM) / 5 }
+        if self.brutes_from == 0 || wave < self.brutes_from { 0 } else { 1 + (wave - self.brutes_from) / 5 }
     }
 
     /// Is the `nth` enemy of wave `wave` (counting from 0) a brute? They come last.
@@ -279,9 +296,6 @@ impl EnemySettings {
         self.archers_from > 0 && wave >= self.archers_from && nth % 3 == 2
     }
 }
-
-/// First wave with a brute.
-pub const BRUTES_FROM: u32 = 10;
 
 pub struct Preset {
     pub name: &'static str,
