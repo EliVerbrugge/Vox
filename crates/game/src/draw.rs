@@ -269,7 +269,7 @@ fn draw_cursor(
         Tool::Dig => [1.0, 0.6, 0.2, 1.0],
         Tool::Level => [0.75, 0.55, 1.0, 1.0],
         Tool::Chop => [0.5, 1.0, 0.4, 1.0],
-        Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge => [0.55, 0.75, 1.0, 1.0],
+        Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge | Tool::Shape(_) => [0.55, 0.75, 1.0, 1.0],
         Tool::Deconstruct => [1.0, 0.3, 0.3, 1.0],
         Tool::Building(crate::buildings::BuildingKind::Turret(k)) => k.color(),
         Tool::Building(_) => [1.0, 0.86, 0.55, 1.0],

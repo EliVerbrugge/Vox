@@ -1,6 +1,6 @@
 //! Radial build menu (HTML). Opens around the cursor with Space; pick an entry by clicking it,
 //! or hold Space, point and release. The top level holds everyday tools plus groups
-//! (Construction, Economy, Defense, Units) that open a sub-ring. Choosing a tool taps its
+//! (Construction, Shapes, Economy, Defense, Units) that open a sub-ring. Choosing a tool taps its
 //! `Key::Ui` code, so the game sees the same input as a keyboard user.
 
 use vs_game::hud::ToolView;
@@ -14,7 +14,7 @@ const DEAD_ZONE: f32 = 36.0;
 const HOLD_MS: f64 = 220.0;
 
 /// Groups that get their own sub-ring, with their icon. Other groups sit on the top level.
-const GROUPS: [(&str, &str); 4] = [("Construction", "🧱"), ("Economy", "🌾"), ("Defense", "🛡️"), ("Units", "⚔️")];
+const GROUPS: [(&str, &str); 5] = [("Construction", "🧱"), ("Shapes", "🏛️"), ("Economy", "🌾"), ("Defense", "🛡️"), ("Units", "⚔️")];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {

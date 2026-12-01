@@ -605,16 +605,22 @@ impl Planner<'_> {
 
     /// Empty cells a wall along the line would fill.
     pub fn wall_targets(&self, from: IVec2, to: IVec2, height: i32) -> Vec<IVec3> {
+        self.shaped_targets(from, to, height, crate::materials::Shape::Solid)
+    }
+
+    /// Empty cells a run of `shape` along the line would fill.
+    pub fn shaped_targets(&self, from: IVec2, to: IVec2, height: i32, shape: crate::materials::Shape) -> Vec<IVec3> {
         let mut out = Vec::new();
-        for c in line(from, to).into_iter().take(MAX_AREA as usize) {
+        let height = height.clamp(1, 8);
+        for (i, c) in line(from, to).into_iter().take(MAX_AREA as usize).enumerate() {
             let Some(surface) = self.nav.surface_at(c) else { continue };
             let center = surface.as_vec3() + Vec3::splat(0.5);
             if self.keep.distance_xz(center) < 0.5 || self.nav.is_water(c) {
                 continue;
             }
-            for k in 0..height.clamp(1, 8) {
+            for k in 0..height {
                 let p = surface + IVec3::Y * k;
-                if self.world.get(p).is_air() && !self.jobs.reserved.contains(&p) {
+                if shape.fills(i as i32, k, height) && self.world.get(p).is_air() && !self.jobs.reserved.contains(&p) {
                     out.push(p);
                 }
             }
@@ -841,6 +847,11 @@ pub fn build_wall(world: &mut World, player: PlayerId, from: IVec2, to: IVec2, h
         (_, m) => m.name(),
     };
     plan_and_post(world, player, label, |_| {}, |p| p.wall_targets(from, to, height).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
+}
+
+pub fn build_shaped(world: &mut World, player: PlayerId, from: IVec2, to: IVec2, height: i32, material: crate::materials::Material, shape: crate::materials::Shape) {
+    let block = material.block(world.resource::<Blocks>());
+    plan_and_post(world, player, shape.name(), |_| {}, |p| p.shaped_targets(from, to, height, shape).into_iter().map(|t| WorkJob::Build(t, block)).collect());
 }
 
 pub fn order_move(world: &mut World, player: PlayerId, units: &[NetId], to: IVec2) {

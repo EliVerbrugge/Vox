@@ -385,7 +385,7 @@ fn update_hud(
         h.hint = format!("{} · {} · costs {}", k.description(), controls.tool.hint(), cost_text(&k.cost()));
     }
     h.materials.clear();
-    if matches!(controls.tool, Tool::Wall | Tool::Block) {
+    if controls.tool.lays_blocks() {
         let m = controls.material;
         h.hint = format!("{} · {} ({})", controls.tool.hint(), m.name(), cost_text(&vs_economy::Cost::of(&[m.cost()])));
         h.materials = crate::materials::Material::ALL
@@ -564,7 +564,7 @@ fn update_hud(
                 Tool::Level => ("Dig and fill to one height · earth is free".into(), true),
                 Tool::Chop => ("Wood".into(), true),
                 Tool::Deconstruct => ("Refunds stone".into(), true),
-                Tool::Wall | Tool::Block => ("1 stone or wood per block · M: material".into(), true),
+                Tool::Wall | Tool::Block | Tool::Shape(_) => ("1 stone or wood per block · pick the material when it's chosen".into(), true),
                 Tool::Stairs | Tool::Door | Tool::Bridge => (per_block.clone(), stock.0.get(wall_r) >= wall_n),
                 Tool::Building(k) if keep.level < k.keep_level() => (format!("🔒 Needs keep level {} · {}", k.keep_level(), k.description()), false),
                 Tool::Building(k) => (format!("{} · {}", cost_text(&k.cost()), k.description()), stock.0.can_afford(&k.cost())),

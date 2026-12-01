@@ -6,6 +6,83 @@ use crate::world::Blocks;
 use vs_economy::ResourceId;
 use vs_voxel::BlockId;
 
+/// How a line of blocks is shaped: solid, or with gaps that make pillars, arches, battlements or
+/// windows. Sent in commands, so new ones go last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Shape {
+    /// A plain wall, every block filled.
+    #[default]
+    Solid,
+    /// Columns every other block along the line.
+    Pillars,
+    /// A run of arches: a pillar every fourth block, a lintel across the top and shoulders that
+    /// round the opening.
+    Arches,
+    /// A wall with gaps along its top edge.
+    Battlements,
+    /// A wall with a window opening every third block.
+    Windows,
+}
+
+impl Shape {
+    /// The shapes with a tool of their own, in menu order.
+    pub const TOOLS: [Shape; 4] = [Shape::Pillars, Shape::Arches, Shape::Battlements, Shape::Windows];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Shape::Solid => "Wall",
+            Shape::Pillars => "Pillars",
+            Shape::Arches => "Arches",
+            Shape::Battlements => "Battlements",
+            Shape::Windows => "Windows",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Shape::Solid => "🧱",
+            Shape::Pillars => "🏛️",
+            Shape::Arches => "🌉",
+            Shape::Battlements => "🏰",
+            Shape::Windows => "🪟",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Shape::Solid => "Drag a line for a wall",
+            Shape::Pillars => "Click for a pillar, drag a line for a colonnade (a column every other block; ↑/↓ change the height)",
+            Shape::Arches => "Click for one arch, drag a line for an arcade (↑/↓ change the height) · pick the material below",
+            Shape::Battlements => "Drag a line for a wall with crenellations along the top (↑/↓ change the height)",
+            Shape::Windows => "Drag a line for a wall with a window every third block (↑/↓ change the height)",
+        }
+    }
+
+    /// How tall it is by default (builders reach four blocks up from the ground).
+    pub fn default_height(self) -> i32 {
+        match self {
+            Shape::Pillars => 4,
+            Shape::Arches => 4,
+            Shape::Solid | Shape::Battlements | Shape::Windows => 3,
+        }
+    }
+
+    /// Does the block `k` up (0 is the ground), `i` along a line, of a `height`-high shape get built?
+    pub fn fills(self, i: i32, k: i32, height: i32) -> bool {
+        let top = height - 1;
+        match self {
+            Shape::Solid => true,
+            Shape::Pillars => i.rem_euclid(2) == 0,
+            Shape::Arches => {
+                let r = i.rem_euclid(4);
+                r == 0 || k == top || (k == top - 1 && (r == 1 || r == 3))
+            }
+            Shape::Battlements => k < top || i.rem_euclid(2) == 0,
+            Shape::Windows => !(i.rem_euclid(3) == 1 && height >= 3 && (k == 1 || (k == 2 && height >= 5))),
+        }
+    }
+}
+
 /// A block the player can build walls and single blocks from. Sent in commands, so new ones go
 /// last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]

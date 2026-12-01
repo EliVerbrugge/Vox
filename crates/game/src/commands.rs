@@ -40,6 +40,15 @@ pub enum PlayerCommand {
     DigArea { min: IVec2, max: IVec2, floor: i32 },
     /// Remove designations and blueprints in the rectangle.
     Cancel { min: IVec2, max: IVec2 },
+    /// Blueprint a shaped run of blocks (pillars, arches, battlements, windows) along the line
+    /// `from -> to`, `height` blocks tall, out of `material`.
+    BuildShaped {
+        from: IVec2,
+        to: IVec2,
+        height: i32,
+        material: crate::materials::Material,
+        shape: crate::materials::Shape,
+    },
     /// Blueprint a wall `height` blocks tall along the line `from -> to`, out of `material`.
     BuildWall {
         from: IVec2,
@@ -173,6 +182,7 @@ pub fn apply_commands(world: &mut World) {
             PlayerCommand::SetRouteCap { from, resource, cap } => crate::routes::set_cap(world, p, from, resource, cap),
             PlayerCommand::Cancel { min, max } => crate::workers::cancel(world, p, min, max),
             PlayerCommand::BuildWall { from, to, height, material } => crate::workers::build_wall(world, p, from, to, height, material),
+            PlayerCommand::BuildShaped { from, to, height, material, shape } => crate::workers::build_shaped(world, p, from, to, height, material, shape),
             PlayerCommand::BuildStairs { from, to } => crate::workers::build_stairs(world, p, from, to),
             PlayerCommand::BuildDoor { from, to } => crate::workers::build_door(world, p, from, to),
             PlayerCommand::BuildBridge { from, to } => crate::workers::build_bridge(world, p, from, to),

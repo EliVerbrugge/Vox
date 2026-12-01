@@ -41,12 +41,14 @@ pub enum Tool {
     /// Single blocks (a 1-high wall); stack them by clicking on top.
     Block,
     Bridge,
+    /// A shaped run of blocks: pillars, arches, battlements, windows.
+    Shape(crate::materials::Shape),
     Building(BuildingKind),
 }
 
 impl Tool {
     /// Every tool, in menu order. The first ten have number-key shortcuts (1–9, 0).
-    pub const ALL: [Tool; 27] = [
+    pub const ALL: [Tool; 31] = [
         Tool::Select,
         Tool::Dig,
         Tool::Chop,
@@ -74,6 +76,10 @@ impl Tool {
         Tool::Building(BuildingKind::Turret(TurretKind::Naval)),
         Tool::Building(BuildingKind::TownCenter),
         Tool::Building(BuildingKind::Fortress),
+        Tool::Shape(crate::materials::Shape::Pillars),
+        Tool::Shape(crate::materials::Shape::Arches),
+        Tool::Shape(crate::materials::Shape::Battlements),
+        Tool::Shape(crate::materials::Shape::Windows),
     ];
 
     /// Number key for the tool at `index` in [`Tool::ALL`], if it has one.
@@ -96,6 +102,7 @@ impl Tool {
             Tool::Door => "Doorway",
             Tool::Block => "Block",
             Tool::Bridge => "Bridge",
+            Tool::Shape(s) => s.name(),
             Tool::Deconstruct => "Deconstruct",
             Tool::Building(k) => k.name(),
         }
@@ -112,6 +119,7 @@ impl Tool {
             Tool::Door => "Click for a 2-wide doorway (R turns it, or drag a line): workers pass, enemies must break it",
             Tool::Block => "Click to place single blocks; click on top of one to stack · M: material",
             Tool::Bridge => "Drag from bank to bank: a paved stone bridge with parapets, piers and arches",
+            Tool::Shape(s) => s.hint(),
             Tool::Deconstruct => "Drag over walls, buildings or turrets to take them down",
             Tool::Building(BuildingKind::Pallet) => "Click for one pallet, drag for a row, Shift+drag to fill an area · hold Ctrl to place without asking",
             Tool::Building(_) => "Click to place the blueprint; workers build it · Ctrl+click places without asking, so you can keep placing",
@@ -130,6 +138,7 @@ impl Tool {
             Tool::Door => "🚪",
             Tool::Block => "🟫",
             Tool::Bridge => "🌉",
+            Tool::Shape(s) => s.icon(),
             Tool::Deconstruct => "🔨",
             Tool::Building(k) => k.icon(),
         }
@@ -141,9 +150,15 @@ impl Tool {
             Tool::Select => "Command",
             Tool::Dig | Tool::Level | Tool::Chop | Tool::Deconstruct => "Work",
             Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge | Tool::Building(BuildingKind::Lamp) => "Construction",
+            Tool::Shape(_) => "Shapes",
             Tool::Building(BuildingKind::Turret(_) | BuildingKind::Fortress) => "Defense",
             Tool::Building(_) => "Economy",
         }
+    }
+
+    /// Tools that lay blocks of a chosen material (the material picker shows with them).
+    pub fn lays_blocks(self) -> bool {
+        matches!(self, Tool::Wall | Tool::Block | Tool::Shape(_))
     }
 
     /// Does this tool select an area (vs. a line or a single spot)?
@@ -210,6 +225,7 @@ pub struct WallOrder {
     pub b: IVec2,
     pub height: i32,
     pub material: Material,
+    pub shape: crate::materials::Shape,
 }
 
 pub const MAX_WALL_HEIGHT: i32 = 8;
@@ -412,7 +428,7 @@ fn drag_columns(tool: Tool, a: IVec2, b: IVec2, fill: bool) -> Vec<IVec2> {
         (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z))).collect()
     } else if tool == Tool::Door && a == b {
         vec![a, a + IVec2::X] // refined by the planner; good enough for the drag preview
-    } else if matches!(tool, Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge) {
+    } else if matches!(tool, Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge | Tool::Shape(_)) {
         let mut l = grid_line(a, b);
         l.truncate(MAX_AREA as usize);
         l
@@ -449,9 +465,16 @@ fn make_order(
     if tool == Tool::Level && !cancel {
         return dig_order(DigOrder { a, b, start_y, depth: 1, level: true }, planner);
     }
-    if matches!(tool, Tool::Wall | Tool::Block) && !cancel {
-        let height = if tool == Tool::Block { 1 } else { WALL_HEIGHT };
-        return wall_order(WallOrder { a, b, height, material }, tool, planner, stock);
+    if tool.lays_blocks() && !cancel {
+        let shape = if let Tool::Shape(s) = tool { s } else { crate::materials::Shape::Solid };
+        let height = match tool {
+            Tool::Block => 1,
+            Tool::Shape(s) => s.default_height(),
+            _ => WALL_HEIGHT,
+        };
+        // A single click on Arches makes one arch (five wide), not a lone pillar.
+        let (a, b) = if shape == crate::materials::Shape::Arches && a == b { (a - IVec2::X * 2, a + IVec2::X * 2) } else { (a, b) };
+        return wall_order(WallOrder { a, b, height, material, shape }, tool, planner, stock);
     }
     let mut preview = drag_columns(tool, a, b, fill);
     let (command, summary, allowed) = if cancel && tool != Tool::Select {
@@ -480,7 +503,7 @@ fn make_order(
                 let cmd = PlayerCommand::Designate { kind: DesignationKind::Deconstruct, min: a, max: b };
                 (cmd, format!("Deconstruct {}? (+{n} stone)", plural(n, "block", "blocks")), true)
             }
-            Tool::Wall | Tool::Block => unreachable!("handled by wall_order"),
+            Tool::Wall | Tool::Block | Tool::Shape(_) => unreachable!("handled by wall_order"),
             Tool::Bridge => {
                 let n = planner.bridge_targets(a, b).len();
                 if n == 0 {
@@ -634,11 +657,15 @@ fn level_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
 /// A wall (or single block) order at a given height. Building on top of an existing wall
 /// extends it upward.
 fn wall_order(w: WallOrder, tool: Tool, planner: &Planner, stock: &Stockpile) -> Option<PendingOrder> {
-    let n = planner.wall_targets(w.a, w.b, w.height).len();
+    let n = planner.shaped_targets(w.a, w.b, w.height, w.shape).len();
     let (r, per) = w.material.cost();
     let need = n as u32 * per;
     let have = stock.0.get(r);
-    let what = if tool == Tool::Block { "Place" } else { "Build wall:" };
+    let what = match tool {
+        Tool::Block => "Place".to_string(),
+        Tool::Shape(s) => format!("Build {}:", s.name().to_lowercase()),
+        _ => "Build wall:".to_string(),
+    };
     let summary = if n == 0 {
         format!("Nothing to build at height {}", w.height)
     } else {
@@ -650,7 +677,11 @@ fn wall_order(w: WallOrder, tool: Tool, planner: &Planner, stock: &Stockpile) ->
     let last = *preview.last()?;
     let anchor = planner.nav.surface_at(last).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 1.5, 0.5));
     Some(PendingOrder {
-        command: PlayerCommand::BuildWall { from: w.a, to: w.b, height: w.height, material: w.material },
+        command: if w.shape == crate::materials::Shape::Solid {
+            PlayerCommand::BuildWall { from: w.a, to: w.b, height: w.height, material: w.material }
+        } else {
+            PlayerCommand::BuildShaped { from: w.a, to: w.b, height: w.height, material: w.material, shape: w.shape }
+        },
         summary,
         tool,
         preview,
@@ -871,7 +902,7 @@ pub fn tool_input(
     let cycled = input.key_pressed(Key::Char('M')).then(|| c.material.cycle(if input.key_down(Key::Shift) { -1 } else { 1 }));
     if let Some(m) = picked.or(cycled) {
         c.material = m;
-        if !matches!(c.tool, Tool::Wall | Tool::Block) {
+        if !c.tool.lays_blocks() {
             c.tool = Tool::Wall;
             c.drag = None;
         }

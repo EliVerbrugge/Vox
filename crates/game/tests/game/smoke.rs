@@ -160,3 +160,37 @@ fn diggers_do_not_queue_up_behind_the_last_block_of_a_layer() {
         assert!(free < 30 || idle <= 2, "{idle} workers idle with {free} blocks still to dig");
     }
 }
+
+#[test]
+fn shaped_runs_leave_the_gaps_that_make_pillars_arches_battlements_and_windows() {
+    use vs_game::materials::{Material, Shape};
+    let mut app = vs_game::build_app();
+    for (_, w) in app.world.resource_mut::<vs_game::players::PerPlayer<vs_game::enemy::Waves>>().iter_mut() {
+        w.phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+    }
+    vs_game::storage::add_to_keep(&mut app.world, STONE, 500);
+    run(&mut app, 1.0);
+    // A run of eight columns for each shape, 12 blocks apart.
+    for (n, shape) in [Shape::Pillars, Shape::Arches, Shape::Battlements, Shape::Windows].into_iter().enumerate() {
+        let z = -20 + n as i32 * 10;
+        send(&mut app, PlayerCommand::BuildShaped { from: IVec2::new(8, z), to: IVec2::new(15, z), height: 4, material: Material::StoneWall, shape });
+    }
+    run(&mut app, 600.0);
+    let wall = app.world.resource::<Blocks>().wall;
+    let nav = app.world.resource::<vs_game::nav::Navigation>();
+    let world = app.world.resource::<VoxelWorld>();
+    // Count a shape's blocks along its run (any height above the ground).
+    let count = |z: i32| -> Vec<usize> {
+        (8..=15)
+            .map(|x| {
+                let base = nav.surface_at(IVec2::new(x, z)).map_or(0, |s| s.y);
+                (base - 8..base + 8).filter(|&y| world.get(vs_core::glam::IVec3::new(x, y, z)) == wall).count()
+            })
+            .collect()
+    };
+    let (pillars, arches, battle, windows) = (count(-20), count(-10), count(0), count(10));
+    assert!(pillars.iter().enumerate().all(|(i, &n)| if i % 2 == 0 { n >= 3 } else { n == 0 }), "a column every other block: {pillars:?}");
+    assert!(arches[0] >= 4 && arches[4] >= 4 && arches[1] == 2 && arches[2] == 1, "pillars with a lintel between: {arches:?}");
+    assert!(battle[0] == 4 && battle[1] == 3, "gaps along the top: {battle:?}");
+    assert!(windows[0] == 4 && windows[1] == 3, "a window every third block: {windows:?}");
+}
