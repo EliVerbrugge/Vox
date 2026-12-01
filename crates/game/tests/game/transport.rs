@@ -196,3 +196,43 @@ fn naval_turrets_float_near_a_dock() {
     assert!(buildings(&mut app, naval).is_empty());
     assert_eq!(app.world.resource::<vs_voxel::VoxelWorld>().get(b.origin), blocks.water, "water again");
 }
+
+#[test]
+fn boats_run_routes_between_docks() {
+    // The 768-block map with one long river beside the keep (as in the ferry test).
+    let world = vs_game::maps::WorldSettings { half_chunks: 12, river_x: 87.0, river_amplitude: 39.0, river_wavelength: 480.0, spawn_radius: 160.0, extra_rivers: 2, ..Default::default() };
+    let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { world, creative: true, ..Default::default() });
+    add_to_keep(&mut app.world, WOOD, 200);
+    add_to_keep(&mut app.world, STONE, 60);
+    p0_mut::<vs_game::keep::Keep>(&mut app.world).level = vs_game::keep::LOGISTICS_LEVEL;
+    run(&mut app, 0.5);
+    let reachable = |app: &App, c: IVec2| {
+        let nav = app.world.resource::<Navigation>();
+        let from = p0::<vs_game::keep::Keep>(&app.world).spawn_point(0.0);
+        let from = Vec3::new(from.x, nav.ground(from.x, from.z).unwrap_or(0) as f32, from.z);
+        let dry_around = (-1..=1).all(|dz| (-1..=1).all(|dx| !nav.is_water(c + IVec2::new(dx, dz))));
+        dry_around && nav.find_path(from, vs_game::nav::Goal::Near { column: c, radius: 0, level: None }).is_some()
+    };
+    let near = shore_spots(&app, IVec2::ZERO);
+    let spots: Vec<IVec2> = near.iter().copied().filter(|c| reachable(&app, *c)).take(80).collect();
+    let a = place_somewhere(&mut app, BuildingKind::Dock, spots).expect("first dock");
+    let a_at = buildings(&mut app, BuildingKind::Dock)[0].1.origin;
+    let far_spots: Vec<IVec2> = near.iter().copied().filter(|c| (c.y - a_at.z).abs() > 50 && (c.y - a_at.z).abs() < 110).filter(|c| reachable(&app, *c)).take(80).collect();
+    run(&mut app, 120.0);
+    let b = place_somewhere(&mut app, BuildingKind::Dock, far_spots).expect("second dock");
+    run(&mut app, 150.0);
+    assert!(complete(&mut app, a) && complete(&mut app, b), "docks built");
+    run(&mut app, 1.5); // berths
+    fill(&mut app, a, STONE, 150);
+    fill(&mut app, a, WOOD, 120);
+    send(&mut app, PlayerCommand::BuildVehicle { at: a });
+    run(&mut app, 120.0);
+    assert_eq!(app.world.query::<&Boat>().iter(&app.world).count(), 1, "boat launched");
+    // Stone only, up to 60, to the far dock.
+    send(&mut app, PlayerCommand::SetRoute { from: a, to: Some(b) });
+    send(&mut app, PlayerCommand::SetRouteCap { from: a, resource: STONE, cap: 60 });
+    run(&mut app, 120.0);
+    let far = store_of(&mut app, b);
+    assert_eq!(far.items.get(STONE), 60, "the far dock got its 60 stone");
+    assert_eq!(far.items.get(WOOD), 0, "and no wood (not on the route)");
+}

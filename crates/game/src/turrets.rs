@@ -122,6 +122,36 @@ impl TurretKind {
     }
 }
 
+/// The guns on a fortress's four towers, in corner order.
+pub const FORTRESS_GUNS: [TurretKind; 4] = [TurretKind::Bolt, TurretKind::Frost, TurretKind::Blast, TurretKind::Sniper];
+
+/// A fortress gun: a heavier version of a turret kind (before workshop upgrades).
+pub fn fortress_stats(kind: TurretKind) -> TurretStats {
+    let mut s = kind.stats();
+    s.damage *= 1.75;
+    s.range *= 1.25;
+    s.fire_interval *= 0.75;
+    s.aoe_radius *= 1.3;
+    s
+}
+
+/// One of a fortress's guns (its own entity, on a corner tower). It goes when the fortress
+/// does.
+#[derive(Component, Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FortressGun {
+    pub kind: TurretKind,
+}
+
+/// Guns whose fortress is gone, ruined or unfinished go too.
+fn remove_orphan_guns(mut commands: Commands, guns: Query<(Entity, &vs_core::NetId), With<FortressGun>>, forts: Query<&crate::buildings::Building>) {
+    let live: std::collections::BTreeSet<vs_core::NetId> = forts.iter().filter(|b| b.complete).flat_map(|b| b.guns.iter().copied()).collect();
+    for (e, id) in &guns {
+        if !live.contains(id) {
+            commands.entity(e).despawn();
+        }
+    }
+}
+
 /// The pillar a turret stands on. If enemies break it, the turret is destroyed.
 #[derive(Component, Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct TurretMount {
@@ -133,7 +163,7 @@ pub struct TurretsPlugin;
 
 impl Plugin for TurretsPlugin {
     fn build(&self, app: &mut App) {
-        app.fixed.add_systems(destroy_unmounted.in_set(SimSet::Cleanup));
+        app.fixed.add_systems((destroy_unmounted, remove_orphan_guns).in_set(SimSet::Cleanup));
     }
 }
 

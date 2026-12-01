@@ -18,6 +18,7 @@ mod players;
 mod replica;
 mod saves;
 mod smoke;
+mod structures;
 mod stutter;
 mod transport;
 mod water;

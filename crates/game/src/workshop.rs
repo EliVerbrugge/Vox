@@ -49,11 +49,11 @@ impl Upgrade {
     /// What reaching `level` (1..=5) costs.
     pub fn cost(self, level: u8) -> Cost {
         match level {
-            1 => Cost::of(&[(GOLD, 3)]),
-            2 => Cost::of(&[(GOLD, 6), (IRON, 2)]),
-            3 => Cost::of(&[(GOLD, 10), (IRON, 4)]),
-            4 => Cost::of(&[(GOLD, 14), (BARS, 4)]),
-            _ => Cost::of(&[(GOLD, 20), (BARS, 8)]),
+            1 => Cost::of(&[(GOLD, 4)]),
+            2 => Cost::of(&[(GOLD, 8), (IRON, 3)]),
+            3 => Cost::of(&[(GOLD, 13), (IRON, 5)]),
+            4 => Cost::of(&[(GOLD, 18), (BARS, 5)]),
+            _ => Cost::of(&[(GOLD, 26), (BARS, 10)]),
         }
     }
 
@@ -90,7 +90,12 @@ impl TurretUpgrades {
 
     /// A turret kind's stats with these upgrades.
     pub fn stats(&self, kind: TurretKind) -> TurretStats {
-        let mut s = kind.stats();
+        self.apply(kind.stats())
+    }
+
+    /// `base` stats with these upgrades.
+    pub fn apply(&self, base: TurretStats) -> TurretStats {
+        let mut s = base;
         s.damage *= 1.0 + 0.25 * self.damage as f32;
         s.range *= 1.0 + 0.10 * self.range as f32;
         // (Repeated multiplication rather than powi, which may round differently per platform.)
@@ -113,8 +118,19 @@ impl Plugin for WorkshopPlugin {
 
 /// Keep every turret's stats in line with the upgrades (new turrets, and all of them after a
 /// purchase).
-fn upgrade_turrets(upgrades: Res<PerPlayer<TurretUpgrades>>, mut q: Query<(&mut Turret, &TurretMount, &Owner)>) {
+fn upgrade_turrets(upgrades: Res<PerPlayer<TurretUpgrades>>, mut q: Query<(&mut Turret, &TurretMount, &Owner)>, mut guns: Query<(&mut Turret, &crate::turrets::FortressGun, &Owner), Without<TurretMount>>) {
     let all = upgrades.is_changed();
+    // Fortress guns: their own heavier stats, upgraded the same way.
+    for (mut t, g, owner) in &mut guns {
+        if !all && !t.is_added() {
+            continue;
+        }
+        let Some(u) = upgrades.get(owner.0) else { continue };
+        let want = u.apply(crate::turrets::fortress_stats(g.kind));
+        if t.stats != want {
+            t.stats = want;
+        }
+    }
     for (mut t, m, owner) in &mut q {
         if !all && !t.is_added() {
             continue;

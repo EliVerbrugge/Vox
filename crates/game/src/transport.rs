@@ -35,7 +35,8 @@ pub const HOME_RADIUS: f32 = 24.0;
 const MIN_CART_LOAD: u32 = 10;
 const MIN_BOAT_LOAD: u32 = 20;
 const CART_SPEED: f32 = 3.6;
-const BOAT_SPEED: f32 = 5.0;
+/// Boats are much faster than carts: rivers are the highways.
+const BOAT_SPEED: f32 = 9.0;
 pub const CART_HALF: Vec3 = Vec3::new(0.45, 0.5, 0.45);
 /// Idle vehicles look for work this often (ticks).
 const PLAN_EVERY: u64 = 15;
@@ -93,11 +94,14 @@ pub struct Boat {
     target: Option<NetId>,
     #[serde(skip)]
     path: VecDeque<Vec2>,
+    /// On a route: the dock it's taking goods from (`.0`) to (`.1`).
+    #[serde(skip)]
+    route: Option<(NetId, NetId)>,
 }
 
 impl Boat {
     pub fn new(cargo: Stock) -> Self {
-        Self { cargo, heading: Vec2::X, target: None, path: VecDeque::new() }
+        Self { cargo, heading: Vec2::X, target: None, path: VecDeque::new(), route: None }
     }
 
     pub fn load(&self) -> u32 {
@@ -120,6 +124,7 @@ pub struct TransportPlugin;
 impl Plugin for TransportPlugin {
     fn build(&self, app: &mut App) {
         app.fixed.add_systems((assign_berths, cart_ai, boat_ai).chain().in_set(SimSet::Act).after(crate::workers::worker_ai));
+        app.fixed.add_systems(crate::routes::drop_broken_routes.in_set(SimSet::Cleanup));
     }
 }
 
@@ -213,16 +218,40 @@ fn cart_ai(
     mut carts: CartQuery,
     posts: Query<(&NetId, &Building)>,
     markets: Res<crate::markets::NeutralMarkets>,
+    routes: Query<(&crate::routes::Route, &NetId, &Owner)>,
+    dock_ids: Query<&NetId, With<Dock>>,
     mut scratch: Local<Vec<Aabb>>,
 ) {
     let dt = time.fixed_dt;
     let plan_now = time.tick.is_multiple_of(PLAN_EVERY);
+    // Goods on their way to a store (for routes: what's coming counts toward the cap).
+    let mut flights: Vec<(NetId, ResourceId, u32)> = carts
+        .iter()
+        .filter_map(|(c, ..)| match c.leg {
+            Leg::Pickup { r, n, then: Drop::Store(s), .. } => Some((s, r, n)),
+            Leg::Drop(Drop::Store(s)) => c.cargo.map(|(r, n)| (s, r, n)),
+            _ => None,
+        })
+        .collect();
     // Each player's carts work for that player: their keep, stores and supply jobs.
     for pi in 0..all_jobs.len() {
     let player = PlayerId(pi as u8);
     let jobs = &mut all_jobs[player];
     let home = keeps[player].center();
     let is_home = |p: Vec3| Vec2::new(p.x - home.x, p.z - home.z).length() <= HOME_RADIUS;
+    // This player's routes. Carts run those that don't go dock to dock (boats run those).
+    let my_routes: Vec<(NetId, crate::routes::Route)> = routes
+        .iter()
+        .filter(|(r, from, o)| o.0 == player && !(dock_ids.iter().any(|d| d == *from) && dock_ids.iter().any(|d| *d == r.to)))
+        .map(|(r, from, _)| (*from, r.clone()))
+        .collect();
+    // Where routes deliver: carts doing their own chores don't haul goods away from there.
+    let route_ends: Vec<Vec3> = routes
+        .iter()
+        .filter(|(_, _, o)| o.0 == player)
+        .filter_map(|(r, ..)| stores.iter().find(|(_, _, n, _)| **n == r.to).map(|(_, p, ..)| p.0))
+        .collect();
+    let not_route_end = |p: Vec3| !route_ends.iter().any(|e| crate::routes::in_area(*e, p));
     for (mut cart, mut body, mut position, id, owner, trader) in &mut carts {
         if owner.0 != player {
             continue;
@@ -293,13 +322,20 @@ fn cart_ai(
                     }
                     continue;
                 }
-                if let Some(leg) = plan_supply(cart, agent, pos, player, jobs, &stores, &demands) {
+                if let Some(leg) = plan_route(player, &stores, &my_routes, &flights) {
+                    // The player's routes come first.
+                    let Leg::Pickup { store, r, n, then: Drop::Store(to) } = leg else { unreachable!() };
+                    go(cart, &nav, pos, leg, store_at(&stores, store));
+                    if cart.leg != Leg::Idle {
+                        flights.push((to, r, n));
+                    }
+                } else if let Some(leg) = plan_supply(cart, agent, pos, player, jobs, &stores, &demands) {
                     let s = match leg {
                         Leg::Pickup { store, .. } => store,
                         _ => unreachable!(),
                     };
                     go(cart, &nav, pos, leg, store_at(&stores, s));
-                } else if let Some(leg) = plan_haul_home(pos, player, &stores, &is_home) {
+                } else if let Some(leg) = plan_haul_home(pos, player, &stores, &is_home, &not_route_end) {
                     let s = match leg {
                         Leg::Pickup { store, .. } => store,
                         _ => unreachable!(),
@@ -515,10 +551,53 @@ fn plan_supply(cart: &mut Cart, agent: u64, pos: Vec3, player: PlayerId, jobs: &
 }
 
 /// Bring goods from a store far from the keep to the nearest home store with room.
-fn plan_haul_home(pos: Vec3, player: PlayerId, stores: &StoreQuery, is_home: &dyn Fn(Vec3) -> bool) -> Option<Leg> {
+/// The route trip most worth making: for each route and good, what the far end still wants
+/// (its cap, less what it holds and what's already coming, at most the room it has), taken
+/// from the store at the near end that has the most of it. The biggest load wins.
+fn plan_route(player: PlayerId, stores: &StoreQuery, routes: &[(NetId, crate::routes::Route)], flights: &[(NetId, ResourceId, u32)]) -> Option<Leg> {
+    use crate::routes::in_area;
+    let pos_of = |id: NetId| stores.iter().find(|(_, _, n, _)| **n == id).map(|(_, p, ..)| p.0);
+    let mut best: Option<(u32, NetId, ResourceId, NetId)> = None;
+    for (from, route) in routes {
+        let (Some(a), Some(b)) = (pos_of(*from), pos_of(route.to)) else { continue };
+        for (r, cap) in route.goods() {
+            let far = || stores.iter().filter(move |(_, p, _, o)| o.0 == player && in_area(b, p.0));
+            let have: u32 = far().map(|(s, ..)| s.items.get(r)).sum();
+            let room: u32 = far().map(|(s, ..)| s.space_for(r)).sum();
+            let coming: u32 = flights.iter().filter(|(s, fr, _)| *fr == r && pos_of(*s).is_some_and(|q| in_area(b, q))).map(|(.., n)| *n).sum();
+            let need = cap.saturating_sub(have.saturating_add(coming)).min(room.saturating_sub(coming));
+            if need == 0 {
+                continue;
+            }
+            // (Stores in both areas, when the ends are close, count as the far end.)
+            let Some((src, got)) = stores
+                .iter()
+                .filter(|(s, p, _, o)| o.0 == player && in_area(a, p.0) && !in_area(b, p.0) && s.items.get(r) > 0)
+                .max_by_key(|(s, _, n, _)| (s.items.get(r), std::cmp::Reverse(**n)))
+                .map(|(s, _, n, _)| (*n, s.items.get(r)))
+            else {
+                continue;
+            };
+            let n = need.min(CART_CAPACITY).min(got);
+            if n < MIN_CART_LOAD.min(need) {
+                continue;
+            }
+            let Some(dst) = far().filter(|(s, ..)| s.space_for(r) > 0).max_by_key(|(s, _, n, _)| (s.space_for(r), std::cmp::Reverse(**n))).map(|(_, _, n, _)| *n) else {
+                continue;
+            };
+            if best.is_none_or(|(bn, ..)| n > bn) {
+                best = Some((n, src, r, dst));
+            }
+        }
+    }
+    best.map(|(n, store, r, dst)| Leg::Pickup { store, r, n, then: Drop::Store(dst) })
+}
+
+fn plan_haul_home(pos: Vec3, player: PlayerId, stores: &StoreQuery, is_home: &dyn Fn(Vec3) -> bool, may_take: &dyn Fn(Vec3) -> bool) -> Option<Leg> {
     let mut best: Option<(u32, NetId, ResourceId, Vec3)> = None;
     for (s, p, id, o) in stores.iter() {
-        if o.0 != player || is_home(p.0) {
+        // (Not from where a route delivers: the player wants those goods there.)
+        if o.0 != player || is_home(p.0) || !may_take(p.0) {
             continue;
         }
         for (r, _) in ALL {
@@ -548,6 +627,7 @@ fn boat_ai(
     mut water_paths: Local<BTreeMap<((i32, i32), (i32, i32)), Option<Vec<Vec2>>>>,
     water: Res<crate::water::WaterSim>,
     mut water_seen: Local<Option<u32>>,
+    routes: Query<(&crate::routes::Route, &NetId, &Owner)>,
 ) {
     // Routes go stale when the water changes (a canal dug, a river dammed).
     if *water_seen != Some(water.revision) {
@@ -572,6 +652,8 @@ fn boat_ai(
             d(a.1).total_cmp(&d(b.1)).then(a.0.cmp(&b.0))
         })
         .copied();
+    // Routes a boat is already running (one boat per route).
+    let mut busy: std::collections::BTreeSet<(NetId, NetId)> = boats.iter().filter(|(.., o)| o.0 == player).filter_map(|(b, ..)| b.route).collect();
     for (mut boat, mut position, owner) in &mut boats {
         if owner.0 != player {
             continue;
@@ -597,12 +679,39 @@ fn boat_ai(
         let at = IVec2::new(position.0.x.floor() as i32, position.0.z.floor() as i32);
         // --- Arrived: load or unload. -------------------------------------------------------
         if let Some(target) = boat.target.take() {
+            // On a route: what the far dock still wants of each good, before loading here.
+            let wants: Vec<(ResourceId, u32)> = match boat.route {
+                Some((from, to)) if from == target => {
+                    let cap_of = routes.iter().find(|(r, f, _)| **f == from && r.to == to).map(|(r, ..)| r.clone());
+                    let far = docks.iter().find(|(_, _, i, _)| **i == to).map(|(_, s, ..)| s.clone());
+                    match (cap_of, far) {
+                        (Some(route), Some(far)) => route.goods().map(|(r, cap)| (r, cap.saturating_sub(far.items.get(r)).min(far.space_for(r)))).collect(),
+                        _ => Vec::new(),
+                    }
+                }
+                _ => Vec::new(),
+            };
             if let Some((_, mut store, ..)) = docks.iter_mut().find(|(_, _, id, _)| **id == target) {
-                if Some(target) == home.map(|h| h.0) {
+                let unload_here = match boat.route {
+                    Some((_, to)) => to == target,
+                    None => Some(target) == home.map(|h| h.0),
+                };
+                if unload_here {
                     for (r, _) in ALL {
                         let n = boat.cargo.get(r);
                         let put = store.put(r, n);
                         boat.cargo.take(r, put);
+                    }
+                    boat.route = None;
+                } else if boat.route.is_some() {
+                    // Load what the route's far end wants, no more.
+                    for (r, want) in wants {
+                        let room = BOAT_CAPACITY - boat.load();
+                        let n = store.take(r, want.min(room));
+                        boat.cargo.add(r, n);
+                    }
+                    if boat.load() == 0 {
+                        boat.route = None;
                     }
                 } else {
                     // Load the most plentiful goods first.
@@ -614,30 +723,63 @@ fn boat_ai(
                         boat.cargo.add(r, n);
                     }
                 }
+            } else {
+                boat.route = None;
             }
         }
         if !plan_now {
             continue;
         }
-        let Some((home_id, home_berth)) = home else { continue };
-        // --- Plan: full (or anything aboard) -> home; empty -> the fullest other dock. -------
-        let dest = if boat.load() > 0 {
-            Some((home_id, home_berth))
-        } else {
-            berths
-                .iter()
-                .filter(|(id, _)| *id != home_id)
-                .filter_map(|(id, b)| docks.iter().find(|(_, _, i, _)| *i == id).map(|(_, s, ..)| (s.total(), *id, *b)))
-                .filter(|(n, ..)| *n >= MIN_BOAT_LOAD)
-                .max_by_key(|(n, id, _)| (*n, std::cmp::Reverse(*id)))
-                .map(|(_, id, b)| (id, b))
+        let berth_of = |id: NetId| berths.iter().find(|(i, _)| *i == id).map(|(_, b)| *b);
+        // --- Plan. On a route with goods aboard -> its far dock. Otherwise empty: the route most
+        // worth running (one boat per route), else the fullest other dock (not a route's far
+        // end: those goods are wanted there). Anything else aboard -> home. ------------------
+        let dest = match boat.route {
+            Some((_, to)) if boat.load() > 0 => berth_of(to).map(|b| (to, b)),
+            _ if boat.load() > 0 => home,
+            _ => {
+                boat.route = None;
+                let mine: Vec<(NetId, crate::routes::Route)> = routes.iter().filter(|(_, _, o)| o.0 == player).map(|(r, f, _)| (*f, r.clone())).collect();
+                let taken = &busy;
+                let best_route = mine
+                    .iter()
+                    .filter(|(from, r)| !taken.contains(&(*from, r.to)) && berth_of(*from).is_some() && berth_of(r.to).is_some())
+                    .filter_map(|(from, r)| {
+                        let src = docks.iter().find(|(_, _, i, _)| *i == from).map(|(_, s, ..)| s)?;
+                        let far = docks.iter().find(|(_, _, i, _)| **i == r.to).map(|(_, s, ..)| s)?;
+                        let want: u32 = r.goods().map(|(g, cap)| cap.saturating_sub(far.items.get(g)).min(far.space_for(g)).min(src.items.get(g))).sum();
+                        let total_want: u32 = r.goods().map(|(g, cap)| cap.saturating_sub(far.items.get(g)).min(far.space_for(g))).sum();
+                        (want > 0 && want >= MIN_BOAT_LOAD.min(total_want)).then_some((want, *from, r.to))
+                    })
+                    .max_by_key(|(n, from, _)| (*n, std::cmp::Reverse(*from)));
+                if let Some((_, from, to)) = best_route {
+                    busy.insert((from, to));
+                    boat.route = Some((from, to));
+                    berth_of(from).map(|b| (from, b))
+                } else {
+                    let ends: Vec<NetId> = mine.iter().map(|(_, r)| r.to).collect();
+                    let home_id = home.map(|h| h.0);
+                    berths
+                        .iter()
+                        .filter(|(id, _)| Some(*id) != home_id && !ends.contains(id))
+                        .filter_map(|(id, b)| docks.iter().find(|(_, _, i, _)| *i == id).map(|(_, s, ..)| (s.total(), *id, *b)))
+                        .filter(|(n, ..)| *n >= MIN_BOAT_LOAD)
+                        .max_by_key(|(n, id, _)| (*n, std::cmp::Reverse(*id)))
+                        .map(|(_, id, b)| (id, b))
+                }
+            }
         };
-        let Some((dest_id, dest_berth)) = dest else { continue };
+        let Some((dest_id, dest_berth)) = dest else {
+            boat.route = None;
+            continue;
+        };
         let key = ((at.x, at.y), (dest_berth.x, dest_berth.y));
         let route = water_paths.entry(key).or_insert_with(|| water_path(&nav, at, dest_berth)).clone();
         if let Some(route) = route {
             boat.path = route.into_iter().collect();
             boat.target = Some(dest_id);
+        } else {
+            boat.route = None;
         }
     }
     }

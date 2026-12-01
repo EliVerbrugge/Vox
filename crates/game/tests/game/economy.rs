@@ -154,7 +154,7 @@ fn the_workshop_sells_turret_upgrades_for_gold_that_improve_every_turret() {
     vs_game::storage::add_to_keep(&mut app.world, WOOD, 120);
     vs_game::storage::add_to_keep(&mut app.world, STONE, 80);
     vs_game::storage::add_to_keep(&mut app.world, IRON, 10);
-    vs_game::storage::add_to_keep(&mut app.world, GOLD, 12);
+    vs_game::storage::add_to_keep(&mut app.world, GOLD, 16);
     run(&mut app, 0.5);
     // A bolt turret needs no power: it's armed as soon as it's built.
     let bolt = place_somewhere(&mut app, BuildingKind::Turret(TurretKind::Bolt), ring(6)).expect("bolt turret placed");
@@ -176,12 +176,12 @@ fn the_workshop_sells_turret_upgrades_for_gold_that_improve_every_turret() {
     let (armed, before) = turret_damage(&mut app);
     assert!(armed, "the bolt turret fires without power");
 
-    // Two levels of damage: 3 gold, then 6 gold and 2 iron.
+    // Two levels of damage: 4 gold, then 8 gold and 3 iron.
     send(&mut app, PlayerCommand::Research { workshop: shop, upgrade: Upgrade::Damage });
     send(&mut app, PlayerCommand::Research { workshop: shop, upgrade: Upgrade::Damage });
     run(&mut app, 0.2);
     assert_eq!(p0::<TurretUpgrades>(&app.world).damage, 2);
-    assert_eq!(p0::<Stockpile>(&app.world).0.get(GOLD), 3);
+    assert_eq!(p0::<Stockpile>(&app.world).0.get(GOLD), 4);
     assert!((turret_damage(&mut app).1 - before * 1.5).abs() < 1e-4, "the built turret hits harder");
     // Not enough gold for the third.
     send(&mut app, PlayerCommand::Research { workshop: shop, upgrade: Upgrade::Damage });

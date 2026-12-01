@@ -46,7 +46,7 @@ pub enum Tool {
 
 impl Tool {
     /// Every tool, in menu order. The first ten have number-key shortcuts (1–9, 0).
-    pub const ALL: [Tool; 25] = [
+    pub const ALL: [Tool; 27] = [
         Tool::Select,
         Tool::Dig,
         Tool::Chop,
@@ -72,6 +72,8 @@ impl Tool {
         Tool::Building(BuildingKind::Blacksmith),
         Tool::Level,
         Tool::Building(BuildingKind::Turret(TurretKind::Naval)),
+        Tool::Building(BuildingKind::TownCenter),
+        Tool::Building(BuildingKind::Fortress),
     ];
 
     /// Number key for the tool at `index` in [`Tool::ALL`], if it has one.
@@ -139,7 +141,7 @@ impl Tool {
             Tool::Select => "Command",
             Tool::Dig | Tool::Level | Tool::Chop | Tool::Deconstruct => "Work",
             Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge => "Construction",
-            Tool::Building(BuildingKind::Turret(_)) => "Defense",
+            Tool::Building(BuildingKind::Turret(_) | BuildingKind::Fortress) => "Defense",
             Tool::Building(_) => "Economy",
         }
     }
@@ -238,6 +240,8 @@ pub struct Controls {
     pub selected_building: Option<NetId>,
     /// Choosing a new spot for this building.
     pub moving: Option<NetId>,
+    /// Picking where the selected store's route goes: the next store clicked.
+    pub routing: Option<NetId>,
     /// Screen position for the selected building's card.
     pub selected_screen: Option<Vec2>,
     /// Soldiers among the selected units.
@@ -281,6 +285,7 @@ impl Plugin for ControlsPlugin {
             pending_screen: None,
             selected_building: None,
             moving: None,
+            routing: None,
             selected_screen: None,
             selected_soldiers: 0,
             defending: false,
@@ -670,6 +675,7 @@ pub fn tool_input(
     orders: crate::players::Mine<crate::workers::WorkerOrders>,
     owners: Query<(&Building, &crate::players::Owner)>,
     local: Res<crate::players::LocalPlayer>,
+    routes: Query<(&crate::routes::Route, &NetId)>,
 ) {
     let c = &mut *controls;
     if menu.open {
@@ -708,6 +714,7 @@ pub fn tool_input(
         if std::mem::take(&mut c.defending)
             || std::mem::take(&mut c.keep_selected)
             || c.moving.take().is_some()
+            || c.routing.take().is_some()
             || c.selected_building.take().is_some()
         {
             // Esc first backs out of moving / deselects the building.
@@ -725,6 +732,7 @@ pub fn tool_input(
     if selected.is_none() {
         c.selected_building = None;
         c.moving = None;
+        c.routing = None;
     }
     if let (Some(id), Some(b)) = (c.selected_building, &selected) {
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_MOVE)) && b.kind.footprint() == IVec2::ONE {
@@ -758,6 +766,25 @@ pub fn tool_input(
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_UPGRADE)) {
             queue.push(PlayerCommand::UpgradeBuilding { id });
         }
+        if input.key_pressed(Key::Ui(crate::hud::UI_ROUTE_NEW)) {
+            c.routing = Some(id);
+            c.pending = None;
+        }
+        if input.key_pressed(Key::Ui(crate::hud::UI_ROUTE_STOP)) {
+            queue.push(PlayerCommand::SetRoute { from: id, to: None });
+        }
+        for (i, (resource, _)) in crate::resources::ALL.iter().enumerate() {
+            if input.key_pressed(Key::Ui(crate::hud::UI_ROUTE_GOOD + i as u8)) {
+                let now = routes.iter().find(|(_, n)| **n == id).map_or(0, |(r, _)| r.cap(*resource));
+                queue.push(PlayerCommand::SetRouteCap { from: id, resource: *resource, cap: crate::routes::Route::next_cap(now) });
+            }
+        }
+        if input.key_pressed(Key::Ui(crate::hud::UI_CENTER_TRAIN)) {
+            queue.push(PlayerCommand::TrainAt { building: id });
+        }
+        if input.key_pressed(Key::Ui(crate::hud::UI_CENTER_RECRUIT)) {
+            queue.push(PlayerCommand::RecruitAt { building: id });
+        }
         if b.kind == BuildingKind::Workshop {
             for (i, &upgrade) in crate::workshop::Upgrade::ALL.iter().enumerate() {
                 if input.key_pressed(Key::Ui(crate::hud::UI_UPGRADE + i as u8)) {
@@ -789,6 +816,7 @@ pub fn tool_input(
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_CLOSE)) {
             c.selected_building = None;
             c.moving = None;
+            c.routing = None;
         }
     }
     if c.keep_selected {
@@ -923,6 +951,24 @@ pub fn tool_input(
             let vp = view_proj(&rq, &input);
             if start_px.distance(input.cursor) <= CLICK_PIXELS {
                 let (origin, dir) = cursor_ray(&rq, &input);
+                if let Some(from) = c.routing.take() {
+                    // Picking a route's far end: the store building clicked (the card stays on
+                    // the near end).
+                    let hit = buildings_q
+                        .iter()
+                        .filter(|(b, n)| **n != from && b.complete && crate::routes::can_route(b.kind))
+                        .filter_map(|(b, id)| {
+                            let lo = b.blocks.iter().map(|(p, _)| p.as_vec3()).fold(Vec3::splat(f32::MAX), Vec3::min);
+                            let hi = b.blocks.iter().map(|(p, _)| p.as_vec3() + Vec3::ONE).fold(Vec3::splat(f32::MIN), Vec3::max);
+                            crate::draw::ray_aabb(origin, dir, &vs_core::Aabb::new(lo, hi + Vec3::Y * 0.5)).map(|t| (t, *id))
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0));
+                    if let Some((_, to)) = hit {
+                        queue.push(PlayerCommand::SetRoute { from, to: Some(to) });
+                    }
+                    c.selected_building = Some(from);
+                    return;
+                }
                 // (Only your own units: other players' aren't yours to order.)
                 let me = keep.player();
                 let hit = workers
@@ -980,6 +1026,8 @@ pub fn tool_input(
             c.pending = None;
         } else if c.moving.is_some() {
             c.moving = None;
+        } else if c.routing.is_some() {
+            c.routing = None;
         } else if std::mem::take(&mut c.defending) {
             // Right-click backs out of defend mode.
         } else if c.tool != Tool::Select {

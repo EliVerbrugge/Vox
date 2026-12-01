@@ -105,6 +105,26 @@ pub fn recruit(world: &mut World, player: PlayerId) {
     crate::storage::request(world, player, &recruit_cost(), site, radius, crate::storage::DemandAction::RecruitSoldier);
 }
 
+/// Command handler: recruit a soldier at the town center with this id.
+pub fn recruit_at(world: &mut World, player: PlayerId, center: vs_core::NetId) {
+    let Some((site, radius)) = crate::buildings::town_center_site(world, center) else { return };
+    if !crate::population::of(world, player).has_room() {
+        return;
+    }
+    crate::storage::request(world, player, &recruit_cost(), site, radius, crate::storage::DemandAction::RecruitAt(center.0));
+}
+
+/// A recruit's goods have arrived at a town center: the soldier steps out of its doorway.
+pub fn spawn_recruit_at(world: &mut World, player: PlayerId, center: vs_core::NetId) {
+    let Some(near) = crate::buildings::town_center_door(world, center) else { return spawn_recruit(world, player) };
+    let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
+    let pos = Vec3::new(near.x, ground + 0.05, near.z);
+    let id = world.resource_mut::<vs_core::NetIds>().allocate();
+    spawn_soldier(world, player, id, pos, SOLDIER_HP);
+    world.resource_mut::<Effects>().poof(pos + Vec3::Y * 0.8, [0.75, 0.8, 0.95, 1.0]);
+    world.resource_mut::<PerPlayer<GameStats>>()[player].soldiers_recruited += 1;
+}
+
 /// A recruit's goods have arrived: the soldier steps out of the keep.
 pub fn spawn_recruit(world: &mut World, player: PlayerId) {
     let keep = world.resource::<PerPlayer<Keep>>()[player].clone();

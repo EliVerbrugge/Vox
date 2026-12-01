@@ -17,7 +17,7 @@ use vs_voxel::{BlockId, VoxelWorld};
 use crate::SimSet;
 use crate::players::{Owner, PerPlayer, PlayerId};
 use crate::storage::Store;
-use crate::resources::{FOOD, GOLD, IRON, STONE, Stockpile, WOOD};
+use crate::resources::{BARS, FOOD, GOLD, IRON, STONE, Stockpile, WOOD};
 use crate::turrets::{TurretKind, TurretMount};
 use crate::workers::{Jobs, Planner, WorkJob};
 use crate::world::Blocks;
@@ -49,6 +49,12 @@ pub enum BuildingKind {
     Lamp,
     /// Smiths forge metal bars from iron and wood (keep level 4).
     Blacksmith,
+    /// A second hub (keep level 3): trains workers and soldiers, takes goods, shelters recalled
+    /// workers, and has room for 10.
+    TownCenter,
+    /// A walled stronghold (keep level 4) with a heavy gun on each corner tower: a bolt
+    /// thrower, a frost cannon, a mortar and a great bow, stronger than any turret.
+    Fortress,
 }
 
 impl BuildingKind {
@@ -67,6 +73,8 @@ impl BuildingKind {
             Self::Workshop => "Tinkerer's workshop",
             Self::Lamp => "Lamp post",
             Self::Blacksmith => "Blacksmith",
+            Self::TownCenter => "Town center",
+            Self::Fortress => "Fortress",
         }
     }
 
@@ -89,6 +97,8 @@ impl BuildingKind {
             Self::Workshop => "🔧",
             Self::Lamp => "💡",
             Self::Blacksmith => "🔨",
+            Self::TownCenter => "🏛️",
+            Self::Fortress => "🏰",
         }
     }
 
@@ -111,6 +121,8 @@ impl BuildingKind {
             Self::Workshop => "Buy turret upgrades with gold (the top levels with metal bars): damage, range and fire rate",
             Self::Lamp => "Lights up the night around it; needs power",
             Self::Blacksmith => "Assign smiths to forge metal bars from iron and wood",
+            Self::TownCenter => "Trains workers and soldiers, takes goods, shelters recalled workers; room for 10",
+            Self::Fortress => "Four heavy guns (bolts, frost, mortar, great bow) on stone towers; needs no power",
         }
     }
 
@@ -129,6 +141,8 @@ impl BuildingKind {
             Self::Workshop => Cost::of(&[(WOOD, 30), (STONE, 20), (IRON, 4)]),
             Self::Lamp => Cost::of(&[(WOOD, 4), (IRON, 1)]),
             Self::Blacksmith => Cost::of(&[(WOOD, 40), (STONE, 30), (IRON, 6)]),
+            Self::TownCenter => Cost::of(&[(WOOD, 120), (STONE, 150), (IRON, 20), (GOLD, 10)]),
+            Self::Fortress => Cost::of(&[(STONE, 240), (WOOD, 60), (IRON, 30), (BARS, 12)]),
         }
     }
 
@@ -141,9 +155,9 @@ impl BuildingKind {
     pub fn keep_level(self) -> u8 {
         match self {
             Self::Windmill | Self::TradingPost | Self::Workshop | Self::Lamp => crate::keep::ELECTRICITY_LEVEL,
-            Self::Blacksmith | Self::Turret(TurretKind::Blast) => crate::keep::INDUSTRY_LEVEL,
+            Self::Blacksmith | Self::Fortress | Self::Turret(TurretKind::Blast) => crate::keep::INDUSTRY_LEVEL,
             Self::Turret(k) if k.power_need() > 0.0 => crate::keep::ELECTRICITY_LEVEL,
-            Self::CartDepot | Self::Dock | Self::Turret(TurretKind::Naval) => crate::keep::LOGISTICS_LEVEL,
+            Self::CartDepot | Self::Dock | Self::TownCenter | Self::Turret(TurretKind::Naval) => crate::keep::LOGISTICS_LEVEL,
             _ => 1,
         }
     }
@@ -156,6 +170,7 @@ impl BuildingKind {
             Self::Windmill | Self::Turret(_) | Self::Pallet | Self::Lamp => IVec2::ONE,
             Self::CartDepot | Self::Dock | Self::Workshop => IVec2::new(2, 2),
             Self::House | Self::Blacksmith => IVec2::new(3, 3),
+            Self::TownCenter | Self::Fortress => IVec2::new(5, 5),
         }
     }
 
@@ -284,6 +299,49 @@ impl BuildingKind {
                     out.push((IVec3::new(x, 3, 1), b.roof_tiles));
                 }
             }
+            Self::TownCenter => {
+                // A hall: brick footing, timber-framed plank walls with a doorway in the front, a
+                // tiled roof over it all, and a bell tower with a lamp in the middle.
+                for z in 0..5 {
+                    for x in 0..5 {
+                        let edge = x == 0 || x == 4 || z == 0 || z == 4;
+                        let doorway = x == 2 && z == 0;
+                        let corner = (x == 0 || x == 4) && (z == 0 || z == 4);
+                        if edge && !doorway {
+                            out.push((IVec3::new(x, 0, z), b.stone_bricks));
+                            out.push((IVec3::new(x, 1, z), if corner { b.beam } else { b.planks }));
+                        }
+                        if edge {
+                            out.push((IVec3::new(x, 2, z), if corner { b.beam } else { b.planks }));
+                        }
+                        out.push((IVec3::new(x, 3, z), b.roof_tiles));
+                    }
+                }
+                out.push((IVec3::new(2, 4, 2), b.beam));
+                out.push((IVec3::new(2, 5, 2), b.lamp));
+            }
+            Self::Fortress => {
+                // Stone walls three high round an open yard, battlements along the top, and a
+                // tower two higher on each corner for the guns.
+                for z in 0..5 {
+                    for x in 0..5 {
+                        let edge = x == 0 || x == 4 || z == 0 || z == 4;
+                        if !edge {
+                            continue;
+                        }
+                        for y in 0..3 {
+                            out.push((IVec3::new(x, y, z), b.stone_bricks));
+                        }
+                        let corner = (x == 0 || x == 4) && (z == 0 || z == 4);
+                        if corner {
+                            out.push((IVec3::new(x, 3, z), b.dark_bricks));
+                            out.push((IVec3::new(x, 4, z), b.dark_bricks));
+                        } else if (x + z) % 2 == 0 {
+                            out.push((IVec3::new(x, 3, z), b.wall));
+                        }
+                    }
+                }
+            }
             Self::Blacksmith => {
                 // An open-fronted smithy: a brick forge along the back with a chimney in one corner,
                 // two timber posts at the front, a plank roof over the front two rows. The middle
@@ -349,6 +407,9 @@ pub struct Building {
     /// An upgrade is under way: materials on their way, or the additions being built.
     #[serde(default)]
     pub upgrading: bool,
+    /// A fortress's guns (one entity each), given ids when it's finished.
+    #[serde(default)]
+    pub guns: Vec<NetId>,
 }
 
 impl Building {
@@ -383,6 +444,13 @@ pub struct Farm {
 
 #[derive(Component, Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Windmill;
+
+/// Marks a finished town center: a store, a place to train units and a shelter.
+#[derive(Component, Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct TownCenter;
+
+/// What a town center stores, per resource.
+pub const TOWN_CENTER_CAPACITY: u32 = 300;
 
 pub const FARM_GROW_SECS: f32 = 80.0;
 pub const FARM_YIELD: u32 = 10;
@@ -515,7 +583,7 @@ pub(crate) fn supply_site(world: &mut World, player: PlayerId, kind: BuildingKin
 }
 
 /// Can every block be built by a worker standing on dry ground beside it (the way workers
-/// build: from a neighbouring column, feet at most 3 below the block and 2 above it)? The
+/// build: from up to two columns away, feet at most 5 below the block and 2 above it)? The
 /// building's own solid blocks count: they fill standing spots and take away headroom. A quick
 /// local check (not a full path search): it catches spits and corners only reachable by
 /// wading, which workers won't do.
@@ -537,15 +605,17 @@ fn builders_can_reach(blocks: &[(IVec3, BlockId)], floor: i32, p: &Planner) -> b
         (feet <= floor.max(s.y) && !is_solid(c.x, feet + 1, c.y)).then_some(feet)
     };
     let mut cache: std::collections::BTreeMap<(i32, i32), Option<i32>> = std::collections::BTreeMap::new();
+    // (The way builders work, see `nav::Goal::ReachOver`: from up to two columns away, within
+    // arm's length, feet at most five below the block and two above it.)
     blocks.iter().all(|(q, _)| {
-        (-1..=1).any(|dz| {
-            (-1..=1).any(|dx| {
-                if dx == 0 && dz == 0 {
+        (-2..=2).any(|dz: i32| {
+            (-2..=2).any(|dx: i32| {
+                if dx == 0 && dz == 0 || dx * dx + dz * dz > 5 {
                     return false;
                 }
                 let c = IVec2::new(q.x + dx, q.z + dz);
                 let feet = *cache.entry((c.x, c.y)).or_insert_with(|| stand(c));
-                feet.is_some_and(|f| (-3..=2).contains(&(f - q.y)))
+                feet.is_some_and(|f| (-5..=2).contains(&(f - q.y)))
             })
         })
     })
@@ -610,6 +680,18 @@ fn place_in(world: &mut World, player: PlayerId, kind: BuildingKind, column: IVe
     let id = spawn_blueprint(world, player, kind, placement, false);
     let group = group.unwrap_or_else(|| world.resource_mut::<PerPlayer<crate::orders::Orders>>()[player].create(kind.name(), 0));
     crate::storage::request_in(world, player, &kind.cost(), site, radius, crate::storage::DemandAction::Building(id.0), Some(group))
+}
+
+/// A finished town center's demand site (where goods for training go) and its ring radius.
+pub fn town_center_site(world: &mut World, id: NetId) -> Option<(IVec3, i32)> {
+    let (_, b) = find(world, id)?;
+    (b.kind == BuildingKind::TownCenter && b.complete).then(|| (b.origin + IVec3::new(2, 0, 2), b.kind.footprint().max_element() / 2 + 1))
+}
+
+/// Where units trained at a town center appear: just outside its doorway.
+pub fn town_center_door(world: &mut World, id: NetId) -> Option<Vec3> {
+    let (_, b) = find(world, id)?;
+    (b.kind == BuildingKind::TownCenter).then(|| b.origin.as_vec3() + Vec3::new(2.5, 0.0, -0.6))
 }
 
 /// Command handler: upgrade a finished house or windmill. The materials are reserved now;
@@ -709,7 +791,7 @@ fn spawn_blueprint(world: &mut World, owner: PlayerId, kind: BuildingKind, place
     if supplied {
         crate::workers::post_construction(world, owner, kind.name(), &placement.blocks);
     }
-    let building = Building { kind, origin: placement.origin, blocks: placement.blocks, complete: false, supplied, upgraded: false, upgrading: false };
+    let building = Building { kind, origin: placement.origin, blocks: placement.blocks, complete: false, supplied, upgraded: false, upgrading: false, guns: Vec::new() };
     let pos = building.center();
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
     world.spawn((building, id, Position(pos), Owner(owner)));
@@ -816,6 +898,7 @@ fn update_buildings(
     world: Res<VoxelWorld>,
     jobs: Res<PerPlayer<Jobs>>,
     mut stats: ResMut<PerPlayer<crate::stats::GameStats>>,
+    mut ids: ResMut<vs_core::NetIds>,
     blocks: Res<Blocks>,
     mut q: Query<(Entity, &mut Building, &NetId, Has<crate::turrets::Ruin>, &Owner)>,
     demands: Query<&crate::storage::Demand>,
@@ -845,7 +928,7 @@ fn update_buildings(
                 b.upgraded = true;
                 b.upgrading = false;
                 b.blocks.extend(extra);
-                activate(&mut commands, e, &b);
+                activate(&mut commands, e, &b, owner);
                 continue;
             }
             let waiting = demands.iter().any(|d| d.action == crate::storage::DemandAction::UpgradeBuilding(id.0));
@@ -877,7 +960,10 @@ fn update_buildings(
         if placed == b.blocks.len() {
             b.complete = true;
             stats[owner].buildings_built += 1;
-            activate(&mut commands, e, &b);
+            if b.kind == BuildingKind::Fortress && b.guns.is_empty() {
+                b.guns = (0..crate::turrets::FORTRESS_GUNS.len()).map(|_| ids.allocate()).collect();
+            }
+            activate(&mut commands, e, &b, owner);
             continue;
         }
         // Blueprint cancelled (its jobs are gone): refund what wasn't built.
@@ -898,7 +984,7 @@ fn update_buildings(
     }
 }
 
-pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building) {
+pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building, owner: PlayerId) {
     let center = b.center() + Vec3::Y * 1.0;
     let half = (b.kind.footprint().max_element() as f32) * 0.5;
     let mut ent = commands.entity(e);
@@ -925,6 +1011,17 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building) {
         BuildingKind::House => {}
         BuildingKind::Blacksmith => {
             ent.insert((crate::forge::Forge::default(), crate::forge::forge_store(half), Position(center)));
+        }
+        BuildingKind::TownCenter => {
+            ent.insert((TownCenter, Store::multi(u32::MAX, TOWN_CENTER_CAPACITY, half), Position(center)));
+        }
+        BuildingKind::Fortress => {
+            // A gun on each corner tower (its id was handed out when the fortress was finished).
+            let corners = [IVec3::new(0, 5, 0), IVec3::new(4, 5, 0), IVec3::new(4, 5, 4), IVec3::new(0, 5, 4)];
+            for ((&kind, corner), id) in crate::turrets::FORTRESS_GUNS.iter().zip(corners).zip(&b.guns) {
+                let head = (b.origin + corner).as_vec3() + Vec3::new(0.5, 0.6, 0.5);
+                commands.spawn((Turret::new(crate::turrets::fortress_stats(kind)), crate::turrets::FortressGun { kind }, Position(head), *id, Owner(owner)));
+            }
         }
         // Trading and upgrades happen through commands (see `trade.rs`, `workshop.rs`).
         BuildingKind::TradingPost | BuildingKind::Workshop => {}

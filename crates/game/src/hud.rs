@@ -100,6 +100,14 @@ pub const UI_SMITH_MORE: u8 = 183;
 pub const UI_MARKET: u8 = 184;
 /// Upgrade the selected house or windmill.
 pub const UI_BUILDING_UPGRADE: u8 = 190;
+/// Route card: pick where the selected store's route goes; stop it; cycle a good's cap
+/// (`UI_ROUTE_GOOD + index` in [`crate::resources::ALL`]).
+pub const UI_ROUTE_NEW: u8 = 191;
+pub const UI_ROUTE_STOP: u8 = 192;
+pub const UI_ROUTE_GOOD: u8 = 193;
+/// Town center card: train a worker, recruit a soldier there.
+pub const UI_CENTER_TRAIN: u8 = 202;
+pub const UI_CENTER_RECRUIT: u8 = 203;
 pub const UI_TRADE: u8 = 240;
 /// Workshop buttons: `UI_UPGRADE + index` in [`crate::workshop::Upgrade::ALL`].
 pub const UI_UPGRADE: u8 = 250;
@@ -202,6 +210,7 @@ struct HudExtra<'w, 's> {
     forges: Query<'w, 's, (&'static vs_core::NetId, &'static crate::forge::Forge)>,
     markets: Res<'w, crate::markets::NeutralMarkets>,
     traders: Query<'w, 's, &'static crate::markets::Trader>,
+    routes: Query<'w, 's, (&'static crate::routes::Route, &'static vs_core::NetId)>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -416,6 +425,16 @@ fn update_hud(
                 crate::buildings::BuildingKind::Workshop if b.complete => upgrade_buttons(&extra.upgrades, &stock, keep.level),
                 crate::buildings::BuildingKind::Blacksmith if b.complete => smith_buttons(extra.forges.iter().find(|(n, _)| *n == id).map_or(0, |(_, f)| f.assigned)),
                 crate::buildings::BuildingKind::House | crate::buildings::BuildingKind::Windmill if b.complete && !ruined => building_upgrade_button(b, keep.level, &stock).into_iter().collect(),
+                k if b.complete && crate::routes::can_route(k) => {
+                    let mut v = Vec::new();
+                    if k == crate::buildings::BuildingKind::TownCenter {
+                        v.extend(center_buttons(&stock, pop.has_room()));
+                    }
+                    let route = extra.routes.iter().find(|(_, n)| *n == id).map(|(r, _)| r);
+                    let dest = route.and_then(|r| buildings.iter().find(|(_, n, ..)| **n == r.to)).map(|(d, ..)| d.kind.name());
+                    v.extend(route_buttons(route, dest, controls.routing == Some(*id)));
+                    v
+                }
                 _ => Vec::new(),
             },
             can_destroy: true,
@@ -456,7 +475,9 @@ fn update_hud(
             at: controls.selected_screen.map(|p| [p.x, p.y]),
         });
     }
-    if controls.moving.is_some() {
+    if controls.routing.is_some() {
+        h.hint = "Click the pallet, dock, camp or town center to ferry goods to · Esc or right-click to cancel".into();
+    } else if controls.moving.is_some() {
         h.hint = "Click where to move it · Esc or right-click to cancel".into();
     } else if controls.defending {
         h.hint = "Click the spot to defend · Esc or right-click to cancel".into();
@@ -576,6 +597,47 @@ fn smith_buttons(assigned: u8) -> Vec<CardButton> {
         CardButton { code: UI_SMITH_LESS, label: "− Smith".into(), title: title.clone(), style: "sell", available: assigned > 0 },
         CardButton { code: UI_SMITH_MORE, label: "+ Smith".into(), title, style: "buy", available: assigned < MAX_SMITHS },
     ]
+}
+
+/// A town center's buttons: train a worker, recruit a soldier.
+fn center_buttons(stock: &Stockpile, room: bool) -> Vec<CardButton> {
+    let (tc, rc) = (train_cost(), crate::military::recruit_cost());
+    let why = if room { "" } else { " · no room: build houses" };
+    vec![
+        CardButton { code: UI_CENTER_TRAIN, label: format!("👷 Train worker ({})", cost_text(&tc)), title: format!("A worker steps out of the doorway{why}"), style: "half", available: room && stock.0.can_afford(&tc) },
+        CardButton { code: UI_CENTER_RECRUIT, label: format!("🗡️ Recruit soldier ({})", cost_text(&rc)), title: format!("A soldier steps out of the doorway{why}"), style: "half", available: room && stock.0.can_afford(&rc) },
+    ]
+}
+
+/// A store's route buttons: start one, or where it goes (change, stop) and a cap per good.
+fn route_buttons(route: Option<&crate::routes::Route>, dest: Option<&str>, picking: bool) -> Vec<CardButton> {
+    if picking {
+        return vec![CardButton { code: UI_ROUTE_NEW, label: "Click the store to ferry goods to… (Esc cancels)".into(), title: "Any pallet, dock, camp or town center of yours".into(), style: "wide", available: false }];
+    }
+    let Some(route) = route else {
+        return vec![CardButton {
+            code: UI_ROUTE_NEW,
+            label: "➜ Ferry goods from here…".into(),
+            title: "Carts (boats, dock to dock) carry the goods you pick from the stores around here to the stores around another one".into(),
+            style: "wide",
+            available: true,
+        }];
+    };
+    let mut v = vec![
+        CardButton { code: UI_ROUTE_NEW, label: format!("➜ To {}: change", dest.unwrap_or("?")), title: "Pick another store to ferry to".into(), style: "half", available: true },
+        CardButton { code: UI_ROUTE_STOP, label: "Stop route".into(), title: "Vehicles stop ferrying from here".into(), style: "half", available: true },
+    ];
+    for (i, (r, name)) in crate::resources::ALL.iter().enumerate() {
+        let cap = route.cap(*r);
+        v.push(CardButton {
+            code: UI_ROUTE_GOOD + i as u8,
+            label: format!("{} {name}: {}", resource_icon(*r), crate::routes::cap_text(cap)),
+            title: "Click to change how much of it to keep at the far end".into(),
+            style: "half",
+            available: true,
+        });
+    }
+    v
 }
 
 /// The upgrade button on a house's or windmill's card.

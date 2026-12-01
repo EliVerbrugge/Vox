@@ -75,7 +75,13 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 /// Upgrades, oldest first: each one turns any older file into the format of its version.
 /// Never edit or remove an entry once released; add a new one instead.
 pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
-    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0)];
+    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0)];
+
+/// 0.9.0: supply routes, town centers and fortresses. Older games had no routes (no `route` on
+/// buildings) and no fortress guns (an empty `guns` list): what the defaults give.
+fn migrate_to_0_9_0(_save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    Ok(())
+}
 
 /// 0.8.0: house and windmill upgrades, naval turrets. Older games had none: buildings' new
 /// `upgraded`/`upgrading` flags default to false, which is what they were.
@@ -398,6 +404,12 @@ struct SavedBuilding {
     upgraded: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     upgrading: bool,
+    /// The supply route from this store, if any (0.9.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    route: Option<crate::routes::Route>,
+    /// A fortress's gun ids (0.9.0).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    guns: Vec<u32>,
 }
 
 fn p3(p: IVec3) -> P3 {
@@ -486,10 +498,11 @@ pub fn save(world: &mut World) -> SaveGame {
     // (An enemy's `owner` is whose wave it came in.)
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Enemy, Option<&crate::enemy::WaveOf>)>();
     save.enemies = q.iter(world).map(|(id, body, h, e, w)| SavedUnit { archer: e.ranged, owner: w.map_or(0, |w| w.0.0), ..unit(id, body, h, None) }).collect();
-    let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>, Has<crate::turrets::Ruin>, Option<&crate::forge::Forge>, Option<&Owner>)>();
+    let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>, Has<crate::turrets::Ruin>, Option<&crate::forge::Forge>, Option<&Owner>, Option<&crate::routes::Route>)>();
     save.buildings = q
         .iter(world)
-        .map(|(id, b, farm, store, ruined, forge, o)| SavedBuilding {
+        .map(|(id, b, farm, store, ruined, forge, o, route)| SavedBuilding {
+            route: route.cloned(),
             owner: owner_of(o),
             id: id.0,
             kind: b.kind,
@@ -503,6 +516,7 @@ pub fn save(world: &mut World) -> SaveGame {
             forge: forge.cloned(),
             upgraded: b.upgraded,
             upgrading: b.upgrading,
+            guns: b.guns.iter().map(|g| g.0).collect(),
         })
         .collect();
     // Query order is storage order; sort so equal games give equal files.
@@ -738,6 +752,7 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
             supplied: s.supplied,
             upgraded: s.upgraded,
             upgrading: s.upgrading,
+            guns: s.guns.iter().map(|g| NetId(*g)).collect(),
         };
         let e = world.spawn((b.clone(), NetId(s.id), Position(b.center()), Owner(PlayerId(s.owner)))).id();
         if s.ruined {
@@ -745,7 +760,7 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
         }
         if b.complete {
             let mut queue = bevy_ecs::world::CommandQueue::default();
-            crate::buildings::activate(&mut Commands::new(&mut queue, world), e, &b);
+            crate::buildings::activate(&mut Commands::new(&mut queue, world), e, &b, PlayerId(s.owner));
             queue.apply(world);
         }
         if let (Some((growth, harvest_posted)), Some(mut farm)) = (s.farm, world.get_mut::<Farm>(e)) {
@@ -757,6 +772,9 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
         }
         if let (Some(saved), Some(mut forge)) = (&s.forge, world.get_mut::<crate::forge::Forge>(e)) {
             *forge = saved.clone();
+        }
+        if let Some(route) = &s.route {
+            world.entity_mut(e).insert(route.clone());
         }
     }
     for d in &save.demands {

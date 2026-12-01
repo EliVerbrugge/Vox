@@ -150,8 +150,16 @@ fn draw_turrets(
     mut rq: ResMut<RenderQueue>,
     turrets: Query<(&Turret, &TurretMount, &Position)>,
     projectiles: Query<(&Projectile, &Position)>,
+    guns: Query<(&Turret, &crate::turrets::FortressGun, &Position)>,
 ) {
     let m = mesh.0;
+    // Fortress guns: bigger heads in their kind's colour, a heavy barrel.
+    for (t, g, p) in &guns {
+        let yaw = Quat::from_rotation_y(f32::atan2(-t.aim.z, t.aim.x));
+        cube(&mut rq, m, p.0, Vec3::splat(1.1), yaw, g.kind.color());
+        let barrel = p.0 + Vec3::new(t.aim.x, 0.0, t.aim.z).normalize_or_zero() * 0.9 + Vec3::Y * 0.15;
+        cube(&mut rq, m, barrel, Vec3::new(1.4, 0.32, 0.32), yaw, [0.22, 0.22, 0.26, 1.0]);
+    }
     for (t, mount, p) in &turrets {
         let yaw = Quat::from_rotation_y(f32::atan2(-t.aim.z, t.aim.x));
         cube(&mut rq, m, p.0, Vec3::splat(0.9), yaw, mount.kind.color());
@@ -195,8 +203,35 @@ fn draw_jobs(mesh: Res<UnitMesh>, jobs: crate::players::Mine<Jobs>, forest: Res<
     }
 }
 
-fn draw_cursor(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation>, mut rq: ResMut<RenderQueue>) {
+fn draw_cursor(
+    mesh: Res<UnitMesh>,
+    controls: Res<Controls>,
+    nav: Res<Navigation>,
+    mut rq: ResMut<RenderQueue>,
+    routes: Query<(&crate::routes::Route, &vs_core::NetId, &vs_core::Position)>,
+    ends: Query<(&vs_core::NetId, &vs_core::Position), With<crate::storage::Store>>,
+) {
     let m = mesh.0;
+    // The selected store's route: a dotted line to its far end, and both ends' areas marked.
+    if let Some((route, _, from)) = controls.selected_building.and_then(|id| routes.iter().find(|(_, n, _)| **n == id))
+        && let Some((_, to)) = ends.iter().find(|(n, _)| **n == route.to)
+    {
+        let (a, b) = (from.0, to.0);
+        let steps = (a.distance(b) / 1.5).ceil().max(1.0) as i32;
+        for i in 0..=steps {
+            let p = a.lerp(b, i as f32 / steps as f32);
+            let y = nav.ground(p.x, p.z).map_or(p.y, |g| g as f32) + 0.6;
+            cube(&mut rq, m, Vec3::new(p.x, y, p.z), Vec3::splat(0.22), Quat::IDENTITY, [0.45, 0.85, 1.0, 1.0]);
+        }
+        for end in [a, b] {
+            for k in 0..24 {
+                let t = k as f32 / 24.0 * std::f32::consts::TAU;
+                let p = end + Vec3::new(t.cos(), 0.0, t.sin()) * crate::routes::AREA_RADIUS;
+                let y = nav.ground(p.x, p.z).map_or(p.y, |g| g as f32) + 0.08;
+                cube(&mut rq, m, Vec3::new(p.x, y, p.z), Vec3::new(0.35, 0.06, 0.35), Quat::IDENTITY, [0.45, 0.85, 1.0, 1.0]);
+            }
+        }
+    }
     let tint_for = |tool: Tool| match tool {
         Tool::Select => [1.0, 1.0, 1.0, 1.0],
         Tool::Dig => [1.0, 0.6, 0.2, 1.0],

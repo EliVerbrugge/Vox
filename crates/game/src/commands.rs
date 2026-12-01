@@ -94,6 +94,14 @@ pub enum PlayerCommand {
     UpgradeBuilding { id: NetId },
     /// Level the rectangle to standing height `height`: dig what's above, fill what's below.
     LevelArea { min: IVec2, max: IVec2, height: i32 },
+    /// Train a worker at a town center.
+    TrainAt { building: NetId },
+    /// Recruit a soldier at a town center.
+    RecruitAt { building: NetId },
+    /// Start or re-aim the supply route from store `from` to store `to`, or stop it (`None`).
+    SetRoute { from: NetId, to: Option<NetId> },
+    /// How much of `resource` the route from `from` keeps at its far end (0: not carried).
+    SetRouteCap { from: NetId, resource: vs_economy::ResourceId, cap: u32 },
 }
 
 /// Commands waiting for the next tick, each with the player who issued it.
@@ -159,6 +167,10 @@ pub fn apply_commands(world: &mut World) {
             PlayerCommand::Designate { kind, min, max } => crate::workers::designate(world, p, kind, min, max),
             PlayerCommand::DigArea { min, max, floor } => crate::workers::dig_area(world, p, min, max, floor),
             PlayerCommand::LevelArea { min, max, height } => crate::workers::level_area(world, p, min, max, height),
+            PlayerCommand::TrainAt { building } if owns(world, building) => crate::workers::train_at(world, p, building),
+            PlayerCommand::RecruitAt { building } if owns(world, building) => crate::military::recruit_at(world, p, building),
+            PlayerCommand::SetRoute { from, to } => crate::routes::set_route(world, p, from, to),
+            PlayerCommand::SetRouteCap { from, resource, cap } => crate::routes::set_cap(world, p, from, resource, cap),
             PlayerCommand::Cancel { min, max } => crate::workers::cancel(world, p, min, max),
             PlayerCommand::BuildWall { from, to, height, material } => crate::workers::build_wall(world, p, from, to, height, material),
             PlayerCommand::BuildStairs { from, to } => crate::workers::build_stairs(world, p, from, to),

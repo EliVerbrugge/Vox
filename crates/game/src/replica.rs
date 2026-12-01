@@ -132,6 +132,8 @@ entity_records! {
         trader: crate::markets::Trader,
         worker: crate::workers::Worker,
         owner: crate::players::Owner,
+        fortress_gun: crate::turrets::FortressGun,
+        route: crate::routes::Route,
     }
     markers {
         hostile: vs_combat::Hostile,
@@ -141,6 +143,7 @@ entity_records! {
         selectable: crate::military::Selectable,
         depot: crate::transport::Depot,
         ruin: crate::turrets::Ruin,
+        town_center: crate::buildings::TownCenter,
     }
 }
 

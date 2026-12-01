@@ -870,6 +870,22 @@ pub fn train(world: &mut World, player: PlayerId) {
     crate::storage::request(world, player, &train_cost(), site, radius, crate::storage::DemandAction::TrainWorker);
 }
 
+/// Command handler: train a worker at the town center with this id.
+pub fn train_at(world: &mut World, player: PlayerId, center: NetId) {
+    let Some((site, radius)) = crate::buildings::town_center_site(world, center) else { return };
+    if !crate::population::of(world, player).has_room() {
+        return;
+    }
+    crate::storage::request(world, player, &train_cost(), site, radius, crate::storage::DemandAction::TrainAt(center.0));
+}
+
+/// A trainee's food has arrived at a town center: the worker steps out of its doorway.
+pub fn spawn_trained_at(world: &mut World, player: PlayerId, center: NetId) {
+    let Some(p) = crate::buildings::town_center_door(world, center) else { return spawn_trained(world, player) };
+    spawn_worker(world, player, p);
+    world.resource_mut::<PerPlayer<GameStats>>()[player].workers_trained += 1;
+}
+
 /// A trainee's food has arrived: the worker steps out of the keep.
 pub fn spawn_trained(world: &mut World, player: PlayerId) {
     let keep = world.resource::<PerPlayer<Keep>>()[player].clone();
@@ -909,6 +925,9 @@ pub fn line(a: IVec2, b: IVec2) -> Vec<IVec2> {
 // Simulation
 // ---------------------------------------------------------------------------------------------
 
+/// Town centers (where they are, whose).
+type CenterQuery<'w, 's> = Query<'w, 's, (&'static Position, &'static Owner), (With<crate::buildings::TownCenter>, Without<Worker>)>;
+
 /// Standing orders, job priorities and effects, as one system parameter.
 #[derive(bevy_ecs::system::SystemParam)]
 pub struct WorkerContext<'w, 's> {
@@ -918,6 +937,8 @@ pub struct WorkerContext<'w, 's> {
     keeps: Res<'w, PerPlayer<crate::keep::Keep>>,
     demands: Query<'w, 's, (&'static mut Demand, &'static NetId)>,
     forges: Query<'w, 's, (&'static Building, &'static mut crate::forge::Forge, &'static NetId)>,
+    /// Town centers: recalled workers shelter in the nearest one (or the keep).
+    centers: CenterQuery<'w, 's>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -990,6 +1011,22 @@ pub(crate) fn worker_ai(
     // On a big board, job searches (a scan of every job, then a path) are rationed per tick.
     let mut searches_left = SEARCHES_PER_TICK;
     let keep_goal = Goal::Near { column: orders.keep_column, radius: orders.keep_radius, level: None };
+    // Shelter: the keep, or the nearest town center if that's closer.
+    let shelter_goal = |at: Vec3| {
+        let k = orders.keep_column.as_vec2();
+        let mut best = (Vec2::new(at.x, at.z).distance_squared(k), keep_goal);
+        for (p, o) in ctx.centers.iter() {
+            if o.0 != player {
+                continue;
+            }
+            let d = Vec2::new(at.x - p.0.x, at.z - p.0.z).length_squared();
+            if d < best.0 {
+                // (Its 5×5 footprint: the ring right outside is 3 columns from the middle.)
+                best = (d, Goal::Near { column: IVec2::new(p.0.x.floor() as i32, p.0.z.floor() as i32), radius: 3, level: None });
+            }
+        }
+        best.1
+    };
 
     for (mut w, mut body, mut position, mut health, net_id, owner) in &mut workers {
         if owner.0 != player {
@@ -1014,7 +1051,7 @@ pub(crate) fn worker_ai(
             if w.task != Task::Recall {
                 abandon(w, jobs, tick);
                 w.task = Task::Recall;
-                w.path = nav.find_path(body.position, keep_goal).unwrap_or_default();
+                w.path = nav.find_path(body.position, shelter_goal(body.position)).unwrap_or_default();
             }
         } else if w.sheltered {
             w.sheltered = false;
@@ -1243,7 +1280,7 @@ pub(crate) fn worker_ai(
                     body.velocity = Vec3::ZERO;
                     ctx.fx.poof(body.aabb().center(), [0.95, 0.92, 0.8, 1.0]);
                 } else if w.path.is_empty() {
-                    w.path = nav.find_path(pos, keep_goal).unwrap_or_default();
+                    w.path = nav.find_path(pos, shelter_goal(pos)).unwrap_or_default();
                 }
             }
             Task::Fetch(id) => {

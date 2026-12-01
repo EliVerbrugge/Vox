@@ -87,7 +87,7 @@ const MATCH_SPAWN_DISTANCE: f32 = 170.0;
 const FIRST_INTERMISSION: f32 = 480.0;
 /// Build time between waves, once one is cleared.
 const INTERMISSION: f32 = 150.0;
-const SEPARATION_RADIUS: f32 = 0.9;
+const SEPARATION_RADIUS: f32 = 0.75;
 /// How far archers shoot: further than frost and blast turrets reach, not as far as snipers.
 pub const ARCHER_RANGE: f32 = 20.0;
 /// Seconds between arrows.
@@ -178,8 +178,9 @@ fn wave_director(
             WavePhase::Intermission { remaining } => WavePhase::Intermission { remaining: remaining - dt },
             WavePhase::Spawning { left: 0, .. } => WavePhase::Fighting,
             WavePhase::Spawning { left, timer } if timer <= 0.0 => {
-                // Each enemy comes from the next of the player's spawn points in turn.
-                let corner = spawn_points(&bounds, &keeps, player)[(left % 4) as usize];
+                // A wave comes in two groups, from two neighbouring spawn points (the next pair
+                // each wave), so its enemies arrive bunched up rather than from every side.
+                let corner = spawn_points(&bounds, &keeps, player)[((waves.wave + left % 2) % 4) as usize];
                 let nth = settings.wave_size(waves.wave).saturating_sub(left);
                 let archer = settings.is_archer(waves.wave, nth);
                 let hp = settings.wave_hp(waves.wave) * if archer { ARCHER_HEALTH } else { 1.0 };
@@ -232,7 +233,7 @@ fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut
     // the search a little each try.
     let mut spots: Vec<Vec2> = (0..24)
         .map(|i| {
-            let spread = 6.0 + i as f32 * 2.0;
+            let spread = 3.0 + i as f32 * 1.5;
             corner + Vec2::new(rng.range(-spread, spread), rng.range(-spread, spread))
         })
         .collect();
@@ -369,7 +370,7 @@ fn enemy_ai(
                         }
                     }
                 }
-                wish = (dir + push * 1.5).normalize_or_zero() * settings.speed * status.speed_multiplier();
+                wish = (dir + push * 1.1).normalize_or_zero() * settings.speed * status.speed_multiplier();
 
                 // Stuck against a wall: dig through whatever is in the way.
                 if enemy.stuck > 0.7 && enemy.attack_cooldown <= 0.0 {

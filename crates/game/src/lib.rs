@@ -26,6 +26,7 @@ pub mod orders;
 pub mod players;
 pub mod population;
 pub mod resources;
+pub mod routes;
 pub mod rng;
 pub mod replica;
 pub mod save;

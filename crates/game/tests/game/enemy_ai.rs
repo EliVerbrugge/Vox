@@ -40,7 +40,7 @@ fn enemies_climb_out_of_a_moat_around_the_keep() {
 }
 
 #[test]
-fn waves_come_from_the_four_corners() {
+fn waves_come_in_two_groups_from_neighbouring_corners() {
     use bevy_ecs::query::With;
     use vs_game::enemy::{Enemy, spawn_corners};
     use vs_physics::CharacterBody;
@@ -58,7 +58,11 @@ fn waves_come_from_the_four_corners() {
         assert!(d < 70.0, "enemy at {p:?} is near a corner ({d:.0} blocks off)");
         used[i] += 1;
     }
-    assert!(used.iter().all(|&n| n == 2), "spread evenly over the corners: {used:?}");
+    // Bunched up: half the wave from each of two neighbouring corners.
+    let from: Vec<usize> = (0..4).filter(|&i| used[i] > 0).collect();
+    assert_eq!(from.len(), 2, "two corners: {used:?}");
+    assert!(from.iter().all(|&i| used[i] == 4), "half from each: {used:?}");
+    assert!(from[1] - from[0] == 1 || from == [0, 3], "neighbouring corners: {used:?}");
 }
 
 /// Start a wave and keep only its archers (the others die on the spot).

@@ -55,6 +55,12 @@ pub fn tiers() -> Vec<Tier> {
                 ] {
                     unlocks.push(Unlock { icon, name: name.to_string(), detail: format!("{} · {what}", cost_text(&cost)), group: "Units" });
                 }
+                unlocks.push(Unlock {
+                    icon: "➜",
+                    name: "Supply routes".into(),
+                    detail: "From a pallet, dock, camp or town center's card: pick goods and how much to keep at the far end; carts ferry them (boats, dock to dock)".into(),
+                    group: "Economy",
+                });
             }
             if level == crate::buildings::BuildingKind::UPGRADE_LEVEL {
                 use crate::buildings::BuildingKind;
