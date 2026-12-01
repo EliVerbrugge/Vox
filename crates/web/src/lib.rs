@@ -11,6 +11,7 @@ mod net;
 mod radial;
 mod sim_link;
 mod sim_worker;
+mod touch;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -1090,7 +1091,9 @@ fn frame(s: &mut State) {
         let hud = s.app.world.resource::<HudState>();
         let st = s.renderer.stats;
         set_text("hud-status", &hud.status);
+        set_text("hud-short", &hud.status_short);
         set_text("hud-banner", &hud.banner);
+        place_banner();
         let (hp, max) = hud.keep_hp;
         let frac = (hp / max.max(1.0)).clamp(0.0, 1.0);
         if let Some(fill) = element("keep-fill") {
@@ -1125,7 +1128,7 @@ fn frame(s: &mut State) {
         if let Some(b) = element("recall-button") {
             b.set_class_name(if hud.recalled { "action on" } else { "action" });
         }
-        set_text("hud-hint", &hud.hint);
+        set_text("hud-hint", &if is_touch() { touch_hint(&hud.hint) } else { hud.hint.clone() });
         // Material picker (Wall and Block tools).
         let materials: String = hud
             .materials
@@ -1203,6 +1206,42 @@ fn set_text(id: &str, text: &str) {
     {
         el.set_text_content(Some(text));
     }
+}
+
+/// On small screens the status bar is a short line you tap to open (`body.top-open`); the
+/// banner then sits just under it, wherever its bottom edge is.
+fn compact_hud() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(max-width: 820px), (max-height: 520px)").ok().flatten())
+        .is_some_and(|m| m.matches())
+}
+
+fn place_banner() {
+    let (Some(top), Some(banner)) = (element("top"), element("hud-banner")) else { return };
+    let style = banner.style();
+    if compact_hud() {
+        let r = top.get_bounding_client_rect();
+        let _ = style.set_property("top", &format!("{}px", r.bottom() + 6.0));
+        let _ = style.set_property("left", &format!("{}px", r.left()));
+    } else {
+        let _ = style.remove_property("top");
+        let _ = style.remove_property("left");
+    }
+}
+
+/// Is the main pointer a finger (a phone or tablet)?
+fn is_touch() -> bool {
+    thread_local! {
+        static TOUCH: bool = web_sys::window()
+            .and_then(|w| w.match_media("(pointer: coarse)").ok().flatten())
+            .is_some_and(|m| m.matches());
+    }
+    TOUCH.with(|t| *t)
+}
+
+/// The hint line worded for fingers: no right button, no keys.
+fn touch_hint(hint: &str) -> String {
+    hint.replace("Right-click", "Hold").replace("right-click", "hold a finger down").replace("Click or drag", "Tap or drag").replace("Click ", "Tap ").replace(" · Space: build menu", " · tap the tool below for the build menu").replace("Esc or ", "")
 }
 
 fn show_overlay(text: &str) {
@@ -1456,6 +1495,7 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         with_input(&s, |i| i.scroll += e.delta_y().signum() as f32);
     })?;
     listen(canvas_target, "contextmenu", |e: web_sys::Event| e.prevent_default())?;
+    touch::install(canvas_target, state.clone())?;
 
     // The radial menu covers the screen while open: a click picks the item under the pointer
     // (or just closes the menu); right-click closes it.
@@ -1476,6 +1516,17 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             });
         })?;
         listen(target, "contextmenu", |e: web_sys::Event| e.prevent_default())?;
+    }
+
+    // Small screens: tap the status line to open or close the details.
+    if let Some(top) = document.get_element_by_id("top") {
+        listen(top.as_ref(), "click", move |_: MouseEvent| {
+            if compact_hud()
+                && let Some(body) = doc().and_then(|d| d.body())
+            {
+                let _ = body.class_list().toggle("top-open");
+            }
+        })?;
     }
 
     // The current-tool button opens the radial menu above itself.

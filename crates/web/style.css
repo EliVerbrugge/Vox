@@ -1280,3 +1280,190 @@ body.in-menu #upgrade-toast {
 .code { font-size: 1.6em; letter-spacing: 0.25em; user-select: all; }
 .notice { min-height: 1.2em; color: #ffb4a8; margin: 4px 0; }
 .notice:empty { visibility: hidden; }
+
+/* ---- Touch ------------------------------------------------------------------------------ */
+
+html, body {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+/* Fingers over the world move the camera (see touch.rs), never the page. */
+#game {
+  touch-action: none;
+}
+
+@media (pointer: coarse) {
+  kbd {
+    display: none;
+  }
+
+  #bar {
+    gap: 8px;
+    padding: 8px;
+  }
+
+  #bar button {
+    min-height: 46px;
+    padding: 8px 14px;
+    font-size: 15px;
+  }
+
+  #confirm-buttons button {
+    min-width: 52px;
+    min-height: 48px;
+    font-size: 17px;
+  }
+
+  #building-card {
+    max-width: min(360px, calc(100vw - 24px));
+  }
+
+  #building-card button,
+  #materials button,
+  .job button {
+    min-height: 40px;
+  }
+
+  /* The corner panels step back from the thumbs and from the notch. */
+  #right {
+    top: max(10px, env(safe-area-inset-top));
+    right: max(10px, env(safe-area-inset-right));
+    width: 190px;
+    max-height: calc(100vh - 200px);
+  }
+
+  #bottom {
+    bottom: max(12px, env(safe-area-inset-bottom));
+  }
+
+  #hud-hint {
+    font-size: 13px;
+  }
+}
+
+/* Phones on their side: little height to spare, so everything shrinks and the lists scroll. */
+@media (max-height: 520px) {
+  #resources {
+    font-size: 12px;
+  }
+
+  #jobs {
+    max-height: 26vh;
+  }
+
+  #hud-hint {
+    max-width: 70vw;
+  }
+
+  #bar button {
+    min-height: 40px;
+    padding: 5px 10px;
+  }
+
+  #materials {
+    max-width: 70vw;
+  }
+}
+
+/* Phones upright: the bar wraps into two tidy rows. */
+@media (max-width: 520px) {
+  #bar button {
+    flex: 1 1 40%;
+    justify-content: center;
+  }
+
+  #right {
+    width: 150px;
+  }
+
+  #top {
+    max-width: calc(100vw - 180px);
+  }
+
+  #hud-banner {
+    max-width: calc(100vw - 180px);
+  }
+}
+
+/* Small screens: a smaller minimap, with the status beside it (landscape) or under it
+   (portrait). The status is one short line (wave, enemies, time of day); tap it to open the
+   rest: workers, soldiers, jobs, keep health and the wave timer. */
+#hud-short {
+  display: none;
+}
+
+@media (max-width: 820px), (max-height: 520px) {
+  #minimap {
+    width: 104px;
+    height: 104px;
+  }
+
+  #top {
+    left: 124px;
+    max-width: calc(100vw - 124px - 200px);
+    font-size: 13px;
+    pointer-events: auto;
+    cursor: pointer;
+  }
+
+  #hud-short {
+    display: block;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  #hud-short::after {
+    content: " ▾";
+    opacity: 0.6;
+  }
+
+  body.top-open #hud-short::after {
+    content: " ▴";
+  }
+
+  #hud-status,
+  #keep-bar,
+  #hud-banner {
+    display: none;
+  }
+
+  body.top-open #hud-status {
+    display: block;
+    margin-top: 4px;
+    white-space: normal;
+  }
+
+  body.top-open #keep-bar {
+    display: block;
+    min-width: 0;
+  }
+
+  body.top-open #hud-banner:not(:empty) {
+    display: block;
+    transform: none;
+    max-width: calc(100vw - 124px - 200px);
+    font-size: 12px;
+    border-radius: 10px;
+    text-align: left;
+  }
+}
+
+@media (max-width: 520px) {
+  #top {
+    left: 10px;
+    top: 122px;
+    max-width: calc(100vw - 196px);
+  }
+
+  body.top-open #hud-banner:not(:empty) {
+    max-width: calc(100vw - 196px);
+  }
+
+  #resources {
+    font-size: 12px;
+  }
+}

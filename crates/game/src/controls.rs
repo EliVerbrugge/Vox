@@ -322,6 +322,19 @@ fn camera_control(input: Res<Input>, time: Res<FrameTime>, nav: Res<Navigation>,
     if input.scroll != 0.0 {
         cam.distance = (cam.distance * (1.0 + input.scroll.signum() * 0.12)).clamp(MIN_DISTANCE, MAX_DISTANCE);
     }
+    // Two fingers: the map follows them (drag), pinch zooms, twist turns the view.
+    if input.touch_pan != Vec2::ZERO {
+        let per_pixel = cam.distance * 1.1 / input.viewport.y.max(1.0);
+        cam.focus -= right * input.touch_pan.x * per_pixel;
+        let ahead = per_pixel / cam.pitch.sin().max(0.4);
+        cam.focus += fwd * input.touch_pan.y * ahead;
+    }
+    if input.pinch != 0.0 {
+        cam.distance = (cam.distance * (-input.pinch).exp()).clamp(MIN_DISTANCE, MAX_DISTANCE);
+    }
+    if input.twist != 0.0 {
+        cam.yaw += input.twist;
+    }
 
     // Keep the focus inside the map and glide its height along the terrain.
     let (origin, size) = nav.extent();

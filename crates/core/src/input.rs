@@ -49,6 +49,14 @@ pub struct Input {
     pub scroll: f32,
     /// True while the cursor is over UI that should swallow world clicks.
     pub over_ui: bool,
+    /// Touch: how far two fingers moved together this frame (CSS pixels): pans the camera.
+    pub touch_pan: Vec2,
+    /// Touch: the change in the distance between two fingers this frame, as a natural log of
+    /// the ratio (positive: spreading, zoom in).
+    pub pinch: f32,
+    /// Touch: how far two fingers turned about each other this frame, in radians (clockwise on
+    /// screen is positive).
+    pub twist: f32,
 }
 
 impl Input {
@@ -112,5 +120,8 @@ impl Input {
         self.buttons_released.clear();
         self.mouse_delta = Vec2::ZERO;
         self.scroll = 0.0;
+        self.touch_pan = Vec2::ZERO;
+        self.pinch = 0.0;
+        self.twist = 0.0;
     }
 }

@@ -17,6 +17,8 @@ use crate::workers::{Jobs, Worker, train_cost};
 #[derive(Resource, Default)]
 pub struct HudState {
     pub status: String,
+    /// The status in brief for small screens: wave, enemies and the time of day.
+    pub status_short: String,
     /// Keep hit points (current, max).
     pub keep_hp: (f32, f32),
     pub resources: Vec<ResourceView>,
@@ -261,6 +263,7 @@ fn update_hud(
         jobs.board.len()
     );
     let _ = write!(h.status, " · {}", crate::daylight::clock_text(extra.time.tick));
+    h.status_short = format!("Wave {} · Enemies {} · {}", waves.wave, enemies, crate::daylight::clock_text(extra.time.tick).replacen("Day ", "D", 1));
     h.keep_hp = (keep.hp, keep.max_hp);
 
     h.resources.clear();
