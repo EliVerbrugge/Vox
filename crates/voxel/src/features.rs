@@ -5,12 +5,28 @@ use vs_core::glam::IVec3;
 use crate::terrain::{TerrainGen, hash2};
 use crate::{BlockId, VoxelWorld};
 
+/// The shape (and foliage) of a tree. Generation 5 worlds grow all of them; older ones only oaks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TreeKind {
+    /// A round crown (the original tree).
+    #[default]
+    Oak,
+    /// A tall cone of dark needles in layers.
+    Pine,
+    /// A slender white trunk with a narrow, light crown.
+    Birch,
+    /// A broad round crown in autumn colours.
+    Autumn,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Tree {
     /// Lowest log block.
     pub base: IVec3,
     pub trunk_height: i32,
     pub leaf_radius: i32,
+    #[serde(default)]
+    pub kind: TreeKind,
 }
 
 impl Tree {
@@ -19,22 +35,24 @@ impl Tree {
     }
 
     /// Remove the tree's logs and leaves from the world. Returns the number of logs removed.
-    pub fn fell(&self, world: &mut VoxelWorld, log: BlockId, leaves: BlockId) -> u32 {
+    pub fn fell(&self, world: &mut VoxelWorld, is_log: impl Fn(BlockId) -> bool, is_leaves: impl Fn(BlockId) -> bool) -> u32 {
         let mut logs = 0;
         for i in 0..self.trunk_height {
             let p = self.base + IVec3::Y * i;
-            if world.get(p) == log {
+            if is_log(world.get(p)) {
                 world.set(p, BlockId::AIR);
                 logs += 1;
             }
         }
         let r = self.leaf_radius + 1;
         let top = self.top();
-        for y in -r..=r + 1 {
+        // (Needle layers hang a long way below the top of a pine.)
+        let below = if self.kind == TreeKind::Pine { self.trunk_height } else { r };
+        for y in -below..=r + 1 {
             for z in -r..=r {
                 for x in -r..=r {
                     let p = top + IVec3::new(x, y, z);
-                    if world.get(p) == leaves {
+                    if is_leaves(world.get(p)) {
                         world.set(p, BlockId::AIR);
                     }
                 }
@@ -43,9 +61,18 @@ impl Tree {
         logs
     }
 
-    pub fn standing(&self, world: &VoxelWorld, log: BlockId) -> bool {
-        world.get(self.base) == log
+    pub fn standing(&self, world: &VoxelWorld, is_log: impl Fn(BlockId) -> bool) -> bool {
+        is_log(world.get(self.base))
     }
+}
+
+/// Extra blocks for the tree kinds of generation 5 worlds.
+#[derive(Debug, Clone, Copy)]
+pub struct TreeVariety {
+    pub birch_log: BlockId,
+    pub pine_leaves: BlockId,
+    pub birch_leaves: BlockId,
+    pub autumn_leaves: BlockId,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -56,6 +83,32 @@ pub struct TreeParams {
     pub soil: BlockId,
     /// No trees within this radius of (x, z).
     pub clear_area: Option<(i32, i32, i32)>,
+    /// Several kinds of tree (generation 5); `None`: oaks only, as before.
+    pub variety: Option<TreeVariety>,
+}
+
+/// Which kind grows at (x, z) in a generation 5 world: forests are mostly one kind, in patches
+/// (pines on high ground), with the odd tree of another kind among them.
+fn kind_at(terrain: &TerrainGen, x: i32, z: i32, height: i32, seed: u32) -> TreeKind {
+    let patch = crate::terrain::fbm(x as f32 / 55.0 + 31.0, z as f32 / 55.0 - 17.0, seed ^ 0xb1c4, 2);
+    let stray = hash2(x, z, seed ^ 0x51);
+    let high = height > terrain.water_level + 16;
+    let base = if high && patch > -0.35 {
+        TreeKind::Pine
+    } else if patch < -0.28 {
+        TreeKind::Pine
+    } else if patch < 0.08 {
+        TreeKind::Oak
+    } else if patch < 0.4 {
+        TreeKind::Birch
+    } else {
+        TreeKind::Autumn
+    };
+    if stray < 0.2 {
+        [TreeKind::Oak, TreeKind::Birch, TreeKind::Pine, TreeKind::Autumn][(hash2(z, x, seed ^ 0x77) * 4.0) as usize % 4]
+    } else {
+        base
+    }
 }
 
 /// Scatter forests over `[min, max]` (x/z, inclusive). One candidate per 4x4 cell keeps trees
@@ -90,8 +143,21 @@ pub fn place_trees(world: &mut VoxelWorld, terrain: &TerrainGen, p: &TreeParams,
             if col.river || col.band.is_some() || world.get(IVec3::new(x, col.height, z)) != p.soil {
                 continue;
             }
-            let trunk_height = 4 + (hash2(x, z, seed ^ 3) * 3.0) as i32;
-            let tree = Tree { base: IVec3::new(x, col.height + 1, z), trunk_height, leaf_radius: 2 };
+            let base = IVec3::new(x, col.height + 1, z);
+            let tree = match p.variety {
+                None => Tree { base, trunk_height: 4 + (hash2(x, z, seed ^ 3) * 3.0) as i32, leaf_radius: 2, kind: TreeKind::Oak },
+                Some(_) => {
+                    let kind = kind_at(terrain, x, z, col.height, seed);
+                    let roll = hash2(x, z, seed ^ 3);
+                    let (trunk_height, leaf_radius) = match kind {
+                        TreeKind::Oak => (4 + (roll * 3.0) as i32, if hash2(x, z, seed ^ 5) < 0.3 { 3 } else { 2 }),
+                        TreeKind::Pine => (7 + (roll * 4.0) as i32, 2 + (hash2(x, z, seed ^ 5) * 2.0) as i32),
+                        TreeKind::Birch => (5 + (roll * 3.0) as i32, 1 + (hash2(x, z, seed ^ 5) * 1.5) as i32),
+                        TreeKind::Autumn => (4 + (roll * 3.0) as i32, 3),
+                    };
+                    Tree { base, trunk_height, leaf_radius, kind }
+                }
+            };
             grow(world, &tree, p);
             trees.push(tree);
         }
@@ -102,21 +168,70 @@ pub fn place_trees(world: &mut VoxelWorld, terrain: &TerrainGen, p: &TreeParams,
 fn grow(world: &mut VoxelWorld, t: &Tree, p: &TreeParams) {
     let top = t.top();
     let r = t.leaf_radius;
-    for y in -1..=r {
-        for z in -r..=r {
-            for x in -r..=r {
-                let d2 = x * x + z * z + (y * y * 2);
-                if d2 <= r * r + 1 {
-                    let q = top + IVec3::new(x, y + 1, z);
-                    if world.get(q).is_air() {
-                        world.set(q, p.leaves);
+    let (log, leaves) = match (p.variety, t.kind) {
+        (Some(v), TreeKind::Pine) => (p.log, v.pine_leaves),
+        (Some(v), TreeKind::Birch) => (v.birch_log, v.birch_leaves),
+        (Some(v), TreeKind::Autumn) => (p.log, v.autumn_leaves),
+        _ => (p.log, p.leaves),
+    };
+    match t.kind {
+        TreeKind::Pine => {
+            // Layers of needles from just below the tip down the trunk, widening downwards: a
+            // radius of 1, then 2.. in steps, with a gap row between the wide layers.
+            let layers = t.trunk_height - 2;
+            for k in 0..layers {
+                let y = top.y + 1 - k;
+                let radius = ((k + 1) / 2).min(r);
+                if k % 2 == 1 && radius >= 2 && k > 2 {
+                    // (A thinner row between the broad ones.)
+                    put_disc(world, top, y, radius - 1, leaves);
+                } else {
+                    put_disc(world, top, y, radius, leaves);
+                }
+            }
+            if world.get(top + IVec3::Y * 2).is_air() {
+                world.set(top + IVec3::Y * 2, leaves);
+            }
+        }
+        TreeKind::Birch => {
+            // A narrow, tall oval.
+            for y in -2i32..=2 {
+                let rr = if y.abs() == 2 { r - 1 } else { r };
+                put_disc(world, top, top.y + y + 1, rr.max(0), leaves);
+            }
+        }
+        _ => {
+            for y in -1..=r {
+                for z in -r..=r {
+                    for x in -r..=r {
+                        let d2 = x * x + z * z + (y * y * 2);
+                        if d2 <= r * r + 1 {
+                            let q = top + IVec3::new(x, y + 1, z);
+                            if world.get(q).is_air() {
+                                world.set(q, leaves);
+                            }
+                        }
                     }
                 }
             }
         }
     }
     for i in 0..t.trunk_height {
-        world.set(t.base + IVec3::Y * i, p.log);
+        world.set(t.base + IVec3::Y * i, log);
+    }
+}
+
+/// A round disc of `block` (where it's empty) of the given radius around `centre`'s column.
+fn put_disc(world: &mut VoxelWorld, centre: IVec3, y: i32, radius: i32, block: BlockId) {
+    for z in -radius..=radius {
+        for x in -radius..=radius {
+            if x * x + z * z <= radius * radius + radius / 2 {
+                let q = IVec3::new(centre.x + x, y, centre.z + z);
+                if world.get(q).is_air() {
+                    world.set(q, block);
+                }
+            }
+        }
     }
 }
 

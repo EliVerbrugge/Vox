@@ -67,6 +67,11 @@ pub struct Blocks {
     pub pallet: BlockId,
     /// The glass lamp on top of a lamp post.
     pub lamp: BlockId,
+    /// Tree variety (terrain generation 5): white birch trunks and three more kinds of foliage.
+    pub birch_log: BlockId,
+    pub pine_leaves: BlockId,
+    pub birch_leaves: BlockId,
+    pub autumn_leaves: BlockId,
 }
 
 impl Blocks {
@@ -80,6 +85,16 @@ impl Blocks {
         [self.planks, self.beam, self.dark_planks, self.birch_planks, self.log_wall, self.pallet, self.lamp]
     }
 
+    /// Tree trunks of every kind.
+    pub fn is_log(&self, b: BlockId) -> bool {
+        b == self.log || b == self.birch_log
+    }
+
+    /// Foliage of every kind: workers build and walk through it.
+    pub fn is_leaves(&self, b: BlockId) -> bool {
+        b == self.leaves || b == self.pine_leaves || b == self.birch_leaves || b == self.autumn_leaves
+    }
+
     /// What a worker gets for digging out `b`.
     pub fn dig_yield(&self, b: BlockId) -> Option<(ResourceId, u32)> {
         match b {
@@ -87,7 +102,7 @@ impl Blocks {
             b if [self.slate, self.granite, self.mossy_stone, self.sandstone, self.red_rock, self.ochre].contains(&b) => Some((STONE, 1)),
             b if b == self.iron_ore => Some((IRON, 1)),
             b if b == self.gold_ore => Some((GOLD, 1)),
-            b if b == self.log || self.wood_building().contains(&b) => Some((WOOD, 1)),
+            b if self.is_log(b) || self.wood_building().contains(&b) => Some((WOOD, 1)),
             _ => None,
         }
     }
@@ -267,7 +282,19 @@ impl WorldPlugin {
         let trees = place_trees(
             &mut world,
             &self.terrain,
-            &TreeParams { log: blocks.log, leaves: blocks.leaves, soil: blocks.grass, clear_area: Some((0, 0, 16)) },
+            &TreeParams {
+                log: blocks.log,
+                leaves: blocks.leaves,
+                soil: blocks.grass,
+                clear_area: Some((0, 0, 16)),
+                // Generation 5 worlds grow pines, birches and autumn trees as well as oaks.
+                variety: (self.terrain.features >= 5).then_some(vs_voxel::features::TreeVariety {
+                    birch_log: blocks.birch_log,
+                    pine_leaves: blocks.pine_leaves,
+                    birch_leaves: blocks.birch_leaves,
+                    autumn_leaves: blocks.autumn_leaves,
+                }),
+            },
             b.min_block(),
             b.max_block(),
         );
@@ -346,6 +373,10 @@ impl Plugin for WorldPlugin {
             lamp: def(BlockDef::solid("lamp", [1.0, 0.88, 0.52], 2).with_surface(Surface::Framed)),
             red_rock: def(BlockDef::solid("red rock", [0.72, 0.38, 0.27], 5)),
             ochre: def(BlockDef::solid("ochre rock", [0.82, 0.60, 0.33], 4)),
+            birch_log: def(BlockDef::solid("birch log", [0.84, 0.82, 0.76], 3).with_surface(Surface::Bark)),
+            pine_leaves: def(BlockDef { solid: false, ..BlockDef::solid("pine needles", [0.15, 0.40, 0.25], 1) }),
+            birch_leaves: def(BlockDef { solid: false, ..BlockDef::solid("birch leaves", [0.55, 0.72, 0.28], 1) }),
+            autumn_leaves: def(BlockDef { solid: false, ..BlockDef::solid("autumn leaves", [0.85, 0.46, 0.14], 1) }),
         };
         let palette = TerrainPalette {
             stone: blocks.stone,

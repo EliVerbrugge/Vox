@@ -80,7 +80,7 @@ fn job_key(job: &WorkJob, forest: &Forest) -> IVec3 {
 /// Blueprint cells may hold air, water or foliage; workers build over them.
 fn replaceable(world: &VoxelWorld, reg: &BlockRegistry, blocks: &Blocks, p: IVec3) -> bool {
     let b = world.get(p);
-    b.is_air() || reg.is_liquid(b) || b == blocks.leaves
+    b.is_air() || reg.is_liquid(b) || blocks.is_leaves(b)
 }
 
 /// A block can be placed if something solid is below it or beside it (so roofs can be built
@@ -422,7 +422,7 @@ impl Planner<'_> {
                 let p = IVec3::new(c.x, y, c.y);
                 let b = self.world.get(p);
                 let def = self.reg.get(b);
-                let diggable = def.solid && def.hardness > 0 && b != self.blocks.log && !self.blocks.is_player_built(b);
+                let diggable = def.solid && def.hardness > 0 && !self.blocks.is_log(b) && !self.blocks.is_player_built(b);
                 if diggable && !self.jobs.reserved.contains(&p) {
                     blocks.push(p);
                 }
@@ -449,14 +449,14 @@ impl Planner<'_> {
                     let p = IVec3::new(x, y, z);
                     let b = self.world.get(p);
                     let def = self.reg.get(b);
-                    if def.solid && def.hardness > 0 && b != self.blocks.log && !self.blocks.is_player_built(b) && !self.jobs.reserved.contains(&p) {
+                    if def.solid && def.hardness > 0 && !self.blocks.is_log(b) && !self.blocks.is_player_built(b) && !self.jobs.reserved.contains(&p) {
                         dig.push(p);
                     }
                 }
                 // Filling: down through water to the ground, at most this deep.
                 let open = |p: IVec3| {
                     let b = self.world.get(p);
-                    b.is_air() || self.reg.is_liquid(b) || b == self.blocks.leaves
+                    b.is_air() || self.reg.is_liquid(b) || self.blocks.is_leaves(b)
                 };
                 let mut bottom = top.y;
                 while bottom > height - MAX_LEVEL_FILL && open(IVec3::new(x, bottom - 1, z)) {
@@ -482,7 +482,7 @@ impl Planner<'_> {
         (self.forest.trees.iter().enumerate())
             .filter(|(_, t)| {
                 in_rect(IVec2::new(t.base.x, t.base.z), lo, hi)
-                    && t.standing(self.world, self.blocks.log)
+                    && t.standing(self.world, |b| self.blocks.is_log(b))
                     && !self.jobs.reserved.contains(&t.base)
             })
             .map(|(i, _)| i)
@@ -505,7 +505,7 @@ impl Planner<'_> {
         let side = if d.x.abs() >= d.y.abs() { IVec2::Y } else { IVec2::X };
         let free = |p: IVec3| {
             let blk = self.world.get(p);
-            (blk.is_air() || self.reg.is_liquid(blk) || blk == self.blocks.leaves) && !self.jobs.reserved.contains(&p)
+            (blk.is_air() || self.reg.is_liquid(blk) || self.blocks.is_leaves(blk)) && !self.jobs.reserved.contains(&p)
         };
         let (paving, stone) = (self.blocks.stone_bricks, self.blocks.wall);
         let mut seen = std::collections::BTreeSet::new();
@@ -1401,7 +1401,7 @@ pub(crate) fn worker_ai(
                             w.task = Task::Idle;
                         }
                         WorkJob::Chop(i) => {
-                            let logs = forest.trees[i].fell(&mut world, blocks.log, blocks.leaves);
+                            let logs = forest.trees[i].fell(&mut world, |b| blocks.is_log(b), |b| blocks.is_leaves(b));
                             jobs.board.complete(id);
                             jobs.reserved.remove(&forest.trees[i].base);
                             w.carrying = Some((WOOD, logs * 2));
@@ -1744,7 +1744,7 @@ fn validate_jobs(
                 let d = reg.get(world.get(p));
                 !(d.solid && d.hardness > 0)
             }
-            WorkJob::Chop(i) => !forest.trees[i].standing(&world, blocks.log),
+            WorkJob::Chop(i) => !forest.trees[i].standing(&world, |b| blocks.is_log(b)),
             WorkJob::Build(p, _) | WorkJob::Construct(p, _) => !replaceable(&world, &reg, &blocks, p),
             WorkJob::Harvest(origin) => !farms.iter().any(|b| b.origin == origin && b.complete),
             WorkJob::Smith(origin) => !forges.iter().any(|(b, f)| b.origin == origin && b.complete && f.assigned > 0),

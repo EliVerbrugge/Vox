@@ -539,7 +539,7 @@ pub fn plan(kind: BuildingKind, column: IVec2, p: &Planner, taken: &[(IVec2, IVe
     blocks.extend(kind.layout(p.blocks).into_iter().map(|(r, b)| (origin + r, b)));
     for (q, _) in &blocks {
         let existing = p.world.get(*q);
-        if !(existing.is_air() || existing == p.blocks.leaves) || p.jobs.is_reserved(*q) {
+        if !(existing.is_air() || p.blocks.is_leaves(existing)) || p.jobs.is_reserved(*q) {
             return Err("Something is in the way");
         }
     }
@@ -739,7 +739,7 @@ pub fn upgrade_fits(world: &World, b: &Building) -> bool {
     let (vw, reg, blocks) = (world.resource::<VoxelWorld>(), world.resource::<vs_voxel::BlockRegistry>(), world.resource::<Blocks>());
     b.upgrade_blocks(blocks).iter().all(|(p, _)| {
         let blk = vw.get(*p);
-        blk.is_air() || blk == blocks.leaves || reg.is_liquid(blk)
+        blk.is_air() || blocks.is_leaves(blk) || reg.is_liquid(blk)
     })
 }
 
@@ -750,10 +750,10 @@ pub fn upgrade_supplied(world: &mut World, id: NetId, group: u32) {
     let extra = b.upgrade_blocks(world.resource::<Blocks>());
     {
         // Clear foliage in the way.
-        let leaves = world.resource::<Blocks>().leaves;
+        let blocks = *world.resource::<Blocks>();
         let mut vw = world.resource_mut::<VoxelWorld>();
         for (q, _) in &extra {
-            if vw.get(*q) == leaves {
+            if blocks.is_leaves(vw.get(*q)) {
                 vw.set(*q, BlockId::AIR);
             }
         }
@@ -793,10 +793,10 @@ pub fn supplied(world: &mut World, id: NetId, group: u32) {
 fn spawn_blueprint(world: &mut World, owner: PlayerId, kind: BuildingKind, placement: Placement, supplied: bool) -> NetId {
     {
         // Clear foliage in the way.
-        let leaves = world.resource::<Blocks>().leaves;
+        let blocks = *world.resource::<Blocks>();
         let mut vw = world.resource_mut::<VoxelWorld>();
         for (q, _) in &placement.blocks {
-            if vw.get(*q) == leaves {
+            if blocks.is_leaves(vw.get(*q)) {
                 vw.set(*q, BlockId::AIR);
             }
         }

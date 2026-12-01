@@ -75,10 +75,17 @@ fn generation_3_worlds_never_change() {
 #[test]
 fn current_world_generation_is_pinned() {
     use vs_game::maps::GameConfig;
-    assert_eq!(GameConfig::default().world.terrain_features, 4);
-    let fp = fingerprint(&GameConfig::default());
+    use vs_game::maps::WorldSettings;
+    let fp = fingerprint(&GameConfig { world: WorldSettings { terrain_features: 4, ..Default::default() }, ..Default::default() });
     assert_eq!(fp, CURRENT, "terrain generation 4 changed: once released, existing saves would break (fingerprint {fp:#x})");
+    // Generation 5 is the current one (0.10.0: pines, birches and autumn trees).
+    assert_eq!(GameConfig::default().world.terrain_features, 5);
+    let fp5 = fingerprint(&GameConfig::default());
+    assert_eq!(fp5, CURRENT_5, "terrain generation 5 changed: once released, existing saves would break (fingerprint {fp5:#x})");
 }
+
+/// Recorded for generation 5 (generation 4 plus tree variety). Never change it once released.
+const CURRENT_5: u64 = 0xfee01645e04771ff;
 
 /// Recorded for generation 4 (mesas, rock bridges, lakes, neutral markets). Never change it once released.
 const CURRENT: u64 = 0x8fedfc9b4cf52541;
@@ -160,7 +167,29 @@ const FOUR_PLAYERS: u64 = 0xfca00ba1d4d66d6e;
 #[test]
 fn multiplayer_worlds_are_pinned() {
     use vs_game::maps::{GameConfig, WorldSettings};
-    let config = GameConfig { players: 4, world: WorldSettings::for_players(4), ..Default::default() };
+    let config = GameConfig { players: 4, world: WorldSettings { terrain_features: 4, ..WorldSettings::for_players(4) }, ..Default::default() };
     let fp = fingerprint(&config);
     assert_eq!(fp, FOUR_PLAYERS, "four-player world generation changed (fingerprint {fp:#x})");
+}
+
+#[test]
+fn generation_5_grows_every_kind_of_tree_and_older_worlds_only_oaks() {
+    use vs_game::maps::{GameConfig, WorldSettings};
+    use vs_voxel::features::TreeKind;
+    let kinds = |cfg: &GameConfig| {
+        let mut app = vs_core::App::new(30.0);
+        app.world.insert_resource(cfg.clone());
+        app.add_plugin(vs_game::world::WorldPlugin::for_config(cfg));
+        let mut count = std::collections::BTreeMap::new();
+        for t in &app.world.resource::<vs_game::world::Forest>().trees {
+            *count.entry(format!("{:?}", t.kind)).or_insert(0usize) += 1;
+        }
+        count
+    };
+    let now = kinds(&GameConfig::default());
+    for k in [TreeKind::Oak, TreeKind::Pine, TreeKind::Birch, TreeKind::Autumn] {
+        assert!(now.get(&format!("{k:?}")).copied().unwrap_or(0) > 100, "plenty of {k:?}: {now:?}");
+    }
+    let old = kinds(&GameConfig { world: WorldSettings { terrain_features: 4, ..Default::default() }, ..Default::default() });
+    assert_eq!(old.keys().collect::<Vec<_>>(), ["Oak"], "generation 4 worlds only have oaks: {old:?}");
 }

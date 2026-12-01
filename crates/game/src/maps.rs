@@ -90,8 +90,8 @@ pub struct WorldSettings {
     /// Iron and gold deposits on the surface (marked on the minimap).
     pub ore_nodes: bool,
     /// Plateaus, caves and waterfalls, by generation (see `TerrainGen::features`): 0 none,
-    /// 1 as in 0.4.0, 2 as in 0.5.0 (overhangs), 3 as 2 plus varied ground, 4 current (mesas with
-    /// caprock and rock bridges, lakes, more waterfalls).
+    /// 1 as in 0.4.0, 2 as in 0.5.0 (overhangs), 3 as 2 plus varied ground, 4 mesas with
+    /// caprock and rock bridges, lakes, more waterfalls), 5 current (as 4 plus pines, birches and autumn trees).
     pub terrain_features: u8,
     /// Rivers besides the main one (0 to 3), crossing it, so they connect.
     pub extra_rivers: u8,
@@ -111,7 +111,7 @@ impl Default for WorldSettings {
             keep_hp: 300.0,
             spawn_radius: 240.0,
             ore_nodes: true,
-            terrain_features: 4,
+            terrain_features: 5,
             extra_rivers: 3,
         }
     }
@@ -185,7 +185,7 @@ impl WorldSettings {
             keep_hp: f(self.keep_hp, 10.0, 100_000.0),
             spawn_radius: f(self.spawn_radius, 30.0, self.half_chunks.clamp(2, MAX_HALF_CHUNKS) as f32 * 32.0 - 8.0),
             ore_nodes: self.ore_nodes,
-            terrain_features: self.terrain_features.min(4),
+            terrain_features: self.terrain_features.min(5),
             extra_rivers: self.extra_rivers.min(3),
         }
     }
@@ -315,9 +315,10 @@ pub fn painted_from_digits(digits: &str) -> Option<BiomeMap> {
 pub fn presets() -> Vec<Preset> {
     vec![
         Preset { name: "River Valley", description: "A big map: mesas and rock bridges, lakes, and four rivers that meet", map: MapChoice::RiverValley },
-        Preset { name: "Highlands", description: "A grassy hollow ringed by mountains, a river cutting through", map: MapChoice::Painted(highlands()) },
-        Preset { name: "Lake Basin", description: "Open plains between two great lakes joined by a river", map: MapChoice::Painted(lake_basin()) },
-        Preset { name: "Deep Woods", description: "A clearing in thick forest between two crossing streams", map: MapChoice::Painted(deep_woods()) },
+        Preset { name: "Highlands", description: "A hollow of meadow and woods ringed by mountains, a river cutting through to a tarn", map: MapChoice::Painted(highlands()) },
+        Preset { name: "Lake Basin", description: "Open plains between two great lakes (with islets) joined by a river, a pond and a ridge of hills", map: MapChoice::Painted(lake_basin()) },
+        Preset { name: "Deep Woods", description: "A clearing in thick forest between two crossing streams, with hills, glades and a pond", map: MapChoice::Painted(deep_woods()) },
+        Preset { name: "Archipelago", description: "A big island for the keep in open sea, smaller islands to reach by boat", map: MapChoice::Painted(archipelago()) },
     ]
 }
 
@@ -338,10 +339,21 @@ fn highlands() -> BiomeMap {
     let mut m = blank_map();
     ring(&mut m, 13.0, 21.0, Biome::Hills);
     ring(&mut m, 21.0, 99.0, Biome::Mountains);
-    for (x, z) in [(20, 44), (44, 22), (24, 18)] {
-        m.paint(x, z, 3, Biome::Forest);
+    // Woods in the hollow and along the foot of the hills.
+    for (x, z, r) in [(20, 44, 3), (44, 22, 3), (24, 18, 3), (46, 46, 2), (16, 30, 2)] {
+        m.paint(x, z, r, Biome::Forest);
     }
+    // Rises in the hollow, and a pocket of meadow high in the mountains.
+    for (x, z, r) in [(28, 40, 2), (40, 30, 2)] {
+        m.paint(x, z, r, Biome::Hills);
+    }
+    m.paint(8, 8, 3, Biome::Plains);
+    m.paint(56, 8, 3, Biome::Forest);
+    // The tarn the river runs through, with a beach.
+    m.paint(42, 42, 3, Biome::Sand);
     m.paint(42, 42, 2, Biome::Water);
+    // A second, high pond in the north-west.
+    m.paint(22, 12, 2, Biome::Water);
     // A river from the north edge down through a gap in the mountains to the tarn, and out
     // to the south-east corner: a way through the ring for boats.
     river(&mut m, &[(37, 0), (38, 14), (40, 30), (42, 42), (52, 52), (63, 60)]);
@@ -354,10 +366,20 @@ fn lake_basin() -> BiomeMap {
         m.paint(x, z, r + 2, Biome::Sand);
         m.paint(x, z, r, Biome::Water);
     }
-    for (x, z) in [(12, 12), (52, 52), (8, 30)] {
+    // An islet in each lake: one wooded, one a bare rise.
+    m.paint(48, 14, 3, Biome::Forest);
+    m.paint(14, 50, 2, Biome::Hills);
+    // A third, smaller pond among the meadows.
+    m.paint(50, 46, 4, Biome::Sand);
+    m.paint(50, 46, 2, Biome::Water);
+    for (x, z) in [(12, 12), (52, 52), (8, 30), (30, 56), (34, 30)] {
         m.paint(x, z, 5, Biome::Forest);
     }
+    // A ridge of hills down the east side, with a mountain at its end.
     m.paint(56, 34, 4, Biome::Hills);
+    m.paint(58, 26, 3, Biome::Hills);
+    m.paint(60, 22, 2, Biome::Mountains);
+    m.paint(6, 6, 3, Biome::Hills);
     // The lakes joined by a river round the north-west, with outflows to the map edges.
     river(&mut m, &[(63, 13), (48, 14), (30, 8), (16, 18), (14, 50), (14, 63)]);
     m
@@ -370,9 +392,42 @@ fn deep_woods() -> BiomeMap {
         m.paint(i, (i as f32 * 0.8 + 18.0) as i32, 1, Biome::Water);
     }
     m.paint(32, 32, 8, Biome::Plains);
-    m.paint(10, 54, 4, Biome::Hills);
+    // Hills and a stony outcrop in the thick of it, glades, and a pond with a sandy bank.
+    for (x, z, r) in [(10, 54, 4), (54, 10, 4), (50, 56, 3)] {
+        m.paint(x, z, r, Biome::Hills);
+    }
+    m.paint(56, 6, 2, Biome::Mountains);
+    for (x, z) in [(12, 14), (52, 36), (18, 38)] {
+        m.paint(x, z, 3, Biome::Plains);
+    }
+    m.paint(44, 8, 3, Biome::Sand);
+    m.paint(44, 8, 2, Biome::Water);
     // A second stream crossing the first, south of the clearing.
     river(&mut m, &[(0, 46), (20, 44), (40, 47), (63, 43)]);
+    m
+}
+
+/// Islands in open water: a big one for the keep, smaller ones to reach by boat, each with its
+/// own character, and a land bridge-free sea (the way between them is by water).
+fn archipelago() -> BiomeMap {
+    let mut m = BiomeMap::filled(MAP_CELLS, MAP_CELLS, Biome::Water, MAP_ORIGIN, MAP_EXTENT);
+    // (x, z, radius, rim biome, heart biome)
+    let isles = [
+        (32, 32, 14, Biome::Plains, Biome::Forest),
+        (12, 14, 8, Biome::Sand, Biome::Hills),
+        (52, 12, 7, Biome::Sand, Biome::Forest),
+        (50, 50, 8, Biome::Sand, Biome::Mountains),
+        (12, 52, 7, Biome::Plains, Biome::Hills),
+        (32, 6, 4, Biome::Sand, Biome::Plains),
+        (58, 31, 4, Biome::Sand, Biome::Forest),
+    ];
+    for (x, z, r, rim, heart) in isles {
+        m.paint(x, z, r + 1, Biome::Sand);
+        m.paint(x, z, r, rim);
+        m.paint(x, z, (r * 2 / 3).max(1), heart);
+    }
+    // Open meadow round the keep.
+    m.paint(32, 32, 5, Biome::Plains);
     m
 }
 

@@ -257,7 +257,7 @@ pub struct Controls {
 const PAN_SPEED: f32 = 1.1;
 const ROTATE_SPEED: f32 = 1.8;
 const MIN_DISTANCE: f32 = 12.0;
-const MAX_DISTANCE: f32 = 140.0;
+const MAX_DISTANCE: f32 = 210.0;
 const CLICK_PIXELS: f32 = 6.0;
 pub const WALL_HEIGHT: i32 = 3;
 

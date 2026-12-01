@@ -736,7 +736,7 @@ fn doorways_can_be_turned() {
 fn every_map_template_uses_the_current_terrain() {
     for p in vs_game::maps::presets() {
         let config = vs_game::maps::GameConfig { map: p.map, ..Default::default() };
-        assert_eq!(config.world.terrain_features, 4, "{} uses terrain generation 4", p.name);
+        assert_eq!(config.world.terrain_features, 5, "{} uses terrain generation 5", p.name);
     }
 }
 
