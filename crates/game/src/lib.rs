@@ -98,6 +98,7 @@ pub(crate) fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut be
     // Plugins read the config while building (world size, keep size, …).
     app.world.insert_resource(config.clone());
     app.world.init_resource::<players::LocalPlayer>();
+    app.world.init_resource::<players::PlayerNames>();
     prepare(&mut app.world);
     app.add_plugin(rng::RngPlugin { seed: 0x5eed_1234 })
         .add_plugin(resources::ResourcesPlugin)

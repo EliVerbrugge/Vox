@@ -17,7 +17,7 @@ use vs_game::commands::{CommandQueue, PlayerCommand};
 use vs_game::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -132,7 +132,7 @@ pub enum ServerMsg {
     /// You are no longer in a lobby.
     Left,
     /// Build this game as player `player`; turns follow.
-    Start { config: ConfigWire, players: u8, player: PlayerId, turn_ticks: u32 },
+    Start { config: ConfigWire, players: u8, player: PlayerId, turn_ticks: u32, names: Vec<String> },
     /// Run these commands, then `turn_ticks` ticks. Turns arrive in order, starting at 0.
     Turn { n: u32, cmds: Vec<(PlayerId, PlayerCommand)> },
     /// Clients disagreed about the state after `tick`.

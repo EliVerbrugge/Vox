@@ -120,11 +120,13 @@ impl Worker {
         for msg in session.poll() {
             lobby_changed |= session.lobby.apply(&msg);
             match msg {
-                ServerMsg::Start { config, players, player, turn_ticks } => match config.to_config() {
+                ServerMsg::Start { config, players, player, turn_ticks, names } => match config.to_config() {
                     Ok(c) => {
                         // This client plays as the player the server numbered it.
                         session.player = player;
-                        let world = self.core.set_app(vs_game::build_app_as(&c, vs_game::players::PlayerId(player)));
+                        let mut app = vs_game::build_app_as(&c, vs_game::players::PlayerId(player));
+                        app.world.insert_resource(vs_game::players::PlayerNames(names));
+                        let world = self.core.set_app(app);
                         self.post(&world);
                         session.lock = vs_net_protocol::Lockstep::new(turn_ticks);
                         session.started = true;

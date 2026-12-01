@@ -170,11 +170,12 @@ impl Room {
         if config.world == vs_game::maps::WorldSettings::default() {
             config.world = vs_game::maps::WorldSettings::for_players(players);
         }
+        let names: Vec<String> = self.members.iter().map(|m| m.name.clone()).collect();
         Ok(self
             .members
             .iter()
             .enumerate()
-            .map(|(i, m)| Out::one(m.conn, ServerMsg::Start { config: config.clone(), players, player: i as PlayerId, turn_ticks: TURN_TICKS }))
+            .map(|(i, m)| Out::one(m.conn, ServerMsg::Start { config: config.clone(), players, player: i as PlayerId, turn_ticks: TURN_TICKS, names: names.clone() }))
             .collect())
     }
 

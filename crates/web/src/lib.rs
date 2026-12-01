@@ -38,6 +38,7 @@ struct State {
     radial: Radial,
     /// Last HTML written to panels that are rebuilt wholesale (skip DOM work if unchanged).
     last_resources: String,
+    last_players: String,
     last_gameover: String,
     last_jobs: String,
     last_materials: String,
@@ -216,6 +217,7 @@ impl State {
         self.renderer.clear_meshes();
         self.last_tool = None;
         self.last_resources.clear();
+        self.last_players.clear();
         self.last_gameover.clear();
         self.last_jobs.clear();
         self.minimap_version = u32::MAX;
@@ -243,6 +245,7 @@ impl State {
         self.renderer.clear_meshes();
         self.last_tool = None;
         self.last_resources.clear();
+        self.last_players.clear();
         self.last_gameover.clear();
         self.last_jobs.clear();
         self.show(menus::Screen::None);
@@ -690,6 +693,7 @@ async fn run() -> Result<(), String> {
         last_tool: None,
         radial: Radial::default(),
         last_resources: String::new(),
+        last_players: String::new(),
         last_gameover: String::new(),
         last_jobs: String::new(),
         last_materials: String::new(),
@@ -958,6 +962,20 @@ fn frame(s: &mut State) {
                 let _ = style.set_property("left", &format!("{x}px"));
                 let _ = style.set_property("top", &format!("{}px", y.max(110.0)));
                 set_text("bc-name", &c.name);
+                if let Some(o) = element("bc-owner") {
+                    match &c.owner {
+                        Some((name, [r, g, b])) => {
+                            let html = format!(r#"<span class="dot" style="background:rgb({r},{g},{b})"></span>{}"#, escape(name));
+                            if o.inner_html() != html {
+                                o.set_inner_html(&html);
+                            }
+                            let _ = o.style().set_property("display", "block");
+                        }
+                        None => {
+                            let _ = o.style().set_property("display", "none");
+                        }
+                    }
+                }
                 set_text("bc-detail", if c.moving { "Click where to move it" } else { &c.detail });
                 if let Some(m) = element("bc-move") {
                     let _ = m.style().set_property("display", if c.can_move && !c.moving { "inline-block" } else { "none" });
@@ -1120,6 +1138,47 @@ fn frame(s: &mut State) {
                 panel.set_inner_html(&resources);
             }
             s.last_resources = resources;
+        }
+        // Multiplayer: who is in the game (one row each: colour, name, keep health, units, wave).
+        let players: String = hud
+            .players
+            .iter()
+            .map(|p| {
+                let [r, g, b] = p.color;
+                format!(
+                    r#"<div class="pl{}{}"><span class="dot" style="background:rgb({r},{g},{b})"></span><span class="pname">{}</span><span class="pstat" title="Workers">⚒ {}</span><span class="pstat" title="Soldiers">⚔ {}</span><span class="pstat" title="Wave">🌊 {}</span><div class="pkeep" title="Keep health"><i style="width:{:.0}%"></i></div></div>"#,
+                    if p.you { " you" } else { "" },
+                    if p.fallen { " fallen" } else { "" },
+                    escape(&if p.you { format!("{} (you)", p.name) } else { p.name.clone() }),
+                    p.workers,
+                    p.soldiers,
+                    p.wave,
+                    p.keep * 100.0
+                )
+            })
+            .collect();
+        if players != s.last_players {
+            if let Some(panel) = element("players") {
+                panel.set_inner_html(&players);
+                let _ = panel.style().set_property("display", if players.is_empty() { "none" } else { "block" });
+            }
+            s.last_players = players;
+        }
+        // The tag over the last thing clicked: what it is, and whose.
+        if let Some(tag) = element("unit-tag") {
+            match &hud.tag {
+                Some(t) => {
+                    let [r, g, b] = t.color;
+                    let _ = tag.style().set_property("display", "block");
+                    let _ = tag.style().set_property("left", &format!("{}px", t.at[0]));
+                    let _ = tag.style().set_property("top", &format!("{}px", t.at[1]));
+                    let _ = tag.style().set_property("border-color", &format!("rgb({r},{g},{b})"));
+                    set_text("unit-tag", &t.text);
+                }
+                None => {
+                    let _ = tag.style().set_property("display", "none");
+                }
+            }
         }
         set_text("recall-label", if hud.recalled { "Send workers out" } else { "Recall workers" });
         if let Some(b) = element("call-wave") {
@@ -1802,12 +1861,13 @@ fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
     for msg in session.poll() {
         lobby_changed |= session.lobby.apply(&msg);
         match msg {
-            ServerMsg::Start { config, players, player, turn_ticks } => match config.to_config() {
+            ServerMsg::Start { config, players, player, turn_ticks, names } => match config.to_config() {
                 Ok(c) => {
                     // This client plays as the player the server numbered it.
                     let mode = c.mode.label();
                     session.player = player;
                     s.app = vs_game::build_app_as(&c, vs_game::players::PlayerId(session.player));
+                    s.app.world.insert_resource(vs_game::players::PlayerNames(names));
                     s.config = c;
                     s.renderer.clear_meshes();
                     s.last_tool = None;

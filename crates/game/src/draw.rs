@@ -83,16 +83,27 @@ fn draw_units(
     controls: Res<Controls>,
     nav: Res<Navigation>,
     mut rq: ResMut<RenderQueue>,
-    workers: Query<(Entity, &Worker, &CharacterBody, &Health)>,
-    soldiers: Query<(Entity, &crate::military::Soldier, &CharacterBody, &Health)>,
+    workers: Query<(Entity, &Worker, &CharacterBody, &Health, Option<&crate::players::Owner>)>,
+    soldiers: Query<(Entity, &crate::military::Soldier, &CharacterBody, &Health, Option<&crate::players::Owner>)>,
     enemies: Query<(&CharacterBody, &Health, &Status, &Enemy)>,
+    keeps: Res<crate::players::PerPlayer<crate::keep::Keep>>,
 ) {
     let m = mesh.0;
-    for (e, w, body, h) in workers.iter().filter(|(_, w, ..)| !w.sheltered) {
+    // In a match everyone's workers and soldiers wear a hat in their player's colour.
+    let multiplayer = keeps.len() > 1;
+    let hat = |rq: &mut RenderQueue, c: Vec3, top: f32, owner: Option<&crate::players::Owner>| {
+        if multiplayer {
+            let [r, g, b] = crate::players::color(owner.map_or(crate::players::PlayerId(0), |o| o.0));
+            cube(rq, m, c + Vec3::Y * (top + 0.16), Vec3::new(0.58, 0.22, 0.58), Quat::IDENTITY, [r, g, b, 1.0]);
+            cube(rq, m, c + Vec3::Y * (top + 0.04), Vec3::new(0.78, 0.07, 0.78), Quat::IDENTITY, [r * 0.8, g * 0.8, b * 0.8, 1.0]);
+        }
+    };
+    for (e, w, body, h, owner) in workers.iter().filter(|(_, w, ..)| !w.sheltered) {
         let c = body.aabb().center();
         let hurt = h.hp / h.max;
         let tint = [1.0, 0.82 * hurt + 0.1, 0.30 * hurt, 1.0];
         cube(&mut rq, m, c, body.half_extents * 2.0, Quat::IDENTITY, tint);
+        hat(&mut rq, c, body.half_extents.y, owner);
         if let Some((r, _)) = w.carrying {
             cube(&mut rq, m, c + Vec3::new(0.0, body.half_extents.y + 0.2, 0.0), Vec3::splat(0.4), Quat::IDENTITY, resource_color(r));
         }
@@ -102,13 +113,18 @@ fn draw_units(
             health_bar(&mut rq, m, c + Vec3::Y * body.half_extents.y, h);
         }
     }
-    for (e, s, body, h) in &soldiers {
+    for (e, s, body, h, owner) in &soldiers {
         let c = body.aabb().center();
         let hurt = (h.hp / h.max).clamp(0.0, 1.0);
         let tint = [0.30 + 0.5 * (1.0 - hurt), 0.42 * hurt + 0.1, 0.85 * hurt + 0.1, 1.0];
         cube(&mut rq, m, c, body.half_extents * 2.0, Quat::IDENTITY, tint);
         let helmet = c + Vec3::Y * (body.half_extents.y + 0.12);
         cube(&mut rq, m, helmet, Vec3::new(0.62, 0.25, 0.62), Quat::IDENTITY, [0.75, 0.78, 0.85, 1.0]);
+        // (A plume on the helmet in the player's colour.)
+        if multiplayer {
+            let [r, g, b] = crate::players::color(owner.map_or(crate::players::PlayerId(0), |o| o.0));
+            cube(&mut rq, m, helmet + Vec3::Y * 0.22, Vec3::new(0.2, 0.22, 0.5), Quat::IDENTITY, [r, g, b, 1.0]);
+        }
         let blade_len = if s.engaged { 1.1 } else { 0.8 };
         cube(&mut rq, m, c + Vec3::new(0.45, 0.1, 0.0), Vec3::new(0.08, blade_len, 0.08), Quat::IDENTITY, [0.9, 0.9, 0.95, 1.0]);
         if controls.selection.contains(&e) {

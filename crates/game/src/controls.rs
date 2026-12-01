@@ -252,6 +252,22 @@ pub struct Controls {
     pub keep_selected: bool,
     /// What the Wall and Block tools build with (M cycles it).
     pub material: Material,
+    /// The last thing clicked with the Select tool, of any player's: a tag says what it is and
+    /// whose it is.
+    pub inspected: Option<Inspected>,
+    /// Screen position of that tag.
+    pub inspected_screen: Option<Vec2>,
+}
+
+/// A unit, building or keep that was clicked, for the "whose is it" tag.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inspected {
+    pub what: String,
+    pub owner: crate::players::PlayerId,
+    /// Where the tag points (a little above it).
+    pub anchor: Vec3,
+    /// A unit, which the tag follows (and goes when it dies).
+    pub unit: Option<Entity>,
 }
 
 const PAN_SPEED: f32 = 1.1;
@@ -291,8 +307,10 @@ impl Plugin for ControlsPlugin {
             defending: false,
             keep_selected: false,
             material: Material::default(),
+            inspected: None,
+            inspected_screen: None,
         });
-        app.frame.add_systems((camera_control, pick, tool_input, place_bubble).chain().in_set(FrameSet::Controls));
+        app.frame.add_systems((camera_control, pick, tool_input, inspect_click, place_bubble).chain().in_set(FrameSet::Controls));
     }
 }
 
@@ -1063,6 +1081,65 @@ pub fn tool_input(
     }
 }
 
+/// A click (not a drag) with the Select tool on anything of any player's: remember it, so the HUD
+/// can say what it is and whose it is. Clicking nothing clears it.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn inspect_click(
+    input: Res<Input>,
+    rq: Res<RenderQueue>,
+    mut controls: ResMut<Controls>,
+    mut pressed_at: Local<Option<Vec2>>,
+    units: Query<(Entity, &CharacterBody, &crate::players::Owner, Has<crate::military::Soldier>), Or<(With<crate::workers::Worker>, With<crate::military::Soldier>)>>,
+    buildings: Query<(&Building, &crate::players::Owner)>,
+    keeps: Res<crate::players::PerPlayer<Keep>>,
+) {
+    // A tag on a unit follows it, and goes when it does.
+    if let Some(e) = controls.inspected.as_ref().and_then(|i| i.unit) {
+        controls.inspected = match units.get(e) {
+            Ok((_, body, ..)) => controls.inspected.take().map(|i| Inspected { anchor: body.aabb().center() + Vec3::Y * (body.half_extents.y + 1.0), ..i }),
+            Err(_) => None,
+        };
+    }
+    if input.button_pressed(MouseButton::Left) {
+        *pressed_at = Some(input.cursor);
+    }
+    if !input.button_released(MouseButton::Left) {
+        return;
+    }
+    let started = pressed_at.take();
+    if controls.tool != Tool::Select || input.over_ui || started.is_none_or(|p| p.distance(input.cursor) > CLICK_PIXELS) {
+        return;
+    }
+    let (origin, dir) = cursor_ray(&rq, &input);
+    let mut best: Option<(f32, Inspected)> = None;
+    let mut consider = |t: f32, what: String, owner: crate::players::PlayerId, anchor: Vec3, unit: Option<Entity>| {
+        if best.as_ref().is_none_or(|(bt, _)| t < *bt) {
+            best = Some((t, Inspected { what, owner, anchor, unit }));
+        }
+    };
+    for (e, body, owner, soldier) in &units {
+        if let Some(t) = crate::draw::ray_aabb(origin, dir, &body.aabb().inflate(0.2)) {
+            consider(t, (if soldier { "Soldier" } else { "Worker" }).into(), owner.0, body.aabb().center() + Vec3::Y * (body.half_extents.y + 1.0), Some(e));
+        }
+    }
+    for (b, owner) in &buildings {
+        let lo = b.blocks.iter().map(|(p, _)| p.as_vec3()).fold(Vec3::splat(f32::MAX), Vec3::min);
+        let hi = b.blocks.iter().map(|(p, _)| p.as_vec3() + Vec3::ONE).fold(Vec3::splat(f32::MIN), Vec3::max);
+        let hi = if matches!(b.kind, BuildingKind::Turret(_)) { hi + Vec3::Y * 1.2 } else { hi };
+        if let Some(t) = crate::draw::ray_aabb(origin, dir, &vs_core::Aabb::new(lo, hi)) {
+            consider(t, b.kind.name().to_string(), owner.0, b.center() + Vec3::Y * 3.5, None);
+        }
+    }
+    for (p, k) in keeps.iter() {
+        let lo = (k.base - IVec3::new(k.half, 0, k.half)).as_vec3();
+        let hi = (k.base + IVec3::new(k.half + 1, k.height + 3, k.half + 1)).as_vec3();
+        if let Some(t) = crate::draw::ray_aabb(origin, dir, &vs_core::Aabb::new(lo, hi)) {
+            consider(t, "Keep".into(), p, k.base.as_vec3() + Vec3::new(0.5, k.height as f32 + 4.0, 0.5), None);
+        }
+    }
+    controls.inspected = best.map(|(_, i)| i);
+}
+
 /// Keep the approval bubble attached to its spot in the world as the camera moves.
 fn place_bubble(input: Res<Input>, rq: Res<RenderQueue>, keep: crate::players::Mine<Keep>, mut controls: ResMut<Controls>, buildings: Query<(&Building, &NetId)>) {
     let vp = view_proj(&rq, &input);
@@ -1071,6 +1148,7 @@ fn place_bubble(input: Res<Input>, rq: Res<RenderQueue>, keep: crate::players::M
     controls.selected_screen = sel
         .and_then(|id| buildings.iter().find(|(_, n)| **n == id))
         .and_then(|(b, _)| world_to_screen(vp, &input, b.center() + Vec3::Y * 3.5));
+    controls.inspected_screen = controls.inspected.as_ref().and_then(|i| world_to_screen(vp, &input, i.anchor));
     if controls.keep_selected {
         let top = keep.base.as_vec3() + Vec3::new(0.5, keep.height as f32 + 4.0, 0.5);
         controls.selected_screen = world_to_screen(vp, &input, top);

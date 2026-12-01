@@ -40,6 +40,10 @@ pub struct HudState {
     /// Workers are recalled to the keep.
     pub recalled: bool,
     pub building: Option<BuildingView>,
+    /// Multiplayer: everyone in the game (empty when playing alone).
+    pub players: Vec<PlayerView>,
+    /// The last unit, building or keep clicked, with whose it is (a tag over it).
+    pub tag: Option<TagView>,
     /// Work orders in priority order, for the job panel.
     pub orders: Vec<OrderView>,
     /// Workers no job has (they help wherever there's work).
@@ -116,10 +120,36 @@ pub const UI_UPGRADE: u8 = 250;
 /// Material picker swatches: `UI_MATERIAL + index` in [`crate::materials::Material::ALL`].
 pub const UI_MATERIAL: u8 = 220;
 
+/// One player in the players panel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerView {
+    pub name: String,
+    pub color: [u8; 3],
+    pub you: bool,
+    /// Keep health, 0 to 1.
+    pub keep: f32,
+    /// Out of the game: their keep fell.
+    pub fallen: bool,
+    pub workers: u32,
+    pub soldiers: u32,
+    /// The wave they are on.
+    pub wave: u32,
+}
+
+/// "Worker · Blue player" over the thing clicked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TagView {
+    pub text: String,
+    pub color: [u8; 3],
+    pub at: [f32; 2],
+}
+
 /// The selected building's card.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuildingView {
     pub name: String,
+    /// Whose it is, in a match: name and colour.
+    pub owner: Option<(String, [u8; 3])>,
     pub detail: String,
     pub can_move: bool,
     pub can_destroy: bool,
@@ -213,6 +243,15 @@ struct HudExtra<'w, 's> {
     markets: Res<'w, crate::markets::NeutralMarkets>,
     traders: Query<'w, 's, &'static crate::markets::Trader>,
     routes: Query<'w, 's, (&'static crate::routes::Route, &'static vs_core::NetId)>,
+    names: Res<'w, crate::players::PlayerNames>,
+    keeps: Res<'w, crate::players::PerPlayer<Keep>>,
+    all_waves: Res<'w, crate::players::PerPlayer<Waves>>,
+}
+
+/// "Blue player (you)": a player's name, with "(you)" for the local one.
+fn owner_label(names: &crate::players::PlayerNames, p: PlayerId, me: PlayerId) -> String {
+    let name = names.display(p);
+    if p == me { format!("{name} (you)") } else { name }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -316,6 +355,29 @@ fn update_hud(
         h.banner = format!("Workers are sheltering in the keep · R to send them out{}", if h.banner.is_empty() { String::new() } else { format!(" · {}", h.banner) });
     }
 
+    // Multiplayer: the players panel, and the tag over whatever was clicked.
+    h.players.clear();
+    if extra.keeps.len() > 1 {
+        for (p, k) in extra.keeps.iter() {
+            let owned = |o: Option<&Owner>| o.map_or(PlayerId(0), |o| o.0) == p;
+            h.players.push(PlayerView {
+                name: extra.names.display(p),
+                color: crate::players::color_rgb(p),
+                you: p == me,
+                keep: (k.hp / k.max_hp.max(1.0)).clamp(0.0, 1.0),
+                fallen: k.destroyed() || extra.all_waves.get(p).is_some_and(|w| w.phase == WavePhase::GameOver),
+                workers: all_workers.iter().filter(|(_, o)| owned(*o)).count() as u32,
+                soldiers: all_soldiers.iter().filter(|o| owned(*o)).count() as u32,
+                wave: extra.all_waves.get(p).map_or(0, |w| w.wave),
+            });
+        }
+    }
+    h.tag = controls.inspected.as_ref().zip(controls.inspected_screen).map(|(i, at)| TagView {
+        text: if extra.keeps.len() > 1 { format!("{} · {}", i.what, owner_label(&extra.names, i.owner, me)) } else { i.what.clone() },
+        color: crate::players::color_rgb(i.owner),
+        at: [at.x, at.y],
+    });
+
     h.tool = Tool::ALL.iter().position(|&t| t == controls.tool).unwrap_or(0);
     let train = cost_text(&train_cost());
     h.hint = format!("{} · T: train worker ({train}) · Space: build menu", controls.tool.hint());
@@ -380,7 +442,7 @@ fn update_hud(
             })
             .collect();
     }
-    h.building = controls.selected_building.and_then(|id| buildings.iter().find(|(_, n, ..)| **n == id)).map(|(b, id, turret, farm, powered, store, mount, ruined, _)| {
+    h.building = controls.selected_building.and_then(|id| buildings.iter().find(|(_, n, ..)| **n == id)).map(|(b, id, turret, farm, powered, store, mount, ruined, owner)| {
         let health = mount.map(|m| crate::turrets::health(m, &extra.damage, &extra.registry, &extra.blocks));
         let repair = health.filter(|h| *h < 1.0).map(|h| {
             let cost = crate::turrets::repair_cost(h);
@@ -415,6 +477,7 @@ fn update_hud(
         };
         BuildingView {
             name: b.kind.name().to_string(),
+            owner: (extra.keeps.len() > 1).then(|| owner.map_or(PlayerId(0), |o| o.0)).map(|p| (owner_label(&extra.names, p, me), crate::players::color_rgb(p))),
             detail,
             can_move: b.kind.footprint() == vs_core::glam::IVec2::ONE && !ruined && b.kind != crate::buildings::BuildingKind::Turret(crate::turrets::TurretKind::Naval),
             repair,
@@ -466,6 +529,7 @@ fn update_hud(
         };
         h.building = Some(BuildingView {
             name: format!("Keep · level {}", keep.level),
+            owner: (extra.keeps.len() > 1).then(|| (owner_label(&extra.names, me, me), crate::players::color_rgb(me))),
             detail,
             can_move: false,
             can_destroy: false,

@@ -25,6 +25,47 @@ pub struct Owner(pub PlayerId);
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LocalPlayer(pub PlayerId);
 
+/// The players' display names, in [`PlayerId`] order (multiplayer: what they typed in the lobby).
+/// Presentation only: the simulation never reads it. Empty in a single-player game.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlayerNames(pub Vec<String>);
+
+/// A player's colour (hats, the players panel): blue, green, orange, purple, teal, pink, white
+/// and lime, picked to look different from each other and from the enemies' red.
+pub fn color(p: PlayerId) -> [f32; 3] {
+    const COLORS: [[f32; 3]; MAX_PLAYERS] = [
+        [0.20, 0.45, 0.95],
+        [0.25, 0.78, 0.30],
+        [0.98, 0.55, 0.12],
+        [0.68, 0.38, 0.92],
+        [0.15, 0.80, 0.80],
+        [0.98, 0.48, 0.74],
+        [0.95, 0.95, 0.95],
+        [0.72, 0.90, 0.20],
+    ];
+    COLORS[p.index() % MAX_PLAYERS]
+}
+
+/// A player's colour as 0-255 RGB, for the page.
+pub fn color_rgb(p: PlayerId) -> [u8; 3] {
+    color(p).map(|c| (c * 255.0).round() as u8)
+}
+
+/// What the colour is called ("Blue").
+pub fn color_name(p: PlayerId) -> &'static str {
+    ["Blue", "Green", "Orange", "Purple", "Teal", "Pink", "White", "Lime"][p.index() % MAX_PLAYERS]
+}
+
+impl PlayerNames {
+    /// The name shown for `p`: what they chose, or their colour ("Blue player").
+    pub fn display(&self, p: PlayerId) -> String {
+        match self.0.get(p.index()).map(|n| n.trim()).filter(|n| !n.is_empty()) {
+            Some(n) => n.to_string(),
+            None => format!("{} player", color_name(p)),
+        }
+    }
+}
+
 /// One `T` per player, in [`PlayerId`] order.
 #[derive(Resource, Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PerPlayer<T>(pub Vec<T>);
