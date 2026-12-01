@@ -89,6 +89,11 @@ pub enum PlayerCommand {
     AdjustSmiths { building: NetId, delta: i8 },
     /// Order a trade cart at a trading post, for the neutral market with this index.
     SendTradeCart { post: NetId, market: u8 },
+    /// Upgrade a finished house or windmill (keep level 3): workers bring the materials and
+    /// build the additions.
+    UpgradeBuilding { id: NetId },
+    /// Level the rectangle to standing height `height`: dig what's above, fill what's below.
+    LevelArea { min: IVec2, max: IVec2, height: i32 },
 }
 
 /// Commands waiting for the next tick, each with the player who issued it.
@@ -153,6 +158,7 @@ pub fn apply_commands(world: &mut World) {
             PlayerCommand::PlaceMany { kind, columns } => crate::buildings::place_many(world, p, kind, &columns),
             PlayerCommand::Designate { kind, min, max } => crate::workers::designate(world, p, kind, min, max),
             PlayerCommand::DigArea { min, max, floor } => crate::workers::dig_area(world, p, min, max, floor),
+            PlayerCommand::LevelArea { min, max, height } => crate::workers::level_area(world, p, min, max, height),
             PlayerCommand::Cancel { min, max } => crate::workers::cancel(world, p, min, max),
             PlayerCommand::BuildWall { from, to, height, material } => crate::workers::build_wall(world, p, from, to, height, material),
             PlayerCommand::BuildStairs { from, to } => crate::workers::build_stairs(world, p, from, to),
@@ -179,6 +185,7 @@ pub fn apply_commands(world: &mut World) {
             PlayerCommand::Research { workshop, upgrade } if owns(world, workshop) => crate::workshop::research(world, p, workshop, upgrade),
             PlayerCommand::AdjustSmiths { building, delta } if owns(world, building) => crate::forge::adjust_smiths(world, building, delta),
             PlayerCommand::SendTradeCart { post, market } if owns(world, post) => crate::markets::send_cart(world, p, post, market),
+            PlayerCommand::UpgradeBuilding { id } if owns(world, id) => crate::buildings::upgrade(world, p, id),
             // Someone else's building.
             _ => {}
         }

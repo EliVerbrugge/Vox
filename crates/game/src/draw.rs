@@ -200,6 +200,7 @@ fn draw_cursor(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation
     let tint_for = |tool: Tool| match tool {
         Tool::Select => [1.0, 1.0, 1.0, 1.0],
         Tool::Dig => [1.0, 0.6, 0.2, 1.0],
+        Tool::Level => [0.75, 0.55, 1.0, 1.0],
         Tool::Chop => [0.5, 1.0, 0.4, 1.0],
         Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge => [0.55, 0.75, 1.0, 1.0],
         Tool::Deconstruct => [1.0, 0.3, 0.3, 1.0],
@@ -305,11 +306,13 @@ fn draw_buildings(
     }
     let spin = time.elapsed as f32 * 1.6;
     for b in &mills {
-        let hub = b.origin.as_vec3() + Vec3::new(0.5, 3.6, -0.15);
+        // An upgraded mill is two blocks taller, with longer sails.
+        let (height, len) = if b.upgraded { (5.6, 1.45) } else { (3.6, 1.0) };
+        let hub = b.origin.as_vec3() + Vec3::new(0.5, height, -0.15);
         for i in 0..4 {
             let rot = Quat::from_rotation_z(spin + i as f32 * std::f32::consts::FRAC_PI_2);
-            let blade = hub + rot * Vec3::new(1.1, 0.0, 0.0);
-            cube(&mut rq, m, blade, Vec3::new(2.0, 0.35, 0.08), rot, [0.92, 0.90, 0.85, 1.0]);
+            let blade = hub + rot * Vec3::new(1.1 * len, 0.0, 0.0);
+            cube(&mut rq, m, blade, Vec3::new(2.0 * len, 0.35 * len.sqrt(), 0.08), rot, [0.92, 0.90, 0.85, 1.0]);
         }
         cube(&mut rq, m, hub, Vec3::splat(0.3), Quat::IDENTITY, [0.35, 0.25, 0.18, 1.0]);
     }

@@ -31,6 +31,8 @@ use crate::world::{Blocks, Forest};
 pub enum Tool {
     Select,
     Dig,
+    /// Level an area: dig what's above a height and fill what's below with earth.
+    Level,
     Chop,
     Wall,
     Stairs,
@@ -44,7 +46,7 @@ pub enum Tool {
 
 impl Tool {
     /// Every tool, in menu order. The first ten have number-key shortcuts (1–9, 0).
-    pub const ALL: [Tool; 23] = [
+    pub const ALL: [Tool; 25] = [
         Tool::Select,
         Tool::Dig,
         Tool::Chop,
@@ -68,6 +70,8 @@ impl Tool {
         Tool::Building(BuildingKind::Workshop),
         Tool::Building(BuildingKind::Lamp),
         Tool::Building(BuildingKind::Blacksmith),
+        Tool::Level,
+        Tool::Building(BuildingKind::Turret(TurretKind::Naval)),
     ];
 
     /// Number key for the tool at `index` in [`Tool::ALL`], if it has one.
@@ -83,6 +87,7 @@ impl Tool {
         match self {
             Tool::Select => "Select",
             Tool::Dig => "Dig",
+            Tool::Level => "Level",
             Tool::Chop => "Chop",
             Tool::Wall => "Wall",
             Tool::Stairs => "Stairs",
@@ -98,6 +103,7 @@ impl Tool {
         match self {
             Tool::Select => "Click or drag to select workers and soldiers · Right-click to move them",
             Tool::Dig => "Drag an area to dig it level · ↑/↓ change depth before confirming · Ctrl+drag cancels",
+            Tool::Level => "Drag an area to make it flat at the height you start on: higher ground is dug away, hollows filled with earth · ↑/↓ change the height",
             Tool::Chop => "Drag over trees to fell them for wood · Ctrl+drag cancels orders",
             Tool::Wall => "Drag a line for a wall (3 high; ↑/↓ change height before confirming) · M: material",
             Tool::Stairs => "Drag from the ground toward a wall to build stairs up onto it",
@@ -115,6 +121,7 @@ impl Tool {
         match self {
             Tool::Select => "👆",
             Tool::Dig => "⛏️",
+            Tool::Level => "📏",
             Tool::Chop => "🪓",
             Tool::Wall => "🧱",
             Tool::Stairs => "🪜",
@@ -130,7 +137,7 @@ impl Tool {
     pub fn group(self) -> &'static str {
         match self {
             Tool::Select => "Command",
-            Tool::Dig | Tool::Chop | Tool::Deconstruct => "Work",
+            Tool::Dig | Tool::Level | Tool::Chop | Tool::Deconstruct => "Work",
             Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge => "Construction",
             Tool::Building(BuildingKind::Turret(_)) => "Defense",
             Tool::Building(_) => "Economy",
@@ -139,7 +146,7 @@ impl Tool {
 
     /// Does this tool select an area (vs. a line or a single spot)?
     fn is_area(self) -> bool {
-        matches!(self, Tool::Dig | Tool::Chop | Tool::Deconstruct)
+        matches!(self, Tool::Dig | Tool::Level | Tool::Chop | Tool::Deconstruct)
     }
 }
 
@@ -187,6 +194,10 @@ pub struct DigOrder {
     pub start_y: i32,
     /// Layers to remove, counting the one the drag started on.
     pub depth: i32,
+    /// Levelling (dig and fill) rather than digging: the ground ends up at standing height
+    /// `start_y + 2 - depth` (depth 1: level with the top of the block the drag started on;
+    /// lower depths raise it).
+    pub level: bool,
 }
 
 pub const MAX_DIG_DEPTH: i32 = 16;
@@ -397,7 +408,10 @@ fn make_order(
     material: Material,
 ) -> Option<PendingOrder> {
     if tool == Tool::Dig && !cancel {
-        return dig_order(DigOrder { a, b, start_y, depth: 1 }, planner);
+        return dig_order(DigOrder { a, b, start_y, depth: 1, level: false }, planner);
+    }
+    if tool == Tool::Level && !cancel {
+        return dig_order(DigOrder { a, b, start_y, depth: 1, level: true }, planner);
     }
     if matches!(tool, Tool::Wall | Tool::Block) && !cancel {
         let height = if tool == Tool::Block { 1 } else { WALL_HEIGHT };
@@ -413,7 +427,7 @@ fn make_order(
     } else {
         match tool {
             Tool::Select => return None,
-            Tool::Dig => unreachable!("handled by dig_order"),
+            Tool::Dig | Tool::Level => unreachable!("handled by dig_order"),
             Tool::Chop => {
                 let n = planner.chop_targets(a, b).len();
                 if n == 0 {
@@ -514,6 +528,9 @@ fn make_order(
 /// A dig order at a given depth. Kept even when there's nothing to dig at this depth, so the
 /// player can make it deeper.
 fn dig_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
+    if d.level {
+        return level_order(d, planner);
+    }
     let floor = d.start_y - d.depth + 1;
     let plan = planner.dig_plan(d.a, d.b, floor);
     let n = plan.blocks.len();
@@ -542,6 +559,39 @@ fn dig_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
         dig: Some(d),
         wall: None,
         floors: plan.floors,
+    })
+}
+
+/// A levelling order: the ground in the area ends up at one height.
+fn level_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
+    let height = d.start_y + 2 - d.depth;
+    let (dig, fill) = planner.level_plan(d.a, d.b, height);
+    let (lo, hi) = crate::workers::clamp_rect(d.a, d.b);
+    let floors: Vec<(IVec2, i32)> = (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| (IVec2::new(x, z), height))).collect();
+    let offset = 1 - d.depth;
+    let at = match offset {
+        0 => String::new(),
+        o if o > 0 => format!(" · {o} higher"),
+        o => format!(" · {} lower", -o),
+    };
+    let summary = match (dig.len(), fill.len()) {
+        (0, 0) => format!("Already level here{at}"),
+        (n, 0) => format!("Level: dig {}{at}", plural(n, "block", "blocks")),
+        (0, m) => format!("Level: fill {} with earth{at}", plural(m, "block", "blocks")),
+        (n, m) => format!("Level: dig {}, fill {}{at}", plural(n, "block", "blocks"), m),
+    };
+    let center = (d.a + d.b) / 2;
+    let anchor = planner.nav.surface_at(center).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 1.5, 0.5));
+    Some(PendingOrder {
+        command: PlayerCommand::LevelArea { min: d.a, max: d.b, height },
+        summary,
+        tool: Tool::Level,
+        preview: floors.iter().map(|&(c, _)| c).collect(),
+        anchor,
+        allowed: dig.len() + fill.len() > 0,
+        dig: Some(d),
+        wall: None,
+        floors,
     })
 }
 
@@ -598,6 +648,7 @@ impl PlannerParams<'_> {
             forest: &self.forest,
             keep: &self.keep,
             jobs: &self.jobs,
+            docks: &[],
         }
     }
 }
@@ -617,6 +668,8 @@ pub fn tool_input(
     keep: crate::players::Mine<Keep>,
     buildings_q: Query<(&Building, &NetId)>,
     orders: crate::players::Mine<crate::workers::WorkerOrders>,
+    owners: Query<(&Building, &crate::players::Owner)>,
+    local: Res<crate::players::LocalPlayer>,
 ) {
     let c = &mut *controls;
     if menu.open {
@@ -624,7 +677,9 @@ pub fn tool_input(
         c.select_rect = None;
         return;
     }
-    let planner = pp.planner();
+    // (Naval turrets go near one of this player's docks.)
+    let docks: Vec<IVec2> = owners.iter().filter(|(b, o)| o.0 == local.0 && b.kind == BuildingKind::Dock && b.complete).map(|(b, _)| buildings::footprint_centre(b)).collect();
+    let planner = Planner { docks: &docks, ..pp.planner() };
     let nav = &*pp.nav;
 
     // --- Pending order: confirm or discard. -----------------------------------------------
@@ -632,7 +687,8 @@ pub fn tool_input(
     if up_down != 0 {
         if let Some(d) = c.pending.as_ref().and_then(|o| o.dig) {
             // Up = shallower, down = deeper.
-            let depth = (d.depth - up_down).clamp(1, MAX_DIG_DEPTH);
+            let lowest = if d.level { 1 - MAX_WALL_HEIGHT } else { 1 };
+            let depth = (d.depth - up_down).clamp(lowest, MAX_DIG_DEPTH);
             c.pending = dig_order(DigOrder { depth, ..d }, &planner);
         } else if let Some((w, tool)) = c.pending.as_ref().and_then(|o| o.wall.map(|w| (w, o.tool))) {
             let height = (w.height + up_down).clamp(1, MAX_WALL_HEIGHT);
@@ -698,6 +754,9 @@ pub fn tool_input(
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILD_VEHICLE)) {
             queue.push(PlayerCommand::BuildVehicle { at: id });
+        }
+        if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_UPGRADE)) {
+            queue.push(PlayerCommand::UpgradeBuilding { id });
         }
         if b.kind == BuildingKind::Workshop {
             for (i, &upgrade) in crate::workshop::Upgrade::ALL.iter().enumerate() {

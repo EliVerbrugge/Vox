@@ -23,10 +23,13 @@ pub enum TurretKind {
     Sniper,
     /// The basic turret: hand-cranked, so it needs no power, but it fires slowly.
     Bolt,
+    /// A deck gun on a raft, moored near a dock: guards the water and the shore. Crewed, so it
+    /// needs no power.
+    Naval,
 }
 
 impl TurretKind {
-    pub const ALL: [TurretKind; 4] = [TurretKind::Bolt, TurretKind::Frost, TurretKind::Blast, TurretKind::Sniper];
+    pub const ALL: [TurretKind; 5] = [TurretKind::Bolt, TurretKind::Frost, TurretKind::Blast, TurretKind::Sniper, TurretKind::Naval];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -34,6 +37,7 @@ impl TurretKind {
             TurretKind::Blast => "Blast turret",
             TurretKind::Sniper => "Sniper tower",
             TurretKind::Bolt => "Bolt turret",
+            TurretKind::Naval => "Naval turret",
         }
     }
 
@@ -44,6 +48,7 @@ impl TurretKind {
             TurretKind::Blast => Cost::of(&[(STONE, 12), (WOOD, 10), (IRON, 2), (BARS, 3)]),
             TurretKind::Sniper => Cost::of(&[(STONE, 15), (WOOD, 10), (IRON, 4)]),
             TurretKind::Bolt => Cost::of(&[(STONE, 8), (WOOD, 8)]),
+            TurretKind::Naval => Cost::of(&[(WOOD, 16), (STONE, 6), (IRON, 3)]),
         }
     }
 
@@ -84,13 +89,23 @@ impl TurretKind {
                 aoe_radius: 0.0,
                 effects: Vec::new(),
             },
+            TurretKind::Naval => TurretStats {
+                // A deck gun: longer reach over open water than a bolt turret, a heavy ball every
+                // 1.4 s with a little splash.
+                range: 17.0,
+                fire_interval: 1.4,
+                damage: 2.2,
+                projectile_speed: 30.0,
+                aoe_radius: 1.5,
+                effects: Vec::new(),
+            },
         }
     }
 
     /// Power the turret needs to fire (0 = none). Only the bolt turret runs without.
     pub fn power_need(self) -> f32 {
         match self {
-            TurretKind::Bolt => 0.0,
+            TurretKind::Bolt | TurretKind::Naval => 0.0,
             TurretKind::Frost => 2.0,
             TurretKind::Blast | TurretKind::Sniper => 3.0,
         }
@@ -102,6 +117,7 @@ impl TurretKind {
             TurretKind::Blast => [1.0, 0.55, 0.25, 1.0],
             TurretKind::Sniper => [0.42, 0.52, 0.32, 1.0],
             TurretKind::Bolt => [0.62, 0.45, 0.28, 1.0],
+            TurretKind::Naval => [0.25, 0.45, 0.62, 1.0],
         }
     }
 }
@@ -204,6 +220,6 @@ pub fn rebuild(world: &mut World, player: crate::players::PlayerId, id: vs_core:
     }
     world.entity_mut(e).remove::<Ruin>();
     let group = world.resource_mut::<crate::players::PerPlayer<crate::orders::Orders>>()[player].create(format!("Rebuild {}", kind.name().to_lowercase()), 0);
-    let radius = kind.footprint().max_element() / 2 + 1;
-    crate::storage::request_in(world, player, &kind.cost(), b.origin, radius, crate::storage::DemandAction::Building(id.0), Some(group));
+    let (site, radius) = crate::buildings::supply_site(world, player, kind, b.origin);
+    crate::storage::request_in(world, player, &kind.cost(), site, radius, crate::storage::DemandAction::Building(id.0), Some(group));
 }

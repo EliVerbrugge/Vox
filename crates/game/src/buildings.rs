@@ -85,6 +85,7 @@ impl BuildingKind {
             Self::House => "🏠",
             Self::TradingPost => "⚖️",
             Self::Turret(TurretKind::Bolt) => "🏹",
+            Self::Turret(TurretKind::Naval) => "⚓",
             Self::Workshop => "🔧",
             Self::Lamp => "💡",
             Self::Blacksmith => "🔨",
@@ -101,6 +102,7 @@ impl BuildingKind {
             Self::Turret(TurretKind::Blast) => "Splash + poison; needs power",
             Self::Turret(TurretKind::Sniper) => "Huge range, very slow, heavy shots; needs power",
             Self::Turret(TurretKind::Bolt) => "Hand-cranked: needs no power, but fires slowly",
+            Self::Turret(TurretKind::Naval) => "Floats on the water near one of your docks; guards rivers and shores, needs no power",
             Self::Pallet => "Stores up to 200 of one resource",
             Self::CartDepot => "Builds carts: 40 goods per trip, hauled automatically",
             Self::Dock => "On the shore: stores goods; builds boats that ferry 200 at a time",
@@ -141,7 +143,7 @@ impl BuildingKind {
             Self::Windmill | Self::TradingPost | Self::Workshop | Self::Lamp => crate::keep::ELECTRICITY_LEVEL,
             Self::Blacksmith | Self::Turret(TurretKind::Blast) => crate::keep::INDUSTRY_LEVEL,
             Self::Turret(k) if k.power_need() > 0.0 => crate::keep::ELECTRICITY_LEVEL,
-            Self::CartDepot | Self::Dock => crate::keep::LOGISTICS_LEVEL,
+            Self::CartDepot | Self::Dock | Self::Turret(TurretKind::Naval) => crate::keep::LOGISTICS_LEVEL,
             _ => 1,
         }
     }
@@ -154,6 +156,39 @@ impl BuildingKind {
             Self::Windmill | Self::Turret(_) | Self::Pallet | Self::Lamp => IVec2::ONE,
             Self::CartDepot | Self::Dock | Self::Workshop => IVec2::new(2, 2),
             Self::House | Self::Blacksmith => IVec2::new(3, 3),
+        }
+    }
+
+    /// What upgrading a finished building costs (`None`: it has no upgrade).
+    pub fn upgrade_cost(self) -> Option<Cost> {
+        match self {
+            Self::House => Some(Cost::of(&[(WOOD, 20), (STONE, 20)])),
+            Self::Windmill => Some(Cost::of(&[(WOOD, 20), (STONE, 10), (IRON, 5)])),
+            _ => None,
+        }
+    }
+
+    /// What the upgrade does, for its button and the tech tree.
+    pub fn upgrade_effect(self) -> &'static str {
+        match self {
+            Self::House => "A raised roof and a chimney: room for 5 more",
+            Self::Windmill => "Taller, with bigger sails: twice the power, wider reach",
+            _ => "",
+        }
+    }
+
+    /// The keep level upgrades need.
+    pub const UPGRADE_LEVEL: u8 = crate::keep::LOGISTICS_LEVEL;
+
+    /// The blocks an upgrade adds, relative to the footprint's minimum corner at floor level.
+    /// They go where the building has nothing yet (workers build into empty cells).
+    fn upgrade_layout(self, b: &Blocks) -> Vec<(IVec3, BlockId)> {
+        match self {
+            // A brick chimney at the back corner and the roof's peak raised a step.
+            Self::House => vec![(IVec3::new(2, 3, 2), b.stone_bricks), (IVec3::new(2, 4, 2), b.stone_bricks), (IVec3::new(1, 4, 1), b.roof_tiles)],
+            // Two more storeys of tower: the sails turn higher up.
+            Self::Windmill => vec![(IVec3::new(0, 4, 0), b.planks), (IVec3::new(0, 5, 0), b.planks)],
+            _ => Vec::new(),
         }
     }
 
@@ -199,6 +234,14 @@ impl BuildingKind {
                     }
                 }
             }
+            // A plank raft at the water's surface round the gun's two-block mount.
+            Self::Turret(TurretKind::Naval) => {
+                out.push((IVec3::ZERO, b.turret_base));
+                for d in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
+                    out.push((d, b.planks));
+                }
+                out.push((IVec3::Y, b.turret_base));
+            }
             Self::Turret(_) => {
                 out.push((IVec3::ZERO, b.turret_base));
                 out.push((IVec3::Y, b.turret_base));
@@ -223,7 +266,7 @@ impl BuildingKind {
             Self::House => {
                 // A cottage: plank walls two high round a room, timber corners, a doorway in the
                 // front, and a stepped red roof (eaves over the whole house, the ridge along the
-                // middle). Builders reach the roof's middle and the ridge from the doorway.
+                // middle). Builders reach the roof's middle and the ridge from the doorway or over the walls.
                 for z in 0..3 {
                     for x in 0..3 {
                         let edge = x != 1 || z != 1;
@@ -300,9 +343,20 @@ pub struct Building {
     pub complete: bool,
     /// Its materials have all been delivered (construction can start).
     pub supplied: bool,
+    /// Upgraded (houses and windmills, keep level 3): its additions are built.
+    #[serde(default)]
+    pub upgraded: bool,
+    /// An upgrade is under way: materials on their way, or the additions being built.
+    #[serde(default)]
+    pub upgrading: bool,
 }
 
 impl Building {
+    /// The blocks its upgrade adds, absolute.
+    pub fn upgrade_blocks(&self, b: &Blocks) -> Vec<(IVec3, BlockId)> {
+        self.kind.upgrade_layout(b).into_iter().map(|(r, blk)| (self.origin + r, blk)).collect()
+    }
+
     pub fn footprint(&self) -> (IVec2, IVec2) {
         let lo = IVec2::new(self.origin.x, self.origin.z);
         (lo, lo + self.kind.footprint() - IVec2::ONE)
@@ -334,6 +388,9 @@ pub const FARM_GROW_SECS: f32 = 80.0;
 pub const FARM_YIELD: u32 = 10;
 const WINDMILL_POWER: f32 = 5.0;
 const WINDMILL_RANGE: f32 = 16.0;
+/// An upgraded windmill: power and range.
+const WINDMILL_UPGRADED_POWER: f32 = 10.0;
+const WINDMILL_UPGRADED_RANGE: f32 = 24.0;
 /// Power a lamp post draws.
 pub const LAMP_POWER: f32 = 0.5;
 /// A finished building with less than this fraction of its blocks stops working.
@@ -358,6 +415,9 @@ pub struct Placement {
 
 /// Work out a placement centred on `column`, or say why it can't go there.
 pub fn plan(kind: BuildingKind, column: IVec2, p: &Planner, taken: &[(IVec2, IVec2)]) -> Result<Placement, &'static str> {
+    if kind == BuildingKind::Turret(TurretKind::Naval) {
+        return plan_naval(column, p, taken);
+    }
     let size = kind.footprint();
     let lo = column - (size - IVec2::ONE) / 2;
     let hi = lo + size - IVec2::ONE;
@@ -408,6 +468,52 @@ pub fn plan(kind: BuildingKind, column: IVec2, p: &Planner, taken: &[(IVec2, IVe
     Ok(Placement { origin, blocks, columns })
 }
 
+/// A naval turret: on open water (the raft at the surface), near one of the player's docks.
+/// Docks build it and float it out, so nobody has to reach it.
+fn plan_naval(column: IVec2, p: &Planner, taken: &[(IVec2, IVec2)]) -> Result<Placement, &'static str> {
+    let kind = BuildingKind::Turret(TurretKind::Naval);
+    if !p.docks.iter().any(|d| (*d - column).abs().max_element() <= NAVAL_DOCK_RANGE) {
+        return Err("Naval turrets go on the water near one of your docks");
+    }
+    if p.nav.surface_at(column).is_none() {
+        return Err("Outside the map");
+    }
+    // The raft's cross must all be on water, clear of other buildings.
+    let cross = [IVec2::ZERO, IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y].map(|d| column + d);
+    if !cross.iter().all(|c| p.nav.is_water(*c)) {
+        return Err("Needs open water all round");
+    }
+    if cross.iter().any(|c| taken.iter().any(|(a, b)| c.cmpge(*a).all() && c.cmple(*b).all())) {
+        return Err("Another building is in the way");
+    }
+    // The surface: the top water cell of the column.
+    let mut top = p.nav.surface_at(column).unwrap().y;
+    while p.reg.is_liquid(p.world.get(IVec3::new(column.x, top + 1, column.y))) {
+        top += 1;
+    }
+    let origin = IVec3::new(column.x, top, column.y);
+    let blocks: Vec<(IVec3, BlockId)> = kind.layout(p.blocks).into_iter().map(|(r, b)| (origin + r, b)).collect();
+    for (q, _) in &blocks {
+        let existing = p.world.get(*q);
+        if !(existing.is_air() || p.reg.is_liquid(existing)) || p.jobs.is_reserved(*q) {
+            return Err("Something is in the way");
+        }
+    }
+    Ok(Placement { origin, blocks, columns: vec![column] })
+}
+
+/// Where a blueprint's materials are brought: around the site, or (a naval turret, out on the
+/// water) to the nearest dock.
+pub(crate) fn supply_site(world: &mut World, player: PlayerId, kind: BuildingKind, origin: IVec3) -> (IVec3, i32) {
+    if kind == BuildingKind::Turret(TurretKind::Naval) {
+        let at = IVec2::new(origin.x, origin.z);
+        if let Some(d) = dock_centres(world, player).into_iter().min_by_key(|d| ((*d - at).length_squared(), d.x, d.y)) {
+            return (IVec3::new(d.x, origin.y, d.y), 2);
+        }
+    }
+    (origin, kind.footprint().max_element() / 2 + 1)
+}
+
 /// Can every block be built by a worker standing on dry ground beside it (the way workers
 /// build: from a neighbouring column, feet at most 3 below the block and 2 above it)? The
 /// building's own solid blocks count: they fill standing spots and take away headroom. A quick
@@ -446,6 +552,21 @@ fn builders_can_reach(blocks: &[(IVec3, BlockId)], floor: i32, p: &Planner) -> b
 }
 
 /// Footprints of all buildings (finished or not).
+/// The column at the middle of a building's footprint.
+pub fn footprint_centre(b: &Building) -> IVec2 {
+    let (lo, hi) = b.footprint();
+    (lo + hi) / 2
+}
+
+/// Centres of a player's finished docks.
+pub fn dock_centres(world: &mut World, player: PlayerId) -> Vec<IVec2> {
+    let mut q = world.query::<(&Building, &Owner)>();
+    q.iter(world).filter(|(b, o)| o.0 == player && b.kind == BuildingKind::Dock && b.complete).map(|(b, _)| footprint_centre(b)).collect()
+}
+
+/// How far from a dock (in columns) a naval turret may float.
+pub const NAVAL_DOCK_RANGE: i32 = 10;
+
 pub fn footprints(world: &mut World) -> Vec<(IVec2, IVec2)> {
     let mut q = world.query::<&Building>();
     q.iter(world).map(Building::footprint).collect()
@@ -485,10 +606,64 @@ fn place_in(world: &mut World, player: PlayerId, kind: BuildingKind, column: IVe
         return false;
     }
     // The blueprint waits for its materials; workers fetch them from storage.
-    let (site, radius) = (placement.origin, kind.footprint().max_element() / 2 + 1);
+    let (site, radius) = supply_site(world, player, kind, placement.origin);
     let id = spawn_blueprint(world, player, kind, placement, false);
     let group = group.unwrap_or_else(|| world.resource_mut::<PerPlayer<crate::orders::Orders>>()[player].create(kind.name(), 0));
     crate::storage::request_in(world, player, &kind.cost(), site, radius, crate::storage::DemandAction::Building(id.0), Some(group))
+}
+
+/// Command handler: upgrade a finished house or windmill. The materials are reserved now;
+/// workers bring them, then build the additions (one order in the job panel).
+pub fn upgrade(world: &mut World, player: PlayerId, id: NetId) {
+    let Some((e, b)) = find(world, id) else { return };
+    let Some(cost) = b.kind.upgrade_cost() else { return };
+    if !b.complete || b.upgraded || b.upgrading || world.get::<crate::turrets::Ruin>(e).is_some() {
+        return;
+    }
+    if world.resource::<PerPlayer<crate::keep::Keep>>()[player].level < BuildingKind::UPGRADE_LEVEL {
+        return;
+    }
+    if !upgrade_fits(world, &b) {
+        return;
+    }
+    let (site, radius) = (b.origin, b.kind.footprint().max_element() / 2 + 1);
+    if !world.resource::<PerPlayer<Stockpile>>()[player].0.can_afford(&cost) {
+        return;
+    }
+    let group = world.resource_mut::<PerPlayer<crate::orders::Orders>>()[player].create(format!("Upgrade {}", b.kind.name()), 0);
+    if crate::storage::request_in(world, player, &cost, site, radius, crate::storage::DemandAction::UpgradeBuilding(id.0), Some(group))
+        && let Some(mut b) = world.get_mut::<Building>(e)
+    {
+        b.upgrading = true;
+    }
+}
+
+/// Is there room for the building's upgrade? Its additions go into empty cells (something
+/// built in the way blocks it).
+pub fn upgrade_fits(world: &World, b: &Building) -> bool {
+    let (vw, reg, blocks) = (world.resource::<VoxelWorld>(), world.resource::<vs_voxel::BlockRegistry>(), world.resource::<Blocks>());
+    b.upgrade_blocks(blocks).iter().all(|(p, _)| {
+        let blk = vw.get(*p);
+        blk.is_air() || blk == blocks.leaves || reg.is_liquid(blk)
+    })
+}
+
+/// An upgrade's materials have arrived: workers build the additions.
+pub fn upgrade_supplied(world: &mut World, id: NetId, group: u32) {
+    let Some((e, b)) = find(world, id) else { return };
+    let owner = world.get::<Owner>(e).map_or(PlayerId(0), |o| o.0);
+    let extra = b.upgrade_blocks(world.resource::<Blocks>());
+    {
+        // Clear foliage in the way.
+        let leaves = world.resource::<Blocks>().leaves;
+        let mut vw = world.resource_mut::<VoxelWorld>();
+        for (q, _) in &extra {
+            if vw.get(*q) == leaves {
+                vw.set(*q, BlockId::AIR);
+            }
+        }
+    }
+    crate::workers::post_construction_in(world, owner, Some(group), &format!("Upgrade {}", b.kind.name()), &extra);
 }
 
 /// All of a blueprint's materials have arrived: workers can start building it, in the same
@@ -496,6 +671,19 @@ fn place_in(world: &mut World, player: PlayerId, kind: BuildingKind, column: IVe
 pub fn supplied(world: &mut World, id: NetId, group: u32) {
     let Some((e, b)) = find(world, id) else { return };
     if b.supplied {
+        return;
+    }
+    if b.kind == BuildingKind::Turret(TurretKind::Naval) {
+        // The dock builds the raft and floats it out: in place at once.
+        {
+            let mut vw = world.resource_mut::<VoxelWorld>();
+            for &(p, blk) in &b.blocks {
+                vw.set(p, blk);
+            }
+        }
+        if let Some(mut b) = world.get_mut::<Building>(e) {
+            b.supplied = true;
+        }
         return;
     }
     let owner = world.get::<Owner>(e).map_or(PlayerId(0), |o| o.0);
@@ -521,7 +709,7 @@ fn spawn_blueprint(world: &mut World, owner: PlayerId, kind: BuildingKind, place
     if supplied {
         crate::workers::post_construction(world, owner, kind.name(), &placement.blocks);
     }
-    let building = Building { kind, origin: placement.origin, blocks: placement.blocks, complete: false, supplied };
+    let building = Building { kind, origin: placement.origin, blocks: placement.blocks, complete: false, supplied, upgraded: false, upgrading: false };
     let pos = building.center();
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
     world.spawn((building, id, Position(pos), Owner(owner)));
@@ -539,6 +727,24 @@ pub fn find(world: &mut World, id: NetId) -> Option<(Entity, Building)> {
 pub fn destroy(world: &mut World, id: NetId) {
     let Some((e, b)) = find(world, id) else { return };
     let owner = world.get::<Owner>(e).map_or(PlayerId(0), |o| o.0);
+    if b.kind == BuildingKind::Turret(TurretKind::Naval) {
+        // Nobody can reach a raft to take it apart: it's towed back to the dock at once, and
+        // its materials go back into storage.
+        let (water, mut vw) = (world.resource::<Blocks>().water, world.resource_mut::<VoxelWorld>());
+        for &(p, blk) in &b.blocks {
+            if vw.get(p) == blk {
+                vw.set(p, if p.y == b.origin.y { water } else { BlockId::AIR });
+            }
+        }
+        world.despawn(e);
+        if b.complete {
+            let (site, _) = supply_site(world, owner, b.kind, b.origin);
+            for &(r, n) in &b.kind.cost().0 {
+                crate::storage::deposit_near(world, owner, site.as_vec3(), r, n);
+            }
+        }
+        return;
+    }
     let cells: Vec<IVec3> = b.blocks.iter().map(|(p, _)| *p).collect();
     crate::workers::cancel_blocks(world, owner, &cells);
     let ruined = world.get::<crate::turrets::Ruin>(e).is_some();
@@ -558,7 +764,7 @@ pub fn destroy(world: &mut World, id: NetId) {
 /// once and a free blueprint is placed at the new spot for workers to build.
 pub fn relocate(world: &mut World, id: NetId, column: IVec2) {
     let Some((entity, b)) = find(world, id) else { return };
-    if b.kind.footprint() != IVec2::ONE {
+    if b.kind.footprint() != IVec2::ONE || b.kind == BuildingKind::Turret(TurretKind::Naval) {
         return;
     }
     let owner = world.get::<Owner>(entity).map_or(PlayerId(0), |o| o.0);
@@ -603,12 +809,14 @@ impl Plugin for BuildingsPlugin {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update_buildings(
     mut commands: Commands,
     time: Res<Time>,
     world: Res<VoxelWorld>,
     jobs: Res<PerPlayer<Jobs>>,
     mut stats: ResMut<PerPlayer<crate::stats::GameStats>>,
+    blocks: Res<Blocks>,
     mut q: Query<(Entity, &mut Building, &NetId, Has<crate::turrets::Ruin>, &Owner)>,
     demands: Query<&crate::storage::Demand>,
 ) {
@@ -628,6 +836,34 @@ fn update_buildings(
                 commands.entity(e).despawn();
             }
             continue;
+        }
+        if b.complete && b.upgrading {
+            let extra = b.upgrade_blocks(&blocks);
+            let placed = extra.iter().filter(|(p, blk)| world.get(*p) == *blk).count();
+            if placed == extra.len() {
+                // Done: the additions are part of it from now on.
+                b.upgraded = true;
+                b.upgrading = false;
+                b.blocks.extend(extra);
+                activate(&mut commands, e, &b);
+                continue;
+            }
+            let waiting = demands.iter().any(|d| d.action == crate::storage::DemandAction::UpgradeBuilding(id.0));
+            let cells: BTreeSet<(i32, i32, i32)> = extra.iter().map(|(p, _)| (p.x, p.y, p.z)).collect();
+            let building = jobs[owner].board.contains_where(|j| matches!(j, WorkJob::Construct(p, _) if cells.contains(&(p.x, p.y, p.z))));
+            if !waiting && !building {
+                // Cancelled: the unbuilt share of the materials goes back into storage.
+                b.upgrading = false;
+                let cost = b.kind.upgrade_cost().unwrap_or_default();
+                let missing = (extra.len() - placed) as u32;
+                let refund: Vec<(ResourceId, u32)> = cost.0.iter().map(|&(r, n)| (r, n * missing / extra.len().max(1) as u32)).collect();
+                let at = b.center();
+                commands.queue(move |world: &mut World| {
+                    for (r, n) in refund {
+                        crate::storage::deposit_near(world, owner, at, r, n);
+                    }
+                });
+            }
         }
         if b.complete {
             // (Turrets fall into ruins of their own when their pillar breaks: see `turrets`.)
@@ -696,7 +932,8 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building) {
             ent.insert((PowerNode { produce: 0.0, consume: LAMP_POWER, radius: 0.0 }, Powered(false)));
         }
         BuildingKind::Windmill => {
-            ent.insert((Windmill, PowerNode { produce: WINDMILL_POWER, consume: 0.0, radius: WINDMILL_RANGE }));
+            let (produce, radius) = if b.upgraded { (WINDMILL_UPGRADED_POWER, WINDMILL_UPGRADED_RANGE) } else { (WINDMILL_POWER, WINDMILL_RANGE) };
+            ent.insert((Windmill, PowerNode { produce, consume: 0.0, radius }));
         }
         BuildingKind::Turret(kind) => {
             let base = b.origin;

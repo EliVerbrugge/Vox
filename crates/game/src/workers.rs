@@ -123,6 +123,7 @@ pub fn post_harvest(jobs: &mut Jobs, origin: IVec3, site: Vec3) {
 
 /// Run `f` with a read-only [`Planner`] over the current world.
 pub fn with_planner<R>(world: &mut World, player: PlayerId, f: impl FnOnce(&Planner) -> R) -> R {
+    let docks = crate::buildings::dock_centres(world, player);
     world.resource_scope(|world, all_jobs: Mut<PerPlayer<Jobs>>| {
         let jobs = &all_jobs[player];
         f(&Planner {
@@ -133,6 +134,7 @@ pub fn with_planner<R>(world: &mut World, player: PlayerId, f: impl FnOnce(&Plan
             forest: world.resource::<Forest>(),
             keep: &world.resource::<PerPlayer<Keep>>()[player],
             jobs,
+            docks: &docks,
         })
     })
 }
@@ -187,8 +189,8 @@ pub struct Worker {
     calm: f32,
     #[serde(skip)]
     last_hp: f32,
-    /// The order it last took a job from: it sticks with it while that order still wants
-    /// workers, rather than hopping between orders every job (0 = none).
+    /// The order it last took a job from (0 = none): it counts toward that order's workers
+    /// until it takes a job elsewhere.
     #[serde(skip)]
     last_order: u32,
 }
@@ -215,12 +217,20 @@ impl Worker {
     pub fn has_path(&self) -> bool {
         !self.path.is_empty()
     }
+
+    /// The order it works for (0: none yet): the one it last took a job from, also while it
+    /// carries the goods back or looks for the next job.
+    pub fn order(&self) -> u32 {
+        self.last_order
+    }
 }
 
 pub const CARRY_CAPACITY: u32 = 5;
 const SPEED: f32 = 4.2;
 const JUMP_SPEED: f32 = 8.5;
 const REACH_XZ: f32 = 2.4;
+const REACH_OVER_XZ: f32 = 2.9;
+const REACH_OVER_Y: f32 = 5.4;
 const REACH_Y: f32 = 3.4;
 /// A worker takes over a claimed dig block if it is at least this much closer than the claimer.
 const TAKEOVER_MARGIN: f32 = 6.0;
@@ -303,6 +313,8 @@ fn in_rect(c: IVec2, lo: IVec2, hi: IVec2) -> bool {
 
 /// Most blocks one dig order may designate.
 pub const MAX_DIG_BLOCKS: usize = 50_000;
+/// Levelling fills holes at most this deep (a cliff or a lake isn't filled in one go).
+pub const MAX_LEVEL_FILL: i32 = 12;
 
 /// Ticks an idle worker who found no job waits before looking again (scanning every job each
 /// tick is costly with big orders).
@@ -336,6 +348,8 @@ pub struct Planner<'a> {
     pub forest: &'a Forest,
     pub keep: &'a Keep,
     pub jobs: &'a Jobs,
+    /// Centres of the player's finished docks (naval turrets go near one).
+    pub docks: &'a [IVec2],
 }
 
 impl Planner<'_> {
@@ -403,6 +417,47 @@ impl Planner<'_> {
             }
         }
         DigPlan { blocks, floors, floor }
+    }
+
+    /// Level the rectangle to standing height `height`: every diggable block at or above it
+    /// goes, and every hole below it is filled with earth (from the real bottom: through water
+    /// too, so a pond's edge can be filled in). Returns (blocks to dig, cells to fill).
+    pub fn level_plan(&self, min: IVec2, max: IVec2, height: i32) -> (Vec<IVec3>, Vec<IVec3>) {
+        let (lo, hi) = clamp_rect(min, max);
+        let (mut dig, mut fill) = (Vec::new(), Vec::new());
+        for z in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let c = IVec2::new(x, z);
+                let Some(top) = self.nav.surface_at(c) else { continue };
+                for y in height..top.y {
+                    let p = IVec3::new(x, y, z);
+                    let b = self.world.get(p);
+                    let def = self.reg.get(b);
+                    if def.solid && def.hardness > 0 && b != self.blocks.log && !self.blocks.is_player_built(b) && !self.jobs.reserved.contains(&p) {
+                        dig.push(p);
+                    }
+                }
+                // Filling: down through water to the ground, at most this deep.
+                let open = |p: IVec3| {
+                    let b = self.world.get(p);
+                    b.is_air() || self.reg.is_liquid(b) || b == self.blocks.leaves
+                };
+                let mut bottom = top.y;
+                while bottom > height - MAX_LEVEL_FILL && open(IVec3::new(x, bottom - 1, z)) {
+                    bottom -= 1;
+                }
+                for y in bottom..height {
+                    let p = IVec3::new(x, y, z);
+                    if open(p) && !self.jobs.reserved.contains(&p) {
+                        fill.push(p);
+                    }
+                }
+            }
+            if dig.len() + fill.len() >= MAX_DIG_BLOCKS {
+                break;
+            }
+        }
+        (dig, fill)
     }
 
     /// Standing trees whose trunk is in the rectangle.
@@ -647,6 +702,7 @@ fn plan_and_post(world: &mut World, player: PlayerId, label: &str, before: impl 
             forest,
             keep: &world.resource::<PerPlayer<Keep>>()[player],
             jobs,
+            docks: &[],
         });
         let n = new_jobs.len() as u32;
         let group = (n > 0).then(|| world.resource::<PerPlayer<Orders>>()[player].peek_next());
@@ -668,6 +724,16 @@ pub fn cancel_group(world: &mut World, player: PlayerId, group: u32) {
         let jobs = &mut all_jobs[player];
         jobs.board.retain_jobs(|j| j.group != group);
         jobs.rebuild_reserved(world.resource::<Forest>());
+    });
+}
+
+/// Command handler: level the rectangle to standing height `height`: dig what's above, fill
+/// what's below with earth (earth is free: workers bring it from nowhere in particular).
+pub fn level_area(world: &mut World, player: PlayerId, min: IVec2, max: IVec2, height: i32) {
+    plan_and_post(world, player, "Level ground", |_| {}, |p| {
+        let (dig, fill) = p.level_plan(min, max, height);
+        let earth = p.blocks.dirt;
+        dig.into_iter().map(WorkJob::Dig).chain(fill.into_iter().map(|c| WorkJob::Construct(c, earth))).collect()
     });
 }
 
@@ -902,6 +968,16 @@ pub(crate) fn worker_ai(
             *busy.entry(j.group).or_default() += 1;
         }
     }
+    // Workers on each order: those on one of its jobs, and those between its jobs (walking back,
+    // delivering, looking for the next one) by the order they last worked for. Counting only
+    // claimed jobs made an order look short for a moment every time a worker finished a job,
+    // and workers from elsewhere came over while its own went off to other orders.
+    let mut assigned: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
+    for (w, .., owner) in workers.iter() {
+        if owner.0 == player && w.last_order != 0 {
+            *assigned.entry(w.last_order).or_default() += 1;
+        }
+    }
     // Where each worker is, by agent id (to see who is nearer to a job).
     let positions: std::collections::BTreeMap<u64, Vec3> = workers.iter().map(|(_, b, _, _, id, _)| (id.0 as u64, b.position)).collect();
     // Which dig layers are open: worked out again only when jobs come or go.
@@ -1036,12 +1112,25 @@ pub(crate) fn worker_ai(
                     searches_left -= 1;
                 }
                 let job = match carrying {
-                    // Keep gathering the same resource nearby until full, then haul.
-                    Some((r, n)) if n < CARRY_CAPACITY => jobs.board.find_nearest_where(pos, tick, |j| {
-                        matches!(j.data, WorkJob::Dig(p) if blocks.dig_yield(world.get(p)).is_none_or(|(y, _)| y == r)
-                            && p.as_vec3().distance(pos) < 12.0
-                            && dig_tops.ready(p, j.group))
-                    }),
+                    // Keep gathering the same resource nearby until full, then haul: from the
+                    // highest-priority order with such a block close by (not just the nearest
+                    // block, or two digs side by side ignore their order in the panel).
+                    Some((r, n)) if n < CARRY_CAPACITY => {
+                        let near = |j: &vs_jobs::Job<WorkJob>| {
+                            matches!(j.data, WorkJob::Dig(p) if blocks.dig_yield(world.get(p)).is_none_or(|(y, _)| y == r)
+                                && p.as_vec3().distance(pos) < 12.0
+                                && dig_tops.ready(p, j.group))
+                        };
+                        // Rank by place in the panel; orders at their max are skipped, jobs outside
+                        // any order come last.
+                        let list = &ctx.priorities[player].list;
+                        let rank = |g: u32| match list.iter().position(|o| o.id == g) {
+                            Some(i) if list[i].cap.is_some_and(|cap| busy.get(&g).copied().unwrap_or(0) >= cap) => None,
+                            Some(i) => Some(i),
+                            None => Some(usize::MAX),
+                        };
+                        jobs.board.find_nearest_ranked(pos, tick, |j| if near(j) { rank(j.group) } else { None })
+                    }
                     Some(_) => None,
                     // First orders still short of their reserved workers, then any order below
                     // its max, highest priority first (nearest job within it); jobs outside any
@@ -1049,20 +1138,18 @@ pub(crate) fn worker_ai(
                     // Found nothing a moment ago: wait a little before scanning every job again.
                     None if !searched => None,
                     None => {
-                        let on = |o: &crate::orders::Order| busy.get(&o.id).copied().unwrap_or(0);
+                        // Workers on the order, not counting this one (it's free to choose again).
+                        let on = |o: &crate::orders::Order| assigned.get(&o.id).copied().unwrap_or(0).saturating_sub(u32::from(o.id == last_order));
                         let take = |o: &crate::orders::Order| {
                             jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, j.group, &world, &reg, stock, &stored, dig_tops, &blocks))
                         };
                         let list = &ctx.priorities[player].list;
                         let short = |o: &&crate::orders::Order| on(o) < o.reserved.min(o.cap.unwrap_or(u32::MAX));
                         let below = |o: &&crate::orders::Order| o.cap.is_none_or(|cap| on(o) < cap);
-                        // Stay on the order it was working on while it still wants workers.
-                        let last = list.iter().find(|o| o.id == last_order);
-                        last.filter(short)
-                            .and_then(take)
-                            .or_else(|| list.iter().filter(short).find_map(take))
-                            .or_else(|| last.filter(below).and_then(take))
-                            .or_else(|| list.iter().filter(below).find_map(take))
+                        // Strictly by priority: moving an order up in the panel moves workers to it.
+                        // (A worker counts toward the order it's on until it takes a job elsewhere,
+                        // so finishing a job doesn't make its order look short to everyone else.)
+                        list.iter().filter(short).find_map(take).or_else(|| list.iter().filter(below).find_map(take))
                     }
                         .or_else(|| {
                             jobs.board.find_nearest_where(pos, tick, |j| {
@@ -1102,7 +1189,14 @@ pub(crate) fn worker_ai(
                     match task_goal(task, carrying, jobs, &forest, &stores, &sites, &blocks, player, pos).and_then(|g| nav.find_path(pos, g)) {
                         Some(path) => {
                             jobs.board.claim(id, agent);
-                            w.last_order = jobs.board.get(id).map_or(0, |j| j.group);
+                            let group = jobs.board.get(id).map_or(0, |j| j.group);
+                            if w.last_order != group {
+                                if let Some(n) = assigned.get_mut(&w.last_order) {
+                                    *n = n.saturating_sub(1);
+                                }
+                                *assigned.entry(group).or_default() += 1;
+                                w.last_order = group;
+                            }
                             *busy.entry(jobs.board.get(id).map_or(0, |j| j.group)).or_default() += 1;
                             start(w, task, path);
                             w.work_left = work_time(&data, &world, &reg);
@@ -1187,8 +1281,10 @@ pub(crate) fn worker_ai(
                     let job = jobs.board.get(id).unwrap();
                     let (data, site) = (job.data, job.site);
                     let d = site - body.aabb().center();
-                    // (Supply trips stop at the ring around the site, further out.)
-                    if !matches!(data, WorkJob::Supply(..)) && (Vec2::new(d.x, d.z).length() > REACH_XZ || d.y.abs() > REACH_Y) {
+                    // (Supply trips stop at the ring around the site, further out; builders reach
+                    // blueprint blocks from two columns away and higher up.)
+                    let (reach, reach_y) = if matches!(data, WorkJob::Construct(..)) { (REACH_OVER_XZ, REACH_OVER_Y) } else { (REACH_XZ, REACH_Y) };
+                    if !matches!(data, WorkJob::Supply(..)) && (Vec2::new(d.x, d.z).length() > reach || d.y.abs() > reach_y) {
                         abandon(w, jobs, tick);
                         continue;
                     }
@@ -1468,7 +1564,8 @@ fn task_goal(
         Task::Work(id) => match jobs.board.get(id)?.data {
             WorkJob::Dig(p) => Some(Goal::Reach { block: p, beside: false }),
             WorkJob::Chop(i) => Some(Goal::Reach { block: forest.trees[i].base, beside: true }),
-            WorkJob::Build(p, _) | WorkJob::Construct(p, _) => Some(Goal::Reach { block: p, beside: true }),
+            WorkJob::Build(p, _) => Some(Goal::Reach { block: p, beside: true }),
+            WorkJob::Construct(p, _) => Some(Goal::ReachOver { block: p }),
             // Stand on the crop beds.
             WorkJob::Harvest(origin) => Some(Goal::Reach { block: origin + IVec3::new(1, 0, 1), beside: false }),
             // At the anvil.

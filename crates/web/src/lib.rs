@@ -128,6 +128,12 @@ impl State {
         if open {
             self.last_tech.clear();
             self.render_tech();
+            // Start with the keep's own level in view (the row scrolls sideways).
+            if let Some(row) = doc().and_then(|d| d.query_selector("#tech-body .tech-tiers").ok().flatten())
+                && let Some(cur) = row.query_selector(".tier.current").ok().flatten().and_then(|c| c.dyn_into::<HtmlElement>().ok())
+            {
+                row.set_scroll_left((cur.offset_left() - 24).max(0));
+            }
         }
     }
 
@@ -181,7 +187,14 @@ impl State {
         if html != self.last_tech
             && let Some(body) = element("tech-body")
         {
+            // Redrawing replaces the row: keep where it was scrolled to.
+            let scrolled = body.query_selector(".tech-tiers").ok().flatten().map(|r| r.scroll_left());
             body.set_inner_html(&html);
+            if let Some(x) = scrolled
+                && let Some(row) = body.query_selector(".tech-tiers").ok().flatten()
+            {
+                row.set_scroll_left(x);
+            }
             self.last_tech = html;
         }
     }
@@ -973,7 +986,7 @@ fn frame(s: &mut State) {
             let done = o.total.saturating_sub(o.remaining);
             let pct = if o.total > 0 { done as f32 / o.total as f32 * 100.0 } else { 0.0 };
             let cancel = if o.permanent { String::new() } else { format!(r#"<button class="x" data-ui="order:cancel:{}" title="Cancel">✕</button>"#, o.id) };
-            let look = if o.focus.is_some() { format!(r#"<button class="eye" data-ui="order:look:{}" title="Show where this job is">👁</button>"#, o.id) } else { String::new() };
+            let look = if o.focus.is_some() { format!(r#"<button class="eye" data-ui="order:look:{}" title="Show where this job is"><svg viewBox="0 0 24 16" width="16" height="11" aria-hidden="true"><path d="M1 8C4 3 8 1 12 1s8 2 11 7c-3 5-7 7-11 7S4 13 1 8z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="8" r="3.2" fill="currentColor"/></svg></button>"#, o.id) } else { String::new() };
             jobs_html.push_str(&format!(
                 concat!(
                     r#"<div class="job"><div class="job-head">{look}<b>{label}</b><span class="job-count">{done}/{total}</span></div>"#,

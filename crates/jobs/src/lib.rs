@@ -90,6 +90,23 @@ impl<T> JobBoard<T> {
         best.map(|(_, id)| id)
     }
 
+    /// The free job with the lowest rank (`rank` returns `None` to skip a job), nearest first
+    /// among equal ranks: one pass where a search per rank would scan the board again each time.
+    pub fn find_nearest_ranked<K: Ord + Copy>(&self, from: Vec3, now: u64, mut rank: impl FnMut(&Job<T>) -> Option<K>) -> Option<JobId> {
+        let mut best: Option<(K, f32, JobId)> = None;
+        for (&id, job) in &self.jobs {
+            if job.claimed_by.is_some() || job.retry_at > now {
+                continue;
+            }
+            let Some(k) = rank(job) else { continue };
+            let d = job.site.distance_squared(from);
+            if best.is_none_or(|(bk, bd, _)| k < bk || k == bk && d < bd) {
+                best = Some((k, d, id));
+            }
+        }
+        best.map(|(.., id)| id)
+    }
+
     /// Returns false if the job is gone or already held by someone else.
     pub fn claim(&mut self, id: JobId, agent: AgentId) -> bool {
         match self.jobs.get_mut(&id) {

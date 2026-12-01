@@ -170,6 +170,63 @@ fn job_orders_have_priorities_caps_and_cancel() {
 }
 
 #[test]
+fn raising_a_job_moves_workers_to_it_even_when_the_jobs_are_alike() {
+    use vs_game::orders::Orders;
+    use vs_game::workers::Jobs;
+    let mut app = vs_game::build_app();
+    run(&mut app, 0.5);
+    // Two digs of the same kind side by side (a worker with a half load digs whatever is near).
+    let floor = |app: &App, c: IVec2| app.world.resource::<Navigation>().surface_at(c).unwrap().y - 3;
+    let (fa, fb) = (floor(&app, IVec2::new(9, -6)), floor(&app, IVec2::new(9, 4)));
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -9), max: IVec2::new(11, -4), floor: fa });
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, 1), max: IVec2::new(11, 6), floor: fb });
+    run(&mut app, 0.2);
+    let ids: Vec<u32> = p0::<Orders>(&app.world).list.iter().filter(|o| !o.permanent).map(|o| o.id).collect();
+    let (top, first) = (ids[0], ids[1]); // newest first
+    // Nobody kept on either: every worker goes by priority alone.
+    for id in [top, first] {
+        send(&mut app, PlayerCommand::StaffOrder { order: id, reserved: 0, max: None });
+    }
+    run(&mut app, 8.0);
+    let on = |app: &App, g: u32| p0::<Jobs>(&app.world).board.iter().filter(|(_, j)| j.group == g && j.claimed_by.is_some()).count();
+    assert!(on(&app, top) > on(&app, first), "workers on the top dig: {} vs {}", on(&app, top), on(&app, first));
+    // Raise the first dig above the other: the workers follow.
+    send(&mut app, PlayerCommand::ShiftOrder { order: first, delta: -1 });
+    run(&mut app, 12.0);
+    assert_eq!(p0::<Orders>(&app.world).list.iter().find(|o| !o.permanent).map(|o| o.id), Some(first));
+    assert!(on(&app, first) > on(&app, top), "workers moved to the raised dig: {} vs {}", on(&app, first), on(&app, top));
+}
+
+#[test]
+fn a_house_with_its_doorway_walled_off_still_gets_its_roof() {
+    use vs_game::buildings::BuildingKind;
+    use vs_game::resources::WOOD;
+    let mut app = vs_game::build_app();
+    vs_game::storage::add_to_keep(&mut app.world, WOOD, 60);
+    vs_game::storage::add_to_keep(&mut app.world, STONE, 20);
+    run(&mut app, 0.5);
+    let id = place_somewhere(&mut app, BuildingKind::House, [IVec2::new(8, 8), IVec2::new(-9, 8), IVec2::new(8, -9), IVec2::new(-9, -9)]).expect("house placed");
+    let origin = buildings(&mut app, BuildingKind::House)[0].1.origin;
+    // A wall right across the front, three high: nobody gets in through the doorway (as when
+    // the house faces the back of another, or a slope).
+    {
+        let brick = app.world.resource::<Blocks>().stone_bricks;
+        let mut world = app.world.resource_mut::<VoxelWorld>();
+        for x in origin.x - 1..=origin.x + 3 {
+            for y in 0..3 {
+                world.set(IVec3::new(x, origin.y + y, origin.z - 1), brick);
+            }
+        }
+    }
+    run(&mut app, 90.0);
+    let (_, house) = buildings(&mut app, BuildingKind::House).into_iter().find(|(n, _)| *n == id).unwrap();
+    let world = app.world.resource::<VoxelWorld>();
+    let missing: Vec<IVec3> = house.blocks.iter().filter(|(p, b)| world.get(*p) != *b).map(|(p, _)| *p - origin).collect();
+    assert!(missing.is_empty(), "every block built, roof middle and ridge too; missing {missing:?}");
+    assert!(complete(&mut app, id));
+}
+
+#[test]
 fn save_games_round_trip_and_keep_playing() {
     use vs_game::buildings::BuildingKind;
     use vs_game::resources::WOOD;
@@ -591,6 +648,8 @@ fn jobs_keep_their_reserved_workers_and_respect_their_max() {
     let ids: Vec<u32> = p0::<Orders>(&app.world).list.iter().filter(|o| !o.permanent).map(|o| o.id).collect();
     let (dig, chop) = (ids[0], ids[1]); // newest (digging) on top
     let on = |app: &App, order: u32| p0::<Jobs>(&app.world).board.iter().filter(|(_, j)| j.group == order && j.claimed_by.is_some()).count() as u32;
+    // Workers working for an order: on one of its jobs, or carrying its goods back.
+    let working_for = |app: &mut App, order: u32| app.world.query::<&Worker>().iter(&app.world).filter(|w| w.order() == order).count() as u32;
     let mut q = app.world.query_filtered::<(), With<Worker>>();
     let workers = q.iter(&app.world).count() as u32;
     assert!(workers >= 4, "enough workers to share ({workers})");
@@ -599,14 +658,15 @@ fn jobs_keep_their_reserved_workers_and_respect_their_max() {
     run(&mut app, 5.0);
     send(&mut app, PlayerCommand::StaffOrder { order: chop, reserved: 2, max: None });
     run(&mut app, 10.0);
-    assert!(on(&app, chop) >= 2, "two workers moved over to chopping ({} on it)", on(&app, chop));
+    let n = working_for(&mut app, chop);
+    assert!(n >= 2, "two workers moved over to chopping ({n} working for it)");
 
     // At most one digger: the rest go chopping.
     send(&mut app, PlayerCommand::StaffOrder { order: dig, reserved: 0, max: Some(1) });
     run(&mut app, 10.0);
     assert!(on(&app, dig) <= 1, "digging is held to one ({} on it)", on(&app, dig));
-    // (Those carrying wood back to storage count as on no job meanwhile.)
-    assert!(on(&app, chop) >= workers / 2, "the rest chop ({} of {workers})", on(&app, chop));
+    let n = working_for(&mut app, chop);
+    assert!(n + 1 >= workers, "the rest chop ({n} of {workers})");
 
     // Workers above the max: the max goes up with it.
     send(&mut app, PlayerCommand::StaffOrder { order: dig, reserved: 3, max: Some(1) });
@@ -762,4 +822,87 @@ fn wooden_walls_cost_wood_and_are_built_from_the_chosen_planks() {
     assert!(n >= 12, "the wall went up in dark planks: {n} blocks");
     assert_eq!(have(&app, STONE), stone, "no stone spent");
     assert_eq!(have(&app, WOOD), wood - n, "a wood per block");
+}
+
+#[test]
+fn houses_and_windmills_upgrade_at_keep_level_three() {
+    use vs_game::buildings::BuildingKind;
+    use vs_game::resources::{IRON, WOOD};
+    let mut app = vs_game::build_app();
+    vs_game::storage::add_to_keep(&mut app.world, WOOD, 150);
+    vs_game::storage::add_to_keep(&mut app.world, STONE, 100);
+    vs_game::storage::add_to_keep(&mut app.world, IRON, 20);
+    p0_mut::<Keep>(&mut app.world).level = vs_game::keep::ELECTRICITY_LEVEL;
+    run(&mut app, 0.5);
+    let spots = [IVec2::new(8, 8), IVec2::new(-9, 8), IVec2::new(8, -9), IVec2::new(-9, -9)];
+    let house = place_somewhere(&mut app, BuildingKind::House, spots).expect("house placed");
+    let mill = place_somewhere(&mut app, BuildingKind::Windmill, [IVec2::new(10, -2), IVec2::new(-11, 0), IVec2::new(0, 11), IVec2::new(0, -12)]).expect("windmill placed");
+    run(&mut app, 60.0);
+    assert!(complete(&mut app, house) && complete(&mut app, mill));
+    let cap = vs_game::population::of(&mut app.world, vs_game::players::PlayerId(0)).cap;
+
+    // Not before keep level 3.
+    send(&mut app, PlayerCommand::UpgradeBuilding { id: house });
+    run(&mut app, 1.0);
+    let get = |app: &mut App, id| buildings(app, BuildingKind::House).into_iter().chain(buildings(app, BuildingKind::Windmill)).find(|(n, _)| *n == id).unwrap().1;
+    assert!(!get(&mut app, house).upgrading, "locked below keep level 3");
+
+    p0_mut::<Keep>(&mut app.world).level = vs_game::keep::LOGISTICS_LEVEL;
+    send(&mut app, PlayerCommand::UpgradeBuilding { id: house });
+    send(&mut app, PlayerCommand::UpgradeBuilding { id: mill });
+    run(&mut app, 1.0);
+    assert!(get(&mut app, house).upgrading && get(&mut app, mill).upgrading);
+    run(&mut app, 60.0);
+    let (h, m) = (get(&mut app, house), get(&mut app, mill));
+    let jobs: Vec<String> = p0::<vs_game::workers::Jobs>(&app.world).board.iter().map(|(_, j)| format!("{:?} g{} c{:?} r{}", j.data, j.group, j.claimed_by, j.retry_at)).collect();
+    let world = app.world.resource::<VoxelWorld>();
+    let blocks = *app.world.resource::<Blocks>();
+    let state: Vec<_> = [&h, &m].iter().map(|b| (b.upgraded, b.upgrading, b.upgrade_blocks(&blocks).iter().map(|(p, blk)| (*p, world.get(*p), *blk)).collect::<Vec<_>>())).collect();
+    assert!(h.upgraded && !h.upgrading && m.upgraded, "both upgraded: {state:?} jobs {jobs:?} orders {:?}", p0::<vs_game::orders::Orders>(&app.world).list);
+    assert_eq!(vs_game::population::of(&mut app.world, vs_game::players::PlayerId(0)).cap, cap + vs_game::population::HOUSE_ROOM, "an upgraded house holds 5 more");
+    let power = {
+        let mut q = app.world.query::<(&vs_core::NetId, &vs_power::PowerNode)>();
+        q.iter(&app.world).find(|(n, _)| **n == mill).map(|(_, p)| p.produce).unwrap()
+    };
+    assert!(power >= 10.0, "an upgraded windmill makes twice the power: {power}");
+    // Its new blocks are part of it (they count toward its health) and survive a save.
+    assert_eq!(h.blocks.len(), 26 + 3);
+    let mut loaded = vs_game::save::load_json(&vs_game::save::to_json(&mut app.world)).unwrap();
+    assert!(get(&mut loaded, house).upgraded);
+    // Upgrading twice does nothing.
+    send(&mut app, PlayerCommand::UpgradeBuilding { id: house });
+    run(&mut app, 0.5);
+    assert!(!get(&mut app, house).upgrading);
+}
+
+#[test]
+fn levelling_digs_the_bumps_and_fills_the_hollows() {
+    let mut app = vs_game::build_app();
+    run(&mut app, 0.5);
+    let (lo, hi) = (IVec2::new(7, -12), IVec2::new(12, -7));
+    let surface = |app: &App, c: IVec2| app.world.resource::<Navigation>().surface_at(c).unwrap().y;
+    let height = surface(&app, IVec2::new(9, -9));
+    // A mound two high and a pit two deep in the area.
+    {
+        let stone = app.world.resource::<Blocks>().stone;
+        let mut world = app.world.resource_mut::<VoxelWorld>();
+        for y in 0..2 {
+            world.set(IVec3::new(8, height + y, -11), stone);
+        }
+        for x in 10..=11 {
+            for z in -9..=-8 {
+                for y in 1..=2 {
+                    world.set(IVec3::new(x, height - y, z), vs_voxel::BlockId::AIR);
+                }
+            }
+        }
+    }
+    run(&mut app, 0.5);
+    assert!(surface(&app, IVec2::new(8, -11)) > height && surface(&app, IVec2::new(10, -9)) < height);
+    send(&mut app, PlayerCommand::LevelArea { min: lo, max: hi, height });
+    run(&mut app, 90.0);
+    let off: Vec<(IVec2, i32)> = (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z))).map(|c| (c, surface(&app, c) - height)).filter(|(_, d)| *d != 0).collect();
+    assert!(off.is_empty(), "every column at the height: off by {off:?}");
+    let earth = app.world.resource::<Blocks>().dirt;
+    assert_eq!(app.world.resource::<VoxelWorld>().get(IVec3::new(10, height - 1, -9)), earth, "the pit filled with earth");
 }

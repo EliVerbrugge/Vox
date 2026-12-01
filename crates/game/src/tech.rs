@@ -56,6 +56,13 @@ pub fn tiers() -> Vec<Tier> {
                     unlocks.push(Unlock { icon, name: name.to_string(), detail: format!("{} · {what}", cost_text(&cost)), group: "Units" });
                 }
             }
+            if level == crate::buildings::BuildingKind::UPGRADE_LEVEL {
+                use crate::buildings::BuildingKind;
+                for kind in [BuildingKind::House, BuildingKind::Windmill] {
+                    let cost = kind.upgrade_cost().unwrap_or_default();
+                    unlocks.push(Unlock { icon: kind.icon(), name: format!("{} upgrade", kind.name()), detail: format!("{} · {} (from its card)", cost_text(&cost), kind.upgrade_effect()), group: "Construction" });
+                }
+            }
             if level == crate::keep::INDUSTRY_LEVEL {
                 let (cart, tracks) = (crate::markets::trade_cart_cost(), crate::workshop::Upgrade::Damage.cost(crate::workshop::Upgrade::MAX_LEVEL));
                 unlocks.push(Unlock { icon: "🔩", name: "Metal bars".into(), detail: "Forged at a blacksmith from iron and wood; for blast turrets, top upgrades and trade".into(), group: "Economy" });

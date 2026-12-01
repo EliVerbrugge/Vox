@@ -75,7 +75,13 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 /// Upgrades, oldest first: each one turns any older file into the format of its version.
 /// Never edit or remove an entry once released; add a new one instead.
 pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
-    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0)];
+    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0)];
+
+/// 0.8.0: house and windmill upgrades, naval turrets. Older games had none: buildings' new
+/// `upgraded`/`upgrading` flags default to false, which is what they were.
+fn migrate_to_0_8_0(_save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    Ok(())
+}
 
 /// 0.7.0: multiplayer games (a keep per player). Older games had one player, who owned
 /// everything: what an empty `other_players` list and a missing `owner` mean.
@@ -387,6 +393,11 @@ struct SavedBuilding {
     /// The player it belongs to (0.7.0; older saves: player 0).
     #[serde(default, skip_serializing_if = "is_zero")]
     owner: u8,
+    /// A house or windmill upgraded, or being upgraded (0.8.0).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    upgraded: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    upgrading: bool,
 }
 
 fn p3(p: IVec3) -> P3 {
@@ -490,6 +501,8 @@ pub fn save(world: &mut World) -> SaveGame {
             store: store.map(store_items),
             ruined,
             forge: forge.cloned(),
+            upgraded: b.upgraded,
+            upgrading: b.upgrading,
         })
         .collect();
     // Query order is storage order; sort so equal games give equal files.
@@ -723,6 +736,8 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
             blocks: s.blocks.iter().map(|&(p, blk)| (iv(p), BlockId(blk))).collect(),
             complete: s.complete,
             supplied: s.supplied,
+            upgraded: s.upgraded,
+            upgrading: s.upgrading,
         };
         let e = world.spawn((b.clone(), NetId(s.id), Position(b.center()), Owner(PlayerId(s.owner)))).id();
         if s.ruined {

@@ -98,6 +98,8 @@ pub const UI_SMITH_LESS: u8 = 182;
 pub const UI_SMITH_MORE: u8 = 183;
 /// Trading post: send a trade cart to market `UI_MARKET + index`.
 pub const UI_MARKET: u8 = 184;
+/// Upgrade the selected house or windmill.
+pub const UI_BUILDING_UPGRADE: u8 = 190;
 pub const UI_TRADE: u8 = 240;
 /// Workshop buttons: `UI_UPGRADE + index` in [`crate::workshop::Upgrade::ALL`].
 pub const UI_UPGRADE: u8 = 250;
@@ -402,7 +404,7 @@ fn update_hud(
         BuildingView {
             name: b.kind.name().to_string(),
             detail,
-            can_move: b.kind.footprint() == vs_core::glam::IVec2::ONE && !ruined,
+            can_move: b.kind.footprint() == vs_core::glam::IVec2::ONE && !ruined && b.kind != crate::buildings::BuildingKind::Turret(crate::turrets::TurretKind::Naval),
             repair,
             rebuild,
             actions: match b.kind {
@@ -413,6 +415,7 @@ fn update_hud(
                 }
                 crate::buildings::BuildingKind::Workshop if b.complete => upgrade_buttons(&extra.upgrades, &stock, keep.level),
                 crate::buildings::BuildingKind::Blacksmith if b.complete => smith_buttons(extra.forges.iter().find(|(n, _)| *n == id).map_or(0, |(_, f)| f.assigned)),
+                crate::buildings::BuildingKind::House | crate::buildings::BuildingKind::Windmill if b.complete && !ruined => building_upgrade_button(b, keep.level, &stock).into_iter().collect(),
                 _ => Vec::new(),
             },
             can_destroy: true,
@@ -470,6 +473,7 @@ fn update_hud(
             let (detail, available) = match t {
                 Tool::Select => ("Select and move workers".to_string(), true),
                 Tool::Dig => ("Stone, iron and gold".into(), true),
+                Tool::Level => ("Dig and fill to one height · earth is free".into(), true),
                 Tool::Chop => ("Wood".into(), true),
                 Tool::Deconstruct => ("Refunds stone".into(), true),
                 Tool::Wall | Tool::Block => ("1 stone or wood per block · M: material".into(), true),
@@ -572,6 +576,22 @@ fn smith_buttons(assigned: u8) -> Vec<CardButton> {
         CardButton { code: UI_SMITH_LESS, label: "− Smith".into(), title: title.clone(), style: "sell", available: assigned > 0 },
         CardButton { code: UI_SMITH_MORE, label: "+ Smith".into(), title, style: "buy", available: assigned < MAX_SMITHS },
     ]
+}
+
+/// The upgrade button on a house's or windmill's card.
+fn building_upgrade_button(b: &crate::buildings::Building, keep_level: u8, stock: &Stockpile) -> Option<CardButton> {
+    use crate::buildings::BuildingKind;
+    let cost = b.kind.upgrade_cost()?;
+    let (label, available) = if b.upgraded {
+        ("Upgraded ✓".to_string(), false)
+    } else if b.upgrading {
+        ("Upgrading…".to_string(), false)
+    } else if keep_level < BuildingKind::UPGRADE_LEVEL {
+        (format!("Upgrade · 🔒 keep level {}", BuildingKind::UPGRADE_LEVEL), false)
+    } else {
+        (format!("Upgrade ({})", cost_text(&cost)), stock.0.can_afford(&cost))
+    };
+    Some(CardButton { code: UI_BUILDING_UPGRADE, label, title: b.kind.upgrade_effect().to_string(), style: "wide", available })
 }
 
 /// A workshop's buttons: the next level of each upgrade track.

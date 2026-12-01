@@ -52,6 +52,10 @@ pub enum Goal {
     /// Stand where a worker can reach block `block`: a neighbouring column (or its own column if
     /// `beside` is false) at a height within arm's reach.
     Reach { block: IVec3, beside: bool },
+    /// Like `Reach` (beside), but also from two columns away (straight out or a knight's move:
+    /// within arm's length): builders set a roof's middle from outside the walls, so a house
+    /// whose doorway is blocked still gets finished. Also higher: up to five blocks above the feet.
+    ReachOver { block: IVec3 },
     /// Stand on a surface within `radius` columns of `column`; if `level` is set, within one
     /// block of that height (e.g. "on top of the wall", not "on the ground next to it").
     Near { column: IVec2, radius: i32, level: Option<i32> },
@@ -71,6 +75,7 @@ impl Navigation {
         let start = g.node_under(from)?;
         let (target, radius) = match goal {
             Goal::Reach { block, .. } => (IVec2::new(block.x, block.z), 1),
+            Goal::ReachOver { block } => (IVec2::new(block.x, block.z), 2),
             Goal::Near { column, radius, .. } => (column, radius),
         };
         let is_goal = |n: NodeId| {
@@ -83,6 +88,12 @@ impl Navigation {
                     // Not while swimming: workers work from dry footing.
                     let dy = g.surface(n).y - block.y;
                     d <= 1 && !(beside && d == 0) && (-3..=2).contains(&dy) && !g.surface(n).water
+                }
+                Goal::ReachOver { block } => {
+                    let off = c - target;
+                    let dy = g.surface(n).y - block.y;
+                    // Up to five blocks above the feet (builders bring ladders: a windmill's top).
+                    d >= 1 && off.length_squared() <= 5 && (-5..=2).contains(&dy) && !g.surface(n).water
                 }
                 Goal::Near { radius, level, .. } => d <= radius && level.is_none_or(|y| (g.surface(n).y - y).abs() <= 1),
             }

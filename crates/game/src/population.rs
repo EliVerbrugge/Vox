@@ -36,7 +36,8 @@ pub fn cap(houses: usize) -> u32 {
 
 /// Counts from what a system can see (the HUD uses this).
 pub fn count<'a>(units: usize, buildings: impl Iterator<Item = &'a Building>, demands: impl Iterator<Item = &'a Demand>) -> Population {
-    let houses = buildings.filter(|b| b.kind == BuildingKind::House && b.complete).count();
+    // An upgraded house counts twice.
+    let houses = buildings.filter(|b| b.kind == BuildingKind::House && b.complete).map(|b| 1 + usize::from(b.upgraded)).sum();
     let queued = demands.filter(|d| matches!(d.action, DemandAction::TrainWorker | DemandAction::RecruitSoldier)).count();
     Population { units: units as u32, queued: queued as u32, cap: cap(houses) }
 }

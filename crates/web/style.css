@@ -955,8 +955,8 @@ body.in-menu #minimap { display: none; }
 #net-status:empty { display: none; }
 
 /* Job panel: the eye button that looks at a job. */
-.job-head .eye { background: none; border: none; padding: 0 4px 0 0; cursor: pointer; font-size: 13px; opacity: 0.75; }
-.job-head .eye:hover { opacity: 1; }
+.job-head .eye { background: none; border: none; padding: 0 5px 0 0; cursor: pointer; color: #fff; opacity: 0.85; display: inline-flex; align-items: center; }
+.job-head .eye:hover { opacity: 1; color: #ffe9a8; }
 
 /* Job panel: a slider per job for the workers assigned to it. Everything wraps; the panel
    never scrolls sideways. */
@@ -1119,7 +1119,7 @@ body.in-menu #upgrade-toast {
   transition: width 0.25s linear;
 }
 
-/* Tech tree: a column per keep level, wrapping on narrow screens. */
+/* Tech tree: a column per keep level in one row that scrolls sideways. */
 #tech-tree {
   z-index: 30;
 }
@@ -1138,14 +1138,18 @@ body.in-menu #upgrade-toast {
 }
 .tech-tiers {
   display: flex;
-  flex-wrap: wrap;
+  position: relative;
+  flex-wrap: nowrap;
   align-items: stretch;
-  justify-content: center;
   gap: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  padding-bottom: 8px;
 }
 .tier {
-  flex: 1 1 260px;
-  max-width: 340px;
+  flex: 0 0 280px;
+  scroll-snap-align: start;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1250,10 +1254,8 @@ body.in-menu #upgrade-toast {
   margin-top: 12px;
 }
 @media (max-width: 700px) {
-  .tier-arrow {
-    width: 100%;
-    text-align: center;
-    transform: rotate(90deg);
+  .tier {
+    flex-basis: min(280px, 80vw);
   }
 }
 
