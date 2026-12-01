@@ -257,6 +257,46 @@ fn surface_pattern(kind: u32, p: vec3<f32>, n: vec3<f32>) -> f32 {
     }
 }
 
+// Water: a deep blue body that turns turquoise on the wave crests and in shallow-looking
+// grazing views, a little sky reflected towards the horizon (Fresnel), small glints where the
+// waves catch the sun, and pale streaks down falling water.
+fn water_color(i: VsOut, n: vec3<f32>, time: f32, sun: vec3<f32>, vis: f32, ambient: vec3<f32>, ao: f32) -> vec3<f32> {
+    let view = normalize(g.camera_pos.xyz - i.world_pos);
+    let p = i.world_pos.xz;
+    let deep = vec3<f32>(0.035, 0.20, 0.34);
+    let shallow = vec3<f32>(0.13, 0.50, 0.58);
+    if (n.y <= 0.5) {
+        // Falling water: streaks running down, lighter than the pool.
+        let along = i.world_pos.x + i.world_pos.z;
+        let streak = 0.5 + 0.5 * sin(along * 11.0 + sin(i.world_pos.y * 0.9 - time * 1.5) * 2.0 + i.world_pos.y * 2.0 + time * 7.0);
+        let base = mix(shallow, vec3<f32>(0.80, 0.92, 0.98), streak * 0.55);
+        return base * (ambient * ao * 1.3 + g.sun_color.rgb * 0.25 * vis + point_lights(i.world_pos, n) * 0.5);
+    }
+    let w = water_waves(p, time);
+    let wn = normalize(vec3<f32>(-w.y * 1.3, 1.0, -w.z * 1.3));
+    let ndv = max(dot(wn, view), 0.0);
+    // Looking straight down you see deep, clear water; at a slant and over crests it's brighter.
+    var body = mix(shallow, deep, smoothstep(0.25, 0.95, ndv));
+    body = mix(body, shallow, smoothstep(0.55, 1.0, w.x) * 0.45);
+    body *= 0.88 + 0.24 * w.x;
+    var rgb = body * (ambient * ao * 1.15 + g.sun_color.rgb * max(dot(wn, sun), 0.0) * vis * 0.3 + point_lights(i.world_pos, n) * 0.5);
+    // Sky in the water, more of it at a grazing angle (tinted blue, never white).
+    let fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+    let sky = g.sky_ambient.rgb * vec3<f32>(0.85, 1.05, 1.4) * 1.5;
+    rgb = mix(rgb, sky, clamp(fres, 0.0, 0.75));
+    // A soft sun streak, and small sharp glints that twinkle where waves face the sun.
+    let r = reflect(-sun, wn);
+    let align = max(dot(r, view), 0.0);
+    rgb += g.sun_color.rgb * pow(align, 220.0) * 0.16 * vis;
+    let cp = p * 7.0;
+    let cell = floor(cp);
+    let tw = floor(time * 2.0 + hash2(cell) * 10.0);
+    let dot_mask = 1.0 - smoothstep(0.12, 0.26, length(fract(cp) - 0.5));
+    let spark = step(0.985, hash3(vec3<f32>(cell, tw))) * dot_mask;
+    rgb += g.sun_color.rgb * spark * smoothstep(0.82, 0.97, align) * 1.1 * vis;
+    return rgb;
+}
+
 fn shade(i: VsOut, variation: f32) -> vec3<f32> {
     let n = normalize(i.normal);
     var albedo = i.color;
@@ -272,33 +312,17 @@ fn shade(i: VsOut, variation: f32) -> vec3<f32> {
     }
 
     let time = g.camera_pos.w;
-    // Water surfaces: rolling waves. Three wave trains in different directions give a height
-    // field; its slope bends the normal (so light and glints move with the waves) and the
-    // crests are lighter.
-    var wn = n;
-    if (i.water > 0.5 && n.y > 0.5) {
-        let p = i.world_pos.xz;
-        let w = water_waves(p, time);
-        wn = normalize(vec3<f32>(-w.y, 1.0, -w.z));
-        albedo *= 0.86 + 0.32 * smoothstep(0.35, 1.0, w.x);
-    }
-
     let sun = -g.sun_dir.xyz;
-    let ndl = max(dot(n, sun), 0.0);
     let vis = sun_visibility(i.world_pos, n);
     let ambient = mix(g.ground_ambient.rgb, g.sky_ambient.rgb, n.y * 0.5 + 0.5);
     let ao = i.ao;
-    var rgb = albedo * (ambient * ao + g.sun_color.rgb * ndl * vis * (0.55 + 0.45 * ao) + point_lights(i.world_pos, n) * (0.6 + 0.4 * ao));
 
+    var rgb: vec3<f32>;
     if (i.water > 0.5) {
-        let view = normalize(g.camera_pos.xyz - i.world_pos);
-        // Wave faces turned toward the sun catch more light; glints ride the wave slopes; the
-        // sky shows in faces turned away from the viewer.
-        rgb *= 0.8 + 0.4 * max(dot(wn, sun), 0.0);
-        let spec = pow(max(dot(reflect(-sun, wn), view), 0.0), 60.0);
-        rgb += g.sun_color.rgb * spec * 0.7 * vis;
-        let facing = 1.0 - max(dot(wn, view), 0.0);
-        rgb += g.sky_ambient.rgb * pow(facing, 3.0) * 0.35;
+        rgb = water_color(i, n, time, sun, vis, ambient, ao);
+    } else {
+        let ndl = max(dot(n, sun), 0.0);
+        rgb = albedo * (ambient * ao + g.sun_color.rgb * ndl * vis * (0.55 + 0.45 * ao) + point_lights(i.world_pos, n) * (0.6 + 0.4 * ao));
     }
 
     let dist = distance(i.world_pos, g.camera_pos.xyz);
