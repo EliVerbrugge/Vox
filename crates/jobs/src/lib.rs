@@ -90,6 +90,22 @@ impl<T> JobBoard<T> {
         best.map(|(_, id)| id)
     }
 
+    /// Like [`JobBoard::find_nearest_where`], with the job's id passed to `accept` too (to skip
+    /// jobs already looked at and turned down).
+    pub fn find_nearest_with_id(&self, from: Vec3, now: u64, mut accept: impl FnMut(JobId, &Job<T>) -> bool) -> Option<JobId> {
+        let mut best: Option<(f32, JobId)> = None;
+        for (&id, job) in &self.jobs {
+            if job.claimed_by.is_some() || job.retry_at > now || !accept(id, job) {
+                continue;
+            }
+            let d = job.site.distance_squared(from);
+            if best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
     /// The free job with the lowest rank (`rank` returns `None` to skip a job), nearest first
     /// among equal ranks: one pass where a search per rank would scan the board again each time.
     pub fn find_nearest_ranked<K: Ord + Copy>(&self, from: Vec3, now: u64, mut rank: impl FnMut(&Job<T>) -> Option<K>) -> Option<JobId> {
@@ -182,5 +198,15 @@ mod tests {
         assert_eq!(b.find_nearest(Vec3::ZERO, 50, |_| true), Some(far), "not offered before retry_at");
         assert_eq!(b.find_nearest(Vec3::ZERO, 100, |_| true), Some(near));
         assert_eq!(b.complete(near).map(|j| j.data), Some("near"));
+    }
+
+    #[test]
+    fn nearest_search_can_skip_ids() {
+        let mut b = JobBoard::default();
+        let near = b.post("near", Vec3::new(1.0, 0.0, 0.0));
+        let far = b.post("far", Vec3::new(10.0, 0.0, 0.0));
+        assert_eq!(b.find_nearest_with_id(Vec3::ZERO, 0, |_, _| true), Some(near));
+        assert_eq!(b.find_nearest_with_id(Vec3::ZERO, 0, |id, _| id != near), Some(far));
+        assert_eq!(b.find_nearest_with_id(Vec3::ZERO, 0, |_, _| false), None);
     }
 }

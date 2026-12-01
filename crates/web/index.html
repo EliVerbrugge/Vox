@@ -141,21 +141,54 @@
           <button class="primary big" data-ui="survival">⚔️ Survival</button>
           <button class="big" data-ui="creative" title="No enemies: just build">🏗️ Creative</button>
           <button class="big" data-ui="load-game">📂 Load game</button>
-          <button class="big" data-ui="multiplayer" title="Join the game on the local server (run vs-server first)">🌐 Multiplayer</button>
+          <button class="big" data-ui="multiplayer" title="Play with others: join or open a lobby on the server">🌐 Multiplayer</button>
           <button class="big" data-ui="editor">🖌️ Map maker</button>
         </div>
       </div>
     </div>
 
-    <div id="mp-menu" class="screen front">
-      <div class="screen-panel">
+    <div id="lobby-browser" class="screen front">
+      <div class="screen-panel wide">
         <h2>Multiplayer</h2>
-        <p class="tagline">Join the game on the server. A keep each; the first to join picks how the match is won.</p>
+        <label class="field">Your name <input id="mp-name" type="text" maxlength="24" placeholder="Player" autocomplete="off" /></label>
+        <div class="settings-head"><b>Open lobbies</b><span class="grow"></span><button data-ui="lobby:refresh">Refresh</button></div>
+        <div id="lobby-list" class="lobby-list"></div>
+        <div class="settings-head"><b>Join with a code</b></div>
+        <div class="lobby-form">
+          <input id="mp-code" type="text" maxlength="8" placeholder="CODE" autocomplete="off" spellcheck="false" />
+          <button data-ui="lobby:joincode">Join</button>
+        </div>
+        <div class="settings-head"><b>Open your own</b></div>
+        <div class="lobby-form">
+          <input id="mp-lobby-name" type="text" maxlength="24" placeholder="Lobby name (optional)" autocomplete="off" />
+          <select id="mp-mode" title="How the match is won">
+            <option value="last-keep">Last keep standing</option>
+            <option value="coop:10">Co-op: survive 10 waves</option>
+            <option value="coop:20">Co-op: survive 20 waves</option>
+          </select>
+          <select id="mp-max" title="Most players">
+            <option value="2">2 players</option><option value="3">3 players</option><option value="4" selected>4 players</option>
+            <option value="5">5 players</option><option value="6">6 players</option><option value="8">8 players</option>
+          </select>
+          <label class="check"><input id="mp-private" type="checkbox" /> Private</label>
+          <button class="primary" data-ui="lobby:create">Create lobby</button>
+        </div>
+        <p id="lobby-notice" class="notice"></p>
+        <div class="stack"><button data-ui="lobby:back">Back</button></div>
+      </div>
+    </div>
+
+    <div id="lobby-room" class="screen front">
+      <div class="screen-panel">
+        <h2 id="room-name">Lobby</h2>
+        <p class="tagline">Code <b id="room-code" class="code"></b></p>
+        <p id="room-meta" class="hint"></p>
+        <div id="room-members" class="lobby-list"></div>
+        <p id="room-wait" class="hint"></p>
+        <p id="room-notice" class="notice"></p>
         <div class="stack">
-          <button class="primary big" data-ui="mp:last-keep" title="Waves come at every keep; the last one standing wins">🏰 Last keep standing</button>
-          <button class="big" data-ui="mp:coop:10" title="Everyone still standing wins once each has beaten 10 waves">🤝 Co-op: survive 10 waves</button>
-          <button class="big" data-ui="mp:coop:20" title="Everyone still standing wins once each has beaten 20 waves">🤝 Co-op: survive 20 waves</button>
-          <button data-ui="main-menu">Back</button>
+          <button id="room-start" class="primary big" data-ui="lobby:start">Start the game</button>
+          <button data-ui="lobby:leave">Leave lobby</button>
         </div>
       </div>
     </div>

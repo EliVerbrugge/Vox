@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use vs_game::replica::{FromSim, SimCore, ToSim};
-use vs_net_protocol::ServerMsg;
+use vs_net_protocol::{ClientMsg, ServerMsg, decode};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::{DedicatedWorkerGlobalScope, MessageEvent};
@@ -52,6 +52,12 @@ impl Worker {
                 Ok(s) => self.net = Some(s),
                 Err(e) => self.post(&FromSim::Status(e)),
             },
+            ToSim::Lobby(json) => {
+                // The page's lobby requests go to the server as they are.
+                if let (Some(session), Ok(msg)) = (&self.net, decode::<ClientMsg>(&json)) {
+                    session.send(&msg);
+                }
+            }
             // Everyone shares one game: these come from the server, not from here.
             ToSim::Start(_) | ToSim::Load(_) | ToSim::Paused(_) if self.net.is_some() => {}
             msg => {
@@ -110,23 +116,19 @@ impl Worker {
     /// Multiplayer: handle what the server sent, send our commands, run the turns that are in.
     /// True if any ticks ran.
     fn pump(&mut self, session: &mut NetSession) -> bool {
+        let mut lobby_changed = false;
         for msg in session.poll() {
+            lobby_changed |= session.lobby.apply(&msg);
             match msg {
-                ServerMsg::Welcome { player, connected, needed } => {
-                    session.player = player;
-                    session.status = format!("You are player {player} · waiting for players ({connected}/{needed})");
-                }
-                ServerMsg::Lobby { connected, needed } if !session.started => {
-                    session.status = format!("You are player {} · waiting for players ({connected}/{needed})", session.player);
-                }
-                ServerMsg::Start { config, players, turn_ticks } => match config.to_config() {
+                ServerMsg::Start { config, players, player, turn_ticks } => match config.to_config() {
                     Ok(c) => {
                         // This client plays as the player the server numbered it.
-                        let world = self.core.set_app(vs_game::build_app_as(&c, vs_game::players::PlayerId(session.player)));
+                        session.player = player;
+                        let world = self.core.set_app(vs_game::build_app_as(&c, vs_game::players::PlayerId(player)));
                         self.post(&world);
                         session.lock = vs_net_protocol::Lockstep::new(turn_ticks);
                         session.started = true;
-                        session.status = format!("Multiplayer · player {} of {players} · {}", session.player, c.mode.label());
+                        session.status = format!("Multiplayer · player {} of {players} · {}", session.player + 1, c.mode.label());
                     }
                     Err(e) => session.status = format!("Can't start: {e}"),
                 },
@@ -139,6 +141,9 @@ impl Worker {
                 ServerMsg::Refused(why) => session.status = format!("The server refused: {why}"),
                 _ => {}
             }
+        }
+        if lobby_changed {
+            self.post(&FromSim::Lobby(serde_json::to_string(&session.lobby).unwrap_or_default()));
         }
         let mut ran = false;
         if session.started

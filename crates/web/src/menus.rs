@@ -7,6 +7,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, Document, HtmlCanvasElement, HtmlElement, HtmlInputElement};
 
 const STORAGE_KEY: &str = "voxel-siege.maps";
+const NAME_KEY: &str = "voxel-siege.player-name";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -14,8 +15,10 @@ pub enum Screen {
     None,
     Main,
     Survival,
-    /// Joining a multiplayer game: how it should be won.
-    Multiplayer,
+    /// Multiplayer: the open lobbies, to join one or open your own.
+    LobbyBrowser,
+    /// Multiplayer: the lobby you're in, until its host starts the match.
+    LobbyRoom,
     Editor,
     /// Saved games in the save folder.
     Saves,
@@ -49,7 +52,7 @@ fn escape(s: &str) -> String {
 }
 
 pub fn show(doc: &Document, screen: Screen) {
-    for (id, s) in [("main-menu", Screen::Main), ("survival-menu", Screen::Survival), ("editor", Screen::Editor), ("saves-menu", Screen::Saves), ("mp-menu", Screen::Multiplayer)] {
+    for (id, s) in [("main-menu", Screen::Main), ("survival-menu", Screen::Survival), ("editor", Screen::Editor), ("saves-menu", Screen::Saves), ("lobby-browser", Screen::LobbyBrowser), ("lobby-room", Screen::LobbyRoom)] {
         if let Some(e) = el(doc, id) {
             let _ = e.style().set_property("display", if screen == s { "flex" } else { "none" });
         }
@@ -340,4 +343,111 @@ pub fn render_saves(files: &[crate::disk::SaveFile], folder: Option<&str>, note:
     if let Some(e) = el(&doc, "saves-list") {
         e.set_inner_html(&html);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Multiplayer lobbies
+// ---------------------------------------------------------------------------------------------
+
+fn set_text(doc: &Document, id: &str, text: &str) {
+    if let Some(e) = el(doc, id) {
+        e.set_text_content(Some(text));
+    }
+}
+
+fn input_value(doc: &Document, id: &str) -> String {
+    doc.get_element_by_id(id).and_then(|e| e.dyn_into::<HtmlInputElement>().ok()).map(|i| i.value()).unwrap_or_default()
+}
+
+/// What the player filled in on the lobby screen.
+pub struct LobbyForm {
+    pub player: String,
+    pub lobby_name: String,
+    pub mode: maps::MatchMode,
+    pub max_players: u8,
+    pub private: bool,
+    /// A lobby code typed in to join.
+    pub code: String,
+}
+
+/// Read the lobby form (and remember the player's name for next time).
+pub fn read_lobby_form(doc: &Document) -> LobbyForm {
+    let player = input_value(doc, "mp-name");
+    if let Some(st) = storage() {
+        let _ = st.set_item(NAME_KEY, &player);
+    }
+    let checked = doc.get_element_by_id("mp-private").and_then(|e| e.dyn_into::<HtmlInputElement>().ok()).is_some_and(|i| i.checked());
+    LobbyForm {
+        player,
+        lobby_name: input_value(doc, "mp-lobby-name"),
+        mode: maps::MatchMode::parse(&input_value(doc, "mp-mode")).unwrap_or(maps::MatchMode::LastKeepStanding),
+        max_players: input_value(doc, "mp-max").parse().unwrap_or(4),
+        private: checked,
+        code: input_value(doc, "mp-code"),
+    }
+}
+
+/// Fill the lobby screens from what the server last said.
+pub fn render_lobby(doc: &Document, ui: &vs_net_protocol::LobbyUi) {
+    // The player's name from last time, until they type their own.
+    if let Some(input) = doc.get_element_by_id("mp-name").and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+        && input.value().is_empty()
+        && let Some(name) = storage().and_then(|s| s.get_item(NAME_KEY).ok().flatten())
+    {
+        input.set_value(&name);
+    }
+    set_text(doc, "lobby-notice", &ui.notice);
+    set_text(doc, "room-notice", &ui.notice);
+
+    let mut html = String::new();
+    for l in &ui.lobbies {
+        html.push_str(&format!(
+            r#"<div class="lobby-row"><div class="lobby-info"><b>{}</b><span>{} · {}</span></div><span class="lobby-count">{}/{}</span><button class="primary" data-ui="lobby:join:{}">Join</button></div>"#,
+            escape(&l.name),
+            escape(&l.host),
+            escape(&l.mode.label()),
+            l.players,
+            l.max_players,
+            escape(&l.code)
+        ));
+    }
+    if ui.lobbies.is_empty() {
+        html.push_str(r#"<p class="hint">No open lobbies yet. Open one below, or join a friend's with its code.</p>"#);
+    }
+    if let Some(list) = el(doc, "lobby-list") {
+        list.set_inner_html(&html);
+    }
+
+    let Some(lobby) = &ui.lobby else { return };
+    set_text(doc, "room-name", &lobby.name);
+    set_text(doc, "room-code", &lobby.code);
+    set_text(
+        doc,
+        "room-meta",
+        &format!("{} · {}/{} players{}", lobby.mode.label(), lobby.players.len(), lobby.max_players, if lobby.private { " · private: only joinable by code" } else { "" }),
+    );
+    let members: String = lobby
+        .players
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let tags = format!("{}{}", if i == 0 { " 👑 host" } else { "" }, if i == lobby.you as usize { " (you)" } else { "" });
+            format!(r#"<div class="lobby-row"><div class="lobby-info"><b>{}</b><span>{}</span></div></div>"#, escape(name), escape(tags.trim()))
+        })
+        .collect();
+    if let Some(list) = el(doc, "room-members") {
+        list.set_inner_html(&members);
+    }
+    let host = lobby.you == 0;
+    let enough = lobby.players.len() >= lobby.min_to_start as usize;
+    if let Some(b) = el(doc, "room-start") {
+        let _ = b.style().set_property("display", if host { "block" } else { "none" });
+        if enough {
+            let _ = b.remove_attribute("disabled");
+        } else {
+            let _ = b.set_attribute("disabled", "");
+        }
+        b.set_text_content(Some(&if enough { "Start the game".to_string() } else { format!("Waiting for players ({} needed)", lobby.min_to_start) }));
+    }
+    set_text(doc, "room-wait", if host { "Share the code with your friends, then start when everyone is here." } else { "Waiting for the host to start the game…" });
 }

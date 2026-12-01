@@ -113,8 +113,8 @@ impl Tool {
             Tool::Block => "Click to place single blocks; click on top of one to stack · M: material",
             Tool::Bridge => "Drag from bank to bank: a paved stone bridge with parapets, piers and arches",
             Tool::Deconstruct => "Drag over walls, buildings or turrets to take them down",
-            Tool::Building(BuildingKind::Pallet) => "Click for one pallet, drag for a row, Shift+drag to fill an area",
-            Tool::Building(_) => "Click to place the blueprint; workers build it",
+            Tool::Building(BuildingKind::Pallet) => "Click for one pallet, drag for a row, Shift+drag to fill an area · hold Ctrl to place without asking",
+            Tool::Building(_) => "Click to place the blueprint; workers build it · Ctrl+click places without asking, so you can keep placing",
         }
     }
 
@@ -1017,7 +1017,15 @@ pub fn tool_input(
             let fill = input.key_down(Key::Shift);
             // A single-click doorway the player rotated: the two columns it covers.
             let b = if c.tool == Tool::Door && a == b && c.door_axis.is_some() { crate::workers::door_pair(planner.nav, a, c.door_axis)[1] } else { b };
-            c.pending = make_order(c.tool, a, b, input.key_down(Key::Ctrl), fill, &planner, &stock, &taken, start_y, keep.level, c.material);
+            // Ctrl cancels orders with the area tools; with a building tool it means "place it
+            // now, and keep going": no approval bubble, and the tool stays for the next one.
+            let ctrl = input.key_down(Key::Ctrl);
+            let placing = matches!(c.tool, Tool::Building(_));
+            c.pending = make_order(c.tool, a, b, ctrl && !placing, fill, &planner, &stock, &taken, start_y, keep.level, c.material);
+            // (A spot that can't be built on, or too little stock, keeps its bubble to say why.)
+            if ctrl && placing && let Some(order) = c.pending.take_if(|o| o.allowed) {
+                queue.push(order.command);
+            }
         }
     }
 

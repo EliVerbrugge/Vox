@@ -906,3 +906,212 @@ fn levelling_digs_the_bumps_and_fills_the_hollows() {
     let earth = app.world.resource::<Blocks>().dirt;
     assert_eq!(app.world.resource::<VoxelWorld>().get(IVec3::new(10, height - 1, -9)), earth, "the pit filled with earth");
 }
+
+/// Click a ground column with the building tool: move the cursor there, let the frame find what
+/// is under it, then press and release the left button.
+fn click_column(app: &mut App, column: IVec2, ctrl: bool) {
+    use vs_core::{Input, Key, MouseButton};
+    use vs_game::controls::world_to_screen;
+    let Some(surface) = app.world.resource::<Navigation>().surface_at(column) else { return };
+    let at = {
+        let rq = app.world.resource::<vs_render::RenderQueue>();
+        let input = app.world.resource::<Input>();
+        let aspect = input.viewport.x / input.viewport.y;
+        world_to_screen(rq.camera.view_proj(aspect), input, surface.as_vec3() + Vec3::new(0.5, 1.0, 0.5))
+    };
+    let Some(at) = at else { return };
+    app.world.resource_mut::<Input>().cursor = at;
+    run_with_frames(app, 0.05);
+    {
+        let mut input = app.world.resource_mut::<Input>();
+        if ctrl {
+            input.press_key(Key::Ctrl);
+        }
+        input.press_button(MouseButton::Left);
+        input.release_button(MouseButton::Left);
+    }
+    run_with_frames(app, 0.1);
+    app.world.resource_mut::<Input>().release_key(Key::Ctrl);
+}
+
+#[test]
+fn ctrl_click_places_building_after_building_without_asking() {
+    use vs_core::Input;
+    use vs_game::buildings::BuildingKind::House;
+    use vs_game::controls::{Controls, Tool};
+    let mut app = vs_game::build_app();
+    app.world.resource_mut::<Input>().viewport = vs_core::glam::Vec2::new(1280.0, 720.0);
+    hold_off_waves(&mut app);
+    vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::WOOD, 200);
+    vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 100);
+    app.world.resource_mut::<Controls>().tool = Tool::Building(House);
+    run_with_frames(&mut app, 0.5);
+    // Spots spread round the keep (some may be water or trees: any that take a house will do).
+    let spots: Vec<IVec2> = [8, 11, 14].into_iter().flat_map(|r| ring(r).into_iter().step_by(5)).collect();
+
+    // A plain click only proposes the house: nothing is built until it's approved.
+    let first = spots.iter().copied().find(|c| {
+        click_column(&mut app, *c, false);
+        app.world.resource::<Controls>().pending.as_ref().is_some_and(|p| p.allowed)
+    });
+    let first = first.expect("a spot that takes a house");
+    assert!(buildings(&mut app, House).is_empty(), "a plain click waits for approval");
+
+    // Ctrl+click places each one at once, and the tool stays selected for the next.
+    let mut placed = 0;
+    for c in spots.iter().copied().filter(|c| c.distance_squared(first) > 36) {
+        click_column(&mut app, c, true);
+        placed = buildings(&mut app, House).len();
+        if placed == 2 {
+            break;
+        }
+    }
+    assert_eq!(placed, 2, "two houses from two Ctrl+clicks");
+    let controls = app.world.resource::<Controls>();
+    assert_eq!(controls.tool, Tool::Building(House), "the tool stays");
+    assert!(controls.pending.is_none(), "no approval bubble left over");
+}
+
+#[test]
+fn a_level_order_shows_the_earth_it_will_fill_as_blueprints() {
+    use vs_game::players::{PerPlayer, PlayerId};
+    use vs_game::workers::{Jobs, WorkJob};
+    use vs_render::RenderQueue;
+    let mut app = vs_game::build_app();
+    hold_off_waves(&mut app);
+    run(&mut app, 0.5);
+    let (lo, hi) = (IVec2::new(7, -12), IVec2::new(12, -7));
+    let height = app.world.resource::<Navigation>().surface_at(IVec2::new(9, -9)).unwrap().y;
+    // Only hollows, so levelling to this height digs nothing and fills the pit.
+    {
+        let mut world = app.world.resource_mut::<VoxelWorld>();
+        for x in 10..=11 {
+            for z in -9..=-8 {
+                for y in 1..=2 {
+                    world.set(IVec3::new(x, height - y, z), vs_voxel::BlockId::AIR);
+                }
+            }
+        }
+    }
+    run(&mut app, 0.5);
+    // See-through draws queued by one frame (the headless queue is never drained, so start it
+    // empty).
+    let ghosts = |app: &mut App| {
+        app.world.resource_mut::<RenderQueue>().discard_frame();
+        app.update(1.0 / 60.0);
+        app.world.resource::<RenderQueue>().ghost_count()
+    };
+    assert_eq!(ghosts(&mut app), 0, "nothing planned yet");
+    send(&mut app, PlayerCommand::LevelArea { min: lo, max: hi, height });
+    ghosts(&mut app); // (the command runs on this frame's tick)
+    let shown = ghosts(&mut app);
+    let (digs, fills) = app.world.resource::<PerPlayer<Jobs>>()[PlayerId(0)].board.iter().fold((0, 0), |(d, f), (_, j)| match j.data {
+        WorkJob::Dig(_) => (d + 1, f),
+        WorkJob::Construct(..) => (d, f + 1),
+        _ => (d, f),
+    });
+    assert!(fills >= 4 && digs == 0, "a pit to fill: {fills} fills, {digs} digs");
+    assert_eq!(shown, fills, "every block to fill is drawn as a blueprint");
+}
+
+#[test]
+fn cancelling_a_recall_sends_workers_still_walking_back_to_work_not_into_the_keep() {
+    use vs_game::workers::{Task, Worker};
+    let mut app = vs_game::build_app();
+    hold_off_waves(&mut app);
+    run(&mut app, 1.0);
+    // One worker well away from the keep.
+    let id = {
+        let mut q = app.world.query_filtered::<(Entity, &mut vs_physics::CharacterBody), With<Worker>>();
+        let (e, mut body) = q.iter_mut(&mut app.world).next().expect("a worker");
+        body.position += Vec3::new(40.0, 3.0, 0.0);
+        e
+    };
+    run(&mut app, 2.0);
+    let state = |app: &App| {
+        let w = app.world.get::<Worker>(id).unwrap();
+        (w.task, w.sheltered)
+    };
+    send(&mut app, PlayerCommand::SetRecall(true));
+    run(&mut app, 0.5);
+    assert_eq!(state(&app), (Task::Recall, false), "on its way to the keep");
+    send(&mut app, PlayerCommand::SetRecall(false));
+    for _ in 0..40 {
+        run(&mut app, 0.25);
+        let (task, sheltered) = state(&app);
+        assert!(!sheltered && task != Task::Recall, "cancelled: not heading into the keep ({task:?}, sheltered {sheltered})");
+    }
+}
+
+/// A patch of dirt `w` by `d` columns at `at` on the ground, each block a dig job (no order,
+/// so workers weigh them by cost alone). Returns the jobs' ids.
+fn post_dirt_digs(app: &mut App, at: IVec2, w: i32, d: i32) -> Vec<vs_jobs::JobId> {
+    use vs_game::players::{PerPlayer, PlayerId};
+    use vs_game::workers::{Jobs, WorkJob};
+    // (Dirt, not stone: digging it gives nothing to carry home, so the digger stays free.)
+    let stone = app.world.resource::<Blocks>().dirt;
+    let columns: Vec<IVec2> = (0..d).flat_map(|z| (0..w).map(move |x| IVec2::new(at.x + x, at.y + z))).collect();
+    // A level slab of dirt as high as the highest ground under the patch: one layer to dig, all
+    // at the same height (workers clear a layer before going deeper).
+    let top = columns.iter().map(|c| app.world.resource::<Navigation>().surface_at(*c).unwrap().y).max().unwrap();
+    let mut cells = Vec::new();
+    for c in &columns {
+        let ground = app.world.resource::<Navigation>().surface_at(*c).unwrap().y;
+        for y in ground..=top {
+            app.world.resource_mut::<VoxelWorld>().set(IVec3::new(c.x, y, c.y), stone);
+        }
+        cells.push(IVec3::new(c.x, top, c.y));
+    }
+    run(app, 0.5);
+    let mut jobs = app.world.resource_mut::<PerPlayer<Jobs>>();
+    cells.iter().map(|c| jobs[PlayerId(0)].board.post(WorkJob::Dig(*c), c.as_vec3() + Vec3::splat(0.5))).collect()
+}
+
+/// Put one worker (the last the loop reaches, so not the one that would win by going first)
+/// next to `near`; returns its agent id and where the others stand.
+fn worker_beside(app: &mut App, near: IVec2) -> (u64, Vec<Vec3>) {
+    use vs_game::workers::Worker;
+    let spot = app.world.resource::<Navigation>().surface_at(near).unwrap();
+    let mut q = app.world.query_filtered::<(&mut vs_physics::CharacterBody, &vs_core::NetId), With<Worker>>();
+    let mut all: Vec<_> = q.iter_mut(&mut app.world).collect();
+    let (mut body, id) = all.pop().expect("workers");
+    body.position = spot.as_vec3() + Vec3::new(0.5, 2.0, 0.5);
+    let me = id.0 as u64;
+    let others = all.iter().map(|(b, _)| b.position).collect();
+    (me, others)
+}
+
+#[test]
+fn a_job_goes_to_the_idle_worker_beside_it_not_the_first_one_the_loop_reaches() {
+    use vs_game::players::{PerPlayer, PlayerId};
+    use vs_game::workers::Jobs;
+    let mut app = vs_game::build_app();
+    hold_off_waves(&mut app);
+    run(&mut app, 1.0);
+    let site = IVec2::new(30, 0);
+    let (me, _) = worker_beside(&mut app, site + IVec2::new(-3, 0));
+    let ids = post_dirt_digs(&mut app, site, 1, 1);
+    run(&mut app, 0.2);
+    let jobs = app.world.resource::<PerPlayer<Jobs>>();
+    let holder = jobs[PlayerId(0)].board.get(ids[0]).and_then(|j| j.claimed_by);
+    assert_eq!(holder, Some(me), "the worker standing beside the block took it, not one from the keep");
+}
+
+#[test]
+fn a_second_job_beside_a_busy_worker_waits_for_them_instead_of_pulling_in_a_far_worker() {
+    let mut app = vs_game::build_app();
+    hold_off_waves(&mut app);
+    run(&mut app, 1.0);
+    let site = IVec2::new(30, 0);
+    let (me, others) = worker_beside(&mut app, site + IVec2::new(-3, 0));
+    // Two blocks side by side: one worker can do both in a couple of seconds.
+    let ids = post_dirt_digs(&mut app, site, 2, 1);
+    run(&mut app, 3.0);
+    let jobs = app.world.resource::<vs_game::players::PerPlayer<vs_game::workers::Jobs>>();
+    assert!(ids.iter().all(|id| jobs[vs_game::players::PlayerId(0)].board.get(*id).is_none()), "both blocks dug");
+    let mut q = app.world.query::<(&vs_core::NetId, &vs_physics::CharacterBody)>();
+    let moved: Vec<f32> = q.iter(&app.world).filter(|(id, _)| id.0 as u64 != me).map(|(_, b)| b.position.x).collect();
+    let start: Vec<f32> = others.iter().map(|p| p.x).collect();
+    let furthest = moved.iter().zip(&start).map(|(now, then)| (now - then).abs()).fold(0.0f32, f32::max);
+    assert!(furthest < 6.0, "nobody else set off across the map for the second block (one moved {furthest:.1} blocks)");
+}

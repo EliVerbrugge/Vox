@@ -1,12 +1,10 @@
-//! `vs-server [--port 9000] [--players 2] [--turn-ms 66] [--static dist] [--creative] [--mode last-keep|coop:N|survival]`
+//! `vs-server [--port 9000] [--turn-ms 66] [--static dist] [--creative] [--max-lobbies 32]`
 //!
-//! `--creative`: a creative game (no enemies). `--mode`: how the match is won, fixed for every
-//! game (without it the first player to join picks; if they don't, it's the last keep
-//! standing), everyone together once they've each beaten N waves (`coop:10`), or
-//! each playing until their own keep falls (`survival`).
-//!
-//! Runs one lockstep room. Open the game with `?mode=mp&server=ws://HOST:PORT/ws` in as many
-//! tabs as `--players`; the game starts when they have all joined.
+//! Players connect, browse or create lobbies, and a lobby's host starts its match; any number
+//! run side by side. The host picks how a match is won (last keep standing, or co-op for N
+//! waves); the map and enemies are the server's. `--creative`: no enemies. `--static`: also
+//! serve the built client from that folder. Open the game with `?mode=mp` (or
+//! `?mode=mp&server=wss://HOST/ws` for another server).
 
 use std::path::PathBuf;
 
@@ -28,8 +26,7 @@ impl log::Log for Logger {
 async fn main() {
     let _ = log::set_logger(&Logger).map(|_| log::set_max_level(log::LevelFilter::Info));
     let mut args = std::env::args().skip(1);
-    let (mut port, mut players, mut turn_ms, mut static_dir, mut creative) = (9000u16, 2u8, vs_net_protocol::TURN_MS, None, false);
-    let (mut mode, mut fixed_mode) = (vs_game::maps::MatchMode::LastKeepStanding, false);
+    let (mut port, mut turn_ms, mut static_dir, mut creative, mut max_lobbies) = (9000u16, vs_net_protocol::TURN_MS, None, false, 32usize);
     while let Some(a) = args.next() {
         if a == "--creative" {
             creative = true;
@@ -38,19 +35,16 @@ async fn main() {
         let value = args.next().unwrap_or_else(|| panic!("{a} needs a value"));
         match a.as_str() {
             "--port" => port = value.parse().expect("--port: a number"),
-            "--players" => players = value.parse().expect("--players: a number"),
             "--turn-ms" => turn_ms = value.parse().expect("--turn-ms: a number"),
             "--static" => static_dir = Some(PathBuf::from(value)),
-            "--mode" => {
-                fixed_mode = true;
-                mode = vs_game::maps::MatchMode::parse(&value).unwrap_or_else(|| panic!("--mode: last-keep, coop:N or survival (got {value})"));
-            }
+            "--max-lobbies" => max_lobbies = value.parse().expect("--max-lobbies: a number"),
             other => panic!("unknown argument {other} (see the doc comment in main.rs)"),
         }
     }
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.expect("bind the port");
-    log::info!("lockstep server on port {port}: {players} player(s), {mode:?}, a turn every {turn_ms} ms{}", if creative { ", creative" } else { "" });
-    let config = (&vs_game::maps::GameConfig { creative, mode, ..Default::default() }).into();
-    vs_server::serve(listener, vs_server::Options { players, turn_ms, config, static_dir, host_picks_mode: !fixed_mode }).await.expect("server");
+    log::info!("lockstep server on port {port}: up to {max_lobbies} lobbies, a turn every {turn_ms} ms{}", if creative { ", creative" } else { "" });
+    let config = (&vs_game::maps::GameConfig { creative, ..Default::default() }).into();
+    let mut options = vs_server::Options::new(config);
+    (options.turn_ms, options.static_dir, options.max_lobbies) = (turn_ms, static_dir, max_lobbies);
+    vs_server::serve(listener, options).await.expect("server");
 }
-

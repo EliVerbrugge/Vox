@@ -259,4 +259,9 @@ impl RenderQueue {
     pub fn draw_count(&self) -> usize {
         self.draws.len() + self.ghosts.len()
     }
+
+    /// Of those, the see-through ones (blueprints and planned blocks).
+    pub fn ghost_count(&self) -> usize {
+        self.ghosts.len()
+    }
 }

@@ -69,8 +69,13 @@ struct State {
     sent_paused: Option<bool>,
     /// A multiplayer game (through the worker or `net`).
     multiplayer: bool,
-    /// Multiplayer through the worker, before the server starts the game.
+    /// Multiplayer through the worker, before the server has said anything.
     mp_waiting: bool,
+    /// What the lobby screens show, and when the list of open lobbies was last asked for.
+    lobby_ui: vs_net_protocol::LobbyUi,
+    last_list: f64,
+    /// The server has started the match: the lobby screens are over.
+    mp_started: bool,
     /// Waiting for the simulation worker to send the world of a game it started or loaded.
     awaiting_world: bool,
     /// The level a keep upgrade in progress leads to (to say when it's done).
@@ -323,6 +328,61 @@ impl State {
         });
     }
 
+    /// A request to the multiplayer server (through the worker, or on this thread without one).
+    fn send_lobby(&mut self, msg: vs_net_protocol::ClientMsg) {
+        if let Some(sim) = &mut self.sim {
+            if let Ok(json) = serde_json::to_string(&msg) {
+                sim.send(&vs_game::replica::ToSim::Lobby(json));
+            }
+        } else if let Some(net) = &self.net {
+            net.send(&msg);
+        }
+    }
+
+    /// Clicks on the lobby screens (`data-ui="lobby:<what>[:<code>]"`).
+    fn lobby_action(&mut self, action: &str) {
+        use vs_net_protocol::ClientMsg;
+        let Some(d) = doc() else { return };
+        let (what, arg) = action.split_once(':').unwrap_or((action, ""));
+        let form = menus::read_lobby_form(&d);
+        match what {
+            "refresh" => self.send_lobby(ClientMsg::ListLobbies),
+            "create" => self.send_lobby(ClientMsg::CreateLobby { name: form.lobby_name, player: form.player, max_players: form.max_players, mode: form.mode, private: form.private }),
+            "join" => self.send_lobby(ClientMsg::JoinLobby { code: arg.to_string(), player: form.player }),
+            "joincode" => self.send_lobby(ClientMsg::JoinLobby { code: form.code, player: form.player }),
+            "leave" => self.send_lobby(ClientMsg::LeaveLobby),
+            "start" => self.send_lobby(ClientMsg::StartGame),
+            "back" => set_search(""),
+            _ => {}
+        }
+    }
+
+    /// The lobby side of the server connection changed: show the lobby screens (the list of
+    /// lobbies, or the lobby we're in), unless the match has already started.
+    fn apply_lobby(&mut self, ui: vs_net_protocol::LobbyUi) {
+        if self.mp_started {
+            return;
+        }
+        self.mp_waiting = false;
+        hide_overlay();
+        if let Some(d) = doc() {
+            menus::render_lobby(&d, &ui);
+        }
+        let screen = if ui.lobby.is_some() { menus::Screen::LobbyRoom } else { menus::Screen::LobbyBrowser };
+        self.lobby_ui = ui;
+        if self.screen != screen {
+            self.show(screen);
+        }
+    }
+
+    /// The match started: out of the lobby screens, into the game.
+    fn lobby_over(&mut self) {
+        self.mp_started = true;
+        self.mp_waiting = false;
+        hide_overlay();
+        self.show(menus::Screen::None);
+    }
+
     /// Clicks on menu elements carrying `data-ui="…"`.
     fn handle_ui(&mut self, action: &str) {
         let Some(d) = doc() else { return };
@@ -330,15 +390,10 @@ impl State {
         match (parts.next(), parts.next(), parts.next().and_then(|n| n.parse::<usize>().ok())) {
             (Some("main-menu"), ..) => self.show(menus::Screen::Main),
             (Some("save-game"), ..) => self.save_game(),
-            (Some("multiplayer"), ..) => self.show(menus::Screen::Multiplayer),
-            (Some("mp"), Some(kind), _) => {
-                // Join the server's game (reload with ?mode=mp), saying how we'd like it won.
-                let rest: Vec<&str> = action.splitn(2, ':').collect();
-                let choice = rest.get(1).copied().unwrap_or(kind);
-                if let Some(w) = web_sys::window() {
-                    let _ = w.location().set_search(&format!("mode=mp&match={choice}"));
-                }
-            }
+            // Multiplayer is a page of its own (reload with ?mode=mp): it connects to the server
+            // and the lobby screens take over.
+            (Some("multiplayer"), ..) => set_search("mode=mp"),
+            (Some("lobby"), ..) => self.lobby_action(action.strip_prefix("lobby:").unwrap_or_default()),
             (Some("load-game"), ..) if self.multiplayer => {
                 alert("Loading a save isn't possible in a multiplayer game.");
             }
@@ -655,6 +710,9 @@ async fn run() -> Result<(), String> {
         sent_paused: None,
         multiplayer: false,
         mp_waiting: false,
+        lobby_ui: Default::default(),
+        last_list: 0.0,
+        mp_started: false,
         awaiting_world: false,
         upgrading_to: None,
         tech_open: false,
@@ -679,7 +737,11 @@ async fn run() -> Result<(), String> {
                 show_overlay(&format!("Connecting to {url}…"));
             }
             (Some(url), None) => match net::NetSession::connect(url) {
-                Ok(session) => s.net = Some(session),
+                Ok(session) => {
+                    s.net = Some(session);
+                    s.mp_waiting = true;
+                    show_overlay(&format!("Connecting to {url}…"));
+                }
                 Err(e) => show_overlay(&e),
             },
             (None, _) => {
@@ -750,6 +812,12 @@ fn frame(s: &mut State) {
     if let Some(hours) = menus::url_flag("time").and_then(|h| h.parse::<f32>().ok()) {
         let start = vs_game::daylight::time_of_day(0);
         s.app.world.insert_resource(vs_game::daylight::LightPreview((hours / 24.0 - start).rem_euclid(1.0)));
+    }
+
+    // While browsing lobbies, ask for the list every few seconds.
+    if s.multiplayer && s.screen == menus::Screen::LobbyBrowser && t - s.last_list > 3000.0 {
+        s.last_list = t;
+        s.send_lobby(vs_net_protocol::ClientMsg::ListLobbies);
     }
 
     if s.sim.is_some() {
@@ -1116,6 +1184,17 @@ fn doc() -> Option<Document> {
 
 fn element(id: &str) -> Option<HtmlElement> {
     doc()?.get_element_by_id(id)?.dyn_into::<HtmlElement>().ok()
+}
+
+/// A connection status that means the player can't go on (as opposed to progress).
+fn is_problem(status: &str) -> bool {
+    ["Disconnected", "Couldn't reach", "The server refused", "Can't start"].iter().any(|p| status.starts_with(p))
+}
+
+fn set_search(search: &str) {
+    if let Some(w) = web_sys::window() {
+        let _ = w.location().set_search(search);
+    }
 }
 
 fn set_text(id: &str, text: &str) {
@@ -1668,19 +1747,15 @@ fn draw_minimap(s: &mut State) {
 /// the tab is hidden (frames don't run then).
 fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
     use vs_net_protocol::ServerMsg;
+    let mut lobby_changed = false;
     for msg in session.poll() {
+        lobby_changed |= session.lobby.apply(&msg);
         match msg {
-            ServerMsg::Welcome { player, connected, needed } => {
-                session.player = player;
-                session.status = format!("You are player {player} · waiting for players ({connected}/{needed})");
-            }
-            ServerMsg::Lobby { connected, needed } if !session.started => {
-                session.status = format!("You are player {} · waiting for players ({connected}/{needed})", session.player);
-            }
-            ServerMsg::Start { config, players, turn_ticks } => match config.to_config() {
+            ServerMsg::Start { config, players, player, turn_ticks } => match config.to_config() {
                 Ok(c) => {
                     // This client plays as the player the server numbered it.
                     let mode = c.mode.label();
+                    session.player = player;
                     s.app = vs_game::build_app_as(&c, vs_game::players::PlayerId(session.player));
                     s.config = c;
                     s.renderer.clear_meshes();
@@ -1691,7 +1766,7 @@ fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
                     s.minimap_version = u32::MAX;
                     session.lock = vs_net_protocol::Lockstep::new(turn_ticks);
                     session.started = true;
-                    session.status = format!("Multiplayer · player {} of {players} · {mode}", session.player);
+                    session.status = format!("Multiplayer · player {} of {players} · {mode}", session.player + 1);
                 }
                 Err(e) => session.status = format!("Can't start: {e}"),
             },
@@ -1704,6 +1779,12 @@ fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
             ServerMsg::Refused(why) => session.status = format!("The server refused: {why}"),
             _ => {}
         }
+    }
+    if lobby_changed {
+        s.apply_lobby(session.lobby.clone());
+    }
+    if session.started && !s.mp_started {
+        s.lobby_over();
     }
     if !session.started {
         return;
@@ -1741,14 +1822,21 @@ fn sim_frame(s: &mut State, dt: f32) {
                 s.app = vs_game::replica::build_mirror(*snapshot);
                 s.reset_views();
                 s.sent_paused = None;
-                if s.awaiting_world || s.mp_waiting {
+                if s.awaiting_world {
                     hide_overlay();
                 }
                 s.awaiting_world = false;
-                s.mp_waiting = false;
+                if s.multiplayer {
+                    s.lobby_over();
+                }
+            }
+            FromSim::Lobby(json) => {
+                if let Ok(ui) = serde_json::from_str(&json) {
+                    s.apply_lobby(ui);
+                }
             }
             FromSim::Status(text) => {
-                if s.mp_waiting {
+                if s.mp_waiting || (s.multiplayer && !s.mp_started && is_problem(&text)) {
                     show_overlay(&text);
                 }
                 set_text("net-status", &text);
@@ -1783,10 +1871,9 @@ fn sim_frame(s: &mut State, dt: f32) {
 fn net_frame(s: &mut State, session: &mut net::NetSession, dt: f32) {
     if !session.started {
         net_pump(s, session, 0);
-        // Nothing runs until the game starts; the overlay says why.
-        if session.started {
-            hide_overlay();
-        } else {
+        // Nothing runs until the game starts; the lobby screens are up, or the overlay says
+        // why not (connecting, or a connection that failed).
+        if s.mp_waiting || (!s.mp_started && is_problem(&session.status)) {
             show_overlay(&session.status);
         }
         s.app.run_frame(dt, 0.0);

@@ -174,14 +174,22 @@ fn draw_turrets(
     }
 }
 
-fn draw_jobs(mesh: Res<UnitMesh>, jobs: crate::players::Mine<Jobs>, forest: Res<Forest>, mut rq: ResMut<RenderQueue>) {
+fn draw_jobs(mesh: Res<UnitMesh>, jobs: crate::players::Mine<Jobs>, forest: Res<Forest>, mut rq: ResMut<RenderQueue>, buildings: Query<&Building>) {
     let m = mesh.0;
+    // The blocks of unfinished buildings, which `draw_blueprints` draws (looked up only if needed).
+    let mut blueprint_cells: Option<std::collections::HashSet<IVec3>> = None;
     for (_, job) in jobs.board.iter() {
         match job.data {
             // Planned wall blocks: see-through blue, like building blueprints.
             WorkJob::Build(p, _) => ghost(&mut rq, m, p),
-            // (Building blocks are drawn from the blueprint itself, see `draw_blueprints`.)
-            WorkJob::Construct(..) => {}
+            // Building blocks are drawn from the blueprint itself (`draw_blueprints`); any other
+            // block to place, like the earth that levelling fills hollows with, is drawn here.
+            WorkJob::Construct(p, _) => {
+                let cells = blueprint_cells.get_or_insert_with(|| buildings.iter().filter(|b| !b.complete).flat_map(|b| b.blocks.iter().map(|&(p, _)| p)).collect());
+                if !cells.contains(&p) {
+                    ghost(&mut rq, m, p);
+                }
+            }
             // Smiths at work show at the anvil.
             WorkJob::Smith(_) => {}
             WorkJob::Harvest(origin) => {

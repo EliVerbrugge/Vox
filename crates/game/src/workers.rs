@@ -193,6 +193,9 @@ pub struct Worker {
     /// until it takes a job elsewhere.
     #[serde(skip)]
     last_order: u32,
+    /// Ticks spent looking for work without being given any (see [`PATIENCE_TICKS`]).
+    #[serde(skip)]
+    idle_ticks: u32,
 }
 
 impl Worker {
@@ -211,6 +214,7 @@ impl Worker {
             calm: 0.0,
             last_hp: WORKER_HP,
             last_order: 0,
+            idle_ticks: 0,
         }
     }
 
@@ -234,6 +238,16 @@ const REACH_OVER_Y: f32 = 5.4;
 const REACH_Y: f32 = 3.4;
 /// A worker takes over a claimed dig block if it is at least this much closer than the claimer.
 const TAKEOVER_MARGIN: f32 = 6.0;
+/// Jobs this close to a job, in the same order, make up the work a worker there is part of.
+const CLUSTER_RADIUS: f32 = 8.0;
+/// Seconds an idle worker must save the cluster by walking over, or it stays out of the way.
+const DISPATCH_MARGIN: f32 = 1.0;
+/// Jobs an idle worker turns down as not worth the walk before it looks elsewhere.
+const MAX_DECLINES: usize = 3;
+/// A worker with nothing to do for this long (5 s) stops weighing the walk and takes the nearest
+/// job. The weighing assumes the workers beside a job get to it; if they don't (they're held up,
+/// or busy with something else), nobody must be left waiting for them for ever.
+const PATIENCE_TICKS: u32 = 150;
 pub const WORKER_HP: f32 = 10.0;
 pub const WORKER_HALF: Vec3 = Vec3::new(0.3, 0.6, 0.3);
 const START_WORKERS: usize = 6;
@@ -999,6 +1013,8 @@ pub(crate) fn worker_ai(
             *assigned.entry(w.last_order).or_default() += 1;
         }
     }
+    // Where this player's workers with nothing to do are standing (to leave a job to the nearest).
+    let idle_at: Vec<Vec3> = workers.iter().filter(|(w, _, _, _, _, o)| o.0 == player && w.task == Task::Idle && !w.sheltered && w.carrying.is_none()).map(|(_, b, ..)| b.position).collect();
     // Where each worker is, by agent id (to see who is nearer to a job).
     let positions: std::collections::BTreeMap<u64, Vec3> = workers.iter().map(|(_, b, _, _, id, _)| (id.0 as u64, b.position)).collect();
     // Which dig layers are open: worked out again only when jobs come or go.
@@ -1057,6 +1073,11 @@ pub(crate) fn worker_ai(
             w.sheltered = false;
             w.task = Task::Idle;
             ctx.fx.poof(body.aabb().center(), [0.95, 0.92, 0.8, 1.0]);
+        } else if w.task == Task::Recall {
+            // Recall cancelled while they were still on the way: back to work from where they
+            // stand, not into the keep first.
+            w.task = Task::Idle;
+            w.path.clear();
         }
 
         // --- Move along the current path. -------------------------------------------------
@@ -1143,6 +1164,8 @@ pub(crate) fn worker_ai(
                 }
                 let carrying = w.carrying;
                 let last_order = w.last_order;
+                w.idle_ticks = w.idle_ticks.saturating_add(1);
+                let patient = w.idle_ticks < PATIENCE_TICKS;
                 let big_board = jobs.board.len() > BACKOFF_ABOVE_JOBS;
                 let searched = carrying.is_none() && tick >= w.next_search && (!big_board || searches_left > 0);
                 if searched && big_board {
@@ -1177,8 +1200,23 @@ pub(crate) fn worker_ai(
                     None => {
                         // Workers on the order, not counting this one (it's free to choose again).
                         let on = |o: &crate::orders::Order| assigned.get(&o.id).copied().unwrap_or(0).saturating_sub(u32::from(o.id == last_order));
-                        let take = |o: &crate::orders::Order| {
-                            jobs.board.find_nearest_where(pos, tick, |j| j.group == o.id && job_ready(&j.data, j.group, &world, &reg, stock, &stored, dig_tops, &blocks))
+                        let ready = |j: &vs_jobs::Job<WorkJob>| job_ready(&j.data, j.group, &world, &reg, stock, &stored, dig_tops, &blocks);
+                        // The nearest job `accept` allows. With `costed`, one that workers already
+                        // beside it would finish sooner than this one can walk there is turned down
+                        // and the next nearest looked at (see `worth_sending`). Big boards skip the
+                        // check: it scans the board, and with that much work everyone is wanted.
+                        let pick = |accept: &dyn Fn(&vs_jobs::Job<WorkJob>) -> bool, costed: bool| -> Option<JobId> {
+                            let mut declined: Vec<JobId> = Vec::new();
+                            loop {
+                                let id = jobs.board.find_nearest_with_id(pos, tick, |id, j| !declined.contains(&id) && accept(j))?;
+                                if !costed || !patient || big_board || worth_sending(&jobs.board, id, pos, &idle_at, tick, &world, &reg) {
+                                    return Some(id);
+                                }
+                                declined.push(id);
+                                if declined.len() >= MAX_DECLINES {
+                                    return None;
+                                }
+                            }
                         };
                         let list = &ctx.priorities[player].list;
                         let short = |o: &&crate::orders::Order| on(o) < o.reserved.min(o.cap.unwrap_or(u32::MAX));
@@ -1186,13 +1224,13 @@ pub(crate) fn worker_ai(
                         // Strictly by priority: moving an order up in the panel moves workers to it.
                         // (A worker counts toward the order it's on until it takes a job elsewhere,
                         // so finishing a job doesn't make its order look short to everyone else.)
-                        list.iter().filter(short).find_map(take).or_else(|| list.iter().filter(below).find_map(take))
+                        // Workers the player reserved for an order go to it whatever the walk.
+                        list.iter()
+                            .filter(short)
+                            .find_map(|o| pick(&|j| j.group == o.id && ready(j), false))
+                            .or_else(|| list.iter().filter(below).find_map(|o| pick(&|j| j.group == o.id && ready(j), true)))
+                            .or_else(|| pick(&|j| !list.iter().any(|o| o.id == j.group) && ready(j), true))
                     }
-                        .or_else(|| {
-                            jobs.board.find_nearest_where(pos, tick, |j| {
-                                !ctx.priorities[player].contains(j.group) && job_ready(&j.data, j.group, &world, &reg, stock, &stored, dig_tops, &blocks)
-                            })
-                        }),
                 };
                 // Nothing free: a dig block holding up its layer, claimed by a worker much
                 // further away, is taken over by this nearer one (the other goes idle and finds
@@ -1236,6 +1274,7 @@ pub(crate) fn worker_ai(
                             }
                             *busy.entry(jobs.board.get(id).map_or(0, |j| j.group)).or_default() += 1;
                             start(w, task, path);
+                            w.idle_ticks = 0;
                             w.work_left = work_time(&data, &world, &reg);
                             w.dead_ends = 0;
                         }
@@ -1548,6 +1587,51 @@ fn job_ready(job: &WorkJob, group: u32, world: &VoxelWorld, reg: &BlockRegistry,
     }
 }
 
+/// Is it worth sending an idle worker at `from` to `id`, or would the workers already busy
+/// right beside it finish the job sooner than the walk takes?
+///
+/// The cluster is the jobs in the same order within [`CLUSTER_RADIUS`] of it: `backlog` seconds
+/// of work (jobs already claimed count in full), shared by the `n` workers already holding one
+/// of them. Alone they clear it in `backlog / n`. A helper arrives after `travel` seconds, by
+/// when they have done `n * travel` of it, and the rest is shared by `n + 1`. The helper goes
+/// only if that is sooner by [`DISPATCH_MARGIN`]: a second worker crossing the map for a block
+/// the first will reach in a moment is not, but joining a big dig always is. With nobody working
+/// near the job there is nothing to weigh, and the worker goes. (Before that, the job goes to
+/// whichever idle worker is nearest: see `idle` below.)
+fn worth_sending(board: &vs_jobs::JobBoard<WorkJob>, id: JobId, from: Vec3, idle: &[Vec3], tick: u64, world: &VoxelWorld, reg: &BlockRegistry) -> bool {
+    let Some(job) = board.get(id) else { return false };
+    // Another worker with nothing to do who is clearly nearer gets it: whichever idle worker the
+    // loop reaches first must not walk across the map for a job someone is standing beside.
+    let travel = from.distance(job.site) / SPEED;
+    if idle.iter().any(|p| p.distance(job.site) / SPEED + DISPATCH_MARGIN < travel) {
+        return false;
+    }
+    // (Hauling and smithing are about trips, not about who is already standing there.)
+    if !matches!(job.data, WorkJob::Dig(_) | WorkJob::Chop(_) | WorkJob::Build(..) | WorkJob::Construct(..) | WorkJob::Harvest(_)) {
+        return true;
+    }
+    let (mut workers, mut backlog) = (0u32, 0.0f32);
+    for (_, other) in board.iter() {
+        if other.group != job.group || other.site.distance_squared(job.site) > CLUSTER_RADIUS * CLUSTER_RADIUS {
+            continue;
+        }
+        let held = other.claimed_by.is_some();
+        // (A job set aside as unreachable isn't work anyone nearby is going to do.)
+        if !held && other.retry_at > tick {
+            continue;
+        }
+        backlog += work_time(&other.data, world, reg);
+        workers += u32::from(held);
+    }
+    if workers == 0 {
+        return true;
+    }
+    let n = workers as f32;
+    let alone = backlog / n;
+    let helped = travel + (backlog - n * travel).max(0.0) / (n + 1.0);
+    helped + DISPATCH_MARGIN < alone
+}
+
 fn work_time(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry) -> f32 {
     match *job {
         WorkJob::Dig(p) => 0.3 + 0.3 * reg.get(world.get(p)).hardness as f32,
@@ -1720,4 +1804,83 @@ pub fn door_pair(nav: &Navigation, at: IVec2, axis: Option<IVec2>) -> [IVec2; 2]
     let axis = axis.unwrap_or(if taller(at + IVec2::X) || taller(at - IVec2::X) { IVec2::X } else { IVec2::Y });
     let second = if taller(at + axis) { at - axis } else { at + axis };
     [at, second]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vs_jobs::JobBoard;
+
+    /// Three-second chop jobs at the given x positions (all in one order), the first `held` of
+    /// them already claimed by a worker each.
+    fn board(xs: &[f32], held: usize) -> (JobBoard<WorkJob>, Vec<JobId>) {
+        let mut b = JobBoard::default();
+        let ids: Vec<JobId> = xs.iter().enumerate().map(|(i, x)| b.post_in(1, WorkJob::Chop(i), Vec3::new(*x, 0.0, 0.0))).collect();
+        for (i, id) in ids.iter().take(held).enumerate() {
+            b.claim(*id, 100 + i as u64);
+        }
+        (b, ids)
+    }
+
+    fn worth(b: &JobBoard<WorkJob>, id: JobId, from_x: f32, idle: &[Vec3]) -> bool {
+        worth_sending(b, id, Vec3::new(from_x, 0.0, 0.0), idle, 0, &VoxelWorld::new(), &BlockRegistry::new())
+    }
+
+    #[test]
+    fn nobody_is_sent_across_the_map_for_a_job_a_busy_neighbour_reaches_in_a_moment() {
+        // One worker chopping at x=0 (3 s), a second tree six blocks on. A worker 30 blocks away
+        // would need over 7 s to get there: the first is done long before.
+        let (b, ids) = board(&[0.0, 6.0], 1);
+        assert!(!worth(&b, ids[1], 30.0, &[]), "far away: leave it to the worker beside it");
+        // Standing right there, helping is quicker than waiting.
+        assert!(worth(&b, ids[1], 6.0, &[]), "beside the job: take it");
+    }
+
+    #[test]
+    fn a_worker_a_short_walk_away_joins_in_when_that_saves_time() {
+        // Two workers chopping (6 s of work between them left to share with a third) and a
+        // third tree: a worker 8 blocks away (2 s of walking) is worth sending.
+        let (b, ids) = board(&[0.0, 1.0, 4.0, 5.0], 2);
+        assert!(worth(&b, ids[2], 12.0, &[]));
+        assert!(!worth(&b, ids[2], 200.0, &[]), "but not from the other side of the map");
+    }
+
+    #[test]
+    fn a_big_job_draws_in_workers_from_far_away() {
+        // Forty trees in a clump with one worker on them: 120 s of work for one, so even a
+        // 30-block walk (7 s) halves the time left.
+        let xs: Vec<f32> = (0..40).map(|i| (i % 8) as f32).collect();
+        let (b, ids) = board(&xs, 1);
+        assert!(worth(&b, ids[10], 40.0, &[]));
+    }
+
+    #[test]
+    fn with_nobody_working_near_a_job_there_is_nothing_to_weigh() {
+        let (b, ids) = board(&[0.0, 100.0], 1);
+        // The job at x=100 has no worker within the cluster radius: go, however far.
+        assert!(worth(&b, ids[1], 500.0, &[]));
+    }
+
+    #[test]
+    fn a_clearly_nearer_idle_worker_gets_the_job() {
+        let (b, ids) = board(&[50.0], 0);
+        let near = Vec3::new(48.0, 0.0, 0.0);
+        assert!(!worth(&b, ids[0], 0.0, &[near]), "someone is standing beside it");
+        assert!(worth(&b, ids[0], 48.0, &[near, Vec3::new(0.0, 0.0, 0.0)]), "the nearest one goes");
+        // About as near as each other: no reason to hold anyone back.
+        assert!(worth(&b, ids[0], 40.0, &[Vec3::new(40.5, 0.0, 0.0)]));
+    }
+
+    #[test]
+    fn hauling_is_not_weighed_against_workers_beside_it_but_still_goes_to_the_nearest_idle_one() {
+        let mut b = JobBoard::default();
+        let id = b.post_in(1, WorkJob::Supply(NetId(1), crate::resources::WOOD, 5), Vec3::ZERO);
+        // A busy worker right at the store makes no difference to a haul...
+        b.post_in(1, WorkJob::Chop(0), Vec3::ZERO);
+        let chop = b.iter().map(|(i, _)| i).nth(1).unwrap();
+        b.claim(chop, 7);
+        assert!(worth(&b, id, 300.0, &[]));
+        // ...but an idle worker standing there gets it.
+        assert!(!worth(&b, id, 300.0, &[Vec3::ZERO]));
+    }
 }

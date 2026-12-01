@@ -17,44 +17,129 @@ use vs_game::commands::{CommandQueue, PlayerCommand};
 use vs_game::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
 /// Clients report a state hash this often (ticks).
 pub const HASH_EVERY: u64 = 30;
+/// Most players in one match (the world is built for up to this many keeps).
+pub const MAX_PLAYERS: u8 = 8;
+/// Longest player or lobby name the server keeps.
+pub const MAX_NAME: usize = 24;
 
+/// A player's number in a started match: 0, 1, 2, … in the order they joined the lobby.
 pub type PlayerId = u8;
 
+/// Fewest players a match can start with: a last-keep-standing game needs someone to beat.
+pub fn min_players(mode: vs_game::maps::MatchMode) -> u8 {
+    match mode {
+        vs_game::maps::MatchMode::LastKeepStanding => 2,
+        _ => 1,
+    }
+}
+
+/// How a client moves through the server: it connects and says [`ClientMsg::Hello`], browses
+/// lobbies, creates or joins one, and the lobby's host starts the match. From then on the
+/// lobby is a lockstep room: the server sends turns and the client sends commands and hashes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ClientMsg {
-    /// First message after connecting. `mode`: how this player would like the match won (the
-    /// first to join picks, unless the server was started with a fixed mode).
-    Hello {
-        protocol: u32,
-        version: String,
-        #[serde(default)]
-        mode: Option<vs_game::maps::MatchMode>,
-    },
+    /// First message after connecting.
+    Hello { protocol: u32, version: String },
+    /// Ask for the open public lobbies (answered with [`ServerMsg::Lobbies`]).
+    ListLobbies,
+    /// Open a lobby and become its host. `private`: only joinable by its code.
+    CreateLobby { name: String, player: String, max_players: u8, mode: vs_game::maps::MatchMode, private: bool },
+    /// Join a lobby by its code.
+    JoinLobby { code: String, player: String },
+    /// Leave the lobby (or the match). The next player in the lobby becomes host.
+    LeaveLobby,
+    /// The host starts the match with everyone who is in the lobby.
+    StartGame,
     /// Commands the player issued; the server puts them in its next turn.
     Commands(Vec<PlayerCommand>),
     /// The simulation's state hash after `tick`.
     Hash { tick: u64, hash: u64 },
 }
 
+/// One open lobby in the list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LobbyInfo {
+    pub code: String,
+    pub name: String,
+    pub host: String,
+    pub players: u8,
+    pub max_players: u8,
+    pub mode: vs_game::maps::MatchMode,
+}
+
+/// The lobby you are in, as you see it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LobbyView {
+    pub code: String,
+    pub name: String,
+    pub private: bool,
+    pub mode: vs_game::maps::MatchMode,
+    pub max_players: u8,
+    /// Names, in join order; the first is the host.
+    pub players: Vec<String>,
+    /// Your place in `players`.
+    pub you: u8,
+    /// The match can start with this many players.
+    pub min_to_start: u8,
+}
+
+/// What a client shows of the lobby side of the connection: the open lobbies, the lobby it is
+/// in (if any) and the last thing the server said about a request that didn't work. The
+/// simulation worker keeps it and hands it to the page as JSON.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LobbyUi {
+    /// The server has sent its first list: the connection works and the lobby screens can show.
+    /// (Without it an empty first list would look like "nothing changed".)
+    pub ready: bool,
+    pub lobbies: Vec<LobbyInfo>,
+    pub lobby: Option<LobbyView>,
+    pub notice: String,
+}
+
+impl LobbyUi {
+    /// Take in a server message. True if what's shown changed.
+    pub fn apply(&mut self, msg: &ServerMsg) -> bool {
+        let before = self.clone();
+        match msg {
+            ServerMsg::Lobbies(list) => {
+                self.lobbies = list.clone();
+                self.ready = true;
+            }
+            ServerMsg::Lobby(view) => {
+                self.lobby = Some(view.clone());
+                self.notice.clear();
+            }
+            ServerMsg::Left => self.lobby = None,
+            ServerMsg::Notice(why) => self.notice = why.clone(),
+            _ => {}
+        }
+        *self != before
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMsg {
-    /// Accepted; the game starts when `needed` players are connected.
-    Welcome { player: PlayerId, connected: u8, needed: u8 },
-    /// Someone joined or left the lobby.
-    Lobby { connected: u8, needed: u8 },
-    /// Build this game; turns follow.
-    Start { config: ConfigWire, players: u8, turn_ticks: u32 },
+    /// The open public lobbies.
+    Lobbies(Vec<LobbyInfo>),
+    /// You are in this lobby; sent again whenever it changes.
+    Lobby(LobbyView),
+    /// You are no longer in a lobby.
+    Left,
+    /// Build this game as player `player`; turns follow.
+    Start { config: ConfigWire, players: u8, player: PlayerId, turn_ticks: u32 },
     /// Run these commands, then `turn_ticks` ticks. Turns arrive in order, starting at 0.
     Turn { n: u32, cmds: Vec<(PlayerId, PlayerCommand)> },
     /// Clients disagreed about the state after `tick`.
     Desync { tick: u64, hashes: Vec<(PlayerId, u64)> },
-    /// Not accepted (wrong version, game full, …).
+    /// A request that couldn't be done (lobby full, no such code, …); the connection stays.
+    Notice(String),
+    /// Not accepted (wrong version, server full, …); the server closes the connection.
     Refused(String),
 }
 
@@ -148,5 +233,19 @@ impl Lockstep {
     /// State hashes computed since the last call, to send to the server.
     pub fn outgoing_hashes(&mut self) -> Vec<ClientMsg> {
         std::mem::take(&mut self.hashes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_lobby_list_counts_as_a_change_even_when_it_is_empty() {
+        let mut ui = LobbyUi::default();
+        assert!(ui.apply(&ServerMsg::Lobbies(vec![])), "an empty first list still means \"connected\"");
+        assert!(!ui.apply(&ServerMsg::Lobbies(vec![])), "the same list again changes nothing");
+        assert!(ui.apply(&ServerMsg::Notice("no".into())));
+        assert!(!ui.apply(&ServerMsg::Turn { n: 0, cmds: vec![] }), "game messages aren't lobby state");
     }
 }

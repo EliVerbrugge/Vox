@@ -7,6 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 use vs_core::glam::IVec2;
 use vs_game::commands::{CommandQueue, DesignationKind, PlayerCommand};
+use vs_game::maps::MatchMode;
 use vs_net_protocol::{ClientMsg, Lockstep, PROTOCOL, ServerMsg, decode, encode, version};
 
 /// Tests that time how the clients keep pace run one at a time: sharing the machine with another
@@ -23,16 +24,70 @@ fn small_world() -> vs_game::maps::WorldSettings {
     vs_game::maps::WorldSettings { half_chunks: 6, river_x: 60.0, river_amplitude: 18.0, river_wavelength: 240.0, spawn_radius: 100.0, extra_rivers: 1, ..Default::default() }
 }
 
-async fn start_server(players: u8, turn_ms: u64) -> String {
-    start_server_with(players, turn_ms, vs_game::maps::GameConfig { world: small_world(), ..Default::default() }).await
+async fn start_server(turn_ms: u64) -> String {
+    start_server_with(turn_ms, vs_game::maps::GameConfig { world: small_world(), ..Default::default() }).await
 }
 
-async fn start_server_with(players: u8, turn_ms: u64, config: vs_game::maps::GameConfig) -> String {
+async fn start_server_with(turn_ms: u64, config: vs_game::maps::GameConfig) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let config = (&config).into();
-    tokio::spawn(vs_server::serve(listener, vs_server::Options { players, turn_ms, config, static_dir: None, host_picks_mode: true }));
+    let mut options = vs_server::Options::new((&config).into());
+    options.turn_ms = turn_ms;
+    tokio::spawn(vs_server::serve(listener, options));
     format!("ws://{addr}/ws")
+}
+
+type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn say(ws: &mut Socket, msg: &ClientMsg) {
+    ws.send(Message::Text(encode(msg).into())).await.unwrap();
+}
+
+/// How a test client gets into a match: one hosts a lobby and starts it once enough players have
+/// joined; the others find it in the list and join.
+#[derive(Clone, Copy)]
+enum Role {
+    Host { players: u8, mode: MatchMode },
+    Guest,
+}
+
+/// Walks the lobby part of a client's connection, one server message at a time.
+struct Lobbying {
+    role: Role,
+    name: String,
+    asked: bool,
+    started: bool,
+}
+
+impl Lobbying {
+    fn new(role: Role, name: &str) -> Self {
+        Self { role, name: name.into(), asked: false, started: false }
+    }
+
+    async fn on(&mut self, ws: &mut Socket, msg: &ServerMsg) {
+        match (self.role, msg) {
+            (Role::Host { players, mode }, ServerMsg::Lobbies(_)) if !self.asked => {
+                self.asked = true;
+                say(ws, &ClientMsg::CreateLobby { name: String::new(), player: self.name.clone(), max_players: players, mode, private: false }).await;
+            }
+            (Role::Host { players, .. }, ServerMsg::Lobby(view)) if view.players.len() >= players as usize && !self.started => {
+                self.started = true;
+                say(ws, &ClientMsg::StartGame).await;
+            }
+            (Role::Guest, ServerMsg::Lobbies(list)) if !self.started => match list.first() {
+                Some(lobby) => {
+                    self.started = true;
+                    say(ws, &ClientMsg::JoinLobby { code: lobby.code.clone(), player: self.name.clone() }).await;
+                }
+                None => {
+                    // The host hasn't opened it yet.
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    say(ws, &ClientMsg::ListLobbies).await;
+                }
+            },
+            _ => {}
+        }
+    }
 }
 
 #[derive(Default)]
@@ -51,24 +106,27 @@ struct Report {
 
 /// Play until `turns` turns have run. `script`: commands to issue at given turns. `nap`: stop
 /// reading for a while at this turn (a throttled background tab).
-async fn client(url: String, turns: u32, script: Vec<(u32, PlayerCommand)>, nap: Option<(u32, Duration)>, report: Arc<Mutex<Report>>) {
+async fn client(url: String, role: Role, turns: u32, script: Vec<(u32, PlayerCommand)>, nap: Option<(u32, Duration)>, report: Arc<Mutex<Report>>) {
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.expect("connect");
-    ws.send(Message::Text(encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version(), mode: None }).into())).await.unwrap();
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    let mut lobbying = Lobbying::new(role, "tester");
     let mut app = None;
     let mut lock = Lockstep::default();
     let mut script = script.into_iter().peekable();
     let mut napped = false;
     while let Some(Ok(msg)) = ws.next().await {
         let Message::Text(text) = msg else { continue };
-        match decode::<ServerMsg>(&text).unwrap() {
-            ServerMsg::Welcome { player, .. } => report.lock().unwrap().me = player as usize,
-            ServerMsg::Start { config, turn_ticks, .. } => {
-                app = Some(vs_game::build_app_with(&config.to_config().unwrap()));
+        let msg = decode::<ServerMsg>(&text).unwrap();
+        lobbying.on(&mut ws, &msg).await;
+        match msg {
+            ServerMsg::Start { config, turn_ticks, player, .. } => {
+                report.lock().unwrap().me = player as usize;
+                app = Some(vs_game::build_app_as(&config.to_config().unwrap(), vs_game::players::PlayerId(player)));
                 lock = Lockstep::new(turn_ticks);
             }
             ServerMsg::Turn { n, cmds } => lock.push_turn(n, cmds),
             ServerMsg::Desync { .. } => report.lock().unwrap().desyncs += 1,
-            ServerMsg::Refused(why) => panic!("refused: {why}"),
+            ServerMsg::Refused(why) | ServerMsg::Notice(why) => panic!("refused: {why}"),
             _ => {}
         }
         let Some(app) = app.as_mut() else { continue };
@@ -106,6 +164,10 @@ async fn client(url: String, turns: u32, script: Vec<(u32, PlayerCommand)>, nap:
     }
 }
 
+fn host(players: u8) -> Role {
+    Role::Host { players, mode: MatchMode::Survival }
+}
+
 fn script() -> Vec<(u32, PlayerCommand)> {
     vec![
         (5, PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-40, -40), max: IVec2::new(30, 30) }),
@@ -119,12 +181,12 @@ fn script() -> Vec<(u32, PlayerCommand)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_clients_stay_in_lockstep() {
     let _one_at_a_time = timed().await;
-    let url = start_server(2, 3).await;
+    let url = start_server(3).await;
     let (a, b) = (Arc::new(Mutex::new(Report::default())), Arc::new(Mutex::new(Report::default())));
     const TURNS: u32 = 900; // one minute of game time
     // One client gives the orders; the other trains two workers. Both must end in the same state.
-    let ta = tokio::spawn(client(url.clone(), TURNS, script(), None, a.clone()));
-    let tb = tokio::spawn(client(url, TURNS, vec![(150, PlayerCommand::TrainWorker), (160, PlayerCommand::TrainWorker)], None, b.clone()));
+    let ta = tokio::spawn(client(url.clone(), host(2), TURNS, script(), None, a.clone()));
+    let tb = tokio::spawn(client(url, Role::Guest, TURNS, vec![(150, PlayerCommand::TrainWorker), (160, PlayerCommand::TrainWorker)], None, b.clone()));
     tokio::time::timeout(Duration::from_secs(120), async {
         ta.await.unwrap();
         tb.await.unwrap();
@@ -151,12 +213,12 @@ async fn two_clients_stay_in_lockstep() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stalled_client_does_not_stall_the_other() {
     let _one_at_a_time = timed().await;
-    let url = start_server(2, 5).await;
+    let url = start_server(5).await;
     let (a, b) = (Arc::new(Mutex::new(Report::default())), Arc::new(Mutex::new(Report::default())));
     let nap = Duration::from_millis(1500);
-    let ta = tokio::spawn(client(url.clone(), 700, script(), None, a.clone()));
+    let ta = tokio::spawn(client(url.clone(), host(2), 700, script(), None, a.clone()));
     // Player 2's tab goes to sleep for 1.5 s at turn 100, then catches up.
-    let tb = tokio::spawn(client(url, 700, vec![], Some((100, nap)), b.clone()));
+    let tb = tokio::spawn(client(url, Role::Guest, 700, vec![], Some((100, nap)), b.clone()));
     tokio::time::timeout(Duration::from_secs(120), async {
         ta.await.unwrap();
         tb.await.unwrap();
@@ -185,11 +247,55 @@ async fn a_stalled_client_does_not_stall_the_other() {
     assert_eq!(a.desyncs + b.desyncs, 0);
 }
 
+/// Two lobbies on one server, each its own match with its own turns and orders. Once the first
+/// is running it's off the list, so the second pair's guest finds only their host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_matches_run_side_by_side() {
+    let _one_at_a_time = timed().await;
+    let url = start_server(3).await;
+    let reports: Vec<_> = (0..4).map(|_| Arc::new(Mutex::new(Report::default()))).collect();
+    const TURNS: u32 = 300;
+    // Match one: orders and a worker. Match two: nobody does anything.
+    let one = [
+        tokio::spawn(client(url.clone(), host(2), TURNS, script(), None, reports[0].clone())),
+        tokio::spawn(client(url.clone(), Role::Guest, TURNS, vec![(50, PlayerCommand::TrainWorker)], None, reports[1].clone())),
+    ];
+    // Wait until the first match is on its way before opening the second.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while reports[0].lock().unwrap().progress.is_empty() || reports[1].lock().unwrap().progress.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the first match started");
+    let two = [
+        tokio::spawn(client(url.clone(), host(2), TURNS, vec![], None, reports[2].clone())),
+        tokio::spawn(client(url, Role::Guest, TURNS, vec![], None, reports[3].clone())),
+    ];
+    tokio::time::timeout(Duration::from_secs(120), async {
+        for t in one.into_iter().chain(two) {
+            t.await.unwrap();
+        }
+    })
+    .await
+    .expect("finished in time");
+    let r: Vec<_> = reports.iter().map(|r| std::mem::take(&mut *r.lock().unwrap())).collect();
+    for (a, b) in [(&r[0], &r[1]), (&r[2], &r[3])] {
+        let n = a.hashes.len().min(b.hashes.len());
+        assert!(n >= 10, "hashes compared: {n}");
+        assert_eq!(a.hashes[..n], b.hashes[..n], "a match's players computed the same states");
+        assert_eq!(a.desyncs + b.desyncs, 0);
+        assert_ne!(a.me, b.me);
+    }
+    // They really are different games: one had orders, the other none.
+    assert_ne!(r[0].hashes[..10], r[2].hashes[..10]);
+}
+
 #[tokio::test]
 async fn wrong_versions_are_refused() {
-    let url = start_server(2, 50).await;
+    let url = start_server(50).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    ws.send(Message::Text(encode(&ClientMsg::Hello { protocol: PROTOCOL, version: "0.0.1".into(), mode: None }).into())).await.unwrap();
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: "0.0.1".into() }).await;
     let Some(Ok(Message::Text(t))) = ws.next().await else { panic!("no reply") };
     assert!(matches!(decode::<ServerMsg>(&t).unwrap(), ServerMsg::Refused(_)));
 }
@@ -207,22 +313,25 @@ struct BotReport {
 
 /// A bot player: builds two bolt turrets beside its own keep, calls its own wave, and plays
 /// until the match is decided (or `turns` run out).
-async fn bot(url: String, turns: u32, report: Arc<Mutex<BotReport>>) {
+async fn bot(url: String, role: Role, turns: u32, report: Arc<Mutex<BotReport>>) {
     use vs_game::players::{PerPlayer, PlayerId};
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.expect("connect");
-    ws.send(Message::Text(encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version(), mode: None }).into())).await.unwrap();
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    let mut lobbying = Lobbying::new(role, "bot");
     let (mut app, mut lock, mut me, mut ordered) = (None, Lockstep::default(), 0u8, false);
     while let Some(Ok(msg)) = ws.next().await {
         let Message::Text(text) = msg else { continue };
-        match decode::<ServerMsg>(&text).unwrap() {
-            ServerMsg::Welcome { player, .. } => me = player,
-            ServerMsg::Start { config, turn_ticks, .. } => {
+        let msg = decode::<ServerMsg>(&text).unwrap();
+        lobbying.on(&mut ws, &msg).await;
+        match msg {
+            ServerMsg::Start { config, turn_ticks, player, .. } => {
+                me = player;
                 app = Some(vs_game::build_app_as(&config.to_config().unwrap(), PlayerId(me)));
                 lock = Lockstep::new(turn_ticks);
             }
             ServerMsg::Turn { n, cmds } => lock.push_turn(n, cmds),
             ServerMsg::Desync { .. } => report.lock().unwrap().desyncs += 1,
-            ServerMsg::Refused(why) => panic!("refused: {why}"),
+            ServerMsg::Refused(why) | ServerMsg::Notice(why) => panic!("refused: {why}"),
             _ => {}
         }
         let Some(app) = app.as_mut() else { continue };
@@ -270,12 +379,12 @@ async fn four_bots_survive_their_own_waves_together() {
         players: 4,
         world: vs_game::maps::WorldSettings { half_chunks: 9, river_x: 90.0, river_amplitude: 25.0, river_wavelength: 360.0, spawn_radius: 120.0, extra_rivers: 1, ..Default::default() },
         enemies: vs_game::maps::EnemySettings { first_wave: 2, health: 3.0, ..Default::default() },
-        mode: vs_game::maps::MatchMode::Coop { waves: 1 },
         ..Default::default()
     };
-    let url = start_server_with(4, 3, config).await;
+    let url = start_server_with(3, config).await;
     let reports: Vec<_> = (0..4).map(|_| Arc::new(Mutex::new(BotReport::default()))).collect();
-    let bots: Vec<_> = reports.iter().map(|r| tokio::spawn(bot(url.clone(), 6000, r.clone()))).collect();
+    let roles = [Role::Host { players: 4, mode: MatchMode::Coop { waves: 1 } }, Role::Guest, Role::Guest, Role::Guest];
+    let bots: Vec<_> = reports.iter().zip(roles).map(|(r, role)| tokio::spawn(bot(url.clone(), role, 6000, r.clone()))).collect();
     tokio::time::timeout(Duration::from_secs(300), async {
         for b in bots {
             b.await.unwrap();

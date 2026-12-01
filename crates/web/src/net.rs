@@ -1,6 +1,7 @@
 //! Multiplayer client: a WebSocket to the lockstep server (`vs-server`).
 //!
-//! `?mode=mp` connects to `ws://<this host>:9000/ws`; `&server=ws://…` picks another server.
+//! `?mode=mp` connects to `wss://<this host>/ws` when the page is on HTTPS (a reverse proxy in
+//! front of the server) and to `ws://<this host>:9000/ws` otherwise; `&server=ws://…` picks another.
 //! The server is the clock: the game only advances when its turns arrive, and local commands
 //! go to the server instead of straight into the game (see [`vs_net_protocol::Lockstep`]).
 
@@ -8,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use vs_net_protocol::{ClientMsg, Lockstep, PROTOCOL, ServerMsg, decode, encode, version};
+use vs_net_protocol::{ClientMsg, LobbyUi, Lockstep, PROTOCOL, ServerMsg, decode, encode, version};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::{MessageEvent, WebSocket};
@@ -19,6 +20,8 @@ pub struct NetSession {
     open: Rc<Cell<bool>>,
     closed: Rc<Cell<bool>>,
     pub lock: Lockstep,
+    /// The lobby side: open lobbies, the one we're in, the server's last notice.
+    pub lobby: LobbyUi,
     pub started: bool,
     pub player: u8,
     /// What to tell the player about the connection.
@@ -35,19 +38,22 @@ pub fn server_url() -> Option<String> {
     if params.get("mode").as_deref() != Some("mp") {
         return None;
     }
-    let host = w.location().hostname().ok().filter(|h| !h.is_empty()).unwrap_or_else(|| "127.0.0.1".into());
-    let url = params.get("server").unwrap_or_else(|| format!("ws://{host}:9000/ws"));
-    // How this player would like the match won rides along (`&match=coop:10`): the server
-    // ignores the query, the client sends it in its hello.
-    Some(match params.get("match") {
-        Some(m) if vs_game::maps::MatchMode::parse(&m).is_some() => format!("{url}?match={m}"),
-        _ => url,
-    })
+    if let Some(url) = params.get("server") {
+        return Some(url);
+    }
+    let location = w.location();
+    // Served over HTTPS the page can only open a secure socket, and the server sits behind the
+    // same host's proxy; in development the server listens on its own port.
+    if location.protocol().ok().as_deref() == Some("https:") {
+        let host = location.host().ok().filter(|h| !h.is_empty())?;
+        return Some(format!("wss://{host}/ws"));
+    }
+    let host = location.hostname().ok().filter(|h| !h.is_empty()).unwrap_or_else(|| "127.0.0.1".into());
+    Some(format!("ws://{host}:9000/ws"))
 }
 
 impl NetSession {
     pub fn connect(url: &str) -> Result<Self, String> {
-        let mode = url.split_once("?match=").and_then(|(_, m)| vs_game::maps::MatchMode::parse(m));
         let ws = WebSocket::new(url).map_err(|e| format!("can't open {url}: {e:?}"))?;
         let inbox: Rc<RefCell<VecDeque<ServerMsg>>> = Rc::default();
         let (open, closed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
@@ -70,7 +76,7 @@ impl NetSession {
             let ws2 = ws.clone();
             let on_open = Closure::<dyn FnMut()>::new(move || {
                 open.set(true);
-                let _ = ws2.send_with_str(&encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version(), mode }));
+                let _ = ws2.send_with_str(&encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version() }));
             });
             ws.set_onopen(Some(on_open.as_ref().unchecked_ref()));
             on_open.forget();
@@ -87,6 +93,7 @@ impl NetSession {
             open,
             closed,
             lock: Lockstep::default(),
+            lobby: LobbyUi::default(),
             started: false,
             player: 0,
             status: format!("Connecting to {url}…"),

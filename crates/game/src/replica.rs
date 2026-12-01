@@ -342,8 +342,11 @@ pub enum ToSim {
     Paused(bool),
     /// Write a save game and send it back.
     Save,
-    /// Join the lockstep server at this address (the server starts the game).
+    /// Join the lockstep server at this address (lobbies, then the host starts the game).
     Multiplayer(String),
+    /// A lobby request for the server, as a JSON `ClientMsg` (this crate doesn't know the
+    /// protocol; the worker does).
+    Lobby(String),
     /// Where the camera looks: chunks near it are meshed first.
     Focus(Vec3),
 }
@@ -361,6 +364,8 @@ pub enum FromSim {
     World(Box<WorldSnapshot>),
     /// Something to tell the player (connection state, problems).
     Status(String),
+    /// The lobby side of the server connection changed: a JSON `LobbyUi`.
+    Lobby(String),
     Failed(String),
     /// How the worker is doing, averaged over the last second: ms per tick simulating and
     /// capturing frames, and KB of frame data sent per tick.
@@ -475,6 +480,7 @@ impl SimCore {
             ToSim::Paused(p) => self.paused = p,
             ToSim::Save => return self.app.as_mut().map(|app| FromSim::Saved(crate::save::to_json(&mut app.world))),
             ToSim::Multiplayer(_) => return Some(FromSim::Failed("multiplayer needs a network host".into())),
+            ToSim::Lobby(_) => {}
             ToSim::Focus(f) => self.remesher.set_focus(f),
         }
         None
