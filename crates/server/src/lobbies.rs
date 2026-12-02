@@ -20,11 +20,13 @@ pub struct Lobbies {
     base: ConfigWire,
     max_lobbies: usize,
     rng: u64,
+    /// Milliseconds a turn takes (the server's clock).
+    pub turn_ms: u64,
 }
 
 impl Lobbies {
     pub fn new(base: ConfigWire, max_lobbies: usize, seed: u64) -> Self {
-        Self { rooms: BTreeMap::new(), in_room: BTreeMap::new(), base, max_lobbies, rng: seed | 1 }
+        Self { rooms: BTreeMap::new(), in_room: BTreeMap::new(), base, max_lobbies, rng: seed | 1, turn_ms: vs_net_protocol::TURN_MS }
     }
 
     pub fn len(&self) -> usize {
@@ -89,7 +91,8 @@ impl Lobbies {
                     return Self::notice(conn, "the server has no room for another lobby right now");
                 }
                 let code = self.new_code();
-                let room = Room::new(code.clone(), (conn, &player), &name, max_players, mode, private, &self.base);
+                let mut room = Room::new(code.clone(), (conn, &player), &name, max_players, mode, private, &self.base);
+                room.turn_ms = self.turn_ms;
                 let out = room.announce();
                 log::info!("lobby {code} opened ({} open)", self.rooms.len() + 1);
                 self.rooms.insert(code.clone(), room);
@@ -159,7 +162,7 @@ impl Lobbies {
                     Err(why) => vec![Out::one(conn, ServerMsg::RejoinFailed(why))],
                 }
             }
-            msg @ (ClientMsg::Commands(_) | ClientMsg::Hash { .. } | ClientMsg::Snapshot { .. }) => match self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) {
+            msg @ (ClientMsg::Commands { .. } | ClientMsg::Pong(_) | ClientMsg::Hash { .. } | ClientMsg::Snapshot { .. }) => match self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) {
                 Some(room) => room.message(conn, msg),
                 None => vec![],
             },
@@ -192,6 +195,7 @@ impl Lobbies {
             .flat_map(|r| {
                 let mut out = r.clock();
                 out.extend(r.next_turn());
+                out.extend(r.pings());
                 out
             })
             .collect()
@@ -278,7 +282,7 @@ mod tests {
     #[test]
     fn messages_from_outside_a_match_do_nothing() {
         let mut l = lobbies(2);
-        assert!(l.handle(1, ClientMsg::Commands(vec![])).is_empty());
+        assert!(l.handle(1, ClientMsg::Commands { turn: 0, cmds: vec![] }).is_empty());
         assert!(notice(&l.handle(1, ClientMsg::StartGame)).unwrap().contains("not in a lobby"));
         assert!(l.handle(1, ClientMsg::LeaveLobby).is_empty());
     }

@@ -381,7 +381,9 @@ pub enum FromSim {
     Failed(String),
     /// How the worker is doing, averaged over the last second: ms per tick simulating and
     /// capturing frames, and KB of frame data sent per tick.
-    Perf { tick_ms: f32, capture_ms: f32, frame_kb: f32 },
+    /// `busy`: share of the last second the worker spent working (ticks, frames, meshing);
+    /// `mesh_ms`: of which meshing; `ticks`: ticks run.
+    Perf { tick_ms: f32, capture_ms: f32, frame_kb: f32, busy: f32, mesh_ms: f32, ticks: u32 },
     /// Chunk meshes made for the drawing side (see [`RemoteMesh`]).
     Meshes(Vec<RemoteMesh>),
 }

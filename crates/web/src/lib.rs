@@ -58,7 +58,13 @@ struct State {
     last_materials: String,
     last_trades: String,
     /// The simulation worker's latest timings (ms per tick, ms capturing, KB per frame).
-    sim_perf: Option<(f32, f32, f32)>,
+    sim_perf: Option<SimPerf>,
+    /// The performance overlay is showing (F3, or the graphics dialog).
+    show_perf: bool,
+    /// Frames handed to the GPU that it hasn't finished.
+    gpu_queued: u64,
+    /// How long the GPU takes to finish a frame after it's handed over (ms, smoothed).
+    gpu_ms: f32,
     /// Camera focus last sent to the simulation worker (for its meshing order).
     sent_focus: Option<vs_core::glam::Vec3>,
     /// The map list was opened for a creative game.
@@ -546,6 +552,18 @@ impl State {
         self.show(menus::Screen::None);
     }
 
+    /// Show or hide the performance overlay (remembered).
+    fn set_show_perf(&mut self, on: bool) {
+        self.show_perf = on;
+        store_flag(PERF_KEY, on);
+        if let Some(body) = doc().and_then(|d| d.body()) {
+            let _ = body.class_list().toggle_with_force("perf", on);
+        }
+        if let Some(c) = element("gfx-perf").and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+            c.set_checked(on);
+        }
+    }
+
     /// Use (and remember) these graphics settings.
     fn set_graphics(&mut self, g: graphics::Graphics) {
         self.graphics = g;
@@ -858,6 +876,7 @@ async fn run() -> Result<(), String> {
 
     let mut renderer = Renderer::new(wgpu::SurfaceTarget::Canvas(canvas.clone()), w, h).await?;
     renderer.set_quality(gfx.quality());
+    renderer.set_clock(now);
     // `?mode=survival[&map=N]` jumps straight into a game; otherwise the menu shows over a
     // paused world.
     let shortcut = menus::url_shortcut();
@@ -898,6 +917,9 @@ async fn run() -> Result<(), String> {
         last_materials: String::new(),
         last_trades: String::new(),
         sim_perf: None,
+        show_perf: load_flag(PERF_KEY),
+        gpu_queued: 0,
+        gpu_ms: 0.0,
         sent_focus: None,
         creative_pick: false,
         me: std::rc::Weak::new(),
@@ -1049,6 +1071,13 @@ fn frame(s: &mut State) {
         }
     }
     s.renderer.render(&mut s.app.world.resource_mut::<RenderQueue>());
+    // GPU lag: how long after each frame is handed over the GPU reports it finished, and how
+    // many frames it still has to finish.
+    for ms in s.renderer.take_gpu_times() {
+        s.gpu_ms += (ms - s.gpu_ms) * 0.1;
+    }
+    let (submitted, done) = s.renderer.gpu_frames();
+    s.gpu_queued = submitted.saturating_sub(done);
 
     if s.multiplayer && s.app.world.resource::<SimControl>().restart_requested {
         // Everyone shares one game: restarting it alone would split from the others.
@@ -1461,19 +1490,9 @@ fn frame(s: &mut State) {
             }
             s.last_materials = materials;
         }
-        set_text(
-            "hud-perf",
-            &format!(
-                "{:.0} fps ({:.1} ms cpu) · {} draws · {} inst · {}k tris · {} meshes{}",
-                s.fps,
-                s.frame_cpu,
-                st.draw_calls,
-                st.instances,
-                st.triangles / 1000,
-                st.meshes,
-                s.sim_perf.map_or(String::new(), |(t, c, kb)| format!(" · sim {t:.2} ms/tick + {c:.2} ms frame ({kb:.1} KB)"))
-            ),
-        );
+        if s.show_perf {
+            set_text("hud-perf", &perf_text(s, &st));
+        }
         let tool = hud.tool;
         if s.last_tool != Some(tool) {
             s.last_tool = Some(tool);
@@ -1537,6 +1556,100 @@ fn place_banner() {
         let _ = style.remove_property("top");
         let _ = style.remove_property("left");
     }
+}
+
+/// The simulation worker's timings over its last second.
+#[derive(Clone, Copy)]
+struct SimPerf {
+    tick_ms: f32,
+    capture_ms: f32,
+    frame_kb: f32,
+    busy: f32,
+    mesh_ms: f32,
+    ticks: u32,
+}
+
+/// Whether the performance overlay shows (local storage).
+const PERF_KEY: &str = "voxel-siege.perf";
+
+fn load_flag(key: &str) -> bool {
+    web_sys::window().and_then(|w| w.local_storage().ok().flatten()).and_then(|s| s.get_item(key).ok().flatten()).is_some_and(|v| v == "1")
+}
+
+fn store_flag(key: &str, on: bool) {
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = s.set_item(key, if on { "1" } else { "0" });
+    }
+}
+
+/// The performance overlay: the page, the GPU, drawing, the simulation worker, the network,
+/// and which of them is holding the frame rate down.
+fn perf_text(s: &State, st: &vs_render::gpu::FrameStats) -> String {
+    let interval = 1000.0 / s.fps.max(1.0);
+    let page_busy = s.frame_cpu / interval;
+    let g = s.graphics;
+    let mut lines = vec![
+        format!("Page    {:.0} fps · {interval:.1} ms a frame · {:.1} ms cpu ({:.0}% busy)", s.fps, s.frame_cpu, page_busy * 100.0),
+        format!(
+            "GPU     {:.1} ms to finish a frame · {} queued · {}×{} ({}%) · shadows {} · lights {}",
+            s.gpu_ms,
+            s.gpu_queued,
+            s.canvas.width(),
+            s.canvas.height(),
+            g.resolution,
+            match g.shadows {
+                0 => "off".to_string(),
+                n => n.to_string(),
+            },
+            g.lights
+        ),
+        format!("Draw    {} draws · {} instances · {}k tris · {} meshes", st.draw_calls, st.instances, st.triangles / 1000, st.meshes),
+    ];
+    let sim_busy = match (s.sim.is_some(), s.sim_perf) {
+        (true, Some(p)) => {
+            lines.push(format!(
+                "Worker  {:.0}% busy · {} ticks/s × {:.2} ms · frame {:.2} ms ({:.1} KB) · meshing {:.0} ms/s",
+                p.busy * 100.0,
+                p.ticks,
+                p.tick_ms,
+                p.capture_ms,
+                p.frame_kb,
+                p.mesh_ms
+            ));
+            p.busy
+        }
+        (true, None) => {
+            lines.push("Worker  starting…".into());
+            0.0
+        }
+        (false, _) => {
+            lines.push("Worker  off: the simulation runs on the page (counted in its cpu)".into());
+            0.0
+        }
+    };
+    if s.multiplayer
+        && let Some(net) = element("net-status").and_then(|e| e.text_content())
+    {
+        let net = net.split(" · ").skip(1).collect::<Vec<_>>().join(" · ");
+        lines.push(format!("Net     {net}"));
+    }
+    // What's holding the frame rate down, if anything is.
+    let hidden = doc().is_some_and(|d| d.hidden());
+    let limit = if hidden {
+        "the tab is hidden (the browser slows it right down)"
+    } else if s.fps >= 55.0 || (g.fps > 0 && s.fps >= g.fps as f32 * 0.9) {
+        "nothing (running at full rate)"
+    } else if sim_busy > 0.85 {
+        "the simulation worker"
+    } else if page_busy > 0.85 {
+        "the page's cpu"
+    } else if s.gpu_ms > interval * 0.8 {
+        "the GPU: try lower graphics settings"
+    } else {
+        "the browser (a hidden tab, or power saving)"
+    };
+    lines.push(format!("Limit   {limit} · F3 hides"));
+    lines.join("\n")
 }
 
 /// Which panels are folded away on small screens (by panel id; "chat" for the chat).
@@ -1799,6 +1912,11 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             return;
         }
         let code = e.code();
+        if code == "F3" {
+            e.prevent_default();
+            with_state(&s, |st| st.set_show_perf(!st.show_perf));
+            return;
+        }
         // Multiplayer: Enter starts a chat line (unless it's confirming an order).
         if code == "Enter" || code == "NumpadEnter" {
             let mut chat = false;
@@ -2097,6 +2215,19 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             label.set_inner_html(&format!("👷 {}{busy}", input.value()));
         }
     })?;
+
+    // Graphics dialog: the performance overlay box.
+    if let Some(c) = document.get_element_by_id("gfx-perf") {
+        let s = state.clone();
+        listen(c.as_ref(), "change", move |e: web_sys::Event| {
+            let on = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()).is_some_and(|i| i.checked());
+            with_state(&s, |st| st.set_show_perf(on));
+        })?;
+    }
+    {
+        let on = state.borrow().show_perf;
+        state.borrow_mut().set_show_perf(on);
+    }
 
     // Graphics dialog: one setting changed.
     let s = state.clone();
@@ -2436,7 +2567,7 @@ fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
     for h in session.lock.outgoing_hashes() {
         session.send(&h);
     }
-    set_text("net-status", &format!("{} · turn {} · {} behind", session.status, session.lock.next_turn(), session.lock.backlog()));
+    set_text("net-status", &session.status_line());
 }
 
 /// One frame with the simulation on its worker: bring the mirror up to date with what the
@@ -2493,7 +2624,7 @@ fn sim_frame(s: &mut State, dt: f32) {
                 set_text("net-status", &text);
             }
             FromSim::Failed(e) => alert(&e),
-            FromSim::Perf { tick_ms, capture_ms, frame_kb } => s.sim_perf = Some((tick_ms, capture_ms, frame_kb)),
+            FromSim::Perf { tick_ms, capture_ms, frame_kb, busy, mesh_ms, ticks } => s.sim_perf = Some(SimPerf { tick_ms, capture_ms, frame_kb, busy, mesh_ms, ticks }),
             FromSim::Meshes(meshes) => s.app.world.resource_mut::<vs_game::world::IncomingMeshes>().0.extend(vs_game::replica::unpack_meshes(meshes)),
             FromSim::Ready => {}
         }

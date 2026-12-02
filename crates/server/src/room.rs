@@ -35,11 +35,20 @@ struct Member {
     catching_up: bool,
     /// Their team in a last-keep-standing match (0: alone).
     team: u8,
+    /// The ping awaiting their answer: its number and when it went.
+    ping: Option<(u32, std::time::Instant)>,
+    /// Their round trip (ms, smoothed).
+    rtt: Option<f32>,
 }
 
 /// How many times a match mends a desync from a snapshot before it stops trying (a desync that
 /// keeps coming back is a bug that a snapshot won't fix).
 const MAX_DESYNC_RESYNCS: u32 = 3;
+/// Most turns of order delay (about half a second at 66 ms a turn): connections slower than
+/// this get their orders in late rather than slowing everyone's.
+pub const MAX_DELAY: u32 = 8;
+/// Margin on the slowest round trip for jitter (ms).
+const JITTER_MS: f32 = 40.0;
 
 pub struct Room {
     pub code: String,
@@ -53,8 +62,13 @@ pub struct Room {
     members: Vec<Member>,
     started: bool,
     turn: u32,
-    /// Commands for the next turn, in arrival order.
-    pending: Vec<(PlayerId, PlayerCommand)>,
+    /// Commands by the turn they're to run in, each in arrival order.
+    scheduled: BTreeMap<u32, Vec<(PlayerId, PlayerCommand)>>,
+    /// Milliseconds a turn takes (the server's clock).
+    pub turn_ms: u64,
+    /// Turns ahead clients schedule their orders: the slowest present player's round trip.
+    pub delay: u32,
+    ping_seq: u32,
     /// Reported hashes per tick, until everyone connected has reported.
     hashes: BTreeMap<u64, Vec<(PlayerId, u64)>>,
     /// Ticks whose hashes everyone agreed on.
@@ -100,10 +114,13 @@ impl Room {
             private,
             max_players: max_players.clamp(min_players(mode), MAX_PLAYERS),
             config,
-            members: vec![Member { conn: host.0, name: host_name, present: true, token: String::new(), catching_up: false, team: 0 }],
+            members: vec![Member { conn: host.0, name: host_name, present: true, token: String::new(), catching_up: false, team: 0, ping: None, rtt: None }],
             started: false,
             turn: 0,
-            pending: Vec::new(),
+            scheduled: BTreeMap::new(),
+            turn_ms: vs_net_protocol::TURN_MS,
+            delay: vs_net_protocol::DEFAULT_DELAY,
+            ping_seq: 0,
             hashes: BTreeMap::new(),
             agreed: 0,
             desyncs: Vec::new(),
@@ -180,7 +197,7 @@ impl Room {
         if self.members.len() >= self.max_players as usize {
             return Err("that lobby is full".into());
         }
-        self.members.push(Member { conn, name: clean_name(name, "Player"), present: true, token: String::new(), catching_up: false, team: 0 });
+        self.members.push(Member { conn, name: clean_name(name, "Player"), present: true, token: String::new(), catching_up: false, team: 0, ping: None, rtt: None });
         Ok(self.announce())
     }
 
@@ -251,7 +268,7 @@ impl Room {
         }
         self.started = false;
         self.turn = 0;
-        self.pending.clear();
+        self.scheduled.clear();
         self.hashes.clear();
         self.agreed = 0;
         self.log.clear();
@@ -472,8 +489,21 @@ impl Room {
     pub fn message(&mut self, from: ConnId, msg: ClientMsg) -> Vec<Out> {
         let Some(from) = self.seat(from).filter(|_| self.started) else { return vec![] };
         match msg {
-            ClientMsg::Commands(cmds) => {
-                self.pending.extend(cmds.into_iter().map(|c| (from, c)));
+            ClientMsg::Commands { turn, cmds } => {
+                // Too late: the next turn out. (Never further ahead than any delay could ask.)
+                let turn = turn.clamp(self.turn, self.turn + MAX_DELAY + 4);
+                self.scheduled.entry(turn).or_default().extend(cmds.into_iter().map(|c| (from, c)));
+                vec![]
+            }
+            ClientMsg::Pong(seq) => {
+                let m = &mut self.members[from as usize];
+                if let Some((s, sent)) = m.ping
+                    && s == seq
+                {
+                    m.ping = None;
+                    let ms = sent.elapsed().as_secs_f32() * 1000.0;
+                    self.record_rtt(from, ms);
+                }
                 vec![]
             }
             ClientMsg::Snapshot { turn, data } => {
@@ -521,12 +551,43 @@ impl Room {
         out
     }
 
+    /// A round trip measured for `player` (ms): smoothed (up fast, down slowly), and the order
+    /// delay follows the slowest present player.
+    pub fn record_rtt(&mut self, player: PlayerId, ms: f32) {
+        let m = &mut self.members[player as usize];
+        m.rtt = Some(match m.rtt {
+            Some(old) if ms > old => old * 0.5 + ms * 0.5,
+            Some(old) => old * 0.9 + ms * 0.1,
+            None => ms,
+        });
+        let slowest = self.members.iter().filter(|m| m.present).filter_map(|m| m.rtt).fold(0.0f32, f32::max);
+        self.delay = (((slowest + JITTER_MS) / self.turn_ms.max(1) as f32).ceil() as u32).clamp(1, MAX_DELAY);
+    }
+
+    /// About once a second (call every turn): ping everyone connected, telling them the order
+    /// delay and their round trip.
+    pub fn pings(&mut self) -> Vec<Out> {
+        let every = (1000 / self.turn_ms.max(1)).max(1) as u32;
+        if !self.started || !self.turn.is_multiple_of(every) {
+            return Vec::new();
+        }
+        let delay = self.delay;
+        let mut out = Vec::new();
+        for m in self.members.iter_mut().filter(|m| m.present) {
+            self.ping_seq += 1;
+            m.ping = Some((self.ping_seq, std::time::Instant::now()));
+            out.push(Out { to: vec![m.conn], msg: ServerMsg::Ping { seq: self.ping_seq, delay, rtt_ms: m.rtt.unwrap_or(0.0) as u32 } });
+        }
+        out
+    }
+
     /// The clock ticked: the next turn for everyone (once the match has started).
     pub fn next_turn(&mut self) -> Option<Out> {
         if !self.started {
             return None;
         }
-        let cmds = std::mem::take(&mut self.pending);
+        let later = self.scheduled.split_off(&(self.turn + 1));
+        let cmds: Vec<_> = std::mem::replace(&mut self.scheduled, later).into_values().flatten().collect();
         self.log.push((self.turn, cmds.clone()));
         if self.log.len() > self.log_cap {
             let extra = self.log.len() - self.log_cap;
@@ -606,13 +667,52 @@ mod tests {
     }
 
     #[test]
+    fn orders_run_in_the_turn_they_ask_for_and_late_ones_next() {
+        let mut room = room(2, MatchMode::Coop { waves: 5 });
+        room.join(2, "Bea").unwrap();
+        room.start(1, &mut tokens()).unwrap();
+        // Ann asks for turn 2, Bea for turn 0.
+        room.message(1, ClientMsg::Commands { turn: 2, cmds: vec![PlayerCommand::TrainWorker] });
+        room.message(2, ClientMsg::Commands { turn: 0, cmds: vec![PlayerCommand::RecruitSoldier] });
+        let turns: Vec<_> = (0..3).map(|_| match room.next_turn() {
+            Some(Out { msg: ServerMsg::Turn { n, cmds }, .. }) => (n, cmds),
+            other => panic!("{other:?}"),
+        }).collect();
+        assert_eq!(turns, vec![(0, vec![(1, PlayerCommand::RecruitSoldier)]), (1, vec![]), (2, vec![(0, PlayerCommand::TrainWorker)])]);
+        // Asking for a turn already gone: the next one out.
+        room.message(1, ClientMsg::Commands { turn: 1, cmds: vec![PlayerCommand::TrainWorker] });
+        assert!(matches!(room.next_turn(), Some(Out { msg: ServerMsg::Turn { n: 3, cmds }, .. }) if cmds.len() == 1));
+    }
+
+    #[test]
+    fn the_order_delay_follows_the_slowest_connection() {
+        let mut room = room(2, MatchMode::Coop { waves: 5 });
+        room.join(2, "Bea").unwrap();
+        room.start(1, &mut tokens()).unwrap();
+        room.turn_ms = 66;
+        room.record_rtt(0, 20.0);
+        assert_eq!(room.delay, 1, "20 ms + margin fits in a turn");
+        room.record_rtt(1, 250.0);
+        assert_eq!(room.delay, 5, "(250 + 40) / 66, rounded up");
+        // A wildly slow connection doesn't hold everyone hostage.
+        for _ in 0..5 {
+            room.record_rtt(1, 3000.0);
+        }
+        assert_eq!(room.delay, MAX_DELAY);
+        // Pings go to everyone at the start of each second, with the delay.
+        let pings = room.pings();
+        assert_eq!(pings.len(), 2);
+        assert!(pings.iter().all(|o| matches!(o.msg, ServerMsg::Ping { delay, .. } if delay == MAX_DELAY)));
+    }
+
+    #[test]
     fn commands_turns_and_hashes() {
         let mut room = room(2, MatchMode::Coop { waves: 5 });
         room.join(2, "Bea").unwrap();
-        room.message(1, ClientMsg::Commands(vec![PlayerCommand::TrainWorker]));
+        room.message(1, ClientMsg::Commands { turn: 0, cmds: vec![PlayerCommand::TrainWorker] });
         assert!(room.next_turn().is_none(), "not before the start");
         room.start(1, &mut tokens()).unwrap();
-        room.message(2, ClientMsg::Commands(vec![PlayerCommand::TrainWorker]));
+        room.message(2, ClientMsg::Commands { turn: 0, cmds: vec![PlayerCommand::TrainWorker] });
         let Some(Out { to, msg: ServerMsg::Turn { n: 0, cmds } }) = room.next_turn() else { panic!() };
         // Sent as player 1 (their number in the match), not as connection 2.
         assert_eq!((to, cmds), (vec![1, 2], vec![(1, PlayerCommand::TrainWorker)]));
@@ -655,7 +755,7 @@ mod tests {
         assert_eq!(resyncs.len(), 3, "everyone reloads, not just Bea: {resyncs:?}");
         assert!(resyncs.contains(&(7, 1, 4, vec![4, 5], "save".into())), "Bea keeps her number and gets the turns since: {resyncs:?}");
         // Her commands are hers again.
-        room.message(7, ClientMsg::Commands(vec![PlayerCommand::TrainWorker]));
+        room.message(7, ClientMsg::Commands { turn: 0, cmds: vec![PlayerCommand::TrainWorker] });
         let Some(Out { msg: ServerMsg::Turn { cmds, .. }, .. }) = room.next_turn() else { panic!() };
         assert_eq!(cmds, vec![(1, PlayerCommand::TrainWorker)]);
     }

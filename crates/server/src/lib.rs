@@ -74,7 +74,9 @@ type Clients = BTreeMap<ConnId, mpsc::UnboundedSender<String>>;
 pub async fn serve(listener: tokio::net::TcpListener, opts: Options) -> std::io::Result<()> {
     let (tx, rx) = mpsc::unbounded_channel();
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
-    tokio::spawn(hub(rx, Lobbies::new(opts.config, opts.max_lobbies, seed), opts.turn_ms, opts.max_connections));
+    let mut lobbies = Lobbies::new(opts.config, opts.max_lobbies, seed);
+    lobbies.turn_ms = opts.turn_ms;
+    tokio::spawn(hub(rx, lobbies, opts.turn_ms, opts.max_connections));
     let silent = opts.silent_limit;
     let mut app = Router::new().route("/ws", get(ws_handler)).with_state((tx, silent));
     if let Some(dir) = opts.static_dir {

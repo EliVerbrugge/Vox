@@ -31,6 +31,8 @@ struct Worker {
     /// Timings since the last report: ms simulating, ms capturing, frame bytes, ticks, and when
     /// the report period started.
     perf: (f64, f64, usize, u64, f64),
+    /// This second's work in all (ms) and meshing (ms).
+    busy: (f64, f64),
 }
 
 impl Worker {
@@ -101,20 +103,30 @@ impl Worker {
         if !meshes.is_empty() {
             self.post(&FromSim::Meshes(meshes));
         }
+        let end = self.now();
+        self.busy.0 += end - t;
+        self.busy.1 += end - t_capture;
         // Per-tick timings, reported once a second (shown in the page's performance line).
         if ran {
             self.perf.0 += t_ticks - t;
             self.perf.1 += t_capture - t_ticks;
             // (Network turns run ticks without `run_ticks`: count them as one tick a turn at least.)
-            self.perf.3 += (self.core.ticks_run - ticks_before).max(1);
+            self.perf.3 += self.core.ticks_run - ticks_before;
         }
         if t_capture - self.perf.4 >= 1000.0 {
-            let (sim, cap, bytes, n, _) = self.perf;
-            if n > 0 {
-                let n = n as f64;
-                self.post(&FromSim::Perf { tick_ms: (sim / n) as f32, capture_ms: (cap / n) as f32, frame_kb: (bytes as f64 / n / 1024.0) as f32 });
-            }
+            let (sim, cap, bytes, n, since) = self.perf;
+            let span = (t_capture - since).max(1.0);
+            let k = n.max(1) as f64;
+            self.post(&FromSim::Perf {
+                tick_ms: (sim / k) as f32,
+                capture_ms: (cap / k) as f32,
+                frame_kb: (bytes as f64 / k / 1024.0) as f32,
+                busy: (self.busy.0 / span) as f32,
+                mesh_ms: (self.busy.1 * 1000.0 / span) as f32,
+                ticks: (n as f64 * 1000.0 / span).round() as u32,
+            });
             self.perf = (0.0, 0.0, 0, 0, t_capture);
+            self.busy = (0.0, 0.0);
         }
     }
 
@@ -153,13 +165,16 @@ impl Worker {
             }
             // Catch up quickly when behind (e.g. after a stall).
             let max = if session.lock.backlog() > 4 { 30 } else { 3 };
-            ran = session.lock.run(app, max) > 0;
+            let turns = session.lock.run(app, max);
+            ran = turns > 0;
+            // (Counted for the performance line, as `run_ticks` would.)
+            self.core.ticks_run += (turns as u32 * session.lock.turn_ticks()) as u64;
             for h in session.lock.outgoing_hashes() {
                 session.send(&h);
             }
         }
         let status = if session.started {
-            format!("{} · turn {} · {} behind", session.status, session.lock.next_turn(), session.lock.backlog())
+            session.status_line()
         } else {
             session.status.clone()
         };
@@ -175,7 +190,7 @@ impl Worker {
 #[wasm_bindgen]
 pub fn sim_worker_main() {
     let scope: DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
-    let worker = Rc::new(RefCell::new(Worker { scope: scope.clone(), core: SimCore::default(), net: None, last: 0.0, status: String::new(), perf: (0.0, 0.0, 0, 0, 0.0) }));
+    let worker = Rc::new(RefCell::new(Worker { scope: scope.clone(), core: SimCore::default(), net: None, last: 0.0, status: String::new(), perf: (0.0, 0.0, 0, 0, 0.0), busy: (0.0, 0.0) }));
     {
         let w = worker.clone();
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {

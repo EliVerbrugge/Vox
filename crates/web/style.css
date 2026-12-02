@@ -234,12 +234,31 @@ kbd {
 }
 
 #hud-perf {
+  display: none;
   position: fixed;
   left: 10px;
-  bottom: 8px;
-  font: 11px ui-monospace, Consolas, monospace;
-  opacity: 0.6;
+  bottom: 70px;
+  z-index: 50;
+  max-width: calc(100vw - 20px);
+  padding: 6px 8px;
+  box-sizing: border-box;
+  border-radius: 6px;
+  background: #000000b0;
+  color: #e8e8e8;
+  font: 11px/1.45 ui-monospace, Consolas, monospace;
+  white-space: pre-wrap;
   pointer-events: none;
+}
+
+body.perf #hud-perf {
+  display: block;
+}
+
+.gfx-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
 }
 
 /* ---- Bottom bar --------------------------------------------------------------------- */
@@ -874,7 +893,9 @@ body.in-menu #building-card {
   }
 
   #hud-perf {
-    display: none;
+    top: 64px;
+    bottom: auto;
+    font-size: 10px;
   }
 }
 

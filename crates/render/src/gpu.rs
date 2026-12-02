@@ -74,6 +74,13 @@ pub struct Renderer {
     shadow_layout: wgpu::BindGroupLayout,
     shadow_sampler: wgpu::Sampler,
     quality: Quality,
+    /// Frames submitted to the GPU, and how many it has finished (counted as it reports them).
+    submitted: u64,
+    gpu_done: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// A clock (ms) from the platform, to time how long the GPU takes per frame.
+    clock: Option<fn() -> f64>,
+    /// Submit-to-done times of finished frames (ms), until read.
+    gpu_times: std::sync::Arc<std::sync::Mutex<Vec<f32>>>,
     /// Edge of the shadow map texture as made (kept while shadows are off).
     shadow_map_size: u32,
     globals: wgpu::Buffer,
@@ -324,6 +331,10 @@ impl Renderer {
             shadow_layout,
             shadow_sampler,
             quality: Quality::default(),
+            submitted: 0,
+            gpu_done: Default::default(),
+            clock: None,
+            gpu_times: Default::default(),
             shadow_map_size: SHADOW_SIZE,
             globals,
             globals_bind,
@@ -347,6 +358,23 @@ impl Renderer {
             (self.shadow_view, self.shadow_bind) = create_shadow_map(&self.device, &self.shadow_layout, &self.shadow_sampler, quality.shadow_size);
             self.shadow_map_size = quality.shadow_size;
         }
+    }
+
+    /// Give the renderer a clock (ms) so it can time the GPU (see [`Renderer::take_gpu_times`]).
+    pub fn set_clock(&mut self, clock: fn() -> f64) {
+        self.clock = Some(clock);
+    }
+
+    /// How long each frame finished since the last call took on the GPU, from submit to done
+    /// (ms; empty without a clock).
+    pub fn take_gpu_times(&mut self) -> Vec<f32> {
+        self.gpu_times.lock().map(|mut t| std::mem::take(&mut *t)).unwrap_or_default()
+    }
+
+    /// Frames submitted to the GPU so far, and how many of them it has finished (the gap is
+    /// how far behind the GPU is).
+    pub fn gpu_frames(&self) -> (u64, u64) {
+        (self.submitted, self.gpu_done.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     pub fn quality(&self) -> Quality {
@@ -506,6 +534,18 @@ impl Renderer {
             }
         }
         self.queue.submit([encoder.finish()]);
+        self.submitted += 1;
+        let done = self.gpu_done.clone();
+        let (clock, times) = (self.clock, self.gpu_times.clone());
+        let sent = clock.map(|c| c());
+        self.queue.on_submitted_work_done(move || {
+            done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if let (Some(c), Some(sent), Ok(mut t)) = (clock, sent, times.lock())
+                && t.len() < 256
+            {
+                t.push((c() - sent) as f32);
+            }
+        });
         self.queue.present(frame);
         self.stats = stats;
     }

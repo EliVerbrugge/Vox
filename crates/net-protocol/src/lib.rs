@@ -24,7 +24,7 @@ use vs_game::commands::{CommandQueue, PlayerCommand};
 use vs_game::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -76,8 +76,12 @@ pub enum ClientMsg {
     EndMatch,
     /// While players pick their starts: this spot (x, z) is mine.
     PickStart([i32; 2]),
-    /// Commands the player issued; the server puts them in its next turn.
-    Commands(Vec<PlayerCommand>),
+    /// Commands the player issued, to run in `turn` (the newest turn this client has, plus the
+    /// order delay from [`ServerMsg::Ping`]: so every player's orders take equally long). Late
+    /// ones go in the server's next turn.
+    Commands { turn: u32, cmds: Vec<PlayerCommand> },
+    /// The answer to [`ServerMsg::Ping`].
+    Pong(u32),
     /// The simulation's state hash after `tick`.
     Hash { tick: u64, hash: u64 },
     /// Back into a running match after dropping out, with the token from its [`ServerMsg::Start`].
@@ -207,6 +211,10 @@ pub enum ServerMsg {
     RejoinFailed(String),
     /// Run these commands, then `turn_ticks` ticks. Turns arrive in order, starting at 0.
     Turn { n: u32, cmds: Vec<(PlayerId, PlayerCommand)> },
+    /// Answer with [`ClientMsg::Pong`] (the server measures each player's round trip). `delay`:
+    /// turns ahead to schedule orders, for everyone (sized to the slowest connection);
+    /// `rtt_ms`: this player's own round trip.
+    Ping { seq: u32, delay: u32, rtt_ms: u32 },
     /// Clients disagreed about the state after `tick`.
     Desync { tick: u64, hashes: Vec<(PlayerId, u64)> },
     /// A request that couldn't be done (lobby full, no such code, …); the connection stays.
@@ -223,6 +231,9 @@ pub fn decode<T: for<'de> Deserialize<'de>>(text: &str) -> Result<T, String> {
     serde_json::from_str(text).map_err(|e| format!("bad message: {e}"))
 }
 
+/// Order delay (turns) until the server has measured everyone's round trip.
+pub const DEFAULT_DELAY: u32 = 2;
+
 /// The game version clients must match (save-format semver; see `vs_game::save`).
 pub fn version() -> String {
     vs_game::save::VERSION.to_string()
@@ -238,6 +249,10 @@ pub struct Lockstep {
     turns: VecDeque<(u32, Vec<(PlayerId, PlayerCommand)>)>,
     next_turn: u32,
     turn_ticks: u32,
+    /// Turns ahead orders are scheduled (from the server's pings; 0: not heard yet).
+    delay: u32,
+    /// This client's round trip to the server (ms), as the server measured it.
+    rtt_ms: u32,
     /// Hashes to send to the server.
     hashes: Vec<ClientMsg>,
 }
@@ -269,15 +284,39 @@ impl Lockstep {
         self.turns.len()
     }
 
+    /// Ticks each turn runs.
+    pub fn turn_ticks(&self) -> u32 {
+        self.turn_ticks
+    }
+
     /// The next turn to run.
     pub fn next_turn(&self) -> u32 {
         self.next_turn
     }
 
-    /// Commands the local player issued since the last call, to send to the server.
+    /// Commands the local player issued since the last call, to send to the server: to run
+    /// [`Lockstep::delay`] turns after the newest one in.
     pub fn outgoing_commands(&mut self, app: &mut App) -> Option<ClientMsg> {
         let cmds = app.world.resource_mut::<CommandQueue>().drain();
-        (!cmds.is_empty()).then_some(ClientMsg::Commands(cmds))
+        let turn = self.next_turn + self.turns.len() as u32 + self.delay();
+        (!cmds.is_empty()).then_some(ClientMsg::Commands { turn, cmds })
+    }
+
+    /// The server's ping: note the delay and our round trip; the answer to send back.
+    pub fn ping(&mut self, seq: u32, delay: u32, rtt_ms: u32) -> ClientMsg {
+        self.delay = delay;
+        self.rtt_ms = rtt_ms;
+        ClientMsg::Pong(seq)
+    }
+
+    /// Turns between issuing an order and it running (the same for every player).
+    pub fn delay(&self) -> u32 {
+        if self.delay == 0 { DEFAULT_DELAY } else { self.delay }
+    }
+
+    /// This client's round trip to the server (ms; 0 until measured).
+    pub fn rtt_ms(&self) -> u32 {
+        self.rtt_ms
     }
 
     /// Run up to `max_turns` queued turns. A client that fell behind (background tab) catches

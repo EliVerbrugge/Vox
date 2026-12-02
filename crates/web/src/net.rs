@@ -100,6 +100,15 @@ impl NetSession {
         })
     }
 
+    /// The status with the match's clock: turn, turns behind, round trip and order delay.
+    pub fn status_line(&self) -> String {
+        let ping = match self.lock.rtt_ms() {
+            0 => String::new(),
+            ms => format!(" · ping {ms} ms"),
+        };
+        format!("{} · turn {} · {} behind{ping} · orders {} turns ahead", self.status, self.lock.next_turn(), self.lock.backlog(), self.lock.delay())
+    }
+
     /// Try to get back into the match whose code and token these are (e.g. after the page was
     /// reloaded): sent as soon as the socket is open.
     pub fn try_rejoin(&mut self, code: String, token: String) {
@@ -130,6 +139,10 @@ impl NetSession {
                 Err(e) => self.status = format!("Can't start: {e}"),
             },
             ServerMsg::Turn { n, cmds } => self.lock.push_turn(n, cmds),
+            ServerMsg::Ping { seq, delay, rtt_ms } => {
+                let pong = self.lock.ping(seq, delay, rtt_ms);
+                self.send(&pong);
+            }
             ServerMsg::SnapshotRequest => {
                 if let Some(app) = app {
                     let snapshot = vs_net_protocol::snapshot(app, &self.lock);
