@@ -1137,6 +1137,8 @@ pub struct WorkerContext<'w, 's> {
     forges: Query<'w, 's, (&'static Building, &'static mut crate::forge::Forge, &'static NetId)>,
     /// Town centers: recalled workers shelter in the nearest one (or the keep).
     centers: CenterQuery<'w, 's>,
+    /// The flow fields carriers follow home.
+    carry: Res<'w, crate::nav::CarryFields>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1485,8 +1487,8 @@ pub(crate) fn worker_ai(
                         }
                     }
                 } else if carrying.is_some() {
-                    let path = task_goal(Task::Deliver, carrying, jobs, &forest, &stores, &sites, &blocks, player, pos)
-                        .and_then(|g| nav.find_path(pos, g))
+                    let path = carry_route(&ctx.carry, &nav, &stores, player, carrying, pos)
+                        .or_else(|| task_goal(Task::Deliver, carrying, jobs, &forest, &stores, &sites, &blocks, player, pos).and_then(|g| nav.find_path(pos, g)))
                         .unwrap_or_default();
                     start(w, Task::Deliver, path);
                 }
@@ -1704,7 +1706,7 @@ pub(crate) fn worker_ai(
                         w.task = Task::Idle;
                         continue;
                     }
-                    w.path = goal.and_then(|g| nav.find_path(pos, g)).unwrap_or_default();
+                    w.path = carry_route(&ctx.carry, &nav, &stores, player, w.carrying, pos).or_else(|| goal.and_then(|g| nav.find_path(pos, g))).unwrap_or_default();
                     if w.path.is_empty() {
                         w.stuck += 0.5; // nowhere to go; the stuck logic will eventually reset us
                         // No way to any store: perhaps stuck down a hole. With no way home
@@ -1724,6 +1726,15 @@ pub(crate) fn worker_ai(
         }
     }
     }
+}
+
+/// A carrier's way home along its field: to the nearest store that takes what it carries, if
+/// that store has room (else `None`: search for the nearest that has).
+fn carry_route(carry: &crate::nav::CarryFields, nav: &Navigation, stores: &StoreQuery, player: PlayerId, carrying: Option<(ResourceId, u32)>, from: Vec3) -> Option<Vec<Vec3>> {
+    let (r, _) = carrying?;
+    let path = carry.route(nav, player.0, r.0, from)?;
+    let end = *path.last()?;
+    stores.iter().any(|(s, p, _, o)| o.0 == player && s.space_for(r) > 0 && s.in_reach(p.0, end)).then_some(path)
 }
 
 fn start(w: &mut Worker, task: Task, path: Vec<Vec3>) {

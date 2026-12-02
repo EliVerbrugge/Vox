@@ -6,7 +6,7 @@
 //! step up one block (needs headroom to jump) or drop down safely.
 
 use vs_core::glam::{IVec2, IVec3, UVec2, Vec3};
-use vs_nav::{NavGraph, NodeId};
+use vs_nav::{NavGraph, NodeId, Splice};
 use vs_voxel::{BlockId, BlockRegistry, CHUNK_SIZE, VoxelWorld};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,9 +185,10 @@ impl VoxelNavGraph {
         self.col_start.push(self.nodes.len() as u32);
     }
 
-    /// Re-scan the given columns (world x, z) after edits. Node ids change; anything holding
-    /// node ids from before (paths, flow fields) must be rebuilt or mapped by position.
-    pub fn update_columns(&mut self, world: &VoxelWorld, reg: &BlockRegistry, columns: &[IVec2]) {
+    /// Re-scan the given columns (world x, z) after edits. Node ids change: the returned
+    /// splices (one per re-scanned column, in old ids, sorted) say how, for anything holding
+    /// node ids from before (a flow field follows them with `FlowField::renumber`).
+    pub fn update_columns(&mut self, world: &VoxelWorld, reg: &BlockRegistry, columns: &[IVec2]) -> Vec<Splice> {
         let mut scratch = Vec::new();
         let mut changed: Vec<(usize, Vec<Surface>)> = columns
             .iter()
@@ -198,6 +199,7 @@ impl VoxelNavGraph {
             .collect();
         changed.sort_by_key(|(i, _)| *i);
         changed.dedup_by_key(|(i, _)| *i);
+        let splices: Vec<Splice> = changed.iter().map(|(i, s)| Splice { start: self.col_start[*i], old_len: self.col_start[i + 1] - self.col_start[*i], new_len: s.len() as u32 }).collect();
 
         // Same number of surfaces everywhere (the usual dig or build): overwrite in place.
         if changed.iter().all(|(i, s)| s.len() == self.column_nodes(*i).len()) {
@@ -205,7 +207,7 @@ impl VoxelNavGraph {
                 let start = self.col_start[i] as usize;
                 self.nodes[start..start + s.len()].copy_from_slice(&s);
             }
-            return;
+            return splices;
         }
 
         // A few columns gained or lost a level: shift the rest in place (no big allocations).
@@ -222,7 +224,7 @@ impl VoxelNavGraph {
                     }
                 }
             }
-            return;
+            return splices;
         }
 
         // Many columns: copy the untouched runs of columns between the changed ones.
@@ -254,6 +256,19 @@ impl VoxelNavGraph {
         self.col_start[cols] = nodes.len() as u32;
         self.nodes = nodes;
         self.node_col = node_col;
+        splices
+    }
+
+    /// Every node in the columns round `column` (world x, z) and in it: the nodes whose edges
+    /// may change when that column changes (a flow field repairs from these).
+    pub fn nodes_around(&self, column: IVec2, out: &mut Vec<NodeId>) {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if let Some(i) = self.col_index(column + IVec2::new(dx, dz) - self.origin) {
+                    out.extend(self.column_nodes(i));
+                }
+            }
+        }
     }
 
     fn col_index(&self, cell: IVec2) -> Option<usize> {
@@ -288,6 +303,13 @@ impl VoxelNavGraph {
     pub fn node_cell(&self, node: NodeId) -> IVec3 {
         let c = self.node_column(node);
         IVec3::new(c.x, self.nodes[node as usize].y, c.y)
+    }
+
+    /// The `k`th surface (from the bottom) of column (x, z), if it has that many.
+    pub fn node_index(&self, column: IVec2, k: usize) -> Option<NodeId> {
+        let i = self.col_index(column - self.origin)?;
+        let r = self.column_nodes(i);
+        (k < r.len()).then(|| r.start + k as u32)
     }
 
     /// The node in column (x, z) at exactly height `y`.
@@ -427,48 +449,72 @@ const DIRS: [IVec2; 8] = [
     IVec2::new(-1, -1),
 ];
 
+impl NavView<'_> {
+    /// The edges from `node` (in grid column `col`) into the neighbouring column `col + d`.
+    fn edges_toward(&self, node: NodeId, col: IVec2, d: IVec2, out: &mut Vec<(NodeId, f32)>) {
+        let g = self.g;
+        let from = g.nodes[node as usize];
+        let diagonal = d.x != 0 && d.y != 0;
+        let Some(ni) = g.col_index(col + d) else { return };
+        let len = if diagonal { std::f32::consts::SQRT_2 } else { 1.0 };
+        let mut walked = false;
+        for m in g.column_nodes(ni) {
+            let to = g.nodes[m as usize];
+            if !g.walk_edge(from, to, self.max_drop) || (self.dry && to.water && !from.water) {
+                continue;
+            }
+            // Diagonals only on the flat, and never cutting a corner.
+            if diagonal {
+                if to.y != from.y {
+                    continue;
+                }
+                let flat = |c: IVec2| g.node_at(c + g.origin, from.y).is_some_and(|n| g.nodes[n as usize].headroom >= STAND_HEADROOM);
+                if !flat(col + IVec2::new(d.x, 0)) || !flat(col + IVec2::new(0, d.y)) {
+                    continue;
+                }
+            }
+            walked = true;
+            let mut cost = len + 0.25 * (to.y - from.y).unsigned_abs() as f32;
+            if to.water {
+                cost *= WATER_COST;
+            }
+            out.push((m, cost));
+        }
+        // Diggers can tunnel through a wall: aim at the surface on top of the obstacle.
+        if self.dig && !walked && !diagonal
+            && let Some(m) = g.column_nodes(ni).find(|&m| g.nodes[m as usize].y > from.y + 1)
+        {
+            let rise = g.nodes[m as usize].y - from.y;
+            out.push((m, len + DIG_COST_PER_BLOCK * (rise - 1) as f32));
+        }
+    }
+}
+
 impl NavGraph for NavView<'_> {
     fn node_count(&self) -> usize {
         self.g.nodes.len()
     }
 
     fn neighbors(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>) {
-        let g = self.g;
-        let from = g.nodes[node as usize];
-        let col = g.node_column(node) - g.origin;
+        let col = self.g.node_column(node) - self.g.origin;
         for d in DIRS {
-            let diagonal = d.x != 0 && d.y != 0;
+            self.edges_toward(node, col, d, out);
+        }
+    }
+
+    fn predecessors(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>) {
+        // Edges only join neighbouring columns: ask each node round about for its edges.
+        // (Only the edges from each node round about into this column: not all of theirs.)
+        let g = self.g;
+        let col = g.node_column(node) - g.origin;
+        let mut buf = Vec::new();
+        for d in DIRS {
             let Some(ni) = g.col_index(col + d) else { continue };
-            let len = if diagonal { std::f32::consts::SQRT_2 } else { 1.0 };
-            let mut walked = false;
             for m in g.column_nodes(ni) {
-                let to = g.nodes[m as usize];
-                if !g.walk_edge(from, to, self.max_drop) || (self.dry && to.water && !from.water) {
-                    continue;
-                }
-                // Diagonals only on the flat, and never cutting a corner.
-                if diagonal {
-                    if to.y != from.y {
-                        continue;
-                    }
-                    let flat = |c: IVec2| g.node_at(c + g.origin, from.y).is_some_and(|n| g.nodes[n as usize].headroom >= STAND_HEADROOM);
-                    if !flat(col + IVec2::new(d.x, 0)) || !flat(col + IVec2::new(0, d.y)) {
-                        continue;
-                    }
-                }
-                walked = true;
-                let mut cost = len + 0.25 * (to.y - from.y).unsigned_abs() as f32;
-                if to.water {
-                    cost *= WATER_COST;
-                }
-                out.push((m, cost));
+                buf.clear();
+                self.edges_toward(m, col + d, -d, &mut buf);
+                out.extend(buf.iter().filter(|(to, _)| *to == node).map(|&(_, c)| (m, c)));
             }
-            // Diggers can tunnel through a wall: aim at the surface on top of the obstacle.
-            if self.dig && !walked && !diagonal
-                && let Some(m) = g.column_nodes(ni).find(|&m| g.nodes[m as usize].y > from.y + 1) {
-                    let rise = g.nodes[m as usize].y - from.y;
-                    out.push((m, len + DIG_COST_PER_BLOCK * (rise - 1) as f32));
-                }
         }
     }
 

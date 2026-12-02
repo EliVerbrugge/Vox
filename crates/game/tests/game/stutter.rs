@@ -162,6 +162,8 @@ fn busy_game_spikes() {
     let workers = app.world.query_filtered::<(), bevy_ecs::query::With<vs_game::workers::Worker>>().iter(&app.world).count();
     let jobs = p0::<vs_game::workers::Jobs>(&app.world).board.len();
     println!("{seconds} s simulated in {:?}; {workers} workers, {enemies} enemies alive, {jobs} jobs left", start.elapsed());
+    let (repairs, rebuilds) = app.world.resource::<vs_game::nav::Navigation>().enemy_field_stats();
+    println!("enemy field: {repairs} repairs, {rebuilds} rebuilds");
     ticks.report("fixed tick", 30);
     frames.report("frame", 60);
 }

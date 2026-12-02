@@ -1195,3 +1195,57 @@ fn soldiers_ordered_far_away_get_there_leg_by_leg() {
         assert!(d < 12.0, "a soldier at {} is {d:.0} from {to}", b.position);
     }
 }
+
+/// The enemies' flow field is repaired as blocks are dug and built, not worked out again: after
+/// each batch of edits (walls near the keep, pits and mines further out) it is exactly the field
+/// worked out from scratch; edits that change too much are worked out again in the background,
+/// and the result is exact as well.
+#[test]
+fn the_enemy_field_stays_exact_as_the_world_is_edited() {
+    let config = vs_game::maps::GameConfig {
+        world: vs_game::maps::WorldSettings { half_chunks: 6, river_x: 60.0, river_amplitude: 18.0, river_wavelength: 240.0, spawn_radius: 100.0, extra_rivers: 1, ..Default::default() },
+        ..Default::default()
+    };
+    let mut app = vs_game::build_app_with(&config);
+    run(&mut app, 0.2);
+    app.world.resource_mut::<Navigation>().ensure_field();
+    app.world.resource::<Navigation>().check_enemy_field().unwrap_or_else(|e| panic!("before any edit: {e}"));
+    let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+    let mut rand = move |n: i32| {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng % n as u64) as i32
+    };
+    let stone = app.world.resource::<vs_game::world::Blocks>().stone;
+    for round in 0..60 {
+        // A few edits: near the keep (a third of the time) or out where workers mine.
+        let near = round % 3 == 0;
+        let edits: Vec<(IVec3, bool)> = (0..1 + rand(6))
+            .map(|_| {
+                let spread = if near { 16 } else { 120 };
+                let c = IVec2::new(rand(2 * spread) - spread, rand(2 * spread) - spread);
+                let y = app.world.resource::<Navigation>().surface_at(c).map_or(20, |s| s.y);
+                if rand(3) == 0 { (IVec3::new(c.x, y - 1, c.y), false) } else { (IVec3::new(c.x, y + rand(2), c.y), true) }
+            })
+            .collect();
+        {
+            let mut vw = app.world.resource_mut::<vs_voxel::VoxelWorld>();
+            for (p, solid) in edits {
+                vw.set(p, if solid { stone } else { vs_voxel::BlockId::AIR });
+            }
+        }
+        app.run_tick();
+        // (A change too big to repair is worked out again over the next ticks.)
+        let mut waited = 0;
+        while app.world.resource::<Navigation>().check_enemy_field() == Err("being worked out again".into()) && waited < 2000 {
+            app.run_tick();
+            waited += 1;
+        }
+        let nodes = app.world.resource::<Navigation>().check_enemy_field().unwrap_or_else(|e| panic!("round {round}: {e}"));
+        assert!(nodes > 1000);
+    }
+    let (repairs, rebuilds) = app.world.resource::<Navigation>().enemy_field_stats();
+    println!("{repairs} repairs, {rebuilds} rebuilds");
+    assert!(repairs >= 40, "mostly repaired, not worked out again: {repairs} repairs, {rebuilds} rebuilds");
+}

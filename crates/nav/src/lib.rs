@@ -8,11 +8,16 @@
 //!   next node to walk to, so any number of agents can follow it for the cost of a lookup.
 //! - [`astar`]: point-to-point paths for individual agents.
 //!
-//! Next upgrades: hierarchical (sector) A* for big maps, incremental flow-field repair, and a
-//! GPU implementation behind the same output types.
+//! A field is kept up to date as the graph changes without computing it again: when nodes are
+//! renumbered ([`FlowField::renumber`]) its arrays follow, and [`FlowField::repair`] redoes
+//! only what the change affects. Ties between equally short routes always go to the lowest node
+//! id, so a repaired field is identical to one computed from scratch.
+//!
+//! Next upgrades: hierarchical (sector) A* for big maps, and a GPU implementation behind the
+//! same output types.
 
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use vs_core::bevy_ecs::prelude::*;
 use vs_core::glam::Vec3;
@@ -25,7 +30,36 @@ pub trait NavGraph {
     /// Append the edges leaving `node` as `(to, cost)`; costs must be >= the straight-line
     /// horizontal distance for the A* heuristic to stay admissible.
     fn neighbors(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>);
+    /// Append the edges arriving at `node` as `(from, cost)`: the same edges [`neighbors`]
+    /// gives, seen from the other end (for [`FlowField::repair`]).
+    ///
+    /// [`neighbors`]: NavGraph::neighbors
+    fn predecessors(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>);
     fn position(&self, node: NodeId) -> Vec3;
+}
+
+/// A change to a graph's node numbering: the nodes `start..start + old_len` (ids before the
+/// change) were replaced by `new_len` new ones, and the nodes after them moved along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Splice {
+    pub start: u32,
+    pub old_len: u32,
+    pub new_len: u32,
+}
+
+/// Where node `id` (before `splices`: sorted, not overlapping) is after them; `None` if it
+/// was replaced.
+pub fn renumbered(splices: &[Splice], id: NodeId) -> Option<NodeId> {
+    // Splices starting at or before `id`.
+    let k = splices.partition_point(|s| s.start <= id);
+    let mut shift: i64 = 0;
+    for s in &splices[..k] {
+        if id < s.start + s.old_len {
+            return None;
+        }
+        shift += s.new_len as i64 - s.old_len as i64;
+    }
+    Some((id as i64 + shift) as NodeId)
 }
 
 #[derive(Resource, Debug, Clone, Default)]
@@ -49,6 +83,214 @@ impl FlowField {
 
     pub fn distance(&self, node: NodeId) -> f32 {
         self.distance.get(node as usize).copied().unwrap_or(f32::INFINITY)
+    }
+
+    /// Follow the field from `start` to a goal: the nodes after `start`, ending at the goal.
+    /// `None` if there's no way (or the walk exceeds `max_len` steps).
+    pub fn route(&self, start: NodeId, max_len: usize) -> Option<Vec<NodeId>> {
+        if !self.distance(start).is_finite() {
+            return None;
+        }
+        let mut out = Vec::new();
+        let mut at = start;
+        while let Some(n) = self.next(at) {
+            out.push(n);
+            at = n;
+            if out.len() > max_len {
+                return None;
+            }
+        }
+        (self.distance(at) == 0.0).then_some(out)
+    }
+
+    /// Follow a graph whose nodes were renumbered by `splices` (sorted by start, not
+    /// overlapping, ids before the change). Replaced nodes start out with no distance, and
+    /// nodes whose next step was replaced lose it: both are returned, to pass to
+    /// [`FlowField::repair`] (with the nodes whose edges changed).
+    pub fn renumber(&mut self, splices: &[Splice]) -> Vec<NodeId> {
+        let mut orphans = Vec::new();
+        if self.distance.is_empty() || splices.is_empty() {
+            return orphans;
+        }
+        // The usual edit keeps every column's node count: ids stay, the changed ones reset.
+        if splices.iter().all(|s| s.old_len == s.new_len) {
+            for s in splices {
+                for i in s.start..s.start + s.new_len {
+                    self.distance[i as usize] = f32::INFINITY;
+                    self.next[i as usize] = NO_NODE;
+                    orphans.push(i);
+                }
+            }
+            return orphans;
+        }
+        let grow: i64 = splices.iter().map(|s| s.new_len as i64 - s.old_len as i64).sum();
+        let len = (self.distance.len() as i64 + grow) as usize;
+        let (mut distance, mut next) = (Vec::with_capacity(len), Vec::with_capacity(len));
+        let mut done = 0usize;
+        for s in splices {
+            distance.extend_from_slice(&self.distance[done..s.start as usize]);
+            next.extend_from_slice(&self.next[done..s.start as usize]);
+            for _ in 0..s.new_len {
+                orphans.push(distance.len() as NodeId);
+                distance.push(f32::INFINITY);
+                next.push(NO_NODE);
+            }
+            done = (s.start + s.old_len) as usize;
+        }
+        distance.extend_from_slice(&self.distance[done..]);
+        next.extend_from_slice(&self.next[done..]);
+        for (i, n) in next.iter_mut().enumerate() {
+            if *n != NO_NODE {
+                match renumbered(splices, *n) {
+                    Some(m) => *n = m,
+                    None => {
+                        *n = NO_NODE;
+                        orphans.push(i as NodeId);
+                    }
+                }
+            }
+        }
+        self.distance = distance;
+        self.next = next;
+        orphans
+    }
+
+    /// Bring the field up to date with a change to the graph: `seeds` are the nodes whose
+    /// edges may have changed (their old values are thrown away, with every node whose route
+    /// led through them), and the goals went from `old_goals` to `goals`. Does at most
+    /// `budget` units of work (edges looked at, roughly); if more is needed it undoes
+    /// everything and returns false: compute the field again instead. Afterwards the field is
+    /// exactly what [`FlowField::compute`] would give.
+    pub fn repair(&mut self, graph: &dyn NavGraph, seeds: &[NodeId], old_goals: &[NodeId], goals: &[NodeId], budget: usize) -> bool {
+        let n = graph.node_count();
+        assert_eq!(self.distance.len(), n, "the field follows the graph's numbering");
+        let goal_set: HashSet<NodeId> = goals.iter().copied().filter(|&g| (g as usize) < n).collect();
+        let mut undo: Vec<(NodeId, f32, NodeId)> = Vec::new();
+        let mut work = 0usize;
+        let mut buf = Vec::new();
+        // Undo every write and give up.
+        macro_rules! over_budget {
+            () => {
+                if work > budget {
+                    for &(u, d, nx) in undo.iter().rev() {
+                        self.distance[u as usize] = d;
+                        self.next[u as usize] = nx;
+                    }
+                    return false;
+                }
+            };
+        }
+
+        // 1. Throw away the seeds (and goals no longer goals) and every node routed through them
+        //    that has no other step just as short (on open ground most do: then only the step
+        //    changes, and nothing beyond it).
+        let mut invalid: HashSet<NodeId> = HashSet::new();
+        let mut alt = Vec::new();
+        let mut queue: Vec<NodeId> = seeds.iter().copied().chain(old_goals.iter().copied().filter(|g| !goal_set.contains(g))).filter(|&u| (u as usize) < n).collect();
+        // (Seeds' own edges changed: they're always worked out again.)
+        let seed_set: HashSet<NodeId> = queue.iter().copied().collect();
+        let mut qi = 0;
+        while qi < queue.len() {
+            let u = queue[qi];
+            qi += 1;
+            if !invalid.insert(u) {
+                continue;
+            }
+            undo.push((u, self.distance[u as usize], self.next[u as usize]));
+            self.distance[u as usize] = f32::INFINITY;
+            self.next[u as usize] = NO_NODE;
+            buf.clear();
+            graph.predecessors(u, &mut buf);
+            work += 1 + buf.len();
+            for &(w, _) in &buf {
+                if self.next[w as usize] != u || invalid.contains(&w) || seed_set.contains(&w) {
+                    continue;
+                }
+                // Another step from `w` exactly as short, to a node still holding its value?
+                // (Lowest id, as a fresh field would pick. If that node is thrown away later,
+                // `w` is looked at again then.)
+                let dw = self.distance[w as usize];
+                alt.clear();
+                graph.neighbors(w, &mut alt);
+                work += alt.len();
+                let other = alt.iter().filter(|&&(v, c)| v != u && !invalid.contains(&v) && self.distance[v as usize] + c == dw).map(|&(v, _)| v).min();
+                match other {
+                    Some(v) => {
+                        undo.push((w, dw, u));
+                        self.next[w as usize] = v;
+                    }
+                    None => queue.push(w),
+                }
+            }
+            over_budget!();
+        }
+        let invalid_order: Vec<NodeId> = queue.into_iter().filter(|u| invalid.contains(u)).collect();
+
+        // 2. Each thrown-away node's best step to a node still holding its value (or 0 at a goal).
+        let mut heap = BinaryHeap::new();
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        for &u in &invalid_order {
+            if !seen.insert(u) {
+                continue;
+            }
+            if goal_set.contains(&u) {
+                self.distance[u as usize] = 0.0;
+                heap.push(Entry { cost: 0.0, node: u });
+                continue;
+            }
+            buf.clear();
+            graph.neighbors(u, &mut buf);
+            work += 1 + buf.len();
+            let mut best = (f32::INFINITY, NO_NODE);
+            for &(v, c) in &buf {
+                if invalid.contains(&v) {
+                    continue;
+                }
+                let d = self.distance[v as usize] + c;
+                if d < best.0 || (d == best.0 && v < best.1) {
+                    best = (d, v);
+                }
+            }
+            if best.0.is_finite() {
+                (self.distance[u as usize], self.next[u as usize]) = best;
+                heap.push(Entry { cost: best.0, node: u });
+            }
+            over_budget!();
+        }
+        // New goals that weren't thrown away.
+        for &g in goals {
+            if (g as usize) < n && self.distance[g as usize] != 0.0 {
+                undo.push((g, self.distance[g as usize], self.next[g as usize]));
+                (self.distance[g as usize], self.next[g as usize]) = (0.0, NO_NODE);
+                heap.push(Entry { cost: 0.0, node: g });
+            }
+        }
+
+        // 3. Dijkstra outward from there (it also carries shorter routes into the rest).
+        while let Some(Entry { cost, node }) = heap.pop() {
+            if cost > self.distance[node as usize] {
+                continue;
+            }
+            buf.clear();
+            graph.predecessors(node, &mut buf);
+            work += 1 + buf.len();
+            for &(w, c) in &buf {
+                if goal_set.contains(&w) {
+                    continue;
+                }
+                let d = cost + c;
+                let (dw, nw) = (self.distance[w as usize], self.next[w as usize]);
+                if d < dw || (d == dw && node < nw) {
+                    undo.push((w, dw, nw));
+                    (self.distance[w as usize], self.next[w as usize]) = (d, node);
+                    if d < dw {
+                        heap.push(Entry { cost: d, node: w });
+                    }
+                }
+            }
+            over_budget!();
+        }
+        true
     }
 }
 
@@ -168,9 +410,13 @@ impl FlowFieldJob {
                     for &(from, c) in &self.rev[a..b] {
                         let d = cost + c;
                         let b = &mut self.best[from as usize];
+                        // (Equally short: the lowest next node, so a field repaired later is
+                        // identical to one computed from scratch.)
                         if d < b.0 {
                             *b = (d, node);
                             self.heap.push(Entry { cost: d, node: from });
+                        } else if d == b.0 && node < b.1 && b.0 != 0.0 {
+                            b.1 = node;
                         }
                     }
                 }
@@ -290,9 +536,135 @@ mod tests {
                 }
             }
         }
+        fn predecessors(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>) {
+            // (Edges go both ways at the same cost.)
+            self.neighbors(node, out);
+        }
         fn position(&self, node: NodeId) -> Vec3 {
             Vec3::new((node % 10) as f32, 0.0, (node / 10) as f32)
         }
+    }
+
+    /// A grid whose cells open and close, with diagonal moves (so equally short routes abound)
+    /// and slow cells (so costs differ by direction).
+    struct Grid {
+        w: i32,
+        h: i32,
+        open: Vec<bool>,
+        slow: Vec<bool>,
+    }
+    impl Grid {
+        fn id(&self, x: i32, y: i32) -> Option<NodeId> {
+            ((0..self.w).contains(&x) && (0..self.h).contains(&y) && self.open[(x + y * self.w) as usize]).then(|| (x + y * self.w) as NodeId)
+        }
+        fn cost(&self, to: NodeId, diagonal: bool) -> f32 {
+            (if diagonal { std::f32::consts::SQRT_2 } else { 1.0 }) * if self.slow[to as usize] { 3.0 } else { 1.0 }
+        }
+    }
+    impl NavGraph for Grid {
+        fn node_count(&self) -> usize {
+            (self.w * self.h) as usize
+        }
+        fn neighbors(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>) {
+            let (x, y) = (node as i32 % self.w, node as i32 / self.w);
+            if self.id(x, y).is_none() {
+                return;
+            }
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    if (dx, dy) == (0, 0) {
+                        continue;
+                    }
+                    if let Some(n) = self.id(x + dx, y + dy) {
+                        out.push((n, self.cost(n, dx != 0 && dy != 0)));
+                    }
+                }
+            }
+        }
+        fn predecessors(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>) {
+            let (x, y) = (node as i32 % self.w, node as i32 / self.w);
+            if self.id(x, y).is_none() {
+                return;
+            }
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    if (dx, dy) == (0, 0) {
+                        continue;
+                    }
+                    if let Some(n) = self.id(x + dx, y + dy) {
+                        out.push((n, self.cost(node, dx != 0 && dy != 0)));
+                    }
+                }
+            }
+        }
+        fn position(&self, node: NodeId) -> Vec3 {
+            Vec3::new((node as i32 % self.w) as f32, 0.0, (node as i32 / self.w) as f32)
+        }
+    }
+
+    /// Cells open, close and slow down at random, and goals come and go: after each change the
+    /// repaired field is exactly the one computed from scratch.
+    #[test]
+    fn a_repaired_field_matches_one_computed_from_scratch() {
+        let (w, h) = (24, 18);
+        let mut g = Grid { w, h, open: vec![true; (w * h) as usize], slow: vec![false; (w * h) as usize] };
+        let mut rng = 0x2545_f491_4f6c_dd1du64;
+        let mut rand = move |n: u32| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng % n as u64) as u32
+        };
+        let mut goals = vec![0, (w * h - 1) as NodeId];
+        let mut field = FlowField::compute(&g, &goals);
+        let mut repaired = 0;
+        for step in 0..400 {
+            // A few cells change (a wall goes up, one is dug, mud), sometimes a goal moves.
+            let mut seeds = Vec::new();
+            for _ in 0..1 + rand(3) {
+                let c = rand((w * h) as u32) as usize;
+                match rand(3) {
+                    0 => g.open[c] = !g.open[c],
+                    _ => g.slow[c] = !g.slow[c],
+                }
+                // Its edges and its neighbours' edges changed.
+                let (x, y) = (c as i32 % w, c as i32 / w);
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        if (0..w).contains(&(x + dx)) && (0..h).contains(&(y + dy)) {
+                            seeds.push(((x + dx) + (y + dy) * w) as NodeId);
+                        }
+                    }
+                }
+            }
+            let old_goals = goals.clone();
+            if step % 7 == 0 {
+                goals = vec![rand((w * h) as u32), rand((w * h) as u32)];
+            }
+            if field.repair(&g, &seeds, &old_goals, &goals, usize::MAX) {
+                repaired += 1;
+            }
+            let fresh = FlowField::compute(&g, &goals);
+            assert_eq!(field.distance, fresh.distance, "distances after step {step}");
+            assert_eq!(field.next, fresh.next, "next steps after step {step}");
+        }
+        assert_eq!(repaired, 400);
+        // Over budget: nothing changes, and it says so.
+        let before = field.clone();
+        g.open[5] = !g.open[5];
+        assert!(!field.repair(&g, &[5, 6, 4, 29, 30, 28], &goals, &goals, 3));
+        assert_eq!((field.distance, field.next), (before.distance, before.next), "undone");
+    }
+
+    #[test]
+    fn renumbering_follows_spliced_nodes() {
+        let mut f = FlowField { distance: vec![0.0, 1.0, 2.0, 3.0, 4.0], next: vec![NO_NODE, 0, 1, 2, 3] };
+        // Node 2 becomes two nodes.
+        let orphans = f.renumber(&[Splice { start: 2, old_len: 1, new_len: 2 }]);
+        assert_eq!(f.distance.len(), 6);
+        assert_eq!(f.next, vec![NO_NODE, 0, NO_NODE, NO_NODE, NO_NODE, 4]);
+        assert_eq!(orphans, vec![2, 3, 4], "the new nodes and the node that stepped onto the old one");
+        assert_eq!(renumbered(&[Splice { start: 2, old_len: 1, new_len: 2 }], 4), Some(5));
     }
 
     #[test]

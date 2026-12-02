@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn packing_at_once_matches_setting_one_by_one() {
         for kinds in [1u16, 2, 3, 7, 40] {
-            let ids: Vec<BlockId> = (0..4096u32).map(|i| BlockId(((i * 2654435761) >> 7) as u16 % kinds + 5)).collect();
+            let ids: Vec<BlockId> = (0..4096u32).map(|i| BlockId((i.wrapping_mul(2654435761) >> 7) as u16 % kinds + 5)).collect();
             let mut one = PalettedStorage::new(4096, BlockId(0));
             let mut palette = vec![BlockId(0)];
             let mut indices = Vec::new();

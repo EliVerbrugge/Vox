@@ -86,6 +86,12 @@ impl Store {
     }
 
     /// Can a worker standing at `worker` hand goods to a store at `at`?
+    /// Takes this resource at all (ignoring how full it is): it accepts it, and a pallet isn't
+    /// holding something else.
+    pub fn takes(&self, r: ResourceId) -> bool {
+        self.accepts & (1 << r.0) != 0 && (!self.single || self.resource().is_none_or(|have| have == r))
+    }
+
     pub fn in_reach(&self, at: Vec3, worker: Vec3) -> bool {
         let d = (worker - at).abs();
         d.x.max(d.z) - self.half_extent <= 2.0

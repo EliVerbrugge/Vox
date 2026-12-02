@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec2, IVec3, UVec2, Vec2, Vec3};
 use vs_core::{App, Plugin, Time};
-use vs_nav::{FlowField, FlowFieldJob, NavGraph, NodeId, astar};
+use vs_nav::{FlowField, FlowFieldJob, NavGraph, NodeId, Splice, astar};
 use vs_voxel::{BlockRegistry, VoxelWorld};
 use vs_voxel_adapters::VoxelNavGraph;
 
@@ -19,27 +19,315 @@ pub struct Navigation {
     pub graph: VoxelNavGraph,
     /// Enemies' view (doors are solid), always up to date with the world.
     dig_graph: VoxelNavGraph,
-    /// Snapshot the flow field was computed on (node ids in `field` refer to this).
-    field_graph: VoxelNavGraph,
-    pub field: FlowField,
+    /// The enemies' flow field toward the keeps, over `dig_graph` (kept up to date as the world
+    /// changes, see [`LiveField`]).
+    enemy: LiveField,
     /// Where enemies head: the ring of columns round each standing keep, with that keep's floor.
     goals: Vec<(IVec2, i32)>,
-    field_dirty: bool,
-    cooldown: f32,
-    /// A field being computed a slice per tick on its own snapshot of `dig_graph`; replaces
-    /// `field` and `field_graph` when done.
-    pending: Option<(VoxelNavGraph, FlowFieldJob)>,
     /// A mirror that doesn't simulate (see `replica`): only the walking graph is kept (the
     /// enemy graph and flow field are the simulation's business).
     mirror: bool,
     /// A creative game: no enemies, so no flow field to keep up.
     no_enemies: bool,
-    /// A field has been finished (the first one builds over the first seconds of a game).
-    field_ready: bool,
+    /// Changes to the walking graph not yet passed on to the carriers' fields
+    /// ([`CarryFields`]): how its nodes were renumbered, and the columns that changed.
+    walk_changes: Vec<(Vec<Splice>, Vec<IVec2>)>,
 }
 
-/// Minimum seconds between flow-field rebuilds while the world is being edited.
-const FIELD_REBUILD_INTERVAL: f32 = 1.0;
+/// Workers carrying goods home can follow a flow field to the stores (one per player and good,
+/// made when first needed) instead of searching a path each trip: the field leads to the
+/// nearest store that takes that good, by the way there, from anywhere. Stores that are full
+/// are still goals (pallets fill and empty all the time; goals that changed with them would
+/// mean big repairs): a carrier whose field leads to a full one searches for another instead.
+#[derive(Resource, Default)]
+pub struct CarryFields {
+    /// Off (the default): carriers search a path each trip. Measured faster than the fields
+    /// (perf::carriers, 200 workers chopping and digging round the stores: 0.14 ms a tick
+    /// against 1.8): workers edit the ground right by the stores, the fields' goals, so most
+    /// edits change routes across the map, while a search home from nearby is cheap. Worth
+    /// turning on only with far more workers.
+    pub enabled: bool,
+    fields: std::collections::BTreeMap<(u8, u8), CarryField>,
+    /// Fields asked for since the last update (player, resource), by workers needing one.
+    wanted: std::sync::Mutex<BTreeSet<(u8, u8)>>,
+}
+
+
+struct CarryField {
+    live: LiveField,
+    /// The last tick a worker asked for it (unused ones are dropped).
+    used: u64,
+}
+
+/// A carriers' field nobody has asked for in this many ticks is dropped.
+const CARRY_FIELD_IDLE: u64 = 60 * crate::FIXED_HZ as u64;
+/// Work per tick on a carriers' field being worked out from scratch, and the most a repair may do.
+const CARRY_WORK_PER_TICK: usize = 30_000;
+const CARRY_REPAIR_BUDGET: usize = 60_000;
+/// Longest route followed from a field (steps), against a broken one.
+const MAX_ROUTE: usize = 20_000;
+
+impl CarryFields {
+    /// The way to the nearest store of `player` taking resource `r`, from `from`, as waypoints
+    /// (like [`Navigation::find_path`]); `None` if there's no field yet, no way, or `from` is
+    /// already there. Asks for the field (made over the next ticks if there isn't one).
+    pub fn route(&self, nav: &Navigation, player: u8, r: u8, from: Vec3) -> Option<Vec<Vec3>> {
+        if !self.enabled {
+            return None;
+        }
+        if let Ok(mut w) = self.wanted.lock() {
+            w.insert((player, r));
+        }
+        let f = self.fields.get(&(player, r))?.live.field()?;
+        let start = nav.graph.node_under(from)?;
+        let route = f.route(start, MAX_ROUTE)?;
+        let view = nav.graph.dry_walkers();
+        (!route.is_empty()).then(|| route.into_iter().map(|n| view.position(n)).collect())
+    }
+
+    /// Fields in use (for tests and tuning): (player, resource, ready, repairs, rebuilds).
+    pub fn fields(&self) -> Vec<(u8, u8, bool, u32, u32)> {
+        self.fields.iter().map(|(&(p, r), f)| (p, r, f.live.field().is_some(), f.live.repairs, f.live.rebuilds)).collect()
+    }
+}
+
+/// Keep the carriers' fields up to date: the walking graph's edits, stores built and emptied,
+/// fields asked for and dropped.
+pub(crate) fn update_carry_fields(
+    time: Res<Time>,
+    mut nav: ResMut<Navigation>,
+    mut carry: ResMut<CarryFields>,
+    stores: Query<(&crate::storage::Store, &vs_core::Position, &crate::players::Owner)>,
+) {
+    let changes = std::mem::take(&mut nav.walk_changes);
+    let tick = time.tick;
+    let carry = &mut *carry;
+    for (splices, columns) in &changes {
+        for f in carry.fields.values_mut() {
+            f.live.edited(splices, columns);
+        }
+    }
+    let wanted = carry.wanted.get_mut().map(std::mem::take).unwrap_or_default();
+    for key in wanted {
+        carry.fields.entry(key).or_insert_with(|| CarryField { live: LiveField::new(FieldKind::Carriers), used: tick }).used = tick;
+    }
+    carry.fields.retain(|_, f| tick.saturating_sub(f.used) <= CARRY_FIELD_IDLE);
+    let g = &nav.graph;
+    for (&(player, r), f) in &mut carry.fields {
+        // Stand anywhere round a store that takes it (as `Goal::Near` with its path radius).
+        let mut goals = Vec::new();
+        for (s, pos, owner) in &stores {
+            if owner.0.0 != player || !s.takes(vs_economy::ResourceId(r)) {
+                continue;
+            }
+            let c = IVec2::new(pos.0.x.floor() as i32, pos.0.z.floor() as i32);
+            let radius = s.path_radius();
+            for z in -radius..=radius {
+                for x in -radius..=radius {
+                    let col = c + IVec2::new(x, z);
+                    goals.extend((0..g.surfaces(col).len()).filter_map(|k| g.node_index(col, k)));
+                }
+            }
+        }
+        goals.sort_unstable();
+        goals.dedup();
+        f.live.update(g, goals, CARRY_WORK_PER_TICK, CARRY_REPAIR_BUDGET);
+    }
+}
+
+/// Which way of moving, over which graph, a [`LiveField`] is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FieldKind {
+    /// Enemies over the enemies' graph (they dig through walls).
+    Enemies,
+    /// Workers carrying goods, over the walking graph (dry feet).
+    Carriers,
+}
+
+impl FieldKind {
+    fn view(self, g: &VoxelNavGraph) -> Exact<vs_voxel_adapters::navigation::NavView<'_>> {
+        Exact(match self {
+            FieldKind::Enemies => g.diggers(),
+            FieldKind::Carriers => g.dry_walkers(),
+        })
+    }
+}
+
+/// A graph with every edge cost rounded to 1/64. Sums of such costs are exact in `f32`, so routes
+/// made of the same steps in another order cost exactly the same: a field repair then finds
+/// the many equally short ways round a change and stops there (with √2 diagonals the sums
+/// differ in the last bit and every change spreads across the map).
+struct Exact<G>(G);
+
+/// Edge costs are multiples of this.
+const COST_STEP: f32 = 1.0 / 64.0;
+
+impl<G: NavGraph> NavGraph for Exact<G> {
+    fn node_count(&self) -> usize {
+        self.0.node_count()
+    }
+    fn neighbors(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>) {
+        let from = out.len();
+        self.0.neighbors(node, out);
+        for e in &mut out[from..] {
+            e.1 = (e.1 / COST_STEP).round() * COST_STEP;
+        }
+    }
+    fn predecessors(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>) {
+        let from = out.len();
+        self.0.predecessors(node, out);
+        for e in &mut out[from..] {
+            e.1 = (e.1 / COST_STEP).round() * COST_STEP;
+        }
+    }
+    fn position(&self, node: NodeId) -> Vec3 {
+        self.0.position(node)
+    }
+}
+
+/// A flow field kept up to date with a graph that keeps changing (blocks dug and built) and
+/// goals that come and go, without working it out again each time: its node numbering follows
+/// the graph's splices and only what a change affects is redone ([`FlowField::repair`]). It
+/// is worked out from scratch only to begin with, or when a change affects too much to repair
+/// in one go: then a slice per tick, on a snapshot of the graph, with the edits made
+/// meanwhile applied when it's done.
+pub(crate) struct LiveField {
+    kind: FieldKind,
+    field: FlowField,
+    /// `field` follows the live graph (else: nothing to follow yet).
+    ready: bool,
+    /// The goal nodes `field` is for (live node ids).
+    goals: Vec<NodeId>,
+    /// Columns changed since the field was last repaired.
+    dirty: BTreeSet<(i32, i32)>,
+    /// Nodes whose next step was renumbered away (live ids): repaired with the dirty columns.
+    orphans: Vec<NodeId>,
+    pending: Option<PendingField>,
+    /// Repairs done, and times it had to be worked out from scratch (for tests and tuning).
+    pub(crate) repairs: u32,
+    pub(crate) rebuilds: u32,
+}
+
+/// A field being worked out from scratch on a snapshot of the graph.
+struct PendingField {
+    graph: VoxelNavGraph,
+    job: FlowFieldJob,
+    goals: Vec<NodeId>,
+    /// How the live graph was renumbered since the snapshot, in order, and what changed.
+    renumbered: Vec<Vec<Splice>>,
+    dirty: BTreeSet<(i32, i32)>,
+}
+
+impl LiveField {
+    fn new(kind: FieldKind) -> Self {
+        Self { kind, field: FlowField::default(), ready: false, goals: Vec::new(), dirty: BTreeSet::new(), orphans: Vec::new(), pending: None, repairs: 0, rebuilds: 0 }
+    }
+
+    /// The field to follow, if there is one (node ids of the live graph).
+    pub(crate) fn field(&self) -> Option<&FlowField> {
+        self.ready.then_some(&self.field)
+    }
+
+    /// The live graph changed: its nodes were renumbered by `splices` and `columns` changed.
+    fn edited(&mut self, splices: &[Splice], columns: &[IVec2]) {
+        if self.ready {
+            let mut orphans = self.field.renumber(splices);
+            self.orphans.retain_mut(|n| match vs_nav::renumbered(splices, *n) {
+                Some(m) => {
+                    *n = m;
+                    true
+                }
+                None => false,
+            });
+            self.orphans.append(&mut orphans);
+            self.goals = self.goals.iter().filter_map(|&g| vs_nav::renumbered(splices, g)).collect();
+            self.dirty.extend(columns.iter().map(|c| (c.x, c.y)));
+        }
+        if let Some(p) = &mut self.pending {
+            p.renumbered.push(splices.to_vec());
+            p.dirty.extend(columns.iter().map(|c| (c.x, c.y)));
+        }
+    }
+
+    /// Bring the field up to date with `graph` and `goals` (live node ids, sorted): a slice of
+    /// `work` on a field being worked out from scratch, and a repair of up to `budget`.
+    fn update(&mut self, graph: &VoxelNavGraph, goals: Vec<NodeId>, work: usize, budget: usize) {
+        if let Some(p) = &mut self.pending
+            && p.job.step(&self.kind.view(&p.graph), work)
+        {
+            let p = self.pending.take().expect("pending");
+            self.field = p.job.finish();
+            self.goals = p.goals;
+            self.ready = true;
+            self.orphans.clear();
+            // Catch up with the edits made while it was being worked out.
+            for splices in &p.renumbered {
+                let mut orphans = self.field.renumber(splices);
+                self.orphans.retain_mut(|n| match vs_nav::renumbered(splices, *n) {
+                    Some(m) => {
+                        *n = m;
+                        true
+                    }
+                    None => false,
+                });
+                self.orphans.append(&mut orphans);
+                self.goals = self.goals.iter().filter_map(|&g| vs_nav::renumbered(splices, g)).collect();
+            }
+            self.dirty.extend(p.dirty);
+        }
+        // (While it's being worked out again, edits wait for that: they're applied when it's
+        // done, rather than repairing a field about to be replaced.)
+        if self.ready && self.pending.is_none() && (!self.dirty.is_empty() || !self.orphans.is_empty() || goals != self.goals) {
+            let mut seeds = std::mem::take(&mut self.orphans);
+            for &(x, z) in &self.dirty {
+                graph.nodes_around(IVec2::new(x, z), &mut seeds);
+            }
+            seeds.sort_unstable();
+            seeds.dedup();
+            self.dirty.clear();
+            let ok = self.field.repair(&self.kind.view(graph), &seeds, &self.goals, &goals, budget);
+            if ok {
+                self.goals = goals;
+                self.repairs += 1;
+                return;
+            }
+            // Too much changed to repair: work it out again (the old field serves meanwhile).
+            // One already under way stays: the edits since its snapshot are applied to it.
+            if self.pending.is_none() {
+                self.start(graph, goals);
+            }
+            return;
+        }
+        if !self.ready && self.pending.is_none() {
+            self.start(graph, goals);
+        }
+    }
+
+    fn start(&mut self, graph: &VoxelNavGraph, goals: Vec<NodeId>) {
+        self.rebuilds += 1;
+        let snapshot = graph.clone();
+        let job = FlowFieldJob::new(&self.kind.view(&snapshot), &goals);
+        self.pending = Some(PendingField { graph: snapshot, job, goals, renumbered: Vec::new(), dirty: BTreeSet::new() });
+    }
+
+    /// Finish now if there's no field to follow yet.
+    fn finish_now(&mut self, graph: &VoxelNavGraph, goals: Vec<NodeId>) {
+        if self.ready {
+            return;
+        }
+        if self.pending.is_none() {
+            self.start(graph, goals.clone());
+        }
+        self.update(graph, goals, usize::MAX, usize::MAX);
+    }
+}
+
+/// Most work a repair of a field may do in one go (edges looked at; counted in work, not
+/// time, so every peer gets the same result): about 3 ms. Measured on the default map: most
+/// edits away from the keeps repair in well under that; a wall right round a keep changes the
+/// way for a whole wedge of the map, which costs more to repair than to work out again (a
+/// full field there is about 220 ms), so such changes are worked out again, a slice per tick.
+const FIELD_REPAIR_BUDGET: usize = 100_000;
 /// Flow-field work per tick (nodes expanded, roughly). A rebuild of the default 1152-block map is
 /// a few million units, so it is spread over a few seconds of ticks instead of stalling one frame. Counted
 /// in work, not time, so every peer finishes on the same tick.
@@ -139,18 +427,18 @@ impl Navigation {
 
     /// Where an enemy with feet at `feet` should walk next, following the flow field.
     pub fn flow_step(&self, feet: Vec3) -> Option<Vec3> {
-        let g = &self.field_graph;
+        let g = &self.dig_graph;
         let n = g.node_under(feet)?;
-        let next = self.field.next(n)?;
+        let next = self.enemy.field()?.next(n)?;
         let c = g.node_column(next);
         Some(Vec3::new(c.x as f32 + 0.5, g.surface(next).y as f32, c.y as f32 + 0.5))
     }
 
     /// A surface in `column` from which enemies can reach the keep, if any.
     pub fn enemy_spawn(&self, column: IVec2) -> Option<Vec3> {
-        let g = &self.field_graph;
+        let g = &self.dig_graph;
         let n = g.top(column)?;
-        self.field.distance(n).is_finite().then(|| {
+        self.enemy.field()?.distance(n).is_finite().then(|| {
             let s = g.surface(n);
             Vec3::new(column.x as f32 + 0.5, s.y as f32 + 0.1, column.y as f32 + 0.5)
         })
@@ -167,55 +455,65 @@ impl Navigation {
         let goals = keep_goals(keeps);
         if !goals.is_empty() && goals != self.goals {
             self.goals = goals;
-            self.field_dirty = true;
         }
     }
 
-    /// Start computing a field for the current world (enemies keep following the old one).
-    fn start_field(&mut self) -> (VoxelNavGraph, FlowFieldJob) {
-        let g = self.dig_graph.clone();
-        let goals: Vec<NodeId> = self
+    /// The enemies' goal nodes on the live graph: surfaces at each keep's floor round it.
+    fn enemy_goals(&self) -> Vec<NodeId> {
+        let g = &self.dig_graph;
+        let mut goals: Vec<NodeId> = self
             .goals
             .iter()
             .flat_map(|&(c, floor)| g.surfaces(c).iter().map(move |s| (c, s.y, floor)))
             .filter(|&(_, y, floor)| (y - floor).abs() <= 1)
-            .map(|(c, y, _)| (c, y))
-            .filter_map(|(c, y)| g.node_at(c, y))
+            .filter_map(|(c, y, _)| g.node_at(c, y))
             .collect();
-        let job = FlowFieldJob::new(&g.diggers(), &goals);
-        (g, job)
+        goals.sort_unstable();
+        goals.dedup();
+        goals
+    }
+
+    /// Tests: the enemies' field as kept up to date, against one worked out from scratch now.
+    /// `Err` says where they differ.
+    pub fn check_enemy_field(&self) -> Result<usize, String> {
+        let Some(f) = self.enemy.field() else { return Err("no field yet".into()) };
+        if self.enemy.pending.is_some() {
+            return Err("being worked out again".into());
+        }
+        let fresh = FlowField::compute(&FieldKind::Enemies.view(&self.dig_graph), &self.enemy_goals());
+        if f.distance.len() != fresh.distance.len() {
+            return Err(format!("{} nodes, the graph has {}", f.distance.len(), fresh.distance.len()));
+        }
+        if let Some(i) = (0..f.distance.len()).find(|&i| f.distance[i] != fresh.distance[i] || f.next[i] != fresh.next[i]) {
+            let c = self.dig_graph.node_cell(i as NodeId);
+            return Err(format!("node {i} at {c}: {} → {} kept, {} → {} fresh", f.distance[i], f.next[i], fresh.distance[i], fresh.next[i]));
+        }
+        Ok(f.distance.len())
+    }
+
+    /// The enemies' field: repairs done and times worked out from scratch.
+    pub fn enemy_field_stats(&self) -> (u32, u32) {
+        (self.enemy.repairs, self.enemy.rebuilds)
     }
 
     /// Make sure there is a field to follow: finish the first one now if it's still being
     /// worked out a slice per tick (no change once one is done).
     pub fn ensure_field(&mut self) {
-        if self.field_ready || self.mirror || self.no_enemies {
+        if self.mirror || self.no_enemies {
             return;
         }
-        let (g, mut job) = self.pending.take().unwrap_or_else(|| self.start_field());
-        while !job.step(&g.diggers(), usize::MAX) {}
-        self.field = job.finish();
-        self.field_graph = g;
-        self.field_ready = true;
+        let goals = self.enemy_goals();
+        self.enemy.finish_now(&self.dig_graph, goals);
     }
 
-    /// Advance the field computation by one tick's worth of work.
+    /// Keep the enemies' field up to date: a slice of work if it's being worked out from
+    /// scratch, a repair after edits.
     fn step_field(&mut self) {
-        if self.no_enemies {
+        if self.no_enemies || self.mirror {
             return;
         }
-        if self.pending.is_none() && self.field_dirty && self.cooldown <= 0.0 {
-            self.pending = Some(self.start_field());
-            self.field_dirty = false;
-            self.cooldown = FIELD_REBUILD_INTERVAL;
-        }
-        let Some((g, job)) = &mut self.pending else { return };
-        if job.step(&g.diggers(), FIELD_WORK_PER_TICK) {
-            let (g, job) = self.pending.take().unwrap();
-            self.field = job.finish();
-            self.field_graph = g;
-            self.field_ready = true;
-        }
+        let goals = self.enemy_goals();
+        self.enemy.update(&self.dig_graph, goals, FIELD_WORK_PER_TICK, FIELD_REPAIR_BUDGET);
     }
 }
 
@@ -240,26 +538,15 @@ impl Plugin for NavPlugin {
             let dig = g.pop().expect("two graphs");
             (g.pop().expect("two graphs"), dig)
         };
-        let mut nav = Navigation {
-            field_graph: dig_graph.clone(),
-            dig_graph,
-            graph,
-            field: FlowField::default(),
-            goals: keep_goals(&keeps),
-            field_dirty: false,
-            cooldown: 0.0,
-            pending: None,
-            mirror,
-            no_enemies: creative,
-            field_ready: false,
-        };
-        // The enemy flow field builds a slice per tick from the start (see `ensure_field`).
-        if !mirror && !creative {
-            nav.pending = Some(nav.start_field());
-        }
+        let nav = Navigation { dig_graph, graph, enemy: LiveField::new(FieldKind::Enemies), goals: keep_goals(&keeps), mirror, no_enemies: creative, walk_changes: Vec::new() };
+        // (The enemy flow field builds a slice per tick from the start, see `ensure_field`.)
         app.world.insert_resource(nav);
         app.world.init_resource::<Doors>();
+        app.world.init_resource::<CarryFields>();
         app.fixed.add_systems(update_navigation.in_set(SimSet::Cleanup));
+        if !mirror {
+            app.fixed.add_systems(update_carry_fields.in_set(SimSet::Cleanup).after(update_navigation));
+        }
     }
 }
 
@@ -271,14 +558,10 @@ pub(crate) fn update_navigation(
     mut world: ResMut<VoxelWorld>,
     reg: Res<BlockRegistry>,
     blocks: Res<crate::world::Blocks>,
-    time: Res<Time>,
     mut nav: ResMut<Navigation>,
     mut doors: ResMut<Doors>,
 ) {
-    if apply_edits(&mut world, &reg, &blocks, &mut nav, &mut doors) {
-        nav.field_dirty = true;
-    }
-    nav.cooldown -= time.fixed_dt;
+    apply_edits(&mut world, &reg, &blocks, &mut nav, &mut doors);
     nav.step_field();
 }
 
@@ -299,9 +582,12 @@ fn apply_edits(world: &mut VoxelWorld, reg: &BlockRegistry, blocks: &crate::worl
     }
     let columns: BTreeSet<(i32, i32)> = edits.iter().map(|e| (e.x, e.z)).collect();
     let columns: Vec<IVec2> = columns.into_iter().map(|(x, z)| IVec2::new(x, z)).collect();
-    nav.graph.update_columns(world, reg, &columns);
+    let walk = nav.graph.update_columns(world, reg, &columns);
     if !nav.mirror {
-        nav.dig_graph.update_columns(world, reg, &columns);
+        let dig = nav.dig_graph.update_columns(world, reg, &columns);
+        nav.enemy.edited(&dig, &columns);
+        // (The carriers' fields catch up in `update_carry_fields`.)
+        nav.walk_changes.push((walk, columns));
     }
     true
 }

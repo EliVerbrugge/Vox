@@ -210,3 +210,52 @@ fn network_sizes() {
     println!("world snapshot: {:.0} KB (save game {:.0} KB)", snapshot.len() as f64 / 1024.0, save.len() as f64 / 1024.0);
     println!("frames: {frames} in {secs:.0} s, {:.1} KB/s, {:.0} bytes average, {:.1} KB biggest", bytes as f64 / secs / 1024.0, bytes as f64 / frames as f64, biggest as f64 / 1024.0);
 }
+
+/// Carriers going home along flow fields against a path search each trip: 200 workers chopping
+/// and digging all over, timed per tick both ways.
+/// `cargo test --release -p vs-game --test game -- --ignored perf::carriers --nocapture --test-threads=1`
+#[test]
+#[ignore]
+fn carriers() {
+    use vs_core::glam::IVec2;
+    use vs_game::commands::{CommandQueue, DesignationKind, PlayerCommand};
+    for fields in [false, true] {
+        let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { creative: true, ..Default::default() });
+        // (Off by default: this is how that was decided.)
+        app.world.resource_mut::<vs_game::nav::CarryFields>().enabled = fields;
+        for _ in 0..30 {
+            app.run_tick();
+        }
+        // Room for everything they bring (so the trips home are what's measured).
+        for mut s in app.world.query::<&mut vs_game::storage::Store>().iter_mut(&mut app.world) {
+            s.capacity = 1_000_000;
+        }
+        let keep = app.world.resource::<vs_game::players::PerPlayer<vs_game::keep::Keep>>()[vs_game::players::PlayerId(0)].center();
+        for i in 0..200 {
+            let at = keep + vs_core::glam::Vec3::new((i % 20) as f32 - 10.0, 0.0, (i / 20) as f32 + 8.0);
+            vs_game::workers::spawn_worker(&mut app.world, vs_game::players::PlayerId(0), at);
+        }
+        let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(30, 0)).map_or(20, |s| s.y);
+        for c in [
+            PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-120, -120), max: IVec2::new(120, 120) },
+            PlayerCommand::DigArea { min: IVec2::new(24, -8), max: IVec2::new(40, 8), floor: ground - 3 },
+            PlayerCommand::DigArea { min: IVec2::new(-60, 30), max: IVec2::new(-44, 46), floor: ground - 2 },
+        ] {
+            app.world.resource_mut::<CommandQueue>().push(c);
+        }
+        for _ in 0..600 {
+            app.run_tick();
+        }
+        let ticks = 1800;
+        let start = std::time::Instant::now();
+        let mut worst = std::time::Duration::ZERO;
+        for _ in 0..ticks {
+            let t = std::time::Instant::now();
+            app.run_tick();
+            worst = worst.max(t.elapsed());
+        }
+        let wood = app.world.resource::<vs_game::players::PerPlayer<vs_game::resources::Stockpile>>()[vs_game::players::PlayerId(0)].0.get(vs_game::resources::WOOD);
+        let ready = app.world.resource::<vs_game::nav::CarryFields>().fields();
+        println!("fields {fields}: {:.2} ms a tick, worst {:.1} ms; wood {wood}; fields {ready:?}", start.elapsed().as_secs_f64() * 1000.0 / ticks as f64, worst.as_secs_f64() * 1000.0);
+    }
+}
