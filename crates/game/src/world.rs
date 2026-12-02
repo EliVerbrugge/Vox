@@ -217,6 +217,7 @@ impl WorldPlugin {
             biomes: None,
             ore_nodes: w.ore_nodes.then_some(OreParams { cell: 44, chance: 0.22, gold_share: 0.34, keep_clear: 30.0 }),
             ore_overrides: Vec::new(),
+            start_forests: Vec::new(),
             ore_cache: None,
             features: w.terrain_features,
             arch_cache: None,
@@ -233,6 +234,15 @@ impl WorldPlugin {
             terrain.extra_flat = keep_sites[1..].iter().map(|&c| flat(c)).collect();
         }
         let bounds = WorldBounds { half_chunks: w.half_chunks, height_chunks: 3 };
+        // Generation 5: every start has what it needs close by, whatever the map: iron and gold
+        // within reach of the keep, and woods round it.
+        if terrain.features >= 5 {
+            for &k in &keep_sites {
+                let r = START_RESOURCE_RADIUS;
+                terrain.guarantee_ores((k.x - r, k.y - r), (k.x + r, k.y + r), 1, 1);
+                terrain.start_forests.push((k.x as f32, k.y as f32, START_FOREST_RADIUS));
+            }
+        }
         // Every map gets enough iron and gold, painted or not.
         let (lo, hi) = (bounds.min_block(), bounds.max_block());
         terrain.guarantee_ores((lo.x + 2, lo.z + 2), (hi.x - 2, hi.z - 2), MIN_IRON_DEPOSITS, MIN_GOLD_DEPOSITS);
@@ -577,10 +587,115 @@ pub struct KeepSites(pub Vec<IVec2>);
 /// Keep sites for `players`: the middle of the map for one; otherwise evenly round a ring at a
 /// little over half the way to the edge (the first due east, then on round), each nudged to the
 /// nearest dry, fairly level ground clear of rivers, lakes and mesas.
+/// Land (4×4 cells) that can be walked to from `c` within [`START_LAND_RADIUS`], up to `cap`.
+fn start_land(terrain: &TerrainGen, c: IVec2, cap: usize) -> usize {
+    const STEP: i32 = 4;
+    let r = START_LAND_RADIUS / STEP;
+    let land = |cx: i32, cz: i32| {
+        let col = terrain.column(c.x + cx * STEP, c.y + cz * STEP);
+        !col.river && col.height > terrain.water_level
+    };
+    if !land(0, 0) {
+        return 0;
+    }
+    let mut seen = std::collections::BTreeSet::from([(0, 0)]);
+    let mut todo = vec![(0, 0)];
+    while let Some((x, z)) = todo.pop() {
+        if seen.len() >= cap {
+            break;
+        }
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let n = (x + dx, z + dz);
+            if n.0 * n.0 + n.1 * n.1 <= r * r && !seen.contains(&n) && land(n.0, n.1) {
+                seen.insert(n);
+                todo.push(n);
+            }
+        }
+    }
+    seen.len().min(cap)
+}
+
+/// Keep sites for a generation 5 match: each player on level, dry ground with enough land round
+/// it that can be walked to (an island big enough to build on, on a map of islands), as near
+/// their ideal spot on the ring as that allows, and well apart from each other. A player for
+/// whom no such place is found falls back to the plain ring placement.
+fn fair_keep_sites(terrain: &TerrainGen, w: &crate::maps::WorldSettings, players: usize) -> Vec<IVec2> {
+    let half = (w.half_chunks * vs_voxel::CHUNK_SIZE) as i32;
+    let ring = half as f32 * 0.55;
+    let min_apart = (std::f32::consts::TAU * ring / players as f32 * 0.6).max(120.0);
+    let level = |c: IVec2| {
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in (-20..=20).step_by(5) {
+            for dx in (-20..=20).step_by(5) {
+                let col = terrain.column(c.x + dx, c.y + dz);
+                if col.river || col.beach || col.band.is_some() || col.height <= terrain.water_level {
+                    return false;
+                }
+                lo = lo.min(col.height);
+                hi = hi.max(col.height);
+            }
+        }
+        hi - lo <= 10
+    };
+    // Every candidate on a coarse grid, inside the map, with its land (capped).
+    let margin = START_LAND_RADIUS + 8;
+    let mut candidates: Vec<(IVec2, usize)> = Vec::new();
+    for z in (-half + margin..=half - margin).step_by(24) {
+        for x in (-half + margin..=half - margin).step_by(24) {
+            let c = IVec2::new(x, z);
+            if level(c) {
+                let land = start_land(terrain, c, MAX_START_LAND);
+                if land >= MIN_START_LAND {
+                    candidates.push((c, land));
+                }
+            }
+        }
+    }
+    let mut sites: Vec<IVec2> = Vec::with_capacity(players);
+    let fallback = keep_sites_on_ring(terrain, w, players);
+    for (i, &plain) in fallback.iter().enumerate() {
+        let a = i as f32 * std::f32::consts::TAU / players as f32;
+        let ideal = vs_core::glam::Vec2::new(vs_core::dmath::cos(a) * ring, vs_core::dmath::sin(a) * ring);
+        // The best place: lots of land (up to the cap), near the ideal spot, apart from the rest.
+        let pick = candidates
+            .iter()
+            .filter(|(c, _)| sites.iter().all(|s| s.as_vec2().distance(c.as_vec2()) >= min_apart))
+            .map(|&(c, land)| {
+                let off = c.as_vec2().distance(ideal);
+                (c, land as f32 - off * 0.8)
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.x.cmp(&a.0.x)).then(b.0.y.cmp(&a.0.y)))
+            .map(|(c, _)| c);
+        sites.push(pick.unwrap_or(plain));
+    }
+    sites
+}
+
+/// How far round a starting keep (blocks) generation 5 makes sure of iron and gold.
+pub const START_RESOURCE_RADIUS: i32 = 60;
+/// How far the woods round a starting keep reach (blocks).
+pub const START_FOREST_RADIUS: f32 = 44.0;
+/// Land a start must have within [`START_LAND_RADIUS`] that can be walked to from the keep
+/// (counted in 4×4 cells), at least …
+pub const MIN_START_LAND: usize = 280;
+/// … and counting no more than this, so a start on a continent isn't worth more than one on a
+/// good island.
+pub const MAX_START_LAND: usize = 600;
+pub const START_LAND_RADIUS: i32 = 64;
+
 pub fn keep_sites(terrain: &TerrainGen, w: &crate::maps::WorldSettings, players: usize) -> Vec<IVec2> {
     if players <= 1 {
         return vec![IVec2::ZERO];
     }
+    if terrain.features >= 5 {
+        return fair_keep_sites(terrain, w, players);
+    }
+    keep_sites_on_ring(terrain, w, players)
+}
+
+/// Keep sites as generations before 5 placed them: evenly round a ring, each nudged to the
+/// nearest dry, level ground.
+fn keep_sites_on_ring(terrain: &TerrainGen, w: &crate::maps::WorldSettings, players: usize) -> Vec<IVec2> {
     let half = (w.half_chunks * vs_voxel::CHUNK_SIZE) as f32;
     let ring = half * 0.55;
     // Is the ground round (x, z) good for a keep and its first buildings?

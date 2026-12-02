@@ -85,7 +85,7 @@ fn current_world_generation_is_pinned() {
 }
 
 /// Recorded for generation 5 (generation 4 plus tree variety). Never change it once released.
-const CURRENT_5: u64 = 0xfee01645e04771ff;
+const CURRENT_5: u64 = 0x98f989c1523c8e85;
 
 /// Recorded for generation 4 (mesas, rock bridges, lakes, neutral markets). Never change it once released.
 const CURRENT: u64 = 0x8fedfc9b4cf52541;

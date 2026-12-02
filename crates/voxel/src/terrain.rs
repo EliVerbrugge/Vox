@@ -54,6 +54,9 @@ pub struct RiverParams {
     pub salt: u32,
 }
 
+/// How thickly trees grow at least in the woods round a starting keep.
+pub const START_FOREST_CHANCE: f32 = 0.35;
+
 #[derive(Debug, Clone)]
 pub struct TerrainGen {
     pub seed: u32,
@@ -75,6 +78,9 @@ pub struct TerrainGen {
     pub ore_nodes: Option<OreParams>,
     /// Extra deposits (cell x, cell z, kind) so every map has enough of each ore.
     pub ore_overrides: Vec<(i32, i32, OreKind)>,
+    /// Woods round each starting keep (x, z, radius): trees grow there at least this thickly,
+    /// so every start has wood (generation 5 matches).
+    pub start_forests: Vec<(f32, f32, f32)>,
     /// Plateaus (procedural maps), caves and waterfalls, by generation: 0 none (worlds before
     /// 0.4.0), 1 the 0.4.0 style (ramped cave entrances, many waterfalls), 2 caves mostly as
     /// overhangs in mountainsides and fewer waterfalls, 3 as 2 plus varied ground (gravel and clay
@@ -504,12 +510,20 @@ impl TerrainGen {
 
     /// Chance (0..1) that a tree grows at this spot.
     pub fn tree_chance(&self, x: i32, z: i32) -> f32 {
-        if let Some(map) = &self.biomes {
+        let base = if let Some(map) = &self.biomes {
             let w = map.weights(x as f32, z as f32);
-            return w[Biome::Forest as usize] * 0.85 + w[Biome::Plains as usize] * 0.03 + w[Biome::Hills as usize] * 0.1 + w[Biome::Mountains as usize] * 0.04;
-        }
-        let forest = fbm(x as f32 / 90.0, z as f32 / 90.0, self.seed ^ 0x7ee5, 3);
-        if forest > 0.15 { 0.75 } else if forest > 0.0 { 0.12 } else { 0.015 }
+            w[Biome::Forest as usize] * 0.85 + w[Biome::Plains as usize] * 0.03 + w[Biome::Hills as usize] * 0.1 + w[Biome::Mountains as usize] * 0.04
+        } else {
+            let forest = fbm(x as f32 / 90.0, z as f32 / 90.0, self.seed ^ 0x7ee5, 3);
+            if forest > 0.15 { 0.75 } else if forest > 0.0 { 0.12 } else { 0.015 }
+        };
+        // A ring of woods round a starting keep (clear of its own yard).
+        let near_start = self.start_forests.iter().any(|&(fx, fz, r)| {
+            let (dx, dz) = (x as f32 - fx, z as f32 - fz);
+            let d2 = dx * dx + dz * dz;
+            d2 > 18.0 * 18.0 && d2 < r * r
+        });
+        if near_start { base.max(START_FOREST_CHANCE) } else { base }
     }
 
     pub fn generate_chunk(&self, cp: ChunkPos, pal: &TerrainPalette) -> Chunk {

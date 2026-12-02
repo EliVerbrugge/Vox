@@ -359,3 +359,51 @@ fn gifts_and_trades_move_goods_between_players_and_never_make_or_lose_any() {
     assert!(app.world.resource::<vs_game::exchange::Offers>().open.is_empty(), "lapsed");
     assert_eq!([WOOD, STONE, FOOD].map(|r| total_held(&mut app, r)), before, "nothing made or lost");
 }
+
+#[test]
+fn on_a_map_of_islands_every_player_starts_on_enough_land_with_iron_gold_and_wood() {
+    use vs_game::world::{MIN_START_LAND, START_RESOURCE_RADIUS};
+    let archipelago = vs_game::maps::presets().into_iter().find(|p| p.name == "Archipelago").expect("the Archipelago template").map;
+    for players in [2u8, 4] {
+        let config = GameConfig { map: archipelago.clone(), players, world: WorldSettings::for_players(players), creative: true, mode: vs_game::maps::MatchMode::LastKeepStanding, ..Default::default() };
+        let mut app = vs_game::build_app_with(&config);
+        let keeps = keeps(&app);
+        let nav = app.world.resource::<vs_game::nav::Navigation>();
+        for (i, k) in keeps.iter().enumerate() {
+            let at = IVec2::new(k.base.x, k.base.z);
+            // Land that can be walked to round the keep, counted in 4×4 cells.
+            let mut seen = std::collections::BTreeSet::from([(0, 0)]);
+            let mut todo = vec![(0, 0)];
+            while let Some((x, z)) = todo.pop() {
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let n: (i32, i32) = (x + dx, z + dz);
+                    let c = at + IVec2::new(n.0 * 4, n.1 * 4);
+                    if n.0 * n.0 + n.1 * n.1 <= 16 * 16 && !seen.contains(&n) && nav.surface_at(c).is_some() && !nav.is_water(c) {
+                        seen.insert(n);
+                        todo.push(n);
+                    }
+                }
+            }
+            assert!(seen.len() >= MIN_START_LAND * 3 / 4, "{players} players: keep {i} at {at} has {} cells of land round it", seen.len());
+        }
+        let deposits = app.world.resource::<vs_game::world::OreDeposits>().0.clone();
+        let trees = app.world.resource::<vs_game::world::Forest>().trees.clone();
+        for (i, k) in keeps.iter().enumerate() {
+            let near = |p: vs_core::glam::IVec3, r: i32| (p.x - k.base.x).abs() <= r && (p.z - k.base.z).abs() <= r;
+            let iron = deposits.iter().filter(|d| !d.gold && near(d.center, START_RESOURCE_RADIUS)).count();
+            let gold = deposits.iter().filter(|d| d.gold && near(d.center, START_RESOURCE_RADIUS)).count();
+            let wood = trees.iter().filter(|t| near(t.base, 48)).count();
+            println!("{players} players, keep {i}: {iron} iron, {gold} gold, {wood} trees");
+            assert!(iron >= 1 && gold >= 1, "{players} players: keep {i} has iron and gold close by ({iron}, {gold})");
+            assert!(wood >= 30, "{players} players: keep {i} has woods ({wood} trees)");
+        }
+        // And the keeps are apart (not two on one small island).
+        for (i, a) in keeps.iter().enumerate() {
+            for b in &keeps[i + 1..] {
+                let d = a.base.as_vec3().distance(b.base.as_vec3());
+                assert!(d > 120.0, "{players} players: keeps {} and {} are {d:.0} apart", a.base, b.base);
+            }
+        }
+        let _ = &mut app;
+    }
+}
