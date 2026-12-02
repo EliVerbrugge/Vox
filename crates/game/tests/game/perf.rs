@@ -122,8 +122,12 @@ fn replication_cost() {
 #[ignore]
 fn world_handover() {
     use vs_game::replica::{FromSim, WorldSnapshot};
-    for (name, world) in [("default", vs_game::maps::WorldSettings::default()), ("half_chunks 12", vs_game::maps::WorldSettings { half_chunks: 12, ..Default::default() })] {
-        let cfg = vs_game::maps::GameConfig { world, ..Default::default() };
+    for (name, world, players) in [
+        ("default", vs_game::maps::WorldSettings::default(), 1),
+        ("default, 4 players", vs_game::maps::WorldSettings::default(), 4),
+        ("half_chunks 12", vs_game::maps::WorldSettings { half_chunks: 12, ..Default::default() }, 1),
+    ] {
+        let cfg = vs_game::maps::GameConfig { world, players, ..Default::default() };
         let app = vs_game::build_app_with(&cfg);
         let vw = app.world.resource::<vs_voxel::VoxelWorld>();
         let (mut chunks, mut uniform) = (0, 0);

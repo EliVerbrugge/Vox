@@ -202,8 +202,8 @@ pub struct WorldPlugin {
 }
 
 impl WorldPlugin {
-    /// The world for a game's settings (size, river, map choice).
-    pub fn for_config(config: &crate::maps::GameConfig) -> Self {
+    /// The terrain generator for a game's settings, before start sites and ores are placed.
+    fn base_terrain(config: &crate::maps::GameConfig) -> TerrainGen {
         let w = config.world;
         let mut terrain = TerrainGen {
             seed: 1337,
@@ -226,6 +226,20 @@ impl WorldPlugin {
             terrain.biomes = Some(std::sync::Arc::new(w.fit(m)));
             terrain.rivers.clear();
         }
+        terrain
+    }
+
+    /// For a world handed over whole (`replica::ProvidedWorld`): only its bounds are needed;
+    /// the keeps come with it, and the terrain generator is never run.
+    pub fn provided(config: &crate::maps::GameConfig) -> Self {
+        let terrain = Self::base_terrain(config);
+        Self { bounds: WorldBounds { half_chunks: config.world.half_chunks, height_chunks: 3 }, terrain, keep_sites: Vec::new() }
+    }
+
+    /// The world for a game's settings (size, river, map choice).
+    pub fn for_config(config: &crate::maps::GameConfig) -> Self {
+        let mut terrain = Self::base_terrain(config);
+        let w = config.world;
         // A keep per player: one in the middle alone, or several on a ring.
         let keep_sites = keep_sites_for(&terrain, config);
         if keep_sites.len() > 1 {

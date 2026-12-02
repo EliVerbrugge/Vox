@@ -103,9 +103,12 @@ pub(crate) fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut be
     app.world.init_resource::<players::PlayerNames>();
     app.world.init_resource::<players::PlayerPresence>();
     prepare(&mut app.world);
+    // A mirror given its world skips what generating one needs (finding the start sites is
+    // seconds of work with several players, and it would be on the page's thread).
+    let world = if app.world.contains_resource::<replica::ProvidedWorld>() { world::WorldPlugin::provided(config) } else { world::WorldPlugin::for_config(config) };
     app.add_plugin(rng::RngPlugin { seed: 0x5eed_1234 })
         .add_plugin(resources::ResourcesPlugin)
-        .add_plugin(world::WorldPlugin::for_config(config))
+        .add_plugin(world)
         .add_plugin(keep::KeepPlugin)
         .add_plugin(nav::NavPlugin)
         .add_plugin(water::WaterPlugin)
