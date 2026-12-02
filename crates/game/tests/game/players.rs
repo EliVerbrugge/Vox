@@ -293,3 +293,69 @@ fn an_alliance_wins_together_once_the_other_side_has_fallen() {
     keeps[PlayerId(1)].hp = 0.0;
     assert_eq!(vs_game::stats::match_won(&config, &keeps, &waves), Some(vec![PlayerId(0), PlayerId(2)]));
 }
+
+/// Everything of `r` the players have: in their stores, plus what open offers hold back.
+fn total_held(app: &mut App, r: vs_economy::ResourceId) -> u32 {
+    let players = app.world.resource::<PerPlayer<Keep>>().len();
+    let stored: u32 = (0..players).map(|p| vs_game::storage::stored(&mut app.world, PlayerId(p as u8)).get(r)).sum();
+    let held: u32 = app.world.resource::<vs_game::exchange::Offers>().open.iter().filter(|o| o.give.0 == r).map(|o| o.give.1).sum();
+    stored + held
+}
+
+#[test]
+fn gifts_and_trades_move_goods_between_players_and_never_make_or_lose_any() {
+    use vs_game::resources::{FOOD, STONE};
+    let mut app = match_of(3);
+    run(&mut app, 0.5);
+    let have = |app: &mut App, p: u8, r| vs_game::storage::stored(&mut app.world, PlayerId(p)).get(r);
+    // A gift arrives at once.
+    let (a, b) = (have(&mut app, 0, WOOD), have(&mut app, 1, WOOD));
+    send_as(&mut app, 0, PlayerCommand::Gift { to: PlayerId(1), resource: WOOD, amount: 10 });
+    run(&mut app, 0.1);
+    assert_eq!((have(&mut app, 0, WOOD), have(&mut app, 1, WOOD)), (a - 10, b + 10), "the gift moved");
+    // An offer holds its goods back; accepting swaps both sides.
+    send_as(&mut app, 1, PlayerCommand::OfferTrade { to: PlayerId(2), give: (WOOD, 5), want: (STONE, 4) });
+    run(&mut app, 0.1);
+    let offer = app.world.resource::<vs_game::exchange::Offers>().open[0].clone();
+    assert_eq!(have(&mut app, 1, WOOD), b + 5, "five held back");
+    let (w2, s1) = (have(&mut app, 2, WOOD), have(&mut app, 1, STONE));
+    send_as(&mut app, 0, PlayerCommand::AcceptTrade { offer: offer.id });
+    run(&mut app, 0.1);
+    assert_eq!(app.world.resource::<vs_game::exchange::Offers>().open.len(), 1, "only the player it was made to can take it");
+    send_as(&mut app, 2, PlayerCommand::AcceptTrade { offer: offer.id });
+    run(&mut app, 0.1);
+    assert!(app.world.resource::<vs_game::exchange::Offers>().open.is_empty());
+    assert_eq!((have(&mut app, 2, WOOD), have(&mut app, 1, STONE)), (w2 + 5, s1 + 4), "both sides swapped");
+    // Nobody can offer what they don't have.
+    send_as(&mut app, 0, PlayerCommand::OfferTrade { to: PlayerId(1), give: (FOOD, 100_000), want: (WOOD, 1) });
+    run(&mut app, 0.1);
+    assert!(app.world.resource::<vs_game::exchange::Offers>().open.is_empty());
+
+    // Then a long jumble of gifts, offers, takes, refusals and lapses: the totals never change.
+    let before = [WOOD, STONE, FOOD].map(|r| total_held(&mut app, r));
+    let mut seed = 0x2545_f491_u32;
+    let mut next = |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % n
+    };
+    for _ in 0..200 {
+        let (from, to) = (next(3) as u8, next(3) as u8);
+        let r = [WOOD, STONE, FOOD][next(3) as usize];
+        let open: Vec<u32> = app.world.resource::<vs_game::exchange::Offers>().open.iter().map(|o| o.id).collect();
+        let pick = |n: u32| open.get(n as usize % open.len().max(1)).copied().unwrap_or(0);
+        let c = match next(4) {
+            0 => PlayerCommand::Gift { to: PlayerId(to), resource: r, amount: 1 + next(8) },
+            1 => PlayerCommand::OfferTrade { to: PlayerId(to), give: (r, 1 + next(6)), want: ([WOOD, STONE, FOOD][next(3) as usize], 1 + next(6)) },
+            2 => PlayerCommand::AcceptTrade { offer: pick(next(9)) },
+            _ => PlayerCommand::WithdrawTrade { offer: pick(next(9)) },
+        };
+        send_as(&mut app, from, c);
+        run(&mut app, 0.2);
+    }
+    // And whatever is still open lapses, giving its goods back.
+    run(&mut app, vs_game::exchange::OFFER_SECS as f32 + 1.0);
+    assert!(app.world.resource::<vs_game::exchange::Offers>().open.is_empty(), "lapsed");
+    assert_eq!([WOOD, STONE, FOOD].map(|r| total_held(&mut app, r)), before, "nothing made or lost");
+}

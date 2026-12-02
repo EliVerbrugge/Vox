@@ -90,6 +90,14 @@ pub enum PlayerCommand {
     CallWave,
     /// Send every worker into the keep to shelter (true), or back out to work (false).
     SetRecall(bool),
+    /// Give goods to another player, at once.
+    Gift { to: crate::players::PlayerId, resource: vs_economy::ResourceId, amount: u32 },
+    /// Offer another player `give` for `want` (the goods given are held back until it's settled).
+    OfferTrade { to: crate::players::PlayerId, give: (vs_economy::ResourceId, u32), want: (vs_economy::ResourceId, u32) },
+    /// Take an offer made to you.
+    AcceptTrade { offer: u32 },
+    /// Withdraw your offer, or turn down one made to you.
+    WithdrawTrade { offer: u32 },
     /// Trade at a trading post: one gold for goods (`buy`), or goods for one gold.
     Trade { post: NetId, resource: vs_economy::ResourceId, buy: bool },
     /// Buy the next level of a turret upgrade at a tinkerer's workshop.
@@ -203,6 +211,10 @@ pub fn apply_commands(world: &mut World) {
             PlayerCommand::RecruitSoldier => crate::military::recruit(world, p),
             PlayerCommand::CallWave => world.resource_mut::<PerPlayer<crate::enemy::Waves>>()[p].start_now(),
             PlayerCommand::SetRecall(on) => world.resource_mut::<PerPlayer<crate::workers::WorkerOrders>>()[p].recall = on,
+            PlayerCommand::Gift { to, resource, amount } => crate::exchange::gift(world, p, to, resource, amount),
+            PlayerCommand::OfferTrade { to, give, want } => crate::exchange::offer(world, p, to, give, want),
+            PlayerCommand::AcceptTrade { offer } => crate::exchange::accept(world, p, offer),
+            PlayerCommand::WithdrawTrade { offer } => crate::exchange::withdraw(world, p, offer),
             PlayerCommand::Trade { post, resource, buy } if owns(world, post) => crate::trade::trade(world, p, post, resource, buy),
             PlayerCommand::Research { workshop, upgrade } if owns(world, workshop) => crate::workshop::research(world, p, workshop, upgrade),
             PlayerCommand::AdjustSmiths { building, delta } if owns(world, building) => crate::forge::adjust_smiths(world, building, delta),

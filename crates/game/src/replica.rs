@@ -191,6 +191,7 @@ replicated_resources! {
     10 => PerPlayer<crate::workshop::TurretUpgrades>,
     11 => crate::players::PlayerNames,
     12 => crate::players::PlayerPresence,
+    13 => crate::exchange::Offers,
 }
 
 /// The simulating side's memory of what it last sent.

@@ -216,6 +216,9 @@ pub struct SaveGame {
     /// Alliances (0.10.0; older matches had none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     teams: Vec<u8>,
+    /// Open trade offers between players, with the goods they hold (0.10.0).
+    #[serde(default, skip_serializing_if = "offers_empty")]
+    offers: crate::exchange::Offers,
     keep_level: u8,
     #[serde(default)]
     keep_upgrading: Option<f32>,
@@ -279,6 +282,10 @@ struct SavedPlayer {
     /// Their wave count and phase (0.7.0).
     #[serde(default)]
     waves: Option<Waves>,
+}
+
+fn offers_empty(o: &crate::exchange::Offers) -> bool {
+    o.open.is_empty() && o.next_id == 0
 }
 
 fn is_zero(n: &u8) -> bool {
@@ -463,6 +470,7 @@ pub fn save(world: &mut World) -> SaveGame {
         creative: world.resource::<GameConfig>().creative,
         mode: world.resource::<GameConfig>().mode,
         teams: world.resource::<GameConfig>().teams.clone(),
+        offers: world.resource::<crate::exchange::Offers>().clone(),
         world: world.resource::<GameConfig>().world,
         keep_level: first.keep_level,
         keep_upgrading: first.keep_upgrading,
@@ -710,6 +718,7 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
         }
     }
     world.resource_mut::<Time>().tick = save.tick;
+    world.insert_resource(save.offers.clone());
     world.insert_resource(Rng::from_state(save.rng));
     world.resource_mut::<NetIds>().resume_after(save.last_net_id);
     {

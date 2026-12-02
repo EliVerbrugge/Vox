@@ -12,6 +12,7 @@ pub mod determinism;
 pub mod draw;
 pub mod effects;
 pub mod enemy;
+pub mod exchange;
 pub mod forge;
 pub mod hud;
 pub mod keep;
@@ -111,6 +112,7 @@ pub(crate) fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut be
         .add_plugin(orders::OrdersPlugin)
         .add_plugin(storage::StoragePlugin)
         .add_plugin(trade::TradePlugin)
+        .add_plugin(exchange::ExchangePlugin)
         .add_plugin(transport::TransportPlugin)
         .add_plugin(workers::WorkersPlugin)
         .add_plugin(forge::ForgePlugin)

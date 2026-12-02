@@ -44,6 +44,8 @@ pub struct HudState {
     pub players: Vec<PlayerView>,
     /// The last unit, building or keep clicked, with whose it is (a tag over it).
     pub tag: Option<TagView>,
+    /// Trade offers the local player made or was made, oldest first.
+    pub offers: Vec<OfferView>,
     /// Work orders in priority order, for the job panel.
     pub orders: Vec<OrderView>,
     /// Workers no job has (they help wherever there's work).
@@ -123,6 +125,8 @@ pub const UI_MATERIAL: u8 = 220;
 /// One player in the players panel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerView {
+    /// Their player number.
+    pub player: u8,
     pub name: String,
     pub color: [u8; 3],
     pub you: bool,
@@ -138,6 +142,18 @@ pub struct PlayerView {
     pub soldiers: u32,
     /// The wave they are on.
     pub wave: u32,
+}
+
+/// An open trade offer, as the local player sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OfferView {
+    pub id: u32,
+    /// "Bob offers 20 wood for 10 stone", or "You offer Bob …".
+    pub text: String,
+    /// Made to the local player (they can accept or decline); otherwise theirs (they can cancel).
+    pub incoming: bool,
+    /// Seconds left before it lapses.
+    pub secs_left: u32,
 }
 
 /// "Worker · Blue player" over the thing clicked.
@@ -251,6 +267,7 @@ struct HudExtra<'w, 's> {
     presence: Res<'w, crate::players::PlayerPresence>,
     keeps: Res<'w, crate::players::PerPlayer<Keep>>,
     all_waves: Res<'w, crate::players::PerPlayer<Waves>>,
+    offers: Res<'w, crate::exchange::Offers>,
 }
 
 /// "Blue player (you)": a player's name, with "(you)" for the local one.
@@ -366,6 +383,7 @@ fn update_hud(
         for (p, k) in extra.keeps.iter() {
             let owned = |o: Option<&Owner>| o.map_or(PlayerId(0), |o| o.0) == p;
             h.players.push(PlayerView {
+                player: p.0,
                 name: extra.names.display(p),
                 color: crate::players::color_rgb(p),
                 you: p == me,
@@ -379,6 +397,23 @@ fn update_hud(
             });
         }
     }
+    let goods = |(r, n): (vs_economy::ResourceId, u32)| format!("{n} {}", crate::resources::name(r).to_lowercase());
+    h.offers = extra
+        .offers
+        .open
+        .iter()
+        .filter(|o| o.from == me || o.to == me)
+        .map(|o| OfferView {
+            id: o.id,
+            text: if o.to == me {
+                format!("{} offers {} for {}", extra.names.display(o.from), goods(o.give), goods(o.want))
+            } else {
+                format!("You offer {} {} for {}", extra.names.display(o.to), goods(o.give), goods(o.want))
+            },
+            incoming: o.to == me,
+            secs_left: (o.until.saturating_sub(extra.time.tick) as f32 / crate::FIXED_HZ) as u32,
+        })
+        .collect();
     h.tag = controls.inspected.as_ref().zip(controls.inspected_screen).map(|(i, at)| TagView {
         text: if extra.keeps.len() > 1 { format!("{} · {}", i.what, owner_label(&extra.names, i.owner, me)) } else { i.what.clone() },
         color: crate::players::color_rgb(i.owner),

@@ -53,8 +53,18 @@
     </div>
     <div id="hud-banner"></div>
     <div id="unit-tag"></div>
+    <div id="trade-dialog" class="panel">
+      <div id="trade-title"></div>
+      <div class="trade-line">Give <input id="trade-give-n" type="number" min="1" max="9999" value="10" /> <select id="trade-give-r"></select></div>
+      <div class="trade-line">For <input id="trade-want-n" type="number" min="0" max="9999" value="0" /> <select id="trade-want-r"></select> <span class="hint">(0: a gift)</span></div>
+      <div class="trade-buttons">
+        <button id="trade-send" class="primary">Send</button>
+        <button id="trade-cancel">Cancel</button>
+      </div>
+    </div>
     <div id="right">
       <div id="players" class="panel"></div>
+      <div id="offers"></div>
       <div id="resources" class="panel"></div>
       <div id="jobs" class="panel"></div>
     </div>

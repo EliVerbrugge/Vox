@@ -1648,3 +1648,118 @@ body.mp #chat {
 .lobby-team { font-size: 12px; opacity: 0.8; }
 #mp-team { padding: 4px 6px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.3); color: inherit; font: inherit; }
 #players .pteam { font-size: 11px; padding: 0 5px; border-radius: 4px; background: #ffffff22; color: var(--muted); }
+
+/* ---- Trading between players --------------------------------------------------------------- */
+
+#players .ptrade {
+  padding: 0 6px;
+  border: none;
+  border-radius: 5px;
+  background: #ffffff1a;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+#players .ptrade:hover {
+  background: #ffffff33;
+}
+
+#offers {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+#offers .offer {
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--panel-solid, #15181f);
+  border: 1px solid var(--panel-border);
+  font-size: 13px;
+}
+
+#offers .offer.incoming {
+  border-color: var(--accent);
+}
+
+#offers .offer .when {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+#offers .offer button {
+  margin: 5px 6px 0 0;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: #ffffff1a;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+#offers .offer button.primary {
+  background: var(--active, #3b6fe0);
+}
+
+#trade-dialog {
+  display: none;
+  position: fixed;
+  left: 50%;
+  top: 30%;
+  transform: translateX(-50%);
+  padding: 14px 16px;
+  z-index: 70;
+  min-width: 280px;
+  max-width: calc(100vw - 32px);
+}
+
+#trade-dialog.open {
+  display: block;
+}
+
+#trade-title {
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+
+#trade-dialog .trade-line {
+  margin: 6px 0;
+}
+
+#trade-dialog input,
+#trade-dialog select {
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(0, 0, 0, 0.3);
+  color: inherit;
+  font: inherit;
+}
+
+#trade-dialog input {
+  width: 5em;
+}
+
+#trade-dialog .trade-buttons {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+#trade-dialog .trade-buttons button {
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: #ffffff1a;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+#trade-dialog .trade-buttons button.primary {
+  background: var(--active, #3b6fe0);
+}

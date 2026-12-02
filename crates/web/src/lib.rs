@@ -39,6 +39,9 @@ struct State {
     /// Last HTML written to panels that are rebuilt wholesale (skip DOM work if unchanged).
     last_resources: String,
     last_players: String,
+    last_offers: String,
+    /// The player the trade dialog is open for.
+    trade_with: Option<u8>,
     /// Tried to rejoin a match from before a reload (once per page).
     rejoin_tried: bool,
     last_gameover: String,
@@ -726,6 +729,8 @@ async fn run() -> Result<(), String> {
         radial: Radial::default(),
         last_resources: String::new(),
         last_players: String::new(),
+        last_offers: String::new(),
+        trade_with: None,
         rejoin_tried: false,
         last_gameover: String::new(),
         last_jobs: String::new(),
@@ -1184,7 +1189,7 @@ fn frame(s: &mut State) {
             .map(|p| {
                 let [r, g, b] = p.color;
                 format!(
-                    r#"<div class="pl{}{}{}"><span class="dot" style="background:rgb({r},{g},{b})"></span><span class="pname">{}</span>{}<span class="pstat" title="Workers">⚒ {}</span><span class="pstat" title="Soldiers">⚔ {}</span><span class="pstat" title="Wave">🌊 {}</span><div class="pkeep" title="Keep health"><i style="width:{:.0}%"></i></div></div>"#,
+                    r#"<div class="pl{}{}{}"><span class="dot" style="background:rgb({r},{g},{b})"></span><span class="pname">{}</span>{}<span class="pstat" title="Workers">⚒ {}</span><span class="pstat" title="Soldiers">⚔ {}</span><span class="pstat" title="Wave">🌊 {}</span>{}<div class="pkeep" title="Keep health"><i style="width:{:.0}%"></i></div></div>"#,
                     if p.you { " you" } else { "" },
                     if p.fallen { " fallen" } else { "" },
                     if p.away { " away" } else { "" },
@@ -1193,6 +1198,7 @@ fn frame(s: &mut State) {
                     p.workers,
                     p.soldiers,
                     p.wave,
+                    if p.you || p.fallen { String::new() } else { format!(r#"<button class="ptrade" data-trade="{}" title="Trade or give goods">🤝</button>"#, p.player) },
                     p.keep * 100.0
                 )
             })
@@ -1203,6 +1209,25 @@ fn frame(s: &mut State) {
                 let _ = panel.style().set_property("display", if players.is_empty() { "none" } else { "block" });
             }
             s.last_players = players;
+        }
+        // Trade offers made to us (accept or decline) and by us (cancel).
+        let offers: String = hud
+            .offers
+            .iter()
+            .map(|o| {
+                let buttons = if o.incoming {
+                    format!(r#"<button class="primary" data-offer-accept="{0}">Accept</button><button data-offer-withdraw="{0}">Decline</button>"#, o.id)
+                } else {
+                    format!(r#"<button data-offer-withdraw="{}">Cancel</button>"#, o.id)
+                };
+                format!(r#"<div class="offer{}">{} <span class="when">· {}s</span><br>{buttons}</div>"#, if o.incoming { " incoming" } else { "" }, escape(&o.text), o.secs_left)
+            })
+            .collect();
+        if offers != s.last_offers {
+            if let Some(panel) = element("offers") {
+                panel.set_inner_html(&offers);
+            }
+            s.last_offers = offers;
         }
         // The tag over the last thing clicked: what it is, and whose.
         if let Some(tag) = element("unit-tag") {
@@ -1904,6 +1929,64 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
                 with_state(&s, |st| vs_game::menu::apply(&mut st.app.world, action));
             })?;
         }
+    }
+
+    // Trading between players: the 🤝 buttons in the players panel, the offer cards, the dialog.
+    {
+        let resources: String = vs_game::resources::ALL.iter().enumerate().map(|(i, (_, name))| format!(r#"<option value="{i}">{}</option>"#, escape(name))).collect();
+        for id in ["trade-give-r", "trade-want-r"] {
+            if let Some(sel) = document.get_element_by_id(id) {
+                sel.set_inner_html(&resources);
+            }
+        }
+        let s = state.clone();
+        listen(&doc_target, "click", move |e: MouseEvent| {
+            let Some(t) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
+            let attr = |name: &str| t.closest(&format!("[{name}]")).ok().flatten().and_then(|el| el.get_attribute(name)).and_then(|v| v.parse::<u32>().ok());
+            let push = |st: &mut State, c: vs_game::commands::PlayerCommand| st.app.world.resource_mut::<vs_game::commands::CommandQueue>().push(c);
+            if let Some(p) = attr("data-trade") {
+                with_state(&s, |st| {
+                    st.trade_with = Some(p as u8);
+                    let name = st.app.world.resource::<vs_game::players::PlayerNames>().display(vs_game::players::PlayerId(p as u8));
+                    set_text("trade-title", &format!("Trade with {name}"));
+                    if let Some(d) = element("trade-dialog") {
+                        let _ = d.class_list().add_1("open");
+                    }
+                });
+            } else if let Some(id) = attr("data-offer-accept") {
+                with_state(&s, |st| push(st, vs_game::commands::PlayerCommand::AcceptTrade { offer: id }));
+            } else if let Some(id) = attr("data-offer-withdraw") {
+                with_state(&s, |st| push(st, vs_game::commands::PlayerCommand::WithdrawTrade { offer: id }));
+            } else if t.closest("#trade-send").ok().flatten().is_some() {
+                let num = |id: &str| element(id).and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()).and_then(|i| i.value().trim().parse::<u32>().ok()).unwrap_or(0);
+                let res = |id: &str| {
+                    let i = element(id).and_then(|e| e.dyn_into::<web_sys::HtmlSelectElement>().ok()).and_then(|s| s.value().parse::<usize>().ok()).unwrap_or(0);
+                    vs_game::resources::ALL[i.min(vs_game::resources::ALL.len() - 1)].0
+                };
+                let (give, want) = ((res("trade-give-r"), num("trade-give-n").min(9999)), (res("trade-want-r"), num("trade-want-n").min(9999)));
+                with_state(&s, |st| {
+                    if let Some(to) = st.trade_with.take() {
+                        let to = vs_game::players::PlayerId(to);
+                        if give.1 > 0 {
+                            let c = if want.1 == 0 {
+                                vs_game::commands::PlayerCommand::Gift { to, resource: give.0, amount: give.1 }
+                            } else {
+                                vs_game::commands::PlayerCommand::OfferTrade { to, give, want }
+                            };
+                            push(st, c);
+                        }
+                    }
+                });
+                if let Some(d) = element("trade-dialog") {
+                    let _ = d.class_list().remove_1("open");
+                }
+            } else if t.closest("#trade-cancel").ok().flatten().is_some() {
+                with_state(&s, |st| st.trade_with = None);
+                if let Some(d) = element("trade-dialog") {
+                    let _ = d.class_list().remove_1("open");
+                }
+            }
+        })?;
     }
 
     // Buttons never take keyboard focus, so Space/Enter keep going to the game instead of
