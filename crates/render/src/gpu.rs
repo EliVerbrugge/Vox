@@ -10,6 +10,22 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SHADOW_SIZE: u32 = 2048;
 
+/// What the renderer may spend per frame: lower settings for weak GPUs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quality {
+    /// Shadow map edge in texels; 0 turns sun shadows off (and skips their pass).
+    pub shadow_size: u32,
+    /// Point lights shaded per pixel (the nearest ones to the camera's focus), at most
+    /// [`MAX_LIGHTS`].
+    pub max_lights: usize,
+}
+
+impl Default for Quality {
+    fn default() -> Self {
+        Self { shadow_size: SHADOW_SIZE, max_lights: MAX_LIGHTS }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Globals {
@@ -55,6 +71,11 @@ pub struct Renderer {
     shadow_pipeline: wgpu::RenderPipeline,
     shadow_view: wgpu::TextureView,
     shadow_bind: wgpu::BindGroup,
+    shadow_layout: wgpu::BindGroupLayout,
+    shadow_sampler: wgpu::Sampler,
+    quality: Quality,
+    /// Edge of the shadow map texture as made (kept while shadows are off).
+    shadow_map_size: u32,
     globals: wgpu::Buffer,
     globals_bind: wgpu::BindGroup,
     instances: wgpu::Buffer,
@@ -138,18 +159,6 @@ impl Renderer {
         });
 
         // Group 1: the shadow map (main pass only; it's the render target of the shadow pass).
-        let shadow_view = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("shadow map"),
-                size: wgpu::Extent3d { width: SHADOW_SIZE, height: SHADOW_SIZE, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: SHADOW_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&Default::default());
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -178,14 +187,7 @@ impl Renderer {
                 },
             ],
         });
-        let shadow_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow bind"),
-            layout: &shadow_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&shadow_view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&shadow_sampler) },
-            ],
-        });
+        let (shadow_view, shadow_bind) = create_shadow_map(&device, &shadow_layout, &shadow_sampler, SHADOW_SIZE);
 
         let vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 2 => Unorm8x4];
         let instance_attrs = wgpu::vertex_attr_array![
@@ -319,6 +321,10 @@ impl Renderer {
             shadow_pipeline,
             shadow_view,
             shadow_bind,
+            shadow_layout,
+            shadow_sampler,
+            quality: Quality::default(),
+            shadow_map_size: SHADOW_SIZE,
             globals,
             globals_bind,
             instances,
@@ -334,6 +340,19 @@ impl Renderer {
         self.meshes.clear();
     }
 
+    /// Change what each frame may spend (shadow resolution, point lights).
+    pub fn set_quality(&mut self, quality: Quality) {
+        self.quality = Quality { max_lights: quality.max_lights.min(MAX_LIGHTS), ..quality };
+        if quality.shadow_size > 0 && quality.shadow_size != self.shadow_map_size {
+            (self.shadow_view, self.shadow_bind) = create_shadow_map(&self.device, &self.shadow_layout, &self.shadow_sampler, quality.shadow_size);
+            self.shadow_map_size = quality.shadow_size;
+        }
+    }
+
+    pub fn quality(&self) -> Quality {
+        self.quality
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 || (width == self.config.width && height == self.config.height) {
             return;
@@ -346,14 +365,14 @@ impl Renderer {
 
     /// Orthographic sun camera covering a circle of `radius` around `focus`, snapped to whole
     /// shadow-map texels so shadows don't shimmer when the camera moves.
-    fn light_view_proj(dir: Vec3, focus: Vec3, radius: f32) -> Mat4 {
+    fn light_view_proj(dir: Vec3, focus: Vec3, radius: f32, map_size: u32) -> Mat4 {
         use vs_core::glam::camera::rh;
         let up = if dir.abs().dot(Vec3::Y) > 0.99 { Vec3::Z } else { Vec3::Y };
         let depth = radius * 2.0 + 200.0;
         let view = rh::view::look_to_mat4(focus - dir * (depth * 0.5), dir, up);
         let proj = rh::proj::directx::orthographic(-radius, radius, -radius, radius, 0.1, depth);
         let vp = proj * view;
-        let texel = 2.0 / SHADOW_SIZE as f32; // in NDC units
+        let texel = 2.0 / map_size as f32; // in NDC units
         let o = (vp * focus.extend(1.0)).xy();
         let snapped = (o / texel).round() * texel;
         Mat4::from_translation((snapped - o).extend(0.0)) * vp
@@ -395,12 +414,13 @@ impl Renderer {
         let sky = rq.sky_color.map(srgb_to_linear);
         let sun = l.sun_dir.normalize_or(Vec3::NEG_Y);
         let radius = rq.shadow_radius.max(16.0);
-        let light_vp = Self::light_view_proj(sun, rq.shadow_focus, radius);
+        let light_vp = Self::light_view_proj(sun, rq.shadow_focus, radius, self.shadow_map_size);
+        let shadows = l.shadows && self.quality.shadow_size > 0;
         let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
         // The point lights nearest the camera's focus (the rest are too far off to matter).
         let mut lights = std::mem::take(&mut rq.lights);
         lights.sort_by(|a, b| a.position.distance_squared(rq.shadow_focus).total_cmp(&b.position.distance_squared(rq.shadow_focus)));
-        lights.truncate(MAX_LIGHTS);
+        lights.truncate(self.quality.max_lights);
         let mut light_pos = [[0.0; 4]; MAX_LIGHTS];
         let mut light_color = [[0.0; 4]; MAX_LIGHTS];
         for (i, l) in lights.iter().enumerate() {
@@ -411,12 +431,12 @@ impl Renderer {
             view_proj: cam.view_proj(aspect).to_cols_array_2d(),
             light_view_proj: light_vp.to_cols_array_2d(),
             camera_pos: [cam.position.x, cam.position.y, cam.position.z, rq.time],
-            sun_dir: [sun.x, sun.y, sun.z, if l.shadows { 1.0 } else { 0.0 }],
+            sun_dir: [sun.x, sun.y, sun.z, if shadows { 1.0 } else { 0.0 }],
             sun_color: rgb(l.sun_color),
             sky_ambient: rgb(l.sky_ambient),
             ground_ambient: rgb(l.ground_ambient),
             fog: [sky[0], sky[1], sky[2], 1.0 / (cam.far * 0.6)],
-            shadow_params: [1.0 / SHADOW_SIZE as f32, 0.0, 0.0, 0.0],
+            shadow_params: [1.0 / self.shadow_map_size as f32, 0.0, 0.0, 0.0],
             light_info: [lights.len() as f32, 0.0, 0.0, 0.0],
             light_pos,
             light_color,
@@ -439,7 +459,7 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         let mut stats = FrameStats { meshes: self.meshes.len() as u32, ..Default::default() };
 
-        if l.shadows {
+        if shadows {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow pass"),
                 color_attachments: &[],
@@ -553,4 +573,28 @@ fn create_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> w
             view_formats: &[],
         })
         .create_view(&Default::default())
+}
+
+fn create_shadow_map(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, size: u32) -> (wgpu::TextureView, wgpu::BindGroup) {
+    let view = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("shadow map"),
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: SHADOW_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("shadow bind"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    });
+    (view, bind)
 }

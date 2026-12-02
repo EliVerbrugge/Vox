@@ -114,6 +114,7 @@
           <button data-ui="save-game">💾 Save game</button>
           <button data-ui="load-game">📂 Load game</button>
           <button data-menu="restart">Restart game</button>
+          <button data-ui="graphics">🖥️ Graphics</button>
           <button data-ui="main-menu">Main menu</button>
         </div>
         <div id="menu-confirm" class="stack">
@@ -122,6 +123,39 @@
           <button data-menu="restart-no">Cancel</button>
         </div>
         <p class="menu-help">Esc to resume · WASD pan · Q/E or middle-drag rotate · wheel zoom</p>
+      </div>
+    </div>
+
+    <div id="graphics" class="screen">
+      <div class="screen-panel">
+        <h2>Graphics</h2>
+        <div class="gfx-presets">
+          <button data-ui="gfx:low">Low</button>
+          <button data-ui="gfx:medium">Medium</button>
+          <button data-ui="gfx:high">High</button>
+        </div>
+        <div class="gfx-grid">
+          <label for="gfx-resolution">Resolution</label>
+          <select id="gfx-resolution" data-gfx="resolution">
+            <option value="50">50%</option><option value="67">67%</option><option value="75">75%</option><option value="85">85%</option><option value="100">100%</option>
+          </select>
+          <label for="gfx-shadows">Shadows</label>
+          <select id="gfx-shadows" data-gfx="shadows">
+            <option value="0">Off</option><option value="1024">Low</option><option value="2048">High</option><option value="4096">Ultra</option>
+          </select>
+          <label for="gfx-lights">Torch &amp; lamp lights</label>
+          <select id="gfx-lights" data-gfx="lights">
+            <option value="0">Off</option><option value="8">8</option><option value="16">16</option><option value="32">32</option><option value="48">48</option>
+          </select>
+          <label for="gfx-fps">Frame rate</label>
+          <select id="gfx-fps" data-gfx="fps">
+            <option value="30">30 fps</option><option value="60">60 fps</option><option value="0">Unlimited</option>
+          </select>
+        </div>
+        <p class="menu-help">Saved on this device. If the game runs slowly or your device gets hot, try Low: it draws fewer pixels, skips shadows and caps the frame rate.</p>
+        <div class="stack">
+          <button class="primary" data-ui="graphics-close">Done</button>
+        </div>
       </div>
     </div>
 
@@ -179,6 +213,7 @@
           <button class="big" data-ui="load-game">📂 Load game</button>
           <button class="big" data-ui="multiplayer" title="Play with others: join or open a lobby on the server">🌐 Multiplayer</button>
           <button class="big" data-ui="editor">🖌️ Map maker</button>
+          <button data-ui="graphics">🖥️ Graphics</button>
         </div>
       </div>
     </div>

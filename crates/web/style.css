@@ -1865,3 +1865,43 @@ body.mp .sp-only { display: none !important; }
     font-weight: 700;
   }
 }
+
+/* ---- Graphics settings ------------------------------------------------------------------ */
+
+#graphics.open {
+  display: flex;
+  z-index: 1000;
+}
+
+.gfx-presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.screen .gfx-presets button.active {
+  border-color: var(--accent);
+  background: #ffffff2a;
+}
+
+.gfx-grid {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.gfx-grid select {
+  min-width: 110px;
+  padding: 6px 8px;
+  font: inherit;
+  color: var(--text);
+  background: #ffffff18;
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+}
+
+.gfx-grid select option {
+  background: var(--panel-solid);
+}

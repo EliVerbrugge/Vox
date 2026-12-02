@@ -6,6 +6,7 @@
 #![cfg(target_arch = "wasm32")]
 
 mod disk;
+mod graphics;
 mod menus;
 mod net;
 mod radial;
@@ -29,6 +30,10 @@ struct State {
     app: App,
     renderer: Renderer,
     canvas: HtmlCanvasElement,
+    /// Graphics settings (this device's).
+    graphics: graphics::Graphics,
+    /// When the last frame was drawn (ms), for the frame-rate cap.
+    last_drawn: f64,
     last_time: f64,
     fps: f32,
     /// Milliseconds the page spends per frame on the main thread (smoothed).
@@ -541,6 +546,16 @@ impl State {
         self.show(menus::Screen::None);
     }
 
+    /// Use (and remember) these graphics settings.
+    fn set_graphics(&mut self, g: graphics::Graphics) {
+        self.graphics = g;
+        g.store();
+        self.renderer.set_quality(g.quality());
+        if let Some(d) = doc() {
+            g.show(&d);
+        }
+    }
+
     /// Clicks on menu elements carrying `data-ui="…"`.
     fn handle_ui(&mut self, action: &str) {
         let Some(d) = doc() else { return };
@@ -552,6 +567,22 @@ impl State {
                 self.show(menus::Screen::Main);
             }
             (Some("gameover"), Some("watch"), _) => self.watching = true,
+            (Some("graphics"), ..) => {
+                self.graphics.show(&d);
+                if let Some(el) = element("graphics") {
+                    let _ = el.class_list().add_1("open");
+                }
+            }
+            (Some("graphics-close"), ..) => {
+                if let Some(el) = element("graphics") {
+                    let _ = el.class_list().remove_1("open");
+                }
+            }
+            (Some("gfx"), Some(name), _) => {
+                if let Some(g) = graphics::Graphics::preset(name) {
+                    self.set_graphics(g);
+                }
+            }
             (Some("save-game"), ..) => self.save_game(),
             // Multiplayer is a page of its own (reload with ?mode=mp): it connects to the server
             // and the lobby screens take over.
@@ -820,11 +851,13 @@ async fn run() -> Result<(), String> {
         .dyn_into()
         .map_err(|_| "#game is not a canvas")?;
 
-    let (w, h) = canvas_pixel_size(&canvas);
+    let gfx = graphics::Graphics::load();
+    let (w, h) = canvas_pixel_size(&canvas, gfx.pixel_ratio());
     canvas.set_width(w);
     canvas.set_height(h);
 
-    let renderer = Renderer::new(wgpu::SurfaceTarget::Canvas(canvas.clone()), w, h).await?;
+    let mut renderer = Renderer::new(wgpu::SurfaceTarget::Canvas(canvas.clone()), w, h).await?;
+    renderer.set_quality(gfx.quality());
     // `?mode=survival[&map=N]` jumps straight into a game; otherwise the menu shows over a
     // paused world.
     let shortcut = menus::url_shortcut();
@@ -845,6 +878,8 @@ async fn run() -> Result<(), String> {
         app,
         renderer,
         canvas: canvas.clone(),
+        graphics: gfx,
+        last_drawn: 0.0,
         last_time: now(),
         fps: 60.0,
         frame_cpu: 0.0,
@@ -936,8 +971,7 @@ async fn run() -> Result<(), String> {
     Ok(())
 }
 
-fn canvas_pixel_size(canvas: &HtmlCanvasElement) -> (u32, u32) {
-    let dpr = web_sys::window().map_or(1.0, |w| w.device_pixel_ratio());
+fn canvas_pixel_size(canvas: &HtmlCanvasElement, dpr: f64) -> (u32, u32) {
     let w = (canvas.client_width() as f64 * dpr).round().max(1.0) as u32;
     let h = (canvas.client_height() as f64 * dpr).round().max(1.0) as u32;
     (w, h)
@@ -951,7 +985,15 @@ fn start_frame_loop(state: Rc<RefCell<State>>) {
     let callback: Rc<RefCell<Option<Closure<dyn FnMut()>>>> = Rc::new(RefCell::new(None));
     let cb = callback.clone();
     *callback.borrow_mut() = Some(Closure::new(move || {
-        frame(&mut state.borrow_mut());
+        {
+            let mut s = state.borrow_mut();
+            let t = now();
+            // Frame-rate cap (graphics settings): skip this one if it's too soon.
+            if s.graphics.frame_due(t, s.last_drawn) {
+                s.last_drawn = t;
+                frame(&mut s);
+            }
+        }
         request_frame(cb.borrow().as_ref().unwrap());
     }));
     request_frame(callback.borrow().as_ref().unwrap());
@@ -971,7 +1013,7 @@ fn frame(s: &mut State) {
         s.fps += (1.0 / dt - s.fps) * 0.05;
     }
 
-    let (w, h) = canvas_pixel_size(&s.canvas);
+    let (w, h) = canvas_pixel_size(&s.canvas, s.graphics.pixel_ratio());
     if w != s.canvas.width() || h != s.canvas.height() {
         s.canvas.set_width(w);
         s.canvas.set_height(h);
@@ -2052,6 +2094,19 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             let busy = label.query_selector(".busy").ok().flatten().map(|b| b.outer_html()).unwrap_or_default();
             label.set_inner_html(&format!("👷 {}{busy}", input.value()));
         }
+    })?;
+
+    // Graphics dialog: one setting changed.
+    let s = state.clone();
+    listen(&doc_target, "change", move |e: web_sys::Event| {
+        let Some(sel) = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok()) else { return };
+        let Some(field) = sel.get_attribute("data-gfx") else { return };
+        let Ok(value) = sel.value().parse::<u32>() else { return };
+        with_state(&s, |st| {
+            let mut g = st.graphics;
+            g.set(&field, value);
+            st.set_graphics(g);
+        });
     })?;
 
     // Job panel: worker counts typed in (Enter or leaving the field).

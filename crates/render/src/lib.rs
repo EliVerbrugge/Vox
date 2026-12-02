@@ -17,5 +17,5 @@ pub mod gpu;
 pub mod scene;
 
 #[cfg(feature = "gpu")]
-pub use gpu::Renderer;
+pub use gpu::{Quality, Renderer};
 pub use scene::{Camera, Frustum, Instance, MAX_LIGHTS, MeshData, MeshId, Pattern, PointLight, RenderQueue, Vertex};

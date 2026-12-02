@@ -349,8 +349,10 @@ fn update_hud(
     );
     h.resources.push(ResourceView {
         icon: "🏠",
-        name: "Population (workers and soldiers; the keep has room for 10, each house 5 more)",
-        value: format!("{}/{}", pop.units + pop.queued, pop.cap),
+        name: "Population (workers and soldiers; +N: being trained; the keep has room for 10, each house 5 more)",
+        // Units there are; those still being trained show apart until they exist (they do
+        // count toward the cap, so the warning includes them).
+        value: if pop.queued > 0 { format!("{}+{}/{}", pop.units, pop.queued, pop.cap) } else { format!("{}/{}", pop.units, pop.cap) },
         warn: !pop.has_room(),
     });
     h.game_over = stats.over.then(|| crate::stats::summary(&stats, &waves, &stock, workers.len()));
