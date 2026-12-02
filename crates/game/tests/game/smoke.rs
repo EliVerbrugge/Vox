@@ -260,3 +260,102 @@ fn a_pit_too_deep_for_steps_is_refused() {
     run(&mut app, 0.2);
     assert!(jobs(&app) > before, "a pit that fits is dug");
 }
+
+/// Long runs of busy games, checking every few seconds for workers standing idle while there's
+/// work they could start and walk to. Prints what it finds (and saves the state the first
+/// time) rather than failing on the first, to see the whole picture.
+/// `cargo test --release -p vs-game --test game -- --ignored smoke::find_idle_workers --nocapture`
+#[test]
+#[ignore]
+fn find_idle_workers() {
+    type Setup = fn(&mut App);
+    let scenarios: [(&str, Setup); 3] = [
+        ("busy", |app| vs_game::bench::busy(app)),
+        ("many orders", |app| {
+            vs_game::bench::busy(app);
+            vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::WOOD, 400);
+            vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 400);
+            let g = |app: &App, c: IVec2| app.world.resource::<vs_game::nav::Navigation>().surface_at(c).map_or(20, |s| s.y);
+            let (a, b) = (g(app, IVec2::new(30, 20)), g(app, IVec2::new(-30, -24)));
+            for c in [
+                PlayerCommand::DigArea { min: IVec2::new(26, 16), max: IVec2::new(34, 24), floor: a - 6 },
+                PlayerCommand::DigArea { min: IVec2::new(-34, -28), max: IVec2::new(-26, -20), floor: b - 4 },
+                PlayerCommand::BuildWall { from: IVec2::new(-20, 30), to: IVec2::new(20, 30), height: 3, material: vs_game::materials::Material::StoneWall },
+                PlayerCommand::BuildStairs { from: IVec2::new(0, 26), to: IVec2::new(0, 29) },
+            ] {
+                app.world.resource_mut::<vs_game::commands::CommandQueue>().push(c);
+            }
+            for k in 0..4 {
+                let _ = place_somewhere(app, vs_game::buildings::BuildingKind::House, (0..40).map(|i| IVec2::new(-40 + i * 3, 40 + k * 8)));
+            }
+        }),
+        ("recall and back", |app| vs_game::bench::busy(app)),
+    ];
+    for (name, setup) in scenarios {
+        let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { creative: true, ..Default::default() });
+        run(&mut app, 1.0);
+        setup(&mut app);
+        let mut found = 0;
+        // Each worker's (task, place, load, work left) and how many checks in a row it's been
+        // the same: frozen in a task without getting anywhere.
+        let mut last: std::collections::BTreeMap<u64, (String, u32)> = std::collections::BTreeMap::new();
+        let mut frozen_reported = 0;
+        for second in (0..360).step_by(5) {
+            run(&mut app, 5.0);
+            let state = vs_game::workers::debug_state(&mut app.world);
+            let jobs_left = state["players"][0]["jobs"].as_array().map_or(0, |a| a.len());
+            for w in state["workers"].as_array().unwrap() {
+                let id = w["id"].as_u64().unwrap();
+                let at = w["at"].as_array().unwrap().iter().map(|v| format!("{:.0}", v.as_f64().unwrap())).collect::<Vec<_>>().join(",");
+                let key = format!("{} @{} carrying {} left {:.1}", w["task"], at, w["carrying"], w["work_left"].as_f64().unwrap_or(0.0));
+                let e = last.entry(id).or_insert((String::new(), 0));
+                if e.0 == key { e.1 += 1 } else { *e = (key.clone(), 0) }
+                if e.1 == 6 && jobs_left > 0 && !key.starts_with("\"Idle") && frozen_reported < 10 {
+                    frozen_reported += 1;
+                    println!("{name} t={second}s: worker {id} frozen 30 s: {key} (path {} stuck {} blocked {} dead ends {})", w["path_len"], w["stuck"], w["blocked"], w["dead_ends"]);
+                }
+            }
+            if name == "recall and back" && (second == 60 || second == 90) {
+                app.world.resource_mut::<vs_game::commands::CommandQueue>().push(PlayerCommand::SetRecall(second == 60));
+            }
+            let idle = vs_game::workers::stalled_workers(&mut app.world, (10.0 * vs_game::FIXED_HZ) as u32);
+            if !idle.is_empty() {
+                println!("{name} t={second}s: {} idle with free jobs about, e.g. {:?}", idle.len(), idle[0]);
+            }
+            let stalls: Vec<_> = idle.into_iter().filter(|s| !s.reachable.is_empty()).collect();
+            if !stalls.is_empty() {
+                if found == 0 {
+                    let state = vs_game::workers::debug_state(&mut app.world);
+                    let path = std::env::temp_dir().join(format!("vs-stall-{}.json", name.replace(' ', "-")));
+                    std::fs::write(&path, serde_json::to_string_pretty(&state).unwrap()).unwrap();
+                    println!("{name}: state saved to {}", path.display());
+                }
+                found += 1;
+                println!("{name} t={second}s: {} stalled, e.g. {:?}", stalls.len(), stalls[0]);
+            }
+        }
+        let jobs = p0::<vs_game::workers::Jobs>(&app.world).board.len();
+        println!("{name}: {found} checks with stalls; {jobs} jobs left");
+    }
+}
+
+/// Replays a "Capture state" file from the pause menu: loads the game it holds and plays on,
+/// reporting stalls (what it was captured for).
+/// `CAPTURE=path/to/voxel-siege-state-tickN.json cargo test --release -p vs-game --test game -- --ignored smoke::replay_capture --nocapture`
+#[test]
+#[ignore]
+fn replay_capture() {
+    let Ok(path) = std::env::var("CAPTURE") else {
+        println!("set CAPTURE to a captured state file");
+        return;
+    };
+    let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read the capture")).expect("JSON");
+    println!("captured stalls: {}", serde_json::to_string_pretty(&file["state"]["stalls"]).unwrap());
+    let mut app = vs_game::save::load_json(&file["save"].to_string()).expect("the save in it loads");
+    for second in (0..180).step_by(5) {
+        run(&mut app, 5.0);
+        for s in vs_game::workers::stalled_workers(&mut app.world, (10.0 * vs_game::FIXED_HZ) as u32) {
+            println!("t={second}s: {s:?}");
+        }
+    }
+}

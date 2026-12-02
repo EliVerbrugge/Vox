@@ -1119,7 +1119,7 @@ fn a_second_job_beside_a_busy_worker_waits_for_them_instead_of_pulling_in_a_far_
 }
 
 #[test]
-fn dynamite_blows_a_crater_hurts_the_keep_beside_it_and_waits_to_be_set_off() {
+fn dynamite_is_made_by_workers_blows_a_crater_hurts_the_keep_beside_it_and_waits_to_be_set_off() {
     use vs_game::dynamite::{Charge, FUSE_SECS};
     use vs_game::resources::{IRON, WOOD};
     let mut app = vs_game::build_app();
@@ -1128,6 +1128,16 @@ fn dynamite_blows_a_crater_hurts_the_keep_beside_it_and_waits_to_be_set_off() {
     }
     run(&mut app, 0.5);
     let charges = |app: &mut App| app.world.query::<&Charge>().iter(&app.world).count();
+    let armed = |app: &mut App| app.world.query::<&Charge>().iter(&app.world).filter(|c| c.armed).count();
+    let arm_all = |app: &mut App| {
+        for _ in 0..120 {
+            if armed(app) == charges(app) {
+                return;
+            }
+            run(app, 1.0);
+        }
+        panic!("workers never brought the charges' goods");
+    };
     // Nothing to pay with: no charge.
     let spot = IVec2::new(14, 6);
     let ground = app.world.resource::<Navigation>().surface_at(spot).unwrap();
@@ -1145,7 +1155,13 @@ fn dynamite_blows_a_crater_hurts_the_keep_beside_it_and_waits_to_be_set_off() {
     send(&mut app, PlayerCommand::PlaceCharge { at: ground });
     run(&mut app, 0.1);
     assert_eq!(charges(&mut app), 1, "one charge, on the ground");
-    assert_eq!(p0::<vs_game::resources::Stockpile>(&app.world).0.get(WOOD), wood - 4, "paid for");
+    assert_eq!(p0::<vs_game::resources::Stockpile>(&app.world).0.get(WOOD), wood - 4, "its goods set aside");
+    assert_eq!(armed(&mut app), 0, "workers have to bring them first");
+    // Setting it off before then does nothing.
+    send(&mut app, PlayerCommand::Detonate);
+    run(&mut app, FUSE_SECS + 0.5);
+    assert_eq!(charges(&mut app), 1, "an unarmed charge doesn't go off");
+    arm_all(&mut app);
     // It saves and loads, still waiting.
     let json = vs_game::save::to_json(&mut app.world);
     let mut loaded = vs_game::save::load_json(&json).expect("loads");
@@ -1158,6 +1174,7 @@ fn dynamite_blows_a_crater_hurts_the_keep_beside_it_and_waits_to_be_set_off() {
     send(&mut app, PlayerCommand::PlaceCharge { at: by_keep });
     run(&mut app, 0.1);
     assert_eq!(charges(&mut app), 2);
+    arm_all(&mut app);
     send(&mut app, PlayerCommand::Detonate);
     run(&mut app, FUSE_SECS + 0.5);
     assert_eq!(charges(&mut app), 0, "both went off");
@@ -1280,4 +1297,32 @@ fn x_ray_toggles_and_moves_its_cut() {
     press(&mut app, Key::Char('V'));
     assert_eq!(app.world.resource::<vs_game::controls::Controls>().xray, None);
     assert!(app.world.resource::<vs_render::RenderQueue>().cutaway.is_none());
+}
+
+/// Workers sent to the same spot don't end up standing on top of each other there.
+#[test]
+fn workers_sent_to_one_spot_spread_out() {
+    let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { creative: true, ..Default::default() });
+    run(&mut app, 0.5);
+    let keep = app.world.resource::<vs_game::players::PerPlayer<vs_game::keep::Keep>>()[vs_game::players::PlayerId(0)].center();
+    for i in 0..4 {
+        vs_game::workers::spawn_worker(&mut app.world, vs_game::players::PlayerId(0), keep + Vec3::new(i as f32, 0.0, 8.0));
+    }
+    let ids: Vec<vs_core::NetId> = app.world.query_filtered::<&vs_core::NetId, With<vs_game::workers::Worker>>().iter(&app.world).copied().collect();
+    let to = IVec2::new(keep.x as i32 + 12, keep.z as i32 + 4);
+    // One order each, all to the very same column.
+    for &id in &ids {
+        send(&mut app, PlayerCommand::MoveUnits { units: vec![id], to });
+    }
+    run(&mut app, 15.0);
+    let mut q = app.world.query_filtered::<&vs_physics::CharacterBody, With<vs_game::workers::Worker>>();
+    let feet: Vec<Vec3> = q.iter(&app.world).map(|b| b.position).collect();
+    let mut closest = f32::MAX;
+    for (i, a) in feet.iter().enumerate() {
+        for b in &feet[i + 1..] {
+            closest = closest.min(vs_core::glam::Vec2::new(a.x - b.x, a.z - b.z).length());
+        }
+    }
+    assert!(feet.len() >= 8, "{} workers", feet.len());
+    assert!(closest >= 0.5, "two workers stand {closest:.2} apart");
 }

@@ -377,6 +377,8 @@ pub enum ToSim {
     Bench,
     /// Development aid: act as if the CPU were this many times slower (busy-wait the rest).
     Slowdown(f32),
+    /// Send back the game's state for troubleshooting (see [`capture`]).
+    Capture,
 }
 
 /// Messages from the simulation to the drawing side.
@@ -387,6 +389,8 @@ pub enum FromSim {
     Frame(Frame),
     /// A save game, as asked for.
     Saved(String),
+    /// The game's state for troubleshooting ([`capture`]): JSON.
+    Captured(String),
     /// The world of a game that just started or loaded (single player or multiplayer): build
     /// the mirror from it. Frames for that game follow.
     World(Box<WorldSnapshot>),
@@ -526,6 +530,7 @@ impl SimCore {
             }
             // (The host does the waiting: see the web worker.)
             ToSim::Slowdown(_) => {}
+            ToSim::Capture => return self.app.as_mut().map(|app| FromSim::Captured(capture(&mut app.world))),
         }
         None
     }
@@ -562,6 +567,15 @@ impl SimCore {
         let frame = self.replicator.capture(&mut app.world);
         (!frame.is_empty() || frame.tick > 0).then_some(frame)
     }
+}
+
+/// Everything to troubleshoot workers standing around (development aid, the pause menu's
+/// "Capture state"): the workers' and jobs' state with any stalls found
+/// (`workers::debug_state`), and a save of the game to replay it from. JSON.
+pub fn capture(world: &mut World) -> String {
+    let state = crate::workers::debug_state(world);
+    let save: serde_json::Value = serde_json::from_str(&crate::save::to_json(world)).unwrap_or(serde_json::Value::Null);
+    serde_json::json!({ "state": state, "save": save }).to_string()
 }
 
 /// The world a game started with (generated or loaded), sent once so the drawing side doesn't

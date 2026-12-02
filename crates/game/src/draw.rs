@@ -483,6 +483,12 @@ fn draw_charges(mesh: Res<UnitMesh>, time: Res<vs_core::FrameTime>, mut rq: ResM
     let m = mesh.0;
     for c in &charges {
         let base = c.at.as_vec3() + Vec3::new(0.5, 0.0, 0.5);
+        if !c.armed {
+            // Waiting for its goods: a see-through outline of the bundle.
+            let model = Mat4::from_scale_rotation_translation(Vec3::new(0.46, 0.62, 0.46), Quat::IDENTITY, base + Vec3::new(0.0, 0.31, 0.0));
+            rq.draw_ghost(m, Instance::new(model, [0.95, 0.35, 0.25, 0.0]), 0.45);
+            continue;
+        }
         for (dx, dz) in [(-0.13, -0.08), (0.13, -0.08), (0.0, 0.13)] {
             cube(&mut rq, m, base + Vec3::new(dx, 0.3, dz), Vec3::new(0.2, 0.6, 0.2), Quat::IDENTITY, [0.85, 0.12, 0.1, 1.0]);
         }

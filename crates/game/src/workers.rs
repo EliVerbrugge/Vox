@@ -1318,6 +1318,14 @@ pub(crate) fn worker_ai(
             wish = d.normalize_or_zero() * SPEED;
             break;
         }
+        // Arrived somewhere (a move order) or waiting for work: don't stand on top of another
+        // worker. (Not while working: a builder must stay where it can reach its block.)
+        if wish == Vec2::ZERO && !w.sheltered && matches!(w.task, Task::Idle | Task::Move) {
+            let push = personal_space(net_id.0 as u64, here, &positions);
+            if push.length() > 0.02 {
+                wish = push.normalize() * SPEED * 0.35;
+            }
+        }
         // In deep water: swim slowly, floating up to the surface.
         let swimming = crate::water::swimming(&world, &reg, &body);
         if swimming {
@@ -1777,6 +1785,29 @@ fn carry_route(carry: &crate::nav::CarryFields, nav: &Navigation, stores: &Store
     stores.iter().any(|(s, p, _, o)| o.0 == player && s.space_for(r) > 0 && s.in_reach(p.0, end)).then_some(path)
 }
 
+/// How close (blocks) two units standing still may get before they step apart.
+pub(crate) const PERSONAL_SPACE: f32 = 0.7;
+
+/// A unit standing still at `here` (`me`) among `crowd` (unit id, feet; in id order, so the
+/// sum comes out the same everywhere): the way to step to stop standing on top of anyone, or
+/// zero. Units on the very same spot part by id.
+pub(crate) fn personal_space<'a>(me: u64, here: Vec3, crowd: impl IntoIterator<Item = (&'a u64, &'a Vec3)>) -> Vec2 {
+    let mut push = Vec2::ZERO;
+    for (&other, &p) in crowd {
+        if other == me || (p.y - here.y).abs() > 1.5 {
+            continue;
+        }
+        let d = Vec2::new(here.x - p.x, here.z - p.z);
+        let l = d.length();
+        if l >= PERSONAL_SPACE {
+            continue;
+        }
+        let away = if l > 1e-3 { d / l } else if me < other { Vec2::X } else { -Vec2::X };
+        push += away * (PERSONAL_SPACE - l);
+    }
+    push
+}
+
 fn start(w: &mut Worker, task: Task, path: Vec<Vec3>) {
     w.task = task;
     w.path = path;
@@ -1947,20 +1978,166 @@ fn task_goal(
                 nearest(&|s| s.items.get(r) >= n)
             }
         },
-        Task::Work(id) => match jobs.board.get(id)?.data {
-            WorkJob::Dig(p) => Some(Goal::Reach { block: p, beside: false }),
-            WorkJob::Chop(i) => Some(Goal::Reach { block: forest.trees[i].base, beside: true }),
-            // (Ladder rungs go up to five blocks above the builder, as on a windmill.)
-            WorkJob::Build(p, b) if b == blocks.ladder => Some(Goal::ReachOver { block: p }),
-            WorkJob::Build(p, _) => Some(Goal::Reach { block: p, beside: true }),
-            WorkJob::Construct(p, _) => Some(Goal::ReachOver { block: p }),
-            // Stand on the crop beds.
-            WorkJob::Harvest(origin) => Some(Goal::Reach { block: origin + IVec3::new(1, 0, 1), beside: false }),
-            // At the anvil.
-            WorkJob::Smith(origin) => Some(Goal::Reach { block: crate::forge::anvil(origin), beside: false }),
-            WorkJob::Supply(d, ..) => sites.get(&d).map(|&(site, radius)| Goal::Near { column: IVec2::new(site.x, site.z), radius, level: None }),
-        },
+        Task::Work(id) => work_goal(&jobs.board.get(id)?.data, forest, sites, blocks),
     }
+}
+
+/// Where a worker stands to do a job.
+fn work_goal(job: &WorkJob, forest: &Forest, sites: &std::collections::BTreeMap<NetId, (IVec3, i32)>, blocks: &Blocks) -> Option<Goal> {
+    match *job {
+        WorkJob::Dig(p) => Some(Goal::Reach { block: p, beside: false }),
+        WorkJob::Chop(i) => Some(Goal::Reach { block: forest.trees[i].base, beside: true }),
+        // (Ladder rungs go up to five blocks above the builder, as on a windmill.)
+        WorkJob::Build(p, b) if b == blocks.ladder => Some(Goal::ReachOver { block: p }),
+        WorkJob::Build(p, _) => Some(Goal::Reach { block: p, beside: true }),
+        WorkJob::Construct(p, _) => Some(Goal::ReachOver { block: p }),
+        // Stand on the crop beds.
+        WorkJob::Harvest(origin) => Some(Goal::Reach { block: origin + IVec3::new(1, 0, 1), beside: false }),
+        // At the anvil.
+        WorkJob::Smith(origin) => Some(Goal::Reach { block: crate::forge::anvil(origin), beside: false }),
+        WorkJob::Supply(d, ..) => sites.get(&d).map(|&(site, radius)| Goal::Near { column: IVec2::new(site.x, site.z), radius, level: None }),
+    }
+}
+
+/// A worker standing idle although there's work it could get to (development aid: see
+/// [`stalled_workers`]).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Stall {
+    pub worker: u32,
+    pub player: u8,
+    pub at: [f32; 3],
+    pub idle_seconds: f32,
+    /// Jobs it could start now (ready, free, in an order with room for it).
+    pub ready_jobs: usize,
+    /// Of the nearest of those, the ones it can walk to: (job id, what, where).
+    pub reachable: Vec<(u32, String, [i32; 3])>,
+    /// Free jobs it isn't taking, by why not ("dig layer above unfinished", "no material",
+    /// "waiting to retry", "order at its max", "nowhere to stand"), with counts.
+    pub held_back: std::collections::BTreeMap<String, usize>,
+}
+
+/// Workers that have stood idle at least `min_idle` ticks while there are free jobs, with what
+/// they could start and walk to (`reachable`: that should never be non-empty) and why the rest
+/// aren't being taken. For tests and the state capture.
+pub fn stalled_workers(world: &mut World, min_idle: u32) -> Vec<Stall> {
+    let tick = world.resource::<Time>().tick;
+    let mut q = world.query::<(&Worker, &CharacterBody, &NetId, &Owner)>();
+    let idle: Vec<(u32, PlayerId, Vec3, u32, u32)> = q
+        .iter(world)
+        .filter(|(w, ..)| w.task == Task::Idle && w.carrying.is_none() && !w.sheltered && w.idle_ticks >= min_idle)
+        .map(|(w, b, id, o)| (id.0, o.0, b.position, w.idle_ticks, w.last_order))
+        .collect();
+    if idle.is_empty() {
+        return Vec::new();
+    }
+    let mut stores = world.query::<(&Store, &Owner)>();
+    let mut busy: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
+    for (w, ..) in q.iter(world) {
+        if w.last_order != 0 && w.task != Task::Idle {
+            *busy.entry(w.last_order).or_default() += 1;
+        }
+    }
+    let mut out = Vec::new();
+    for (wid, player, pos, idle_ticks, _) in idle {
+        if world.resource::<PerPlayer<WorkerOrders>>()[player].recall {
+            continue;
+        }
+        let mut stored = vs_economy::Stock::default();
+        for (s, o) in stores.iter(world) {
+            if o.0 == player {
+                for (r, _) in crate::resources::ALL {
+                    stored.add(r, s.items.get(r));
+                }
+            }
+        }
+        let orders = &world.resource::<PerPlayer<Orders>>()[player];
+        let free: std::collections::BTreeSet<u32> = orders.list.iter().filter(|o| o.free_layers).map(|o| o.id).collect();
+        let jobs = &world.resource::<PerPlayer<Jobs>>()[player];
+        let tops = DigTops::from_board(&jobs.board, &free);
+        let (vw, reg, blocks, forest, nav) = (world.resource::<VoxelWorld>(), world.resource::<BlockRegistry>(), world.resource::<Blocks>(), world.resource::<Forest>(), world.resource::<Navigation>());
+        let stock = &world.resource::<PerPlayer<Stockpile>>()[player];
+        let room = |g: u32| orders.get(g).is_none_or(|o| o.cap.is_none_or(|c| busy.get(&g).copied().unwrap_or(0) < c));
+        // Every free job: ready, or why not.
+        let mut held_back: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        let mut ready: Vec<(f32, JobId, WorkJob)> = Vec::new();
+        for (id, j) in jobs.board.iter().filter(|(_, j)| j.claimed_by.is_none() && !matches!(j.data, WorkJob::Supply(..))) {
+            let why = if j.retry_at > tick {
+                Some("waiting to retry (unreachable before)")
+            } else if !room(j.group) {
+                Some("order at its max")
+            } else if job_ready(&j.data, j.group, vw, reg, stock, &stored, &tops, blocks) {
+                None
+            } else if matches!(j.data, WorkJob::Dig(_)) {
+                Some("dig layer above unfinished")
+            } else {
+                Some("no material (or nothing to build on)")
+            };
+            match why {
+                Some(w) => *held_back.entry(w.to_string()).or_default() += 1,
+                None => ready.push((j.site.distance(pos), id, j.data)),
+            }
+        }
+        if ready.is_empty() && held_back.is_empty() {
+            continue;
+        }
+        ready.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let sites = std::collections::BTreeMap::new();
+        let reachable: Vec<(u32, String, [i32; 3])> = ready
+            .iter()
+            .take(8)
+            .filter(|(_, _, job)| work_goal(job, forest, &sites, blocks).is_some_and(|g| nav.find_path(pos, g).is_some()))
+            .map(|(_, id, job)| (id.0, format!("{job:?}"), job_key(job, forest).to_array()))
+            .collect();
+        let unreachable = ready.len().min(8) - reachable.len();
+        if unreachable > 0 {
+            *held_back.entry("nowhere to stand within reach (of the nearest 8 ready)".into()).or_default() += unreachable;
+        }
+        out.push(Stall { worker: wid, player: player.0, at: pos.to_array(), idle_seconds: idle_ticks as f32 / crate::FIXED_HZ, ready_jobs: ready.len(), reachable, held_back });
+    }
+    out
+}
+
+/// Development aid: everything needed to work out why workers stand around: every worker
+/// (task, path, load, counters), every job (who has it, whether it's ready), the orders, and
+/// the stalls found ([`stalled_workers`]). The "Capture state" button saves this.
+pub fn debug_state(world: &mut World) -> serde_json::Value {
+    let tick = world.resource::<Time>().tick;
+    let stalls = stalled_workers(world, (5.0 * crate::FIXED_HZ) as u32);
+    let mut q = world.query::<(&Worker, &CharacterBody, &NetId, &Owner)>();
+    let mut workers: Vec<serde_json::Value> = q
+        .iter(world)
+        .map(|(w, b, id, o)| {
+            serde_json::json!({
+                "id": id.0, "player": o.0.0, "at": [b.position.x, b.position.y, b.position.z],
+                "task": format!("{:?}", w.task), "carrying": w.carrying.map(|(r, n)| format!("{n} {}", crate::resources::name(r))),
+                "path_len": w.path.len(), "path_end": w.path.last().map(|p| [p.x, p.y, p.z]),
+                "stuck": w.stuck, "repaths": w.repaths, "dead_ends": w.dead_ends, "blocked": w.blocked,
+                "idle_ticks": w.idle_ticks, "next_search_in": w.next_search.saturating_sub(tick), "last_order": w.last_order,
+                "sheltered": w.sheltered, "work_left": w.work_left,
+            })
+        })
+        .collect();
+    workers.sort_by_key(|w| w["id"].as_u64());
+    let players = world.resource::<PerPlayer<Jobs>>().len();
+    let mut per_player = Vec::new();
+    for p in 0..players {
+        let player = PlayerId(p as u8);
+        let orders = &world.resource::<PerPlayer<Orders>>()[player];
+        let jobs = &world.resource::<PerPlayer<Jobs>>()[player];
+        let forest = world.resource::<Forest>();
+        let list: Vec<serde_json::Value> = orders.list.iter().map(|o| serde_json::json!({"id": o.id, "label": o.label, "reserved": o.reserved, "cap": o.cap, "total": o.total, "free_layers": o.free_layers})).collect();
+        let board: Vec<serde_json::Value> = jobs
+            .board
+            .iter()
+            .map(|(id, j)| serde_json::json!({"id": id.0, "group": j.group, "job": format!("{:?}", j.data), "at": job_key(&j.data, forest).to_array(), "claimed_by": j.claimed_by, "retry_in": j.retry_at.saturating_sub(tick)}))
+            .collect();
+        let stock: Vec<(String, u32)> = crate::resources::ALL.iter().map(|(r, n)| (n.to_string(), world.resource::<PerPlayer<Stockpile>>()[player].0.get(*r))).collect();
+        per_player.push(serde_json::json!({"player": p, "recall": world.resource::<PerPlayer<WorkerOrders>>()[player].recall, "stock": stock, "orders": list, "jobs": board}));
+    }
+    serde_json::json!({
+        "version": crate::save::VERSION.to_string(), "tick": tick,
+        "stalls": stalls, "workers": workers, "players": per_player,
+    })
 }
 
 /// Drop jobs whose target changed under them (e.g. an enemy broke the block first).

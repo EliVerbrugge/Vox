@@ -141,6 +141,8 @@ pub enum DemandAction {
     TrainAt(u32),
     /// A soldier recruited at the town center with this id.
     RecruitAt(u32),
+    /// The dynamite charge with this id can be armed.
+    ArmCharge(u32),
 }
 
 impl DemandAction {
@@ -158,6 +160,7 @@ impl DemandAction {
             DemandAction::UpgradeBuilding(_) => "Bring materials for the upgrade",
             DemandAction::TrainAt(_) => "Train worker",
             DemandAction::RecruitAt(_) => "Recruit soldier",
+            DemandAction::ArmCharge(_) => "Dynamite",
         }
     }
 }
@@ -358,6 +361,7 @@ fn fulfil_demands(world: &mut World) {
             DemandAction::BuildBoat(dock) => crate::transport::boat_built(world, NetId(dock)),
             DemandAction::Repair(id) => crate::turrets::repaired(world, NetId(id)),
             DemandAction::Smelt(id) => crate::forge::batch_delivered(world, NetId(id)),
+            DemandAction::ArmCharge(id) => crate::dynamite::arm(world, NetId(id)),
             DemandAction::BuildTradeCart(post, market) => crate::markets::trade_cart_built(world, NetId(post), market),
             DemandAction::UpgradeBuilding(id) => crate::buildings::upgrade_supplied(world, NetId(id), d.group),
             DemandAction::TrainAt(id) => crate::workers::spawn_trained_at(world, p, NetId(id)),

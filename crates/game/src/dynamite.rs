@@ -1,4 +1,6 @@
-//! Dynamite: charges placed against the ground or a wall, then set off together. After a short
+//! Dynamite: charges placed against the ground or a wall, then set off together. A charge is
+//! made by workers: placing one is an order for its iron and wood to be carried there, and it
+//! can go off once they're in (armed). After a short
 //! fuse each blows a ball of blocks out of the world (not the keep, nor anything unbreakable)
 //! and hurts everyone near it, friend or foe, and any keep it's next to.
 
@@ -20,6 +22,8 @@ pub struct Charge {
     /// The cell it sits in.
     pub at: IVec3,
     pub fuse: Option<f32>,
+    /// Its iron and wood have been brought: it can be set off.
+    pub armed: bool,
 }
 
 /// What a charge costs.
@@ -31,9 +35,9 @@ pub const MAX_CHARGES: usize = 16;
 /// Seconds from lighting to the bang.
 pub const FUSE_SECS: f32 = 3.0;
 /// Blocks within this distance of a charge are blown away.
-pub const BLAST_RADIUS: f32 = 3.2;
+pub const BLAST_RADIUS: f32 = 5.2;
 /// Units within this distance are hurt, most at the middle.
-pub const HURT_RADIUS: f32 = 5.0;
+pub const HURT_RADIUS: f32 = 7.0;
 /// Damage at the middle of the blast (units; keeps take it as it is).
 pub const BLAST_DAMAGE: f32 = 40.0;
 
@@ -45,7 +49,8 @@ impl Plugin for DynamitePlugin {
     }
 }
 
-/// Command handler: put a charge in the empty cell `at` (against something solid), if affordable.
+/// Command handler: plan a charge in the empty cell `at` (against something solid), if
+/// affordable: workers bring its iron and wood (an order like any other), then it's armed.
 pub fn place(world: &mut World, player: PlayerId, at: IVec3) {
     let placed = {
         let mut q = world.query::<(&Charge, &Owner)>();
@@ -67,14 +72,20 @@ pub fn place(world: &mut World, player: PlayerId, at: IVec3) {
     if !world.resource::<PerPlayer<Stockpile>>()[player].0.can_afford(&cost) {
         return;
     }
-    for &(r, n) in &cost.0 {
-        if !crate::trade::take_from_stores(world, player, r, n) {
-            return;
-        }
-        world.resource_mut::<PerPlayer<Stockpile>>()[player].0.take(r, n);
-    }
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
-    spawn_charge(world, player, id, Charge { at, fuse: None });
+    // (The goods are set aside now and carried to the spot.)
+    if !crate::storage::request(world, player, &cost, at, 1, crate::storage::DemandAction::ArmCharge(id.0)) {
+        return;
+    }
+    spawn_charge(world, player, id, Charge { at, fuse: None, armed: false });
+}
+
+/// Its goods arrived: the charge with this id can be set off.
+pub fn arm(world: &mut World, id: NetId) {
+    let mut q = world.query::<(&mut Charge, &NetId)>();
+    if let Some((mut c, _)) = q.iter_mut(world).find(|(_, n)| **n == id) {
+        c.armed = true;
+    }
 }
 
 /// A charge in the world (placed, or restored from a save game).
@@ -82,11 +93,11 @@ pub(crate) fn spawn_charge(world: &mut World, owner: PlayerId, id: NetId, charge
     world.spawn((charge, id, Owner(owner), Position(charge.at.as_vec3() + Vec3::splat(0.5))));
 }
 
-/// Command handler: light every charge the player has placed.
+/// Command handler: light every armed charge the player has.
 pub fn detonate(world: &mut World, player: PlayerId) {
     let mut q = world.query::<(&mut Charge, &Owner)>();
     for (mut c, o) in q.iter_mut(world) {
-        if o.0 == player && c.fuse.is_none() {
+        if o.0 == player && c.armed && c.fuse.is_none() {
             c.fuse = Some(FUSE_SECS);
         }
     }

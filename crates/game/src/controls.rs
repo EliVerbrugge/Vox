@@ -192,6 +192,8 @@ pub struct RtsCamera {
     pub yaw: f32,
     pub pitch: f32,
     pub distance: f32,
+    /// How far the camera is raised straight up (blocks), looking the same way (Shift+wheel).
+    pub lift: f32,
 }
 
 impl RtsCamera {
@@ -328,7 +330,7 @@ impl Plugin for ControlsPlugin {
         let focus = app.world.resource::<crate::players::PerPlayer<Keep>>()[local].center();
         // Facing north (yaw 0): screen up is up on the minimap, and the keys pan along the map's
         // axes rather than diagonally.
-        app.world.insert_resource(RtsCamera { focus, yaw: 0.0, pitch: 0.95, distance: 48.0 });
+        app.world.insert_resource(RtsCamera { focus, yaw: 0.0, pitch: 0.95, distance: 48.0, lift: 0.0 });
         app.world.insert_resource(Controls {
             xray: None,
             tool: Tool::Select,
@@ -381,8 +383,8 @@ fn camera_control(input: Res<Input>, time: Res<FrameTime>, nav: Res<Navigation>,
         cam.pitch = (cam.pitch + input.mouse_delta.y * 0.004).clamp(0.45, 1.45);
     }
     if input.scroll != 0.0 && input.key_down(Key::Shift) {
-        // Shift + wheel: the camera's height above the ground (how steeply it looks down).
-        cam.pitch = (cam.pitch - input.scroll.signum() * 0.06).clamp(0.45, 1.45);
+        // Shift + wheel: raise or lower the camera itself, looking the same way.
+        cam.lift = (cam.lift - input.scroll.signum() * (2.0 + cam.distance * 0.05)).clamp(-8.0, 120.0);
     } else if input.scroll != 0.0 {
         cam.distance = (cam.distance * (1.0 + input.scroll.signum() * 0.12)).clamp(MIN_DISTANCE, MAX_DISTANCE);
     }
@@ -409,7 +411,7 @@ fn camera_control(input: Res<Input>, time: Res<FrameTime>, nav: Res<Navigation>,
         cam.focus.y += (h as f32 - cam.focus.y) * (dt * 4.0).min(1.0);
     }
 
-    rq.camera.position = cam.focus + cam.offset();
+    rq.camera.position = cam.focus + cam.offset() + Vec3::Y * cam.lift;
     rq.camera.forward = -cam.offset().normalize();
     rq.camera.fov_y_radians = 45f32.to_radians();
     // (Far enough to see the ground however far out it's zoomed.)

@@ -630,6 +630,8 @@ body.perf #hud-perf {
 .screen {
   position: fixed;
   inset: 0;
+  /* Above everything in the game (unit tags, bubbles, panels). */
+  z-index: 100;
   display: none;
   align-items: center;
   justify-content: center;

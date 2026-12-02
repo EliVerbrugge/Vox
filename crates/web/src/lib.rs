@@ -295,6 +295,24 @@ impl State {
         self.write_save(json);
     }
 
+    /// Troubleshooting: the game's state (workers, jobs, a save) as a download.
+    fn capture_state(&mut self) {
+        if let Some(sim) = &mut self.sim {
+            sim.send(&vs_game::replica::ToSim::Capture);
+            return;
+        }
+        let json = vs_game::replica::capture(&mut self.app.world);
+        self.write_capture(json);
+    }
+
+    fn write_capture(&mut self, json: String) {
+        let tick = self.app.world.resource::<vs_core::Time>().tick;
+        match download(&format!("voxel-siege-state-tick{tick}.json"), &json) {
+            Ok(()) => toast("State captured: send that file along with what you saw"),
+            Err(e) => alert(&format!("Could not save the state: {e}")),
+        }
+    }
+
     /// Store a save game: in the save folder, or as a download.
     fn write_save(&mut self, json: String) {
         let wave = vs_game::players::mine::<vs_game::enemy::Waves>(&self.app.world).wave;
@@ -610,6 +628,7 @@ impl State {
                 }
             }
             (Some("save-game"), ..) => self.save_game(),
+            (Some("capture-state"), ..) => self.capture_state(),
             // Multiplayer is a page of its own (reload with ?mode=mp): it connects to the server
             // and the lobby screens take over.
             (Some("multiplayer"), ..) => set_search("mode=mp"),
@@ -2639,6 +2658,7 @@ fn sim_frame(s: &mut State, dt: f32) {
                 }
             }
             FromSim::Saved(json) => s.write_save(json),
+            FromSim::Captured(json) => s.write_capture(json),
             FromSim::World(snapshot) => {
                 // A game started or loaded (here or by the multiplayer server): the mirror is
                 // built from its world, without generating it again.

@@ -159,3 +159,19 @@ fn the_worker_meshes_every_chunk_then_just_the_ones_edits_touch() {
     let meshes = vs_game::replica::unpack_meshes(again);
     assert!(meshes.iter().any(|(_, m)| m.as_ref().is_some_and(|m| !m.vertices.is_empty())));
 }
+
+/// "Capture state" gives the workers' and jobs' state and a save of the game that loads.
+#[test]
+fn a_captured_state_holds_the_workers_and_a_save_that_loads() {
+    let mut app = vs_game::build_app();
+    vs_game::determinism::script(&mut app).into_iter().filter(|(t, _)| *t < 100).for_each(|(_, c)| app.world.resource_mut::<CommandQueue>().push(c));
+    for _ in 0..300 {
+        app.run_tick();
+    }
+    let json = vs_game::replica::capture(&mut app.world);
+    let v: serde_json::Value = serde_json::from_str(&json).expect("JSON");
+    assert!(v["state"]["workers"].as_array().is_some_and(|w| !w.is_empty()), "the workers");
+    assert!(v["state"]["players"][0]["orders"].is_array(), "the orders");
+    assert!(v["state"]["stalls"].is_array());
+    vs_game::save::load_json(&v["save"].to_string()).expect("the save in it loads");
+}

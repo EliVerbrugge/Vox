@@ -159,26 +159,52 @@ fn point_lights(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return sum;
 }
 
+fn hash2(p: vec2<f32>) -> f32 {
+    return hash3(vec3<f32>(p, 7.0));
+}
+
+// Smooth value noise in 0..1 (bilinear between hashed lattice points, eased).
+fn vnoise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash2(i);
+    let b = hash2(i + vec2<f32>(1.0, 0.0));
+    let c = hash2(i + vec2<f32>(0.0, 1.0));
+    let d = hash2(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Drifting noise swell: two octaves moving in different directions.
+fn water_noise(p: vec2<f32>, t: f32) -> f32 {
+    return vnoise(p * 0.23 + vec2<f32>(t * 0.05, t * 0.031)) * 0.65 + vnoise(p * 0.61 - vec2<f32>(t * 0.083, -t * 0.047)) * 0.35;
+}
+
 // Water height field at `p` (world xz) and time `t`: x = height scaled to 0..1, yz = slope
-// (d/dx, d/dz). Three wave trains: a long swell and two shorter, faster crossing chops.
+// (d/dx, d/dz). Five wave trains whose directions and wavelengths don't line up (so the
+// pattern never visibly repeats), over a slowly drifting noise swell.
 fn water_waves(p: vec2<f32>, t: f32) -> vec3<f32> {
     var h = 0.0;
     var grad = vec2<f32>(0.0);
-    var dirs = array<vec2<f32>, 3>(vec2<f32>(0.8, 0.6), vec2<f32>(-0.5, 0.87), vec2<f32>(0.2, -0.98));
-    var freq = array<f32, 3>(0.55, 1.3, 2.1);
-    var amp = array<f32, 3>(0.16, 0.08, 0.04);
-    var speed = array<f32, 3>(1.1, 1.9, 2.6);
-    for (var k = 0; k < 3; k++) {
-        let phase = dot(dirs[k], p) * freq[k] + t * speed[k];
-        h += amp[k] * sin(phase);
-        grad += dirs[k] * (amp[k] * freq[k] * cos(phase));
+    var dirs = array<vec2<f32>, 5>(vec2<f32>(0.80, 0.60), vec2<f32>(-0.47, 0.88), vec2<f32>(0.21, -0.98), vec2<f32>(-0.93, -0.37), vec2<f32>(0.62, -0.79));
+    var freq = array<f32, 5>(0.37, 0.71, 1.13, 1.57, 2.39);
+    var amp = array<f32, 5>(0.10, 0.07, 0.045, 0.03, 0.018);
+    var speed = array<f32, 5>(0.9, 1.4, 1.9, 2.3, 3.1);
+    // (The swell varies each train's strength from place to place.)
+    let swell = water_noise(p, t);
+    for (var k = 0; k < 5; k++) {
+        let phase = dot(dirs[k], p) * freq[k] + t * speed[k] + swell * 2.4;
+        let a = amp[k] * (0.55 + 0.9 * swell);
+        h += a * sin(phase);
+        grad += dirs[k] * (a * freq[k] * cos(phase));
     }
-    // h is within +-0.28: map to 0..1.
-    return vec3<f32>(h / 0.56 + 0.5, grad.x, grad.y);
-}
-
-fn hash2(p: vec2<f32>) -> f32 {
-    return hash3(vec3<f32>(p, 7.0));
+    // Slope of the swell itself (finite difference).
+    let e = 0.35;
+    let sx = water_noise(p + vec2<f32>(e, 0.0), t) - swell;
+    let sz = water_noise(p + vec2<f32>(0.0, e), t) - swell;
+    grad += vec2<f32>(sx, sz) / e * 0.12;
+    // h is within about +-0.37: map to 0..1.
+    return vec3<f32>(clamp(h / 0.74 + 0.5, 0.0, 1.0), grad.x, grad.y);
 }
 
 // Brightness multiplier for a surface pattern at a point on a face (block units).
@@ -299,8 +325,8 @@ fn water_color(i: VsOut, n: vec3<f32>, time: f32, sun: vec3<f32>, vis: f32, ambi
     let ndv = max(dot(wn, view), 0.0);
     // Looking straight down you see deep, clear water; at a slant and over crests it's brighter.
     var body = mix(shallow, deep, smoothstep(0.25, 0.95, ndv));
-    body = mix(body, shallow, smoothstep(0.55, 1.0, w.x) * 0.45);
-    body *= 0.88 + 0.24 * w.x;
+    body = mix(body, shallow, smoothstep(0.6, 1.0, w.x) * 0.3);
+    body *= 0.94 + 0.12 * w.x;
     var rgb = body * (ambient * ao * 1.15 + g.sun_color.rgb * max(dot(wn, sun), 0.0) * vis * 0.3 + point_lights(i.world_pos, n) * 0.5);
     // Sky in the water, more of it at a grazing angle (tinted blue, never white).
     let fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
@@ -310,11 +336,13 @@ fn water_color(i: VsOut, n: vec3<f32>, time: f32, sun: vec3<f32>, vis: f32, ambi
     let r = reflect(-sun, wn);
     let align = max(dot(r, view), 0.0);
     rgb += g.sun_color.rgb * pow(align, 220.0) * 0.16 * vis;
-    let cp = p * 7.0;
+    // (Each glint somewhere random in its cell, and few of them: no visible grid.)
+    let cp = p * 5.0;
     let cell = floor(cp);
     let tw = floor(time * 2.0 + hash2(cell) * 10.0);
-    let dot_mask = 1.0 - smoothstep(0.12, 0.26, length(fract(cp) - 0.5));
-    let spark = step(0.985, hash3(vec3<f32>(cell, tw))) * dot_mask;
+    let spot = vec2<f32>(hash3(vec3<f32>(cell, tw + 3.0)), hash3(vec3<f32>(cell, tw + 5.0))) * 0.6 + 0.2;
+    let dot_mask = 1.0 - smoothstep(0.06, 0.14, length(fract(cp) - spot));
+    let spark = step(0.992, hash3(vec3<f32>(cell, tw))) * dot_mask;
     rgb += g.sun_color.rgb * spark * smoothstep(0.82, 0.97, align) * 1.1 * vis;
     return rgb;
 }

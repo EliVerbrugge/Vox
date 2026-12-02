@@ -341,6 +341,10 @@ struct SavedDemand {
     owner: u8,
 }
 
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
 fn yes() -> bool {
     true
 }
@@ -395,6 +399,9 @@ struct SavedCharge {
     at: P3,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fuse: Option<f32>,
+    /// Its goods were brought (saves from before charges were made by workers: all were).
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    armed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -551,7 +558,7 @@ pub fn save(world: &mut World) -> SaveGame {
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Enemy, Option<&crate::enemy::WaveOf>)>();
     {
         let mut cq = world.query::<(&NetId, &crate::dynamite::Charge, &crate::players::Owner)>();
-        let mut charges: Vec<SavedCharge> = cq.iter(world).map(|(id, c, o)| SavedCharge { id: id.0, owner: o.0.0, at: c.at.to_array(), fuse: c.fuse }).collect();
+        let mut charges: Vec<SavedCharge> = cq.iter(world).map(|(id, c, o)| SavedCharge { id: id.0, owner: o.0.0, at: c.at.to_array(), fuse: c.fuse, armed: c.armed }).collect();
         charges.sort_by_key(|c| c.id);
         save.charges = charges;
     }
@@ -800,7 +807,7 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
         }
     }
     for c in &save.charges {
-        crate::dynamite::spawn_charge(world, PlayerId(c.owner), NetId(c.id), crate::dynamite::Charge { at: IVec3::from_array(c.at), fuse: c.fuse });
+        crate::dynamite::spawn_charge(world, PlayerId(c.owner), NetId(c.id), crate::dynamite::Charge { at: IVec3::from_array(c.at), fuse: c.fuse, armed: c.armed });
     }
     for u in &save.enemies {
         world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), Health { hp: u.hp, max: u.max_hp }, (u.archer, u.brute), PlayerId(u.owner)));

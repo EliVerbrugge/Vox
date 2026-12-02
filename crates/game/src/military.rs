@@ -261,6 +261,8 @@ fn soldier_ai(
     let mut hits: Vec<(vs_core::NetId, vs_core::NetId, Entity, f32)> = Vec::new();
     let mut keep_hits: Vec<(PlayerId, f32)> = Vec::new();
     let mut digs: Vec<vs_core::glam::IVec3> = Vec::new();
+    // Where every soldier stands, in id order (they keep a little room between them).
+    let crowd: std::collections::BTreeMap<u64, Vec3> = set.p0().iter().map(|(.., b, _, _, id, _)| (id.0 as u64, b.position)).collect();
     for (me, mut s, mut body, mut position, mut health, my_id, my_team) in set.p0().iter_mut() {
         let my_team = my_team.copied();
         s.calm = if health.hp < s.last_hp { 0.0 } else { s.calm + dt };
@@ -388,6 +390,13 @@ fn soldier_ai(
             s.attack_cooldown = ATTACK_INTERVAL;
         }
 
+        // Standing still: don't stand on top of another soldier.
+        if wish == Vec2::ZERO {
+            let push = crate::workers::personal_space(my_id.0 as u64, body.position, &crowd);
+            if push.length() > 0.02 {
+                wish = push.normalize() * SPEED * 0.35;
+            }
+        }
         // In deep water: swim slowly, floating up to the surface.
         let swimming = crate::water::swimming(&world, &reg, &body);
         if swimming {
