@@ -42,6 +42,16 @@ pub struct Soldier {
     pub engaged: bool,
     /// Defending this spot: fight anything within [`DEFEND_RADIUS`] of it, then return.
     pub guard: Option<Vec3>,
+    /// Marching somewhere too far to plan in one go: the destination column. Each time the path
+    /// runs out the next leg (about [`LEG`] blocks) is planned.
+    #[serde(skip)]
+    march: Option<vs_core::glam::IVec2>,
+    /// Seconds walking without getting anywhere (on a march: re-plan the leg, veering).
+    #[serde(skip)]
+    stuck: f32,
+    /// Legs re-planned because the way was blocked: which way to veer next.
+    #[serde(skip)]
+    detours: u8,
 }
 
 impl Soldier {
@@ -50,6 +60,14 @@ impl Soldier {
     pub fn set_path(&mut self, path: Vec<Vec3>) {
         self.path = path;
         self.guard = None;
+        self.march = None;
+    }
+
+    /// March to a column too far to plan in one go: leg by leg (see `soldier_ai`).
+    pub fn march_to(&mut self, to: vs_core::glam::IVec2) {
+        self.path.clear();
+        self.guard = None;
+        self.march = Some(to);
     }
 }
 
@@ -74,11 +92,16 @@ pub const SOLDIER_HP: f32 = 25.0;
 pub const SOLDIER_HALF: Vec3 = Vec3::new(0.35, 0.8, 0.35);
 const SPEED: f32 = 4.6;
 const JUMP_SPEED: f32 = 8.5;
+/// The kick a swimming soldier gives to get up a bank.
+const CLIMB_OUT_SPEED: f32 = 12.0;
 const DAMAGE: f32 = 2.5;
 const ATTACK_INTERVAL: f32 = 0.7;
 const MELEE_RANGE: f32 = 1.7;
 const AGGRO_RANGE: f32 = 10.0;
 const HEAL_DELAY: f32 = 8.0;
+/// A leg of a long march (blocks), and the search budget for planning one.
+const LEG: f32 = 48.0;
+const LEG_SEARCH: usize = 20_000;
 const HEAL_RATE: f32 = 0.5;
 
 pub fn recruit_cost() -> Cost {
@@ -222,6 +245,7 @@ fn soldier_ai(
         Query<&mut Health>,
     )>,
     pillars: Query<(&crate::turrets::TurretMount, &vs_core::NetId, Option<&vs_combat::Team>)>,
+    nav: Res<Navigation>,
     mut scratch: Local<Vec<Aabb>>,
 ) {
     let dt = time.fixed_dt;
@@ -317,6 +341,29 @@ fn soldier_ai(
                 }
             }
             None => {
+                // A long march: the next leg once this one is walked (a short search toward the
+                // destination; failing that, straight on, swimming what's in the way).
+                if let (true, Some(to)) = (s.path.is_empty(), s.march) {
+                    let dest = Vec2::new(to.x as f32 + 0.5, to.y as f32 + 0.5);
+                    let off = dest - Vec2::new(here.x, here.z);
+                    if off.length() <= 3.0 {
+                        s.march = None;
+                    } else {
+                        // Blocked last time: veer left, right, further left, further right…
+                        let veer = [0.0f32, 0.7, -0.7, 1.4, -1.4][s.detours as usize % 5];
+                        let (c, sn) = (vs_core::dmath::cos(veer), vs_core::dmath::sin(veer));
+                        let dir = off.normalize();
+                        let dir = Vec2::new(dir.x * c - dir.y * sn, dir.x * sn + dir.y * c);
+                        let step = Vec2::new(here.x, here.z) + dir * off.length().min(LEG);
+                        let c = vs_core::glam::IVec2::new(step.x.floor() as i32, step.y.floor() as i32);
+                        let last = off.length() <= LEG && s.detours == 0;
+                        let goal = if last { to } else { c };
+                        s.path = nav.find_path_within(here, crate::nav::Goal::Near { column: goal, radius: if last { 1 } else { 4 }, level: None }, LEG_SEARCH).unwrap_or_else(|| {
+                            let y = nav.surface_at(goal).map_or(here.y, |p| p.y as f32);
+                            vec![Vec3::new(goal.x as f32 + 0.5, y, goal.y as f32 + 0.5)]
+                        });
+                    }
+                }
                 while let Some(&wp) = s.path.first() {
                     let d = Vec2::new(wp.x - here.x, wp.z - here.z);
                     if d.length() < 0.3 || (s.path.len() > 1 && d.length() < 0.6) {
@@ -353,7 +400,18 @@ fn soldier_ai(
         let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
         let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
         if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO {
-            body.velocity.y = JUMP_SPEED;
+            // (Out of the water a soldier hauls itself up a bank two blocks high.)
+            body.velocity.y = if swimming { CLIMB_OUT_SPEED } else { JUMP_SPEED };
+        }
+        let moved = Vec2::new(body.position.x - here.x, body.position.z - here.z).length();
+        s.stuck = if wish != Vec2::ZERO && moved < SPEED * dt * 0.25 { s.stuck + dt } else { 0.0 };
+        // A march that's run into something it can't get past: plan the leg again, veering.
+        if s.stuck > 2.0 && s.march.is_some() {
+            s.stuck = 0.0;
+            s.detours = s.detours.wrapping_add(1);
+            s.path.clear();
+        } else if moved > SPEED * dt * 0.5 && s.path.is_empty() {
+            s.detours = 0;
         }
         position.0 = body.aabb().center();
     }

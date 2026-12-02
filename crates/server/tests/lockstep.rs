@@ -253,7 +253,7 @@ async fn a_stalled_client_does_not_stall_the_other() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_matches_run_side_by_side() {
     let _one_at_a_time = timed().await;
-    let url = start_server(3).await;
+    let url = start_server(8).await;
     let reports: Vec<_> = (0..4).map(|_| Arc::new(Mutex::new(Report::default()))).collect();
     const TURNS: u32 = 300;
     // Match one: orders and a worker. Match two: nobody does anything.
@@ -532,4 +532,62 @@ async fn a_player_who_drops_out_rejoins_and_everyone_stays_in_step() {
     let a_ticks: Vec<u64> = a.hashes.iter().map(|h| h.0).filter(|t| b.hashes.iter().any(|h| h.0 == *t)).collect();
     assert_eq!(common.len(), a_ticks.len(), "the same state at every tick both reported after the rejoin");
     assert_eq!(a.desyncs + b.desyncs, 0, "no desync after the rejoin");
+}
+
+/// A player whose connection goes quiet (a phone asleep, a dropped network, no goodbye) is let
+/// go; once nobody is left the match closes, and coming back to it is refused rather than
+/// rejoining a dead game.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_match_everyone_has_silently_left_closes() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let mut options = vs_server::Options::new((&vs_game::maps::GameConfig { world: small_world(), creative: true, ..Default::default() }).into());
+    options.turn_ms = 20;
+    options.silent_limit = Duration::from_millis(900);
+    tokio::spawn(vs_server::serve(listener, options));
+    let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 2, mode: MatchMode::Coop { waves: 5 }, private: false }).await;
+    let (mut code, mut token) = (String::new(), String::new());
+    while token.is_empty() {
+        let Some(Ok(Message::Text(t))) = ws.next().await else { panic!("connection closed") };
+        match decode::<ServerMsg>(&t).unwrap() {
+            ServerMsg::Lobby(v) if code.is_empty() => {
+                code = v.code;
+                say(&mut ws, &ClientMsg::StartGame).await;
+            }
+            ServerMsg::Start { token: t, .. } => token = t,
+            _ => {}
+        }
+    }
+    // Stop reading or answering anything: the socket stays open but goes quiet. The server
+    // hangs up on it.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let closed = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(Ok(m)) = ws.next().await {
+            if matches!(m, Message::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(closed.is_ok(), "the server let the silent connection go");
+    drop(ws);
+    // Back with the token: the match is gone.
+    let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::Rejoin { code, token }).await;
+    let answer = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let Some(Ok(Message::Text(t))) = ws.next().await else { panic!("connection closed") };
+            match decode::<ServerMsg>(&t).unwrap() {
+                ServerMsg::RejoinFailed(why) => return Err(why),
+                ServerMsg::Resync { .. } | ServerMsg::SnapshotRequest => return Ok(()),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("an answer");
+    assert!(answer.is_err(), "the match closed once its only player went quiet");
 }

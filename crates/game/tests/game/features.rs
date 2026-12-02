@@ -1167,3 +1167,31 @@ fn dynamite_blows_a_crater_hurts_the_keep_beside_it_and_waits_to_be_set_off() {
     let keep_block = app.world.resource::<vs_game::world::Blocks>().keep;
     assert_eq!(app.world.resource::<vs_voxel::VoxelWorld>().get(IVec3::new(k.base.x + k.half, k.base.y + 1, k.base.z)), keep_block, "but its walls stand");
 }
+
+#[test]
+fn soldiers_ordered_far_away_get_there_leg_by_leg() {
+    use vs_game::resources::{FOOD, IRON};
+    let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { creative: true, ..Default::default() });
+    run(&mut app, 0.5);
+    vs_game::storage::add_to_keep(&mut app.world, IRON, 40);
+    vs_game::storage::add_to_keep(&mut app.world, FOOD, 200);
+    for _ in 0..4 {
+        send(&mut app, PlayerCommand::RecruitSoldier);
+    }
+    run(&mut app, 3.0);
+    let soldiers: Vec<vs_core::NetId> = app.world.query_filtered::<&vs_core::NetId, bevy_ecs::query::With<vs_game::military::Soldier>>().iter(&app.world).copied().collect();
+    assert_eq!(soldiers.len(), 4, "recruited");
+    // A dry spot far from the keep (whatever lies between).
+    let to = {
+        let nav = app.world.resource::<Navigation>();
+        let dry = |c: IVec2| (-3..=3).all(|dz| (-3..=3).all(|dx| nav.surface_at(c + IVec2::new(dx, dz)).is_some() && !nav.is_water(c + IVec2::new(dx, dz))));
+        (0..60).flat_map(|k| [IVec2::new(-260, k * 8 - 240), IVec2::new(-260 + k * 4, -200)]).find(|c| dry(*c)).expect("dry land out there")
+    };
+    send(&mut app, PlayerCommand::MoveUnits { units: soldiers, to });
+    run(&mut app, 240.0);
+    let mut q = app.world.query_filtered::<&vs_physics::CharacterBody, bevy_ecs::query::With<vs_game::military::Soldier>>();
+    for b in q.iter(&app.world) {
+        let d = vs_core::glam::Vec2::new(b.position.x - to.x as f32, b.position.z - to.y as f32).length();
+        assert!(d < 12.0, "a soldier at {} is {d:.0} from {to}", b.position);
+    }
+}

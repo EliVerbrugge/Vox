@@ -977,6 +977,15 @@ pub fn build_shaped(world: &mut World, player: PlayerId, from: IVec2, to: IVec2,
     plan_and_post(world, player, shape.name(), |_| {}, |p| p.shaped_targets(from, to, height, shape).into_iter().map(|t| WorkJob::Build(t, block)).collect());
 }
 
+/// Path search budget for a move order (nodes). A march further than this finds goes in legs (see
+/// `military::Soldier::march`), so no single tick has to search the whole map on every client.
+pub const MOVE_SEARCH: usize = 60_000;
+/// Workers' move orders search no further than an ordinary job does.
+const MAX_EXPANDED_MOVE: usize = 40_000;
+/// Units within this distance of the first one in a move order share its path (each walking to
+/// their own spot at the end) rather than searching their own.
+const SHARE_RADIUS: f32 = 12.0;
+
 pub fn order_move(world: &mut World, player: PlayerId, units: &[NetId], to: IVec2) {
     const OFFSETS: [IVec2; 9] = [
         IVec2::new(0, 0),
@@ -996,30 +1005,52 @@ pub fn order_move(world: &mut World, player: PlayerId, units: &[NetId], to: IVec
                 let mut q = world.query::<(Entity, &NetId)>();
                 q.iter(world).map(|(e, id)| (*id, e)).collect()
             };
+            // Aim for the clicked surface's level (e.g. the top of a wall).
+            let level = nav.surface_at(to).map(|s| s.y);
+            let spot = |c: IVec2, fallback_y: f32| Vec3::new(c.x as f32 + 0.5, nav.surface_at(c).map_or(fallback_y, |s| s.y as f32), c.y as f32 + 0.5);
+            // The first unit's path, shared by those near it: (where it starts, the path, found).
+            let mut shared: Option<(Vec3, Vec<Vec3>, bool)> = None;
             for (i, id) in units.iter().enumerate() {
                 let Some(&e) = by_id.get(id) else { continue };
                 let Some(mut ent) = world.get_entity_mut(e).ok() else { continue };
                 let Some(pos) = ent.get::<CharacterBody>().map(|b| b.position) else { continue };
                 let target = to + OFFSETS[i % OFFSETS.len()] * (1 + i as i32 / 9);
-                let level = nav.surface_at(to).map(|s| s.y);
+                let soldier = ent.contains::<Soldier>();
+                let (path, found) = match &shared {
+                    Some((from, path, found)) if from.distance(pos) <= SHARE_RADIUS => {
+                        // Follow the leader's path, then on to this unit's own spot.
+                        let mut p = path.clone();
+                        if *found {
+                            p.push(spot(target, pos.y));
+                        }
+                        (p, *found)
+                    }
+                    _ => {
+                        let budget = if soldier { MOVE_SEARCH } else { MAX_EXPANDED_MOVE };
+                        let (p, found) = match nav.find_path_within(pos, Goal::Near { column: target, radius: 1, level }, budget) {
+                            Some(p) => (p, true),
+                            None => (Vec::new(), false),
+                        };
+                        if shared.is_none() {
+                            shared = Some((pos, p.clone(), found));
+                        }
+                        (p, found)
+                    }
+                };
                 if let Some(mut soldier) = ent.get_mut::<Soldier>() {
-                    // Soldiers march far (to a rival keep): a long search, and if there's no way on
-                    // foot (a river in between), straight there, swimming what's in the way.
-                    let path = nav.find_path_within(pos, Goal::Near { column: target, radius: 1, level }, crate::markets::TRIP_SEARCH).unwrap_or_else(|| {
-                        let y = nav.surface_at(target).map_or(pos.y, |s| s.y as f32);
-                        vec![Vec3::new(target.x as f32 + 0.5, y, target.y as f32 + 0.5)]
-                    });
-                    soldier.set_path(path);
+                    // No way found within the budget (far away, or across water): march in legs.
+                    if found {
+                        soldier.set_path(path);
+                    } else {
+                        soldier.march_to(target);
+                    }
                     continue;
                 }
                 let Some(mut w) = ent.get_mut::<Worker>() else { continue };
                 if let Task::Work(id) | Task::Fetch(id) = w.task {
                     jobs.board.release(id, 0);
                 }
-                let target = to + OFFSETS[i % OFFSETS.len()] * (1 + i as i32 / 9);
-                // Aim for the clicked surface's level (e.g. the top of a wall).
-                let level = nav.surface_at(to).map(|s| s.y);
-                w.path = nav.find_path(pos, Goal::Near { column: target, radius: 1, level }).unwrap_or_default();
+                w.path = path;
                 w.task = Task::Move;
                 w.stuck = 0.0;
             }
