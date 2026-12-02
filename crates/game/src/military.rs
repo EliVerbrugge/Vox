@@ -365,13 +365,14 @@ fn soldier_ai(
                         });
                     }
                 }
+                let laddered = crate::ladders::on_ladder(&world, &reg, &body);
                 while let Some(&wp) = s.path.first() {
                     let d = Vec2::new(wp.x - here.x, wp.z - here.z);
-                    if d.length() < 0.3 || (s.path.len() > 1 && d.length() < 0.6) {
+                    if (d.length() < 0.3 || (s.path.len() > 1 && d.length() < 0.6)) && crate::ladders::reached(laddered, here, wp) {
                         s.path.remove(0);
                         continue;
                     }
-                    wish = d.normalize() * SPEED;
+                    wish = d.normalize_or_zero() * SPEED;
                     break;
                 }
                 // Back to the post after a fight (straight there: fights stay close to it).
@@ -398,6 +399,7 @@ fn soldier_ai(
         if swimming {
             crate::water::float(&mut body, dt);
         }
+        crate::ladders::climb(&world, &reg, &mut body, s.path.first().copied());
         let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
         let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
         if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO {

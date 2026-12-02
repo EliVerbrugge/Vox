@@ -30,6 +30,8 @@ pub struct BlockDef {
     pub hardness: u8,
     /// What its faces look like up close (a stand-in for textures).
     pub surface: Surface,
+    /// Can be climbed (a ladder): units go up and down it.
+    pub climbable: bool,
 }
 
 /// Surface look of a block's faces. The render adapter turns it into a shader pattern.
@@ -53,11 +55,11 @@ pub enum Surface {
 
 impl BlockDef {
     pub const fn solid(name: &'static str, color: [f32; 3], hardness: u8) -> Self {
-        Self { name, solid: true, opaque: true, liquid: false, color, side_color: None, hardness, surface: Surface::Plain }
+        Self { name, solid: true, opaque: true, liquid: false, color, side_color: None, hardness, surface: Surface::Plain, climbable: false }
     }
 
     pub const fn liquid(name: &'static str, color: [f32; 3]) -> Self {
-        Self { name, solid: false, opaque: true, liquid: true, color, side_color: None, hardness: 0, surface: Surface::Plain }
+        Self { name, solid: false, opaque: true, liquid: true, color, side_color: None, hardness: 0, surface: Surface::Plain, climbable: false }
     }
 
     pub const fn with_sides(mut self, side_color: [f32; 3]) -> Self {
@@ -88,6 +90,7 @@ impl BlockRegistry {
                 side_color: None,
                 hardness: 0,
                 surface: Surface::Plain,
+                climbable: false,
             }],
         }
     }
@@ -116,6 +119,10 @@ impl BlockRegistry {
 
     pub fn is_liquid(&self, id: BlockId) -> bool {
         self.defs[id.0 as usize].liquid
+    }
+
+    pub fn is_climbable(&self, id: BlockId) -> bool {
+        self.defs[id.0 as usize].climbable
     }
 }
 

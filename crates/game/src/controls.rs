@@ -48,11 +48,13 @@ pub enum Tool {
     /// A shaped run of blocks: pillars, arches, battlements, windows.
     Shape(crate::materials::Shape),
     Building(BuildingKind),
+    /// A wooden ladder up a wall (see `ladders`).
+    Ladder,
 }
 
 impl Tool {
     /// Every tool, in menu order. The first ten have number-key shortcuts (1–9, 0).
-    pub const ALL: [Tool; 33] = [
+    pub const ALL: [Tool; 34] = [
         Tool::Select,
         Tool::Dig,
         Tool::Chop,
@@ -86,6 +88,7 @@ impl Tool {
         Tool::Shape(crate::materials::Shape::Arches),
         Tool::Shape(crate::materials::Shape::Battlements),
         Tool::Shape(crate::materials::Shape::Windows),
+        Tool::Ladder,
     ];
 
     /// Number key for the tool at `index` in [`Tool::ALL`], if it has one.
@@ -110,6 +113,7 @@ impl Tool {
             Tool::Bridge => "Bridge",
             Tool::Tunnel => "Tunnel",
             Tool::Dynamite => "Dynamite",
+            Tool::Ladder => "Ladder",
             Tool::Shape(s) => s.name(),
             Tool::Deconstruct => "Deconstruct",
             Tool::Building(k) => k.name(),
@@ -129,6 +133,7 @@ impl Tool {
             Tool::Bridge => "Drag from bank to bank: a paved stone bridge with parapets, piers and arches",
             Tool::Tunnel => "Drag from land on one shore to land on the other: a passage dug deep under the water, with steps down at each end (the stone comes back)",
             Tool::Dynamite => "Click against the ground or a wall to place a charge · X sets them all off (everyone close by gets hurt, yours too)",
+            Tool::Ladder => "Click the ground beside a wall or cliff (2 to 6 high): a wooden ladder up onto it (enemies can climb it too)",
             Tool::Shape(s) => s.hint(),
             Tool::Deconstruct => "Drag over walls, buildings or turrets to take them down",
             Tool::Building(BuildingKind::Pallet) => "Click for one pallet, drag for a row, Shift+drag to fill an area · hold Ctrl to place without asking",
@@ -151,6 +156,7 @@ impl Tool {
             Tool::Bridge => "🌉",
             Tool::Tunnel => "🚇",
             Tool::Dynamite => "🧨",
+            Tool::Ladder => "🪜",
             Tool::Shape(s) => s.icon(),
             Tool::Deconstruct => "🔨",
             Tool::Building(k) => k.icon(),
@@ -162,7 +168,7 @@ impl Tool {
         match self {
             Tool::Select => "Command",
             Tool::Dig | Tool::Level | Tool::Chop | Tool::Deconstruct | Tool::Dynamite => "Work",
-            Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge | Tool::Tunnel | Tool::Building(BuildingKind::Lamp) => "Construction",
+            Tool::Wall | Tool::Stairs | Tool::Ladder | Tool::Door | Tool::Block | Tool::Bridge | Tool::Tunnel | Tool::Building(BuildingKind::Lamp) => "Construction",
             Tool::Shape(_) => "Shapes",
             Tool::Building(BuildingKind::Turret(_) | BuildingKind::Fortress) => "Defense",
             Tool::Building(_) => "Economy",
@@ -307,7 +313,7 @@ pub struct Inspected {
 const PAN_SPEED: f32 = 1.1;
 const ROTATE_SPEED: f32 = 1.8;
 const MIN_DISTANCE: f32 = 12.0;
-const MAX_DISTANCE: f32 = 210.0;
+const MAX_DISTANCE: f32 = 320.0;
 const CLICK_PIXELS: f32 = 6.0;
 pub const WALL_HEIGHT: i32 = 3;
 
@@ -320,7 +326,9 @@ impl Plugin for ControlsPlugin {
     fn build(&self, app: &mut App) {
         let local = app.world.resource::<crate::players::LocalPlayer>().0;
         let focus = app.world.resource::<crate::players::PerPlayer<Keep>>()[local].center();
-        app.world.insert_resource(RtsCamera { focus, yaw: 0.6, pitch: 0.95, distance: 48.0 });
+        // Facing north (yaw 0): screen up is up on the minimap, and the keys pan along the map's
+        // axes rather than diagonally.
+        app.world.insert_resource(RtsCamera { focus, yaw: 0.0, pitch: 0.95, distance: 48.0 });
         app.world.insert_resource(Controls {
             xray: None,
             tool: Tool::Select,
@@ -372,7 +380,10 @@ fn camera_control(input: Res<Input>, time: Res<FrameTime>, nav: Res<Navigation>,
         cam.yaw -= input.mouse_delta.x * 0.006;
         cam.pitch = (cam.pitch + input.mouse_delta.y * 0.004).clamp(0.45, 1.45);
     }
-    if input.scroll != 0.0 {
+    if input.scroll != 0.0 && input.key_down(Key::Shift) {
+        // Shift + wheel: the camera's height above the ground (how steeply it looks down).
+        cam.pitch = (cam.pitch - input.scroll.signum() * 0.06).clamp(0.45, 1.45);
+    } else if input.scroll != 0.0 {
         cam.distance = (cam.distance * (1.0 + input.scroll.signum() * 0.12)).clamp(MIN_DISTANCE, MAX_DISTANCE);
     }
     // Two fingers: the map follows them (drag), pinch zooms, twist turns the view.
@@ -401,6 +412,8 @@ fn camera_control(input: Res<Input>, time: Res<FrameTime>, nav: Res<Navigation>,
     rq.camera.position = cam.focus + cam.offset();
     rq.camera.forward = -cam.offset().normalize();
     rq.camera.fov_y_radians = 45f32.to_radians();
+    // (Far enough to see the ground however far out it's zoomed.)
+    rq.camera.far = (cam.distance * 3.0).max(600.0);
     // Shadows cover what's on screen around the focus point.
     rq.shadow_focus = cam.focus;
     rq.shadow_radius = cam.distance * 1.1 + 24.0;
@@ -577,6 +590,13 @@ fn make_order(
                 let cmd = PlayerCommand::BuildDoor { from: a, to: b };
                 (cmd, format!("Build doorway: {} for {} {}?", plural(n, "block", "blocks"), n as u32 * per, resources::name(r).to_lowercase()), true)
             }
+            Tool::Ladder => match crate::ladders::plan(planner.nav, planner.world, planner.reg, b) {
+                Ok(cells) => {
+                    let n = cells.len();
+                    (PlayerCommand::BuildLadder { at: b }, format!("Build a ladder: {} for {n} wood?", plural(n, "rung", "rungs")), true)
+                }
+                Err(why) => (PlayerCommand::BuildLadder { at: b }, why.to_string(), false),
+            },
             Tool::Stairs => {
                 let n = planner.stair_targets(a, b).len();
                 if n == 0 {

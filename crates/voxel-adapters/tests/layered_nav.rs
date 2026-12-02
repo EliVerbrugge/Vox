@@ -142,6 +142,7 @@ fn one_pass_build_matches_scanning_each_column() {
     let water = reg.register(BlockDef::liquid("water", [0.2; 3]));
     let door = reg.register(BlockDef::solid("door", [0.4; 3], 1));
     let leaves = reg.register(BlockDef { solid: false, ..BlockDef::solid("leaves", [0.3; 3], 1) });
+    let ladder = reg.register(BlockDef { solid: false, opaque: false, climbable: true, ..BlockDef::solid("ladder", [0.5; 3], 1) });
     let mut w = VoxelWorld::new();
     let mut seed = 0x1234_5678u32;
     let mut rnd = || {
@@ -158,7 +159,7 @@ fn one_pass_build_matches_scanning_each_column() {
             }
             for _ in 0..4 {
                 let y = (rnd() % 70) as i32;
-                let b = [stone, water, door, leaves, vs_voxel::BlockId::AIR][(rnd() % 5) as usize];
+                let b = [stone, water, door, leaves, ladder, vs_voxel::BlockId::AIR][(rnd() % 6) as usize];
                 w.set(IVec3::new(x, y, z), b);
             }
         }
@@ -178,4 +179,27 @@ fn one_pass_build_matches_scanning_each_column() {
             assert!(g.surfaces(g.node_column(n)).contains(&g.surface(n)));
         }
     }
+}
+
+/// A ladder against the 3-high wall: walkers climb from its foot onto the wall top and back
+/// down; without it there's no way up (the wall is too high to step onto).
+#[test]
+fn ladders_lead_up_onto_a_wall_and_down_again() {
+    let (mut w, mut reg) = world_with_wall(false);
+    let ladder = reg.register(BlockDef { solid: false, opaque: false, climbable: true, ..BlockDef::solid("ladder", [0.5; 3], 1) });
+    let foot = (5, 1, 4);
+    let top = (6, 4, 4);
+    assert!(path(&graph(&w, &reg), foot, top).is_none(), "no way up without a ladder");
+    for y in 1..=3 {
+        w.set(IVec3::new(5, y, 4), ladder);
+    }
+    let g = graph(&w, &reg);
+    let up = path(&g, foot, top).expect("up the ladder");
+    assert_eq!(up.len(), 2, "straight up: {up:?}");
+    assert!(path(&g, top, foot).is_some(), "and down again");
+    // From further out on the ground too, and on along the wall top.
+    assert!(path(&g, (1, 1, 1), (6, 4, 10)).is_some());
+    // A ladder too short for the wall leads nowhere.
+    w.set(IVec3::new(5, 3, 4), vs_voxel::BlockId::AIR);
+    assert!(path(&graph(&w, &reg), foot, top).is_none(), "two rungs short of the top: no way up");
 }

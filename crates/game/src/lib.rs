@@ -18,6 +18,7 @@ pub mod exchange;
 pub mod forge;
 pub mod hud;
 pub mod keep;
+pub mod ladders;
 pub mod markets;
 pub mod maps;
 pub mod materials;

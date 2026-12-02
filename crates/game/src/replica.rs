@@ -576,6 +576,8 @@ pub struct WorldSnapshot {
     #[serde(default)]
     markets: crate::markets::NeutralMarkets,
     doors: crate::nav::Doors,
+    #[serde(default)]
+    ladders: crate::ladders::Ladders,
     keep: PerPlayer<crate::keep::Keep>,
     /// The player the drawing side controls.
     #[serde(default)]
@@ -602,6 +604,7 @@ impl WorldSnapshot {
             deposits: world.resource::<crate::world::OreDeposits>().clone(),
             markets: world.resource::<crate::markets::NeutralMarkets>().clone(),
             doors: world.resource::<crate::nav::Doors>().clone(),
+            ladders: world.get_resource::<crate::ladders::Ladders>().cloned().unwrap_or_default(),
             keep: world.resource::<PerPlayer<crate::keep::Keep>>().clone(),
             local: world.get_resource::<crate::players::LocalPlayer>().map_or_else(Default::default, |l| l.0),
         }
@@ -618,6 +621,7 @@ impl WorldSnapshot {
             deposits: Default::default(),
             markets: Default::default(),
             doors: Default::default(),
+            ladders: Default::default(),
             keep: PerPlayer(vec![crate::keep::Keep { base: IVec3::new(0, 30, 0), half: w.keep_half, height: w.keep_height, hp: w.keep_hp, max_hp: w.keep_hp, level: 1, upgrading: None }]),
             local: Default::default(),
         }
@@ -655,6 +659,7 @@ pub fn build_mirror(snapshot: WorldSnapshot) -> vs_core::App {
         world.insert_resource(MirrorApp);
         world.insert_resource(snapshot.keep.clone());
         world.insert_resource(snapshot.doors.clone());
+        world.insert_resource(snapshot.ladders.clone());
         world.insert_resource(ProvidedWorld(snapshot));
     });
     crate::players::set_local(&mut app.world, local);

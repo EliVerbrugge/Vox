@@ -619,6 +619,7 @@ fn update_hud(
                 Tool::Dig => ("Stone, iron and gold".into(), true),
                 Tool::Tunnel => ("Free · yields stone".into(), true),
                 Tool::Dynamite => (format!("{} per charge", cost_text(&crate::dynamite::charge_cost())), stock.0.can_afford(&crate::dynamite::charge_cost())),
+                Tool::Ladder => ("1 wood per rung · up a wall 2 to 6 high".into(), stock.0.get(crate::resources::WOOD) >= 1),
                 Tool::Level => ("Dig and fill to one height · earth is free".into(), true),
                 Tool::Chop => ("Wood".into(), true),
                 Tool::Deconstruct => ("Refunds stone".into(), true),

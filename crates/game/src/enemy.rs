@@ -328,6 +328,8 @@ fn enemy_ai(
         enemy.attack_cooldown -= dt;
         let mut wish = Vec2::ZERO;
 
+        // Where it's heading next, if up or down a ladder.
+        let mut climb_to: Option<Vec3> = None;
         let at_keep = keep.distance_xz(body.position) < 1.2 && (body.position.y - keep.base.y as f32).abs() < 3.0;
         if at_keep {
             if enemy.attack_cooldown <= 0.0 && !keep.destroyed() {
@@ -371,6 +373,7 @@ fn enemy_ai(
             } else {
                 // Where the flow field says to go next (its height tells us whether to climb).
                 let step = if seek.is_some() { None } else { nav.flow_step(body.position) };
+                climb_to = step;
                 let mut dir = match seek {
                     Some(t) => (Vec2::new(t.x, t.z) - here).normalize_or_zero(),
                     None => step.map_or(Vec2::ZERO, |to| Navigation::heading(body.position, to)),
@@ -432,6 +435,7 @@ fn enemy_ai(
         if swimming {
             crate::water::float(&mut body, dt);
         }
+        crate::ladders::climb(&world, &registry, &mut body, climb_to);
         let geo = VoxelGeometry { world: &world, registry: &registry, passable: &[] };
         let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
         if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO {

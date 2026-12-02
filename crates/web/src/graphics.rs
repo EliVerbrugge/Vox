@@ -30,7 +30,7 @@ impl Default for Graphics {
 }
 
 impl Graphics {
-    pub const LOW: Self = Self { resolution: 50, shadows: 0, lights: 8, fps: 30 };
+    pub const LOW: Self = Self { resolution: 50, shadows: 0, lights: 8, fps: 60 };
     pub const MEDIUM: Self = Self { resolution: 75, shadows: 1024, lights: 16, fps: 60 };
     pub const HIGH: Self = Self { resolution: 100, shadows: 2048, lights: 48, fps: 0 };
 

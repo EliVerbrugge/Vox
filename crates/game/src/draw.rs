@@ -32,7 +32,7 @@ impl Plugin for DrawPlugin {
         let mesh = rq.alloc_mesh();
         rq.upload(mesh, MeshData::cube([255, 255, 255, 255]));
         app.world.insert_resource(UnitMesh(mesh));
-        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_selection, draw_pallets, draw_slabs, draw_vehicles, draw_blueprints, draw_charges).in_set(FrameSet::Draw));
+        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_ladders, draw_selection, draw_pallets, draw_slabs, draw_vehicles, draw_blueprints, draw_charges).in_set(FrameSet::Draw));
     }
 }
 
@@ -269,7 +269,7 @@ fn draw_cursor(
         Tool::Dig => [1.0, 0.6, 0.2, 1.0],
         Tool::Level => [0.75, 0.55, 1.0, 1.0],
         Tool::Chop => [0.5, 1.0, 0.4, 1.0],
-        Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge | Tool::Shape(_) => [0.55, 0.75, 1.0, 1.0],
+        Tool::Wall | Tool::Stairs | Tool::Ladder | Tool::Door | Tool::Block | Tool::Bridge | Tool::Shape(_) => [0.55, 0.75, 1.0, 1.0],
         Tool::Tunnel | Tool::Dynamite => [1.0, 0.6, 0.2, 1.0],
         Tool::Deconstruct => [1.0, 0.3, 0.3, 1.0],
         Tool::Building(crate::buildings::BuildingKind::Turret(k)) => k.color(),
@@ -429,6 +429,27 @@ fn draw_doors(
                 let off = if along_x { Vec3::new(toward, 0.45, side * 0.12) } else { Vec3::new(side * 0.12, 0.45, toward) };
                 cube(&mut rq, m, base + Vec3::new(0.5, 0.0, 0.5) + off, Vec3::splat(0.12), Quat::IDENTITY, handle);
             }
+        }
+    }
+}
+
+/// Ladders as two rails and rungs, against the wall they lean on.
+fn draw_ladders(mesh: Res<UnitMesh>, ladders: Res<crate::ladders::Ladders>, world: Res<vs_voxel::VoxelWorld>, reg: Res<vs_voxel::BlockRegistry>, mut rq: ResMut<RenderQueue>) {
+    let m = mesh.0;
+    let wood = [0.62, 0.42, 0.22, 1.0];
+    for &(x, y, z) in &ladders.0 {
+        let p = IVec3::new(x, y, z);
+        // The wall it leans on: a solid neighbour (straight across).
+        let Some(wall) = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z].into_iter().find(|&d| reg.is_solid(world.get(p + d))) else { continue };
+        let center = p.as_vec3() + Vec3::new(0.5, 0.5, 0.5) + wall.as_vec3() * 0.38;
+        let across = if wall.x != 0 { Vec3::Z } else { Vec3::X };
+        let thin = Vec3::new(1.0, 1.0, 1.0) - wall.abs().as_vec3() * 0.92 - across * 0.9;
+        for side in [-0.32, 0.32] {
+            cube(&mut rq, m, center + across * side, thin + Vec3::Y * 0.0, Quat::IDENTITY, wood);
+        }
+        let rung = Vec3::new(1.0, 1.0, 1.0) - wall.abs().as_vec3() * 0.92 - Vec3::Y * 0.92 - across * 0.28;
+        for k in 0..3 {
+            cube(&mut rq, m, center + Vec3::Y * (-0.33 + k as f32 * 0.33), rung, Quat::IDENTITY, wood);
         }
     }
 }

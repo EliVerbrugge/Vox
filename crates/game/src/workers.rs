@@ -988,6 +988,13 @@ pub fn build_tunnel(world: &mut World, player: PlayerId, from: IVec2, to: IVec2)
     }
 }
 
+/// Command handler: a wooden ladder in column `at`, up the wall beside it.
+pub fn build_ladder(world: &mut World, player: PlayerId, at: IVec2) {
+    plan_and_post(world, player, "Ladder", |_| {}, |p| {
+        crate::ladders::plan(p.nav, p.world, p.reg, at).map(|cells| cells.into_iter().map(|c| WorkJob::Build(c, p.blocks.ladder)).collect()).unwrap_or_default()
+    });
+}
+
 pub fn build_door(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
     plan_and_post(world, player, "Doorway", |_| {}, |p| p.door_targets(from, to).into_iter().map(|(t, b)| WorkJob::Build(t, b)).collect());
 }
@@ -1301,13 +1308,14 @@ pub(crate) fn worker_ai(
         // --- Move along the current path. -------------------------------------------------
         let here = body.position;
         let mut wish = Vec2::ZERO;
+        let laddered = crate::ladders::on_ladder(&world, &reg, &body);
         while let Some(&wp) = w.path.first() {
             let d = Vec2::new(wp.x - here.x, wp.z - here.z);
-            if d.length() < 0.3 || (w.path.len() > 1 && d.length() < 0.6) {
+            if (d.length() < 0.3 || (w.path.len() > 1 && d.length() < 0.6)) && crate::ladders::reached(laddered, here, wp) {
                 w.path.remove(0);
                 continue;
             }
-            wish = d.normalize() * SPEED;
+            wish = d.normalize_or_zero() * SPEED;
             break;
         }
         // In deep water: swim slowly, floating up to the surface.
@@ -1321,6 +1329,7 @@ pub(crate) fn worker_ai(
         if swimming {
             crate::water::float(&mut body, dt);
         }
+        crate::ladders::climb(&world, &reg, &mut body, w.path.first().copied());
         let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
         let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
         if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO {
@@ -1941,6 +1950,8 @@ fn task_goal(
         Task::Work(id) => match jobs.board.get(id)?.data {
             WorkJob::Dig(p) => Some(Goal::Reach { block: p, beside: false }),
             WorkJob::Chop(i) => Some(Goal::Reach { block: forest.trees[i].base, beside: true }),
+            // (Ladder rungs go up to five blocks above the builder, as on a windmill.)
+            WorkJob::Build(p, b) if b == blocks.ladder => Some(Goal::ReachOver { block: p }),
             WorkJob::Build(p, _) => Some(Goal::Reach { block: p, beside: true }),
             WorkJob::Construct(p, _) => Some(Goal::ReachOver { block: p }),
             // Stand on the crop beds.

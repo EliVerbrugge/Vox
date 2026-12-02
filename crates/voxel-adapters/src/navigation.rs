@@ -16,10 +16,15 @@ pub struct Surface {
     /// Free cells above `y`, including `y` itself (capped).
     pub headroom: u8,
     pub water: bool,
+    /// Climbable cells (a ladder) going up from `y`: a unit can climb from here onto a surface
+    /// next door up to this much higher.
+    pub climb: u8,
 }
 
 /// Extra cost per block of wall that must be dug through.
 pub const DIG_COST_PER_BLOCK: f32 = 12.0;
+/// Extra cost per block climbed up or down a ladder.
+pub const CLIMB_COST: f32 = 0.5;
 /// Cost multiplier for wading through water.
 pub const WATER_COST: f32 = 4.0;
 /// Units need this many free cells to stand.
@@ -102,12 +107,12 @@ impl VoxelNavGraph {
                 for cx in cx0..=cx1 {
                     let Some(chunk) = world.chunk(IVec3::new(cx, cy, cz)) else { continue };
                     // Per palette entry: solid, liquid, and which graphs treat it as open.
-                    let kinds: Vec<(bool, bool, u32)> = chunk
+                    let kinds: Vec<(bool, bool, u32, bool)> = chunk
                         .palette()
                         .iter()
-                        .map(|&b| (reg.is_solid(b), reg.is_liquid(b), passable.iter().enumerate().fold(0, |m, (k, p)| m | ((p.contains(&b) as u32) << k))))
+                        .map(|&b| (reg.is_solid(b), reg.is_liquid(b), passable.iter().enumerate().fold(0, |m, (k, p)| m | ((p.contains(&b) as u32) << k)), reg.is_climbable(b)))
                         .collect();
-                    if kinds.iter().all(|&(s, l, _)| !s && !l) {
+                    if kinds.iter().all(|&(s, l, _, c)| !s && !l && !c) {
                         continue; // all air
                     }
                     let base = IVec3::new(cx, cy, cz) * CHUNK_SIZE;
@@ -115,7 +120,10 @@ impl VoxelNavGraph {
                     let (ya, yb) = (base.y.max(y_range.0), (base.y + CHUNK_SIZE).min(y_range.0 + rows));
                     // A run of bits for this chunk's part of the range, set in one go per column
                     // where the whole chunk is one block.
-                    let set = |col: &mut ColumnBits, (s, l, p): (bool, bool, u32), bits: u128| {
+                    let set = |col: &mut ColumnBits, (s, l, p, c): (bool, bool, u32, bool), bits: u128| {
+                        if c {
+                            col.climb |= bits;
+                        }
                         if s {
                             col.solid |= bits;
                             for (m, open) in col.open.iter_mut().enumerate() {
@@ -149,7 +157,7 @@ impl VoxelNavGraph {
                             let row = (wz - band_z) as usize * width;
                             for wx in xa..xb {
                                 let kind = kinds[src[(wx - base.x) as usize] as usize];
-                                if kind.0 || kind.1 {
+                                if kind.0 || kind.1 || kind.3 {
                                     set(&mut bits[row + (wx - origin.x) as usize], kind, bit);
                                 }
                             }
@@ -162,7 +170,7 @@ impl VoxelNavGraph {
                 for (i, c) in bits.iter().enumerate() {
                     g.col_start.push(g.nodes.len() as u32);
                     let before = g.nodes.len();
-                    surfaces_from_bits(c.solid & !c.open[k], c.liquid, y_range, &mut g.nodes);
+                    surfaces_from_bits(c.solid & !c.open[k], c.liquid, c.climb, y_range, &mut g.nodes);
                     g.col_len.push((g.nodes.len() - before) as u32);
                     g.nodes.extend(std::iter::repeat_n(EMPTY, SPARE_SLOTS as usize));
                     g.node_col.extend(std::iter::repeat_n((first + i) as u32, g.nodes.len() - before));
@@ -381,7 +389,7 @@ impl VoxelNavGraph {
 }
 
 /// An empty node slot (room for a column to gain surfaces without moving anyone's ids).
-const EMPTY: Surface = Surface { y: i32::MIN, headroom: 0, water: false };
+const EMPTY: Surface = Surface { y: i32::MIN, headroom: 0, water: false, climb: 0 };
 /// Empty slots each column starts with, and gets when it outgrows its slots.
 const SPARE_SLOTS: u32 = 1;
 const GROW_SLOTS: u32 = 2;
@@ -395,11 +403,12 @@ pub const MAX_PASSABLE_SETS: usize = 2;
 struct ColumnBits {
     solid: u128,
     liquid: u128,
+    climb: u128,
     open: [u128; MAX_PASSABLE_SETS],
 }
 
 /// [`scan_column`] on bit masks: the same surfaces, pushed onto `out`.
-fn surfaces_from_bits(solid: u128, liquid: u128, (min_y, max_y): (i32, i32), out: &mut Vec<Surface>) {
+fn surfaces_from_bits(solid: u128, liquid: u128, climb: u128, (min_y, max_y): (i32, i32), out: &mut Vec<Surface>) {
     let top = (max_y - min_y) as u32; // surfaces stand in cells 1..=top
     let range = if top >= 127 { u128::MAX << 1 } else { ((1u128 << (top + 1)) - 1) & !1 };
     // Free cells with solid ground just below, bottom first.
@@ -409,7 +418,8 @@ fn surfaces_from_bits(solid: u128, liquid: u128, (min_y, max_y): (i32, i32), out
         tops &= tops - 1;
         let free = (solid >> i).trailing_zeros().min(HEADROOM_CAP as u32) as u8;
         if free >= STAND_HEADROOM {
-            out.push(Surface { y: min_y + i as i32, headroom: free, water: liquid & (1u128 << i) != 0 });
+            let climb = (climb >> i).trailing_ones().min(HEADROOM_CAP as u32) as u8;
+            out.push(Surface { y: min_y + i as i32, headroom: free, water: liquid & (1u128 << i) != 0, climb });
         }
     }
 }
@@ -436,7 +446,11 @@ fn scan_column(
         }
         if free >= STAND_HEADROOM {
             let water = scratch.get(i).is_some_and(|&b| reg.is_liquid(b));
-            out.push(Surface { y: min_y + i as i32, headroom: free, water });
+            let mut climb = 0u8;
+            while climb < HEADROOM_CAP && scratch.get(i + climb as usize).is_some_and(|&b| reg.is_climbable(b)) {
+                climb += 1;
+            }
+            out.push(Surface { y: min_y + i as i32, headroom: free, water, climb });
         }
     }
     out
@@ -479,6 +493,17 @@ impl NavView<'_> {
         let mut walked = false;
         for m in g.column_nodes(ni) {
             let to = g.nodes[m as usize];
+            // Ladders (straight across only): up from a ladder's foot onto the surface next
+            // door it reaches, and down again.
+            if !diagonal && to.headroom >= STAND_HEADROOM && !(self.dry && to.water && !from.water) {
+                let up = to.y > from.y + 1 && from.climb > 0 && from.y + from.climb as i32 >= to.y;
+                let down = to.y + 1 < from.y && to.climb > 0 && to.y + to.climb as i32 >= from.y;
+                if up || down {
+                    walked = true;
+                    out.push((m, len + CLIMB_COST * (to.y - from.y).unsigned_abs() as f32));
+                    continue;
+                }
+            }
             if !g.walk_edge(from, to, self.max_drop) || (self.dry && to.water && !from.water) {
                 continue;
             }

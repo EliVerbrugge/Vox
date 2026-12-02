@@ -125,6 +125,8 @@ pub enum PlayerCommand {
     SetRoute { from: NetId, to: Option<NetId> },
     /// How much of `resource` the route from `from` keeps at its far end (0: not carried).
     SetRouteCap { from: NetId, resource: vs_economy::ResourceId, cap: u32 },
+    /// A wooden ladder in this column, up the wall beside it (see `ladders::plan`).
+    BuildLadder { at: IVec2 },
 }
 
 /// Commands waiting for the next tick, each with the player who issued it.
@@ -199,6 +201,7 @@ pub fn apply_commands(world: &mut World) {
             PlayerCommand::BuildWall { from, to, height, material } => crate::workers::build_wall(world, p, from, to, height, material),
             PlayerCommand::BuildShaped { from, to, height, material, shape } => crate::workers::build_shaped(world, p, from, to, height, material, shape),
             PlayerCommand::BuildStairs { from, to } => crate::workers::build_stairs(world, p, from, to),
+            PlayerCommand::BuildLadder { at } => crate::workers::build_ladder(world, p, at),
             PlayerCommand::BuildDoor { from, to } => crate::workers::build_door(world, p, from, to),
             PlayerCommand::BuildBridge { from, to } => crate::workers::build_bridge(world, p, from, to),
             PlayerCommand::BuildTunnel { from, to } => crate::workers::build_tunnel(world, p, from, to),
