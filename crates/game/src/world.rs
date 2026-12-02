@@ -227,7 +227,7 @@ impl WorldPlugin {
             terrain.rivers.clear();
         }
         // A keep per player: one in the middle alone, or several on a ring.
-        let keep_sites = keep_sites(&terrain, &w, crate::players::count_in(config));
+        let keep_sites = keep_sites_for(&terrain, config);
         if keep_sites.len() > 1 {
             let flat = |c: IVec2| (c.x as f32, c.y as f32, 12.0);
             terrain.flat_area = Some(flat(keep_sites[0]));
@@ -587,32 +587,80 @@ pub struct KeepSites(pub Vec<IVec2>);
 /// Keep sites for `players`: the middle of the map for one; otherwise evenly round a ring at a
 /// little over half the way to the edge (the first due east, then on round), each nudged to the
 /// nearest dry, fairly level ground clear of rivers, lakes and mesas.
-/// Land (4×4 cells) that can be walked to from `c` within [`START_LAND_RADIUS`], up to `cap`.
-fn start_land(terrain: &TerrainGen, c: IVec2, cap: usize) -> usize {
+/// The terrain sampled every 4 blocks across the map, once, for weighing start sites.
+struct StartGrid {
+    half: i32,
+    n: i32,
+    /// Dry land (not river, above the water).
+    land: Vec<bool>,
+    /// Good to build on: dry land that isn't beach, a cliff band or under a ledge.
+    firm: Vec<bool>,
+    height: Vec<i32>,
+}
+
+impl StartGrid {
     const STEP: i32 = 4;
-    let r = START_LAND_RADIUS / STEP;
-    let land = |cx: i32, cz: i32| {
-        let col = terrain.column(c.x + cx * STEP, c.y + cz * STEP);
-        !col.river && col.height > terrain.water_level
-    };
-    if !land(0, 0) {
-        return 0;
-    }
-    let mut seen = std::collections::BTreeSet::from([(0, 0)]);
-    let mut todo = vec![(0, 0)];
-    while let Some((x, z)) = todo.pop() {
-        if seen.len() >= cap {
-            break;
-        }
-        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            let n = (x + dx, z + dz);
-            if n.0 * n.0 + n.1 * n.1 <= r * r && !seen.contains(&n) && land(n.0, n.1) {
-                seen.insert(n);
-                todo.push(n);
+
+    fn new(terrain: &TerrainGen, half: i32) -> Self {
+        let n = half * 2 / Self::STEP + 1;
+        let mut g = StartGrid { half, n, land: Vec::with_capacity((n * n) as usize), firm: Vec::with_capacity((n * n) as usize), height: Vec::with_capacity((n * n) as usize) };
+        for gz in 0..n {
+            for gx in 0..n {
+                let col = terrain.column(-half + gx * Self::STEP, -half + gz * Self::STEP);
+                let land = !col.river && col.height > terrain.water_level;
+                g.land.push(land);
+                g.firm.push(land && !col.beach && col.band.is_none());
+                g.height.push(col.height);
             }
         }
+        g
     }
-    seen.len().min(cap)
+
+    /// Index of the sample at block (x, z), if it's on the grid and the map.
+    fn at(&self, x: i32, z: i32) -> Option<usize> {
+        let (gx, gz) = ((x + self.half).div_euclid(Self::STEP), (z + self.half).div_euclid(Self::STEP));
+        ((0..self.n).contains(&gx) && (0..self.n).contains(&gz)).then(|| (gz * self.n + gx) as usize)
+    }
+
+    /// Firm, fairly level ground for 20 blocks round `c`.
+    fn level(&self, c: IVec2) -> bool {
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for dz in -5..=5 {
+            for dx in -5..=5 {
+                let Some(i) = self.at(c.x + dx * Self::STEP, c.y + dz * Self::STEP) else { return false };
+                if !self.firm[i] {
+                    return false;
+                }
+                lo = lo.min(self.height[i]);
+                hi = hi.max(self.height[i]);
+            }
+        }
+        hi - lo <= 10
+    }
+
+    /// Land samples that can be walked to from `c` within [`START_LAND_RADIUS`], up to `cap`.
+    fn reachable_land(&self, c: IVec2, cap: usize) -> usize {
+        let r = START_LAND_RADIUS / Self::STEP;
+        let land = |dx: i32, dz: i32| self.at(c.x + dx * Self::STEP, c.y + dz * Self::STEP).is_some_and(|i| self.land[i]);
+        if !land(0, 0) {
+            return 0;
+        }
+        let mut seen = std::collections::BTreeSet::from([(0, 0)]);
+        let mut todo = vec![(0, 0)];
+        while let Some((x, z)) = todo.pop() {
+            if seen.len() >= cap {
+                break;
+            }
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let n = (x + dx, z + dz);
+                if n.0 * n.0 + n.1 * n.1 <= r * r && !seen.contains(&n) && land(n.0, n.1) {
+                    seen.insert(n);
+                    todo.push(n);
+                }
+            }
+        }
+        seen.len().min(cap)
+    }
 }
 
 /// Keep sites for a generation 5 match: each player on level, dry ground with enough land round
@@ -620,56 +668,81 @@ fn start_land(terrain: &TerrainGen, c: IVec2, cap: usize) -> usize {
 /// their ideal spot on the ring as that allows, and well apart from each other. A player for
 /// whom no such place is found falls back to the plain ring placement.
 fn fair_keep_sites(terrain: &TerrainGen, w: &crate::maps::WorldSettings, players: usize) -> Vec<IVec2> {
+    fair_keep_sites_with(terrain, w, players, &[])
+}
+
+/// [`fair_keep_sites`], where some players picked a spot (`picks`, by player number): theirs is
+/// the best place within reach of it (the spot itself if nothing better), and the others are
+/// placed round the picks.
+fn fair_keep_sites_with(terrain: &TerrainGen, w: &crate::maps::WorldSettings, players: usize, picks: &[Option<IVec2>]) -> Vec<IVec2> {
     let half = (w.half_chunks * vs_voxel::CHUNK_SIZE) as i32;
     let ring = half as f32 * 0.55;
     let min_apart = (std::f32::consts::TAU * ring / players as f32 * 0.6).max(120.0);
-    let level = |c: IVec2| {
-        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
-        for dz in (-20..=20).step_by(5) {
-            for dx in (-20..=20).step_by(5) {
-                let col = terrain.column(c.x + dx, c.y + dz);
-                if col.river || col.beach || col.band.is_some() || col.height <= terrain.water_level {
-                    return false;
-                }
-                lo = lo.min(col.height);
-                hi = hi.max(col.height);
-            }
-        }
-        hi - lo <= 10
-    };
-    // Every candidate on a coarse grid, inside the map, with its land (capped).
+    // The terrain sampled once (every 4 blocks), then every candidate on a coarse grid, inside the
+    // map, with its land (capped).
+    let grid = StartGrid::new(terrain, half);
     let margin = START_LAND_RADIUS + 8;
     let mut candidates: Vec<(IVec2, usize)> = Vec::new();
     for z in (-half + margin..=half - margin).step_by(24) {
         for x in (-half + margin..=half - margin).step_by(24) {
             let c = IVec2::new(x, z);
-            if level(c) {
-                let land = start_land(terrain, c, MAX_START_LAND);
+            if grid.level(c) {
+                let land = grid.reachable_land(c, MAX_START_LAND);
                 if land >= MIN_START_LAND {
                     candidates.push((c, land));
                 }
             }
         }
     }
-    let mut sites: Vec<IVec2> = Vec::with_capacity(players);
     let fallback = keep_sites_on_ring(terrain, w, players);
-    for (i, &plain) in fallback.iter().enumerate() {
+    let mut chosen: Vec<Option<IVec2>> = vec![None; players];
+    // Picked spots first (in player order): the nearest good place to each, apart from the
+    // picks already placed.
+    for i in 0..players {
+        let Some(spot) = picks.get(i).copied().flatten() else { continue };
+        let taken: Vec<IVec2> = chosen.iter().flatten().copied().collect();
+        // (The nearest good place, however far: a pick in the sea lands on the nearest shore
+        // that will do.)
+        let near = candidates
+            .iter()
+            .filter(|(c, _)| taken.iter().all(|s| s.as_vec2().distance(c.as_vec2()) >= min_apart * 0.5))
+            .min_by(|a, b| a.0.as_vec2().distance(spot.as_vec2()).total_cmp(&b.0.as_vec2().distance(spot.as_vec2())).then(a.0.x.cmp(&b.0.x)).then(a.0.y.cmp(&b.0.y)))
+            .map(|(c, _)| *c);
+        // A good place within reach wins; failing that the spot itself if it's dry and not on
+        // top of another pick; failing that the nearest good place anywhere.
+        let dry = !terrain.column(spot.x, spot.y).river && terrain.column(spot.x, spot.y).height > terrain.water_level;
+        let spot_ok = dry && taken.iter().all(|s| s.as_vec2().distance(spot.as_vec2()) >= min_apart * 0.5);
+        chosen[i] = match near {
+            Some(c) if c.as_vec2().distance(spot.as_vec2()) <= PICK_REACH => Some(c),
+            _ if spot_ok => Some(spot),
+            other => other,
+        };
+    }
+    // Everyone else: the best place near their spot on the ring, apart from everyone placed.
+    for i in 0..players {
+        if chosen[i].is_some() {
+            continue;
+        }
         let a = i as f32 * std::f32::consts::TAU / players as f32;
         let ideal = vs_core::glam::Vec2::new(vs_core::dmath::cos(a) * ring, vs_core::dmath::sin(a) * ring);
+        let taken: Vec<IVec2> = chosen.iter().flatten().copied().collect();
         // The best place: lots of land (up to the cap), near the ideal spot, apart from the rest.
         let pick = candidates
             .iter()
-            .filter(|(c, _)| sites.iter().all(|s| s.as_vec2().distance(c.as_vec2()) >= min_apart))
+            .filter(|(c, _)| taken.iter().all(|s| s.as_vec2().distance(c.as_vec2()) >= min_apart))
             .map(|&(c, land)| {
                 let off = c.as_vec2().distance(ideal);
                 (c, land as f32 - off * 0.8)
             })
             .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.x.cmp(&a.0.x)).then(b.0.y.cmp(&a.0.y)))
             .map(|(c, _)| c);
-        sites.push(pick.unwrap_or(plain));
+        chosen[i] = Some(pick.unwrap_or(fallback[i]));
     }
-    sites
+    chosen.into_iter().enumerate().map(|(i, c)| c.unwrap_or(fallback[i])).collect()
 }
+
+/// How far from a picked start spot (blocks) the keep may be moved to better ground.
+pub const PICK_REACH: f32 = 60.0;
 
 /// How far round a starting keep (blocks) generation 5 makes sure of iron and gold.
 pub const START_RESOURCE_RADIUS: i32 = 60;
@@ -682,6 +755,30 @@ pub const MIN_START_LAND: usize = 280;
 /// good island.
 pub const MAX_START_LAND: usize = 600;
 pub const START_LAND_RADIUS: i32 = 64;
+
+/// Keep sites for a game: as [`keep_sites`], with generation 5's start choices (spots players
+/// picked, each moved to the nearest good ground, and the rest dealt out fairly round them) and
+/// shuffle.
+pub fn keep_sites_for(terrain: &TerrainGen, config: &crate::maps::GameConfig) -> Vec<IVec2> {
+    let players = crate::players::count_in(config);
+    let w = &config.world;
+    if players <= 1 || terrain.features < 5 {
+        return keep_sites(terrain, w, players);
+    }
+    let picks: Vec<Option<IVec2>> = (0..players).map(|i| config.starts.get(i).copied().flatten().map(|[x, z]| IVec2::new(x, z))).collect();
+    let mut sites = fair_keep_sites_with(terrain, w, players, &picks);
+    if config.start_seed != 0 && picks.iter().all(Option::is_none) {
+        // Deal the sites out in a shuffled order (Fisher-Yates on a xorshift of the seed).
+        let mut r = config.start_seed | 1;
+        for i in (1..sites.len()).rev() {
+            r ^= r << 13;
+            r ^= r >> 17;
+            r ^= r << 5;
+            sites.swap(i, r as usize % (i + 1));
+        }
+    }
+    sites
+}
 
 pub fn keep_sites(terrain: &TerrainGen, w: &crate::maps::WorldSettings, players: usize) -> Vec<IVec2> {
     if players <= 1 {

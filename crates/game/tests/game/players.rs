@@ -407,3 +407,40 @@ fn on_a_map_of_islands_every_player_starts_on_enough_land_with_iron_gold_and_woo
         let _ = &mut app;
     }
 }
+
+#[test]
+fn players_can_pick_where_they_start_or_have_the_sites_dealt_at_random() {
+    use vs_game::world::{PICK_REACH, WorldPlugin, keep_sites_for};
+    // (A middling map: every candidate start is weighed, which takes a while on a big one.)
+    let world = WorldSettings { half_chunks: 12, river_x: 87.0, river_amplitude: 39.0, river_wavelength: 480.0, spawn_radius: 160.0, extra_rivers: 2, ..Default::default() };
+    let base = GameConfig { players: 3, world, mode: vs_game::maps::MatchMode::LastKeepStanding, ..Default::default() };
+    let terrain = |c: &GameConfig| WorldPlugin::for_config(c).terrain;
+    let plain = keep_sites_for(&terrain(&base), &base);
+    // Two players pick spots near opposite edges; the third leaves it to the game.
+    let half = (base.world.half_chunks * 32) as i32;
+    let picks = [[-half + 110, 0], [half - 110, 40]];
+    let chose = GameConfig { starts: vec![Some(picks[0]), Some(picks[1]), None], ..base.clone() };
+    let sites = keep_sites_for(&terrain(&chose), &chose);
+    for (i, p) in picks.iter().enumerate() {
+        let d = sites[i].as_vec2().distance(vs_core::glam::Vec2::new(p[0] as f32, p[1] as f32));
+        // (Within reach of the pick, or the nearest good ground if the pick was in water.)
+        assert!(d <= PICK_REACH * 3.0, "player {i} starts near their pick ({} for {p:?}, {d:.0} away)", sites[i]);
+        assert!(sites[i].as_vec2().distance(vs_core::glam::Vec2::new(p[0] as f32, p[1] as f32)) < plain.iter().map(|s| s.as_vec2().distance(vs_core::glam::Vec2::new(p[0] as f32, p[1] as f32))).fold(f32::MAX, f32::min) + PICK_REACH, "nearer the pick than any default site");
+    }
+    for i in 0..2 {
+        assert!(sites[2].as_vec2().distance(sites[i].as_vec2()) > 150.0, "the third is placed well away from the picks: {sites:?}");
+    }
+    // The built world puts the keeps there.
+    let app = vs_game::build_app_with(&GameConfig { creative: true, ..chose.clone() });
+    for (k, s) in keeps(&app).iter().zip(&sites) {
+        assert!(IVec2::new(k.base.x, k.base.z).as_vec2().distance(s.as_vec2()) <= 34.0, "keep at {} for site {s}", k.base);
+    }
+    // Dealt at random: the same sites in another order.
+    let dealt = GameConfig { start_seed: 7, ..base.clone() };
+    let mut shuffled = keep_sites_for(&terrain(&dealt), &dealt);
+    assert_ne!(shuffled, plain, "a different deal");
+    shuffled.sort_by_key(|c| (c.x, c.y));
+    let mut sorted = plain.clone();
+    sorted.sort_by_key(|c| (c.x, c.y));
+    assert_eq!(shuffled, sorted, "the same sites");
+}

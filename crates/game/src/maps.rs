@@ -35,6 +35,13 @@ pub struct GameConfig {
     /// 0 (or missing) plays alone. Allies don't fight each other and win together.
     #[serde(default)]
     pub teams: Vec<u8>,
+    /// Where players chose to start (x, z), by player number; `None` (or missing): wherever
+    /// the world puts them. Generation 5 worlds only.
+    #[serde(default)]
+    pub starts: Vec<Option<[i32; 2]>>,
+    /// Deals the start sites out to players in a shuffled order (0: in player order).
+    #[serde(default)]
+    pub start_seed: u32,
 }
 
 /// How a match is won.
@@ -469,6 +476,10 @@ pub struct ConfigWire {
     pub mode: MatchMode,
     #[serde(default)]
     pub teams: Vec<u8>,
+    #[serde(default)]
+    pub starts: Vec<Option<[i32; 2]>>,
+    #[serde(default)]
+    pub start_seed: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -483,7 +494,7 @@ impl From<&GameConfig> for ConfigWire {
             MapChoice::RiverValley => MapWire::RiverValley,
             MapChoice::Painted(m) => MapWire::Painted(m.to_digits()),
         };
-        Self { map, enemies: c.enemies, world: c.world, players: c.players, creative: c.creative, mode: c.mode, teams: c.teams.clone() }
+        Self { map, enemies: c.enemies, world: c.world, players: c.players, creative: c.creative, mode: c.mode, teams: c.teams.clone(), starts: c.starts.clone(), start_seed: c.start_seed }
     }
 }
 
@@ -494,6 +505,6 @@ impl ConfigWire {
             MapWire::RiverValley => MapChoice::RiverValley,
             MapWire::Painted(d) => MapChoice::Painted(painted_from_digits(d).ok_or("damaged painted map")?),
         };
-        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized(), players: self.players.min(8), creative: self.creative, mode: self.mode, teams: self.teams.iter().take(8).map(|t| (*t).min(8)).collect() })
+        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized(), players: self.players.min(8), creative: self.creative, mode: self.mode, teams: self.teams.iter().take(8).map(|t| (*t).min(8)).collect(), starts: self.starts.iter().take(8).copied().collect(), start_seed: self.start_seed })
     }
 }

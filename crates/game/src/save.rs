@@ -216,6 +216,11 @@ pub struct SaveGame {
     /// Alliances (0.10.0; older matches had none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     teams: Vec<u8>,
+    /// Where players chose to start, and the shuffle of start sites (0.10.0).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    starts: Vec<Option<[i32; 2]>>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    start_seed: u32,
     /// Open trade offers between players, with the goods they hold (0.10.0).
     #[serde(default, skip_serializing_if = "offers_empty")]
     offers: crate::exchange::Offers,
@@ -285,6 +290,10 @@ struct SavedPlayer {
     /// Their wave count and phase (0.7.0).
     #[serde(default)]
     waves: Option<Waves>,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 fn offers_empty(o: &crate::exchange::Offers) -> bool {
@@ -484,6 +493,8 @@ pub fn save(world: &mut World) -> SaveGame {
         creative: world.resource::<GameConfig>().creative,
         mode: world.resource::<GameConfig>().mode,
         teams: world.resource::<GameConfig>().teams.clone(),
+        starts: world.resource::<GameConfig>().starts.clone(),
+        start_seed: world.resource::<GameConfig>().start_seed,
         offers: world.resource::<crate::exchange::Offers>().clone(),
         world: world.resource::<GameConfig>().world,
         keep_level: first.keep_level,
@@ -701,7 +712,7 @@ pub fn config_of(save: &SaveGame) -> Result<GameConfig, String> {
         SavedMap::Painted(d) => MapChoice::Painted(crate::maps::painted_from_digits(d).ok_or("damaged map in save file")?),
     };
     let players = (1 + save.other_players.len()).min(crate::players::MAX_PLAYERS) as u8;
-    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized(), world: save.world.sanitized(), players, creative: save.creative, mode: save.mode, teams: save.teams.clone() })
+    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized(), world: save.world.sanitized(), players, creative: save.creative, mode: save.mode, teams: save.teams.clone(), starts: save.starts.clone(), start_seed: save.start_seed })
 }
 
 /// Read a save file's JSON, upgrading it from older versions of the game.
