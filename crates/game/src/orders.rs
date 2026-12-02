@@ -56,13 +56,26 @@ impl Default for Orders {
 impl Orders {
     /// A new order. The newest instruction is usually the most urgent, so it goes to the top,
     /// just below the standing orders (harvesting); the player can push it down in the panel.
+    /// One like an order already there (another house, another worker to train) queues up right
+    /// after it instead, with no workers of its own: workers finish them one by one, oldest
+    /// first, moving on as each runs out of work, rather than spreading over all of them.
     pub fn create(&mut self, label: impl Into<String>, jobs: u32) -> u32 {
         self.next += 1;
-        let at = self.list.iter().take_while(|o| o.permanent).count();
         let id = self.next;
-        self.list.insert(at, Order { id, label: label.into(), reserved: self.new_share(), cap: None, total: jobs, permanent: false, free_layers: false });
+        let label = label.into();
+        let (at, reserved) = self.place_for(&label);
+        self.list.insert(at, Order { id, label, reserved, cap: None, total: jobs, permanent: false, free_layers: false });
         self.fit(Some(id));
         id
+    }
+
+    /// Where a new order with this label goes, and the workers it keeps: after the last like
+    /// it (none of its own), else at the top (a share).
+    fn place_for(&self, label: &str) -> (usize, u32) {
+        match self.list.iter().rposition(|o| !o.permanent && o.label == label) {
+            Some(i) => (i + 1, 0),
+            None => (self.list.iter().take_while(|o| o.permanent).count(), self.new_share()),
+        }
     }
 
     /// Workers a new order gets: 40% of them (rounded), taken from free workers first, then
@@ -129,8 +142,9 @@ impl Orders {
             o.total += jobs;
             return;
         }
-        let at = self.list.iter().take_while(|o| o.permanent).count();
-        self.list.insert(at, Order { id, label: label.into(), reserved: self.new_share(), cap: None, total: jobs, permanent: false, free_layers: false });
+        let label = label.into();
+        let (at, reserved) = self.place_for(&label);
+        self.list.insert(at, Order { id, label, reserved, cap: None, total: jobs, permanent: false, free_layers: false });
         self.next = self.next.max(id);
         self.fit(Some(id));
     }

@@ -168,3 +168,32 @@ fn a_shift_click_on_train_trains_five() {
     assert_eq!(after.units + after.queued, before.units + before.queued + room.min(5), "{before:?} → {after:?}");
     assert!(room >= 2, "the test needs room for more than one ({before:?})");
 }
+
+/// Two houses ordered one after the other: the second queues behind the first in the job panel,
+/// and workers finish the first before the second (not both at once, half done).
+#[test]
+fn like_buildings_are_built_one_by_one() {
+    let mut app = rich_app(vs_game::keep::LOGISTICS_LEVEL, false);
+    let first = place_somewhere(&mut app, BuildingKind::House, ring_spots(14, 30)).expect("first house");
+    let second = place_somewhere(&mut app, BuildingKind::House, ring_spots(30, 46)).expect("second house");
+    {
+        let orders = &app.world.resource::<vs_game::players::PerPlayer<vs_game::orders::Orders>>()[vs_game::players::PlayerId(0)];
+        let houses: Vec<usize> = orders.list.iter().enumerate().filter(|(_, o)| o.label == "House").map(|(i, _)| i).collect();
+        assert_eq!(houses.len(), 2);
+        assert_eq!(houses[1], houses[0] + 1, "side by side in the panel");
+        assert_eq!(orders.list[houses[1]].reserved, 0, "the second keeps no workers of its own");
+    }
+    // The first is finished while the second has barely started (or not at all).
+    let mut first_done_at = None;
+    for t in 0..600 {
+        run(&mut app, 1.0);
+        if first_done_at.is_none() && complete(&mut app, first) {
+            first_done_at = Some(t);
+            assert!(!complete(&mut app, second), "the first house is finished first");
+        }
+        if complete(&mut app, second) {
+            break;
+        }
+    }
+    assert!(first_done_at.is_some() && complete(&mut app, second), "both get built");
+}
