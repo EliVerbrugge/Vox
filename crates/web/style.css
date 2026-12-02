@@ -1568,3 +1568,78 @@ html, body {
   pointer-events: none;
   z-index: 6;
 }
+
+/* ---- Multiplayer chat (bottom left) ------------------------------------------------------ */
+
+#chat {
+  display: none;
+  position: fixed;
+  left: 10px;
+  bottom: 36px;
+  width: min(360px, calc(100vw - 20px));
+  z-index: 60;
+  pointer-events: none;
+}
+
+body.mp #chat {
+  display: block;
+}
+
+#chat-log {
+  max-height: 30vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  pointer-events: auto;
+}
+
+#chat-log .msg {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #000000a0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  transition: opacity 600ms;
+}
+
+/* Old lines fade until the chat is in use. */
+#chat-log .msg.old {
+  opacity: 0;
+}
+
+#chat:focus-within .msg.old,
+#chat:hover .msg.old {
+  opacity: 1;
+}
+
+#chat-log .msg b {
+  margin-right: 4px;
+}
+
+#chat-log .msg.system {
+  color: var(--muted);
+  font-style: italic;
+}
+
+#chat-input {
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 9px;
+  box-sizing: border-box;
+  border-radius: 7px;
+  border: 1px solid #ffffff33;
+  background: #000000c0;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  pointer-events: auto;
+  opacity: 0.55;
+}
+
+#chat-input:focus {
+  opacity: 1;
+  outline: none;
+  border-color: var(--accent);
+}

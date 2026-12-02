@@ -32,6 +32,9 @@ use room::{ConnId, Out};
 /// to catch someone up) can run to megabytes; this only stops a client from making the server
 /// buffer something huge.
 const MAX_MESSAGE: usize = 32 * 1024 * 1024;
+/// Chat lines a connection may send per [`CHAT_WINDOW`]; the rest are dropped.
+const CHAT_BURST: u32 = 5;
+const CHAT_WINDOW: Duration = Duration::from_secs(5);
 
 pub struct Options {
     /// Real milliseconds between turns (66 in play; tests use less to run faster).
@@ -113,6 +116,7 @@ fn check_hello(hello: &ClientMsg) -> Result<(), String> {
 /// the clients.)
 async fn hub(mut events: mpsc::UnboundedReceiver<Event>, mut lobbies: Lobbies, turn_ms: u64, max_connections: usize) {
     let mut clients = Clients::new();
+    let mut chat_rate: BTreeMap<ConnId, (tokio::time::Instant, u32)> = BTreeMap::new();
     let mut next_conn: ConnId = 1;
     let mut clock = tokio::time::interval(Duration::from_millis(turn_ms.max(1)));
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -134,9 +138,22 @@ async fn hub(mut events: mpsc::UnboundedReceiver<Event>, mut lobbies: Lobbies, t
                         // Start them off with what there is to join.
                         send(&clients, vec![Out::one(conn, ServerMsg::Lobbies(lobbies.list()))]);
                     }
+                    Event::Msg(conn, ClientMsg::Chat(text)) => {
+                        // A few lines at a time: more than CHAT_BURST in CHAT_WINDOW is dropped.
+                        let now = tokio::time::Instant::now();
+                        let (since, n) = chat_rate.entry(conn).or_insert((now, 0));
+                        if now.duration_since(*since) > CHAT_WINDOW {
+                            (*since, *n) = (now, 0);
+                        }
+                        *n += 1;
+                        if *n <= CHAT_BURST {
+                            send(&clients, lobbies.handle(conn, ClientMsg::Chat(text)));
+                        }
+                    }
                     Event::Msg(conn, msg) => send(&clients, lobbies.handle(conn, msg)),
                     Event::Leave(conn) => {
                         clients.remove(&conn);
+                        chat_rate.remove(&conn);
                         log::info!("connection {conn} left ({} connected)", clients.len());
                         send(&clients, lobbies.disconnect(conn));
                     }

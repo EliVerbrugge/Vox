@@ -372,6 +372,8 @@ pub enum FromSim {
     Lobby(String),
     /// Remember (lobby code, token) how to get back into the running match, or forget it.
     Rejoin(Option<(String, String)>),
+    /// A chat line from the server: who, their player number in a match, what they said.
+    Chat(String, Option<u8>, String),
     Failed(String),
     /// How the worker is doing, averaged over the last second: ms per tick simulating and
     /// capturing frames, and KB of frame data sent per tick.

@@ -100,7 +100,7 @@ impl State {
             menus::show(&d, screen);
             // The in-game HUD hides behind front-end screens.
             if let Some(body) = d.body() {
-                body.set_class_name(if screen == menus::Screen::None { "" } else { "in-menu" });
+                let _ = body.class_list().toggle_with_force("in-menu", screen != menus::Screen::None);
             }
         }
         // The world behind the menus doesn't run.
@@ -683,7 +683,7 @@ async fn run() -> Result<(), String> {
     if menus::url_shortcut().is_none() && net::server_url().is_none() {
         menus::show(&document, menus::Screen::Main);
         if let Some(body) = document.body() {
-            body.set_class_name("in-menu");
+            let _ = body.class_list().add_1("in-menu");
         }
         hide_overlay();
     }
@@ -767,6 +767,11 @@ async fn run() -> Result<(), String> {
     {
         let mut s = state.borrow_mut();
         s.multiplayer = multiplayer.is_some();
+        if s.multiplayer
+            && let Some(body) = document.body()
+        {
+            let _ = body.class_list().add_1("mp");
+        }
         match (&multiplayer, &mut s.sim) {
             // The worker connects and runs the game; the server starts it.
             (Some(url), Some(sim)) => {
@@ -1322,6 +1327,36 @@ fn place_banner() {
     }
 }
 
+/// Chat lines kept in the log; older ones are dropped.
+const CHAT_LINES: u32 = 60;
+/// A line fades out of view this long after it arrived (it shows again while chatting).
+const CHAT_FADE_MS: i32 = 15_000;
+
+/// Show a chat line: the speaker's name in their player colour (once the match runs).
+fn add_chat(from: &str, player: Option<u8>, text: &str) {
+    let (Some(d), Some(log)) = (doc(), element("chat-log")) else { return };
+    let Ok(line) = d.create_element("div") else { return };
+    line.set_class_name("msg");
+    let color = player.map_or("#e8eef6".to_string(), |p| {
+        let [r, g, b] = vs_game::players::color_rgb(vs_game::players::PlayerId(p));
+        format!("rgb({r},{g},{b})")
+    });
+    line.set_inner_html(&format!(r#"<b style="color:{color}">{}:</b>{}"#, escape(from), escape(text)));
+    let _ = log.append_child(&line);
+    while log.child_element_count() > CHAT_LINES {
+        if let Some(first) = log.first_element_child() {
+            first.remove();
+        }
+    }
+    log.set_scroll_top(log.scroll_height());
+    let fade = Closure::once_into_js(move || {
+        let _ = line.class_list().add_1("old");
+    });
+    if let Some(w) = web_sys::window() {
+        let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(fade.unchecked_ref(), CHAT_FADE_MS);
+    }
+}
+
 /// Where the way back into a running match is kept between page loads.
 const REJOIN_KEY: &str = "voxel-siege.rejoin";
 
@@ -1509,8 +1544,20 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         if e.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()).is_some() {
             return;
         }
-        // K opens and closes the tech tree; Esc closes it (before Esc means anything else).
         let code = e.code();
+        // Multiplayer: Enter starts a chat line (unless it's confirming an order).
+        if code == "Enter" || code == "NumpadEnter" {
+            let mut chat = false;
+            with_state(&s, |st| {
+                chat = st.multiplayer && !st.radial.open && st.app.world.get_resource::<vs_game::controls::Controls>().is_none_or(|c| c.pending.is_none());
+            });
+            if chat && let Some(input) = element("chat-input") {
+                e.prevent_default();
+                let _ = input.focus();
+                return;
+            }
+        }
+        // K opens and closes the tech tree; Esc closes it (before Esc means anything else).
         if code == "KeyK" || code == "Escape" {
             let mut handled = false;
             with_state(&s, |st| {
@@ -1643,6 +1690,31 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             });
         })?;
         listen(target, "contextmenu", |e: web_sys::Event| e.prevent_default())?;
+    }
+
+    // Chat: Enter sends the line, Esc leaves the box.
+    if let Some(input) = document.get_element_by_id("chat-input") {
+        let s = state.clone();
+        let field: web_sys::HtmlInputElement = input.clone().unchecked_into();
+        listen(input.as_ref(), "keydown", move |e: KeyboardEvent| {
+            e.stop_propagation();
+            match e.code().as_str() {
+                "Enter" | "NumpadEnter" => {
+                    e.prevent_default();
+                    let text = field.value();
+                    if !text.trim().is_empty() {
+                        with_state(&s, |st| st.send_lobby(vs_net_protocol::ClientMsg::Chat(text)));
+                    }
+                    field.set_value("");
+                    let _ = field.blur();
+                }
+                "Escape" => {
+                    field.set_value("");
+                    let _ = field.blur();
+                }
+                _ => {}
+            }
+        })?;
     }
 
     // Small screens: tap the status line to open or close the details.
@@ -1947,6 +2019,7 @@ fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
                         s.rejoin_failed();
                     }
                 }
+                net::NetEvent::Chat(from, player, text) => add_chat(&from, player, &text),
             }
         }
     }
@@ -2010,6 +2083,7 @@ fn sim_frame(s: &mut State, dt: f32) {
                     s.apply_lobby(ui);
                 }
             }
+            FromSim::Chat(from, player, text) => add_chat(&from, player, &text),
             FromSim::Rejoin(r) => {
                 let failed = r.is_none();
                 store_rejoin(r);

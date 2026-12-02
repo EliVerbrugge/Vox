@@ -24,7 +24,7 @@ use vs_game::commands::{CommandQueue, PlayerCommand};
 use vs_game::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -32,6 +32,8 @@ pub const TURN_MS: u64 = 66;
 pub const HASH_EVERY: u64 = 30;
 /// Most players in one match (the world is built for up to this many keeps).
 pub const MAX_PLAYERS: u8 = 8;
+/// Longest chat message the server passes on (characters).
+pub const MAX_CHAT: usize = 240;
 /// Longest player or lobby name the server keeps.
 pub const MAX_NAME: usize = 24;
 
@@ -69,6 +71,8 @@ pub enum ClientMsg {
     Hash { tick: u64, hash: u64 },
     /// Back into a running match after dropping out, with the token from its [`ServerMsg::Start`].
     Rejoin { code: String, token: String },
+    /// Say something to everyone in the lobby or match.
+    Chat(String),
     /// The game as a save (`vs_game::save`), asked for with [`ServerMsg::SnapshotRequest`]:
     /// `turn` is the next turn this client would run.
     Snapshot { turn: u32, data: String },
@@ -156,6 +160,8 @@ pub enum ServerMsg {
     Resync { turn: u32, player: PlayerId, turn_ticks: u32, names: Vec<String>, snapshot: String, turns: Turns },
     /// Who is connected, by player number.
     Presence(Vec<bool>),
+    /// Someone in the lobby or match said something. `player`: their number once the match runs.
+    Chat { from: String, player: Option<PlayerId>, text: String },
     /// [`ClientMsg::Rejoin`] didn't work (the match is over, or the token is wrong): forget it.
     RejoinFailed(String),
     /// Run these commands, then `turn_ticks` ticks. Turns arrive in order, starting at 0.

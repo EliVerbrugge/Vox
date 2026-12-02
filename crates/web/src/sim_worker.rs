@@ -131,6 +131,7 @@ impl Worker {
                         self.post(&world);
                     }
                     NetEvent::Rejoin(r) => self.post(&FromSim::Rejoin(r)),
+                    NetEvent::Chat(from, player, text) => self.post(&FromSim::Chat(from, player, text)),
                 }
             }
         }

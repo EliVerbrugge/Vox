@@ -123,6 +123,10 @@ impl Lobbies {
                     Err(why) => Self::notice(conn, why),
                 }
             }
+            ClientMsg::Chat(text) => match self.in_room.get(&conn).and_then(|c| self.rooms.get(c)) {
+                Some(room) => room.chat(conn, &text),
+                None => Self::notice(conn, "join a lobby to chat"),
+            },
             ClientMsg::Rejoin { code, token } => {
                 if self.in_room.contains_key(&conn) {
                     return Self::notice(conn, "you are already in a lobby");

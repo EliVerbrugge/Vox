@@ -182,6 +182,17 @@ impl Room {
         }
     }
 
+    /// Someone said something: everyone here hears it, with their name (and number, in a match).
+    pub fn chat(&self, conn: ConnId, text: &str) -> Vec<Out> {
+        let Some((i, m)) = self.members.iter().enumerate().find(|(_, m)| m.conn == conn && m.present) else { return Vec::new() };
+        let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().chars().take(vs_net_protocol::MAX_CHAT).collect();
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let player = self.started.then_some(i as PlayerId);
+        vec![Out { to: self.conns(), msg: ServerMsg::Chat { from: m.name.clone(), player, text } }]
+    }
+
     /// The host starts the match with whoever is in the lobby. `token` makes each player's
     /// rejoin token.
     pub fn start(&mut self, conn: ConnId, token: &mut dyn FnMut() -> String) -> Result<Vec<Out>, String> {
@@ -523,6 +534,19 @@ mod tests {
         assert!(out.iter().any(|o| o.to == vec![2] && matches!(o.msg, ServerMsg::SnapshotRequest)), "asked Bea (with the majority): {out:?}");
         let out = room.message(2, ClientMsg::Snapshot { turn: 0, data: "s".into() });
         assert_eq!(out.iter().filter(|o| matches!(o.msg, ServerMsg::Resync { .. })).count(), 3);
+    }
+
+    #[test]
+    fn chat_reaches_everyone_here_cleaned_and_with_a_number_once_the_match_runs() {
+        let mut room = room(3, MatchMode::Coop { waves: 5 });
+        room.join(2, "Bea").unwrap();
+        let out = room.chat(2, "  hi\nall  ");
+        assert!(matches!(out.as_slice(), [Out { to, msg: ServerMsg::Chat { from, player: None, text } }] if *to == vec![1, 2] && from == "Bea" && text == "hi all"), "{out:?}");
+        assert!(room.chat(2, "   ").is_empty(), "nothing to say");
+        assert!(room.chat(9, "who?").is_empty(), "not in this lobby");
+        room.start(1, &mut tokens()).unwrap();
+        let out = room.chat(2, &"x".repeat(1000));
+        assert!(matches!(out.as_slice(), [Out { msg: ServerMsg::Chat { player: Some(1), text, .. }, .. }] if text.chars().count() == vs_net_protocol::MAX_CHAT));
     }
 
     #[test]

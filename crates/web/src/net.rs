@@ -45,6 +45,8 @@ pub enum NetEvent {
     NewGame(vs_core::App),
     /// Remember (`Some`: lobby code, token) or forget (`None`) how to get back into the match.
     Rejoin(Option<(String, String)>),
+    /// A chat line: who said it (and their player number in a match), and what.
+    Chat(String, Option<u8>, String),
 }
 
 /// How long to wait between reconnection attempts (ms).
@@ -163,6 +165,7 @@ impl NetSession {
                 self.desynced = true;
                 self.status = format!("Out of sync with the other players at tick {tick}: catching up…");
             }
+            ServerMsg::Chat { from, player, text } => events.push(NetEvent::Chat(from, player, text)),
             ServerMsg::Refused(why) => self.status = format!("The server refused: {why}"),
             ServerMsg::Lobbies(_) | ServerMsg::Lobby(_) | ServerMsg::Left | ServerMsg::Notice(_) => {}
         }
