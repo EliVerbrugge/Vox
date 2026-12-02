@@ -46,6 +46,8 @@ struct State {
     rejoin_tried: bool,
     /// Out of the match (or it's over) but watching on: the game-over screen stays away.
     watching: bool,
+    /// Forgot the way back into this match (it's over for us).
+    rejoin_forgotten: bool,
     last_gameover: String,
     last_jobs: String,
     last_materials: String,
@@ -513,6 +515,7 @@ impl State {
     fn back_to_lobby(&mut self) {
         self.mp_started = false;
         self.watching = false;
+        self.rejoin_forgotten = false;
         if let Some(el) = element("gameover") {
             let _ = el.style().set_property("display", "none");
         }
@@ -543,7 +546,11 @@ impl State {
         let Some(d) = doc() else { return };
         let mut parts = action.split(':');
         match (parts.next(), parts.next(), parts.next().and_then(|n| n.parse::<usize>().ok())) {
-            (Some("main-menu"), ..) => self.show(menus::Screen::Main),
+            (Some("main-menu"), ..) => {
+                // Leaving on purpose: don't drop back into the match on the next visit.
+                store_rejoin(None);
+                self.show(menus::Screen::Main);
+            }
             (Some("gameover"), Some("watch"), _) => self.watching = true,
             (Some("save-game"), ..) => self.save_game(),
             // Multiplayer is a page of its own (reload with ?mode=mp): it connects to the server
@@ -850,6 +857,7 @@ async fn run() -> Result<(), String> {
         trade_with: None,
         rejoin_tried: false,
         watching: false,
+        rejoin_forgotten: false,
         last_gameover: String::new(),
         last_jobs: String::new(),
         last_materials: String::new(),
@@ -1030,6 +1038,11 @@ fn frame(s: &mut State) {
         let _ = b.style().set_property("display", if host { "block" } else { "none" });
     }
     if let Some(rows) = game_over {
+        // A match that's over for us isn't one to come back to after a reload.
+        if s.multiplayer && !s.rejoin_forgotten {
+            s.rejoin_forgotten = true;
+            store_rejoin(None);
+        }
         let won = vs_game::players::mine::<vs_game::stats::GameStats>(&s.app.world).won;
         set_text("gameover-title", if won { "Victory!" } else { "The keep has fallen" });
         let html: String = rows.iter().map(|(k, v)| format!("<tr><td>{}</td><td>{}</td></tr>", escape(k), escape(v))).collect();
@@ -1514,6 +1527,8 @@ fn add_chat(from: &str, player: Option<u8>, text: &str) {
 
 /// Where the way back into a running match is kept between page loads.
 const REJOIN_KEY: &str = "voxel-siege.rejoin";
+/// How long the way back into a match is kept (ms).
+const REJOIN_FOR_MS: f64 = 6.0 * 3600.0 * 1000.0;
 
 /// The tab's own storage (survives a reload of this tab) and the browser's (survives closing
 /// it), in that order: two tabs in one browser each get back into their own seat.
@@ -1527,7 +1542,7 @@ fn store_rejoin(r: Option<(String, String)>) {
     for storage in rejoin_stores() {
         match (&r, net::server_url()) {
             (Some((code, token)), Some(url)) => {
-                let _ = storage.set_item(REJOIN_KEY, &serde_json::json!({ "url": url, "code": code, "token": token }).to_string());
+                let _ = storage.set_item(REJOIN_KEY, &serde_json::json!({ "url": url, "code": code, "token": token, "at": js_sys::Date::now() }).to_string());
             }
             _ => {
                 let _ = storage.remove_item(REJOIN_KEY);
@@ -1542,7 +1557,9 @@ fn load_rejoin() -> Option<(String, String)> {
     rejoin_stores().into_iter().find_map(|storage| {
         let raw = storage.get_item(REJOIN_KEY).ok().flatten()?;
         let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-        (v["url"].as_str()? == url).then(|| Some((v["code"].as_str()?.to_string(), v["token"].as_str()?.to_string())))?
+        // (A match from hours ago is long over: forget it.)
+        let fresh = v["at"].as_f64().is_some_and(|at| js_sys::Date::now() - at < REJOIN_FOR_MS);
+        (fresh && v["url"].as_str()? == url).then(|| Some((v["code"].as_str()?.to_string(), v["token"].as_str()?.to_string())))?
     })
 }
 

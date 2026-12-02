@@ -32,6 +32,10 @@ use room::{ConnId, Out};
 /// to catch someone up) can run to megabytes; this only stops a client from making the server
 /// buffer something huge.
 const MAX_MESSAGE: usize = 32 * 1024 * 1024;
+/// How often the server pings each connection.
+const PING_EVERY: Duration = Duration::from_secs(10);
+/// A connection silent this long (no message, not even a pong) is dropped.
+const SILENT_LIMIT: Duration = Duration::from_secs(30);
 /// Chat lines a connection may send per [`CHAT_WINDOW`]; the rest are dropped.
 const CHAT_BURST: u32 = 5;
 const CHAT_WINDOW: Duration = Duration::from_secs(5);
@@ -46,11 +50,14 @@ pub struct Options {
     /// Most lobbies open at once, and most connections.
     pub max_lobbies: usize,
     pub max_connections: usize,
+    /// A connection silent this long (no message, not even a pong to the server's pings) is
+    /// dropped, and a match nobody is left in closes.
+    pub silent_limit: Duration,
 }
 
 impl Options {
     pub fn new(config: ConfigWire) -> Self {
-        Self { turn_ms: vs_net_protocol::TURN_MS, config, static_dir: None, max_lobbies: 32, max_connections: 512 }
+        Self { turn_ms: vs_net_protocol::TURN_MS, config, static_dir: None, max_lobbies: 32, max_connections: 512, silent_limit: SILENT_LIMIT }
     }
 }
 
@@ -68,7 +75,8 @@ pub async fn serve(listener: tokio::net::TcpListener, opts: Options) -> std::io:
     let (tx, rx) = mpsc::unbounded_channel();
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
     tokio::spawn(hub(rx, Lobbies::new(opts.config, opts.max_lobbies, seed), opts.turn_ms, opts.max_connections));
-    let mut app = Router::new().route("/ws", get(ws_handler)).with_state(tx);
+    let silent = opts.silent_limit;
+    let mut app = Router::new().route("/ws", get(ws_handler)).with_state((tx, silent));
     if let Some(dir) = opts.static_dir {
         // SharedArrayBuffer (WASM threads) needs these on every page.
         let coop = tower_http::set_header::SetResponseHeaderLayer::overriding(
@@ -164,11 +172,11 @@ async fn hub(mut events: mpsc::UnboundedReceiver<Event>, mut lobbies: Lobbies, t
     }
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(tx): State<mpsc::UnboundedSender<Event>>) -> Response {
-    ws.max_message_size(MAX_MESSAGE).on_upgrade(move |socket| connection(socket, tx))
+async fn ws_handler(ws: WebSocketUpgrade, State((tx, silent)): State<(mpsc::UnboundedSender<Event>, Duration)>) -> Response {
+    ws.max_message_size(MAX_MESSAGE).on_upgrade(move |socket| connection(socket, tx, silent))
 }
 
-async fn connection(socket: WebSocket, events: mpsc::UnboundedSender<Event>) {
+async fn connection(socket: WebSocket, events: mpsc::UnboundedSender<Event>, silent: Duration) {
     let (mut sink, mut stream) = socket.split();
     let refuse = |why: String| encode(&ServerMsg::Refused(why));
     // The first message must be a valid Hello.
@@ -195,15 +203,30 @@ async fn connection(socket: WebSocket, events: mpsc::UnboundedSender<Event>) {
         Err(_) => return,
     };
     // Everything the hub sends this player goes out through its own task, so a slow
-    // connection never holds up the clock.
+    // connection never holds up the clock. It also pings now and then: browsers answer by
+    // themselves, so a connection that stays silent is one that has died (a phone asleep, a
+    // dropped network) even if it never said goodbye.
     let writer = tokio::spawn(async move {
-        while let Some(text) = out_rx.recv().await {
-            if sink.send(Message::Text(text.into())).await.is_err() {
-                break;
+        let mut ping = tokio::time::interval(PING_EVERY.min(silent / 3));
+        loop {
+            tokio::select! {
+                text = out_rx.recv() => {
+                    let Some(text) = text else { break };
+                    if sink.send(Message::Text(text.into())).await.is_err() {
+                        break;
+                    }
+                }
+                _ = ping.tick() => {
+                    if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
+                }
             }
         }
     });
-    while let Some(Ok(msg)) = stream.next().await {
+    // Nothing heard for this long (not even a pong): the player is gone. Once everyone in a
+    // match is gone, the match closes.
+    while let Ok(Some(Ok(msg))) = tokio::time::timeout(silent, stream.next()).await {
         match msg {
             Message::Text(t) => {
                 if let Ok(m) = decode::<ClientMsg>(&t) {
