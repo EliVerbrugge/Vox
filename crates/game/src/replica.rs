@@ -242,6 +242,24 @@ impl Replicator {
     }
 }
 
+impl Replicator {
+    /// A frame listing every entity and resource as they are now, for a mirror starting from a
+    /// save made at this moment (someone joining a server-run match): later frames from this
+    /// replicator then apply on top. Leaves the block edit log, the effects and what this
+    /// replicator has sent alone.
+    pub fn full_frame(world: &mut World) -> Frame {
+        let mut frame = Frame { tick: world.resource::<Time>().tick, full: true, ..Default::default() };
+        let mut q = world.query::<(Entity, &NetId)>();
+        let mut alive: Vec<(u32, Entity)> = q.iter(world).map(|(e, id)| (id.0, e)).collect();
+        alive.sort_unstable_by_key(|(id, _)| *id);
+        frame.entities = alive.into_iter().map(|(id, e)| (id, capture_entity(world, e))).collect();
+        capture_resources(world, &mut BTreeMap::new(), &mut frame.resources);
+        let mut q = world.query::<(&vs_combat::Projectile, &vs_core::Position)>();
+        frame.projectiles = q.iter(world).map(|(p, pos)| (pos.0, p.aoe_radius)).collect();
+        frame
+    }
+}
+
 /// The drawing side's map from the simulation's units to its own entities.
 #[derive(Resource, Default)]
 pub struct Mirror {

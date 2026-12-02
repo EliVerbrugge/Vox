@@ -1,0 +1,134 @@
+//! A match the server simulates itself (multiplayer): players send orders, the server runs the
+//! game and sends everyone a [`Frame`] of what changed each turn. Clients only mirror it, so a
+//! slow device just draws, nothing a client does can change anyone else's game, and nobody has
+//! to stay in step with anybody.
+//!
+//! Clients start from the match config (world generation is deterministic, so they build the
+//! same world without it being sent: a world snapshot is tens of megabytes, a save a few KB);
+//! someone joining mid-match gets a save of the game as it is plus [`MatchSim::join`]'s full
+//! frame, and the frames after it apply on top.
+
+use vs_core::App;
+use vs_game::commands::{CommandQueue, PlayerCommand};
+use vs_game::players::PlayerId as Player;
+use vs_game::replica::{Frame, Replicator};
+
+pub struct MatchSim {
+    app: App,
+    replicator: Replicator,
+    turn_ticks: u32,
+    players: usize,
+}
+
+impl MatchSim {
+    /// The match `config` describes, as every client builds it.
+    pub fn new(config: &vs_game::maps::GameConfig, turn_ticks: u32) -> Self {
+        let mut app = vs_game::build_app_with(config);
+        let replicator = Replicator::new(&mut app.world);
+        Self { app, replicator, turn_ticks: turn_ticks.max(1), players: vs_game::players::count_in(config) }
+    }
+
+    /// One turn: these orders (each for the player who sent it), then the turn's ticks. What
+    /// changed, for everyone.
+    pub fn turn(&mut self, cmds: Vec<(u8, PlayerCommand)>) -> Frame {
+        {
+            let mut queue = self.app.world.resource_mut::<CommandQueue>();
+            for (p, c) in cmds {
+                if (p as usize) < self.players {
+                    queue.push_as(Player(p), c);
+                }
+            }
+        }
+        for _ in 0..self.turn_ticks {
+            self.app.run_tick();
+        }
+        self.replicator.capture(&mut self.app.world)
+    }
+
+    /// For someone joining now: a save of the game and a frame listing everything, then the
+    /// frames of the turns after this one.
+    pub fn join(&mut self) -> (String, Frame) {
+        (vs_game::save::to_json(&mut self.app.world), Replicator::full_frame(&mut self.app.world))
+    }
+
+    pub fn tick(&self) -> u64 {
+        self.app.world.resource::<vs_core::Time>().tick
+    }
+
+    pub fn world(&mut self) -> &mut bevy_ecs::world::World {
+        &mut self.app.world
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vs_game::replica::{Mirror, fingerprint};
+
+    fn config() -> vs_game::maps::GameConfig {
+        vs_game::maps::GameConfig {
+            players: 2,
+            world: vs_game::maps::WorldSettings { half_chunks: 6, river_x: 60.0, river_amplitude: 18.0, river_wavelength: 240.0, spawn_radius: 100.0, extra_rivers: 1, ..Default::default() },
+            ..Default::default()
+        }
+    }
+
+    fn same(server: &mut MatchSim, client: &mut App, when: &str) {
+        let (a, b) = (fingerprint(server.world()), fingerprint(&mut client.world));
+        let differ: Vec<_> = a.0.keys().chain(b.0.keys()).filter(|k| a.0.get(k) != b.0.get(k)).collect();
+        assert!(differ.is_empty(), "{when}: entities differ: {differ:?}");
+        assert_eq!(a.1, b.1, "{when}: resources differ");
+        // Every block either side changed is the same on both.
+        let blocks = |w: &bevy_ecs::world::World, ps: &[vs_core::glam::IVec3]| ps.iter().map(|p| w.resource::<vs_voxel::VoxelWorld>().get(*p)).collect::<Vec<_>>();
+        let mut changed: Vec<_> = server.world().resource::<vs_voxel::VoxelWorld>().changes().map(|(p, _)| p).collect();
+        changed.extend(client.world.resource::<vs_voxel::VoxelWorld>().changes().map(|(p, _)| p));
+        assert_eq!(blocks(server.world(), &changed), blocks(&client.world, &changed), "{when}: blocks differ");
+    }
+
+    /// Two players' orders go to the server; one client mirrors from the start (built from the
+    /// config), another joins halfway (from a save and a full frame). Both end up showing
+    /// exactly what the server has, from frames alone.
+    #[test]
+    fn clients_fed_only_frames_show_the_server_s_game() {
+        let config = config();
+        let mut server = MatchSim::new(&config, 2);
+        let mut ann = vs_game::build_app_as(&config, Player(0));
+        let mut bea: Option<App> = None;
+        let ground = |s: &mut MatchSim, x: i32, z: i32| s.world().resource::<vs_game::nav::Navigation>().surface_at(vs_core::glam::IVec2::new(x, z)).map_or(20, |p| p.y);
+        for turn in 0..600u32 {
+            let mut cmds = Vec::new();
+            if turn == 5 {
+                // A small pit beside Ann's keep.
+                let c = server.world().resource::<vs_game::players::PerPlayer<vs_game::keep::Keep>>()[Player(0)].center();
+                let at = vs_core::glam::IVec2::new(c.x as i32 + 10, c.z as i32);
+                let g = ground(&mut server, at.x, at.y);
+                cmds.push((0, PlayerCommand::TrainWorker));
+                cmds.push((0, PlayerCommand::DigArea { min: at - vs_core::glam::IVec2::splat(2), max: at + vs_core::glam::IVec2::splat(2), floor: g - 2 }));
+                cmds.push((1, PlayerCommand::TrainWorker));
+            }
+            if turn == 300 {
+                // Bea joins: the game as a save, then everything as it is.
+                let (save, full) = server.join();
+                let mut app = vs_game::save::load_json(&save).expect("the save loads");
+                vs_game::players::set_local(&mut app.world, Player(1));
+                Mirror::apply(&mut app.world, &Frame::decode(&full.encode()).unwrap()).unwrap();
+                bea = Some(app);
+            }
+            let bytes = server.turn(cmds).encode();
+            let frame = Frame::decode(&bytes).unwrap();
+            Mirror::apply(&mut ann.world, &frame).unwrap();
+            if let Some(b) = bea.as_mut() {
+                Mirror::apply(&mut b.world, &frame).unwrap();
+            }
+            if turn == 299 || turn == 599 {
+                same(&mut server, &mut ann, &format!("Ann at turn {turn}"));
+            }
+        }
+        same(&mut server, bea.as_mut().unwrap(), "Bea, who joined halfway");
+        assert!(server.tick() >= 1200);
+        // (Something happened worth mirroring: the dig changed blocks, the workers were trained.)
+        let dug = server.world().resource::<vs_voxel::VoxelWorld>().changes().count();
+        let workers = server.world().query::<&vs_game::workers::Worker>().iter(server.world()).count();
+        assert!(dug > 10 && workers >= 14, "{dug} blocks dug, {workers} workers");
+    }
+}

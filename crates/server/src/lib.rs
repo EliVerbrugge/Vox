@@ -9,6 +9,7 @@
 
 pub mod lobbies;
 pub mod room;
+pub mod sim;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 vs-game.workspace = true
 vs-net-protocol.workspace = true
+vs-core.workspace = true
+bevy_ecs.workspace = true
 tokio.workspace = true
 axum.workspace = true
 futures-util.workspace = true
@@ -15,5 +17,5 @@ tower-http.workspace = true
 log.workspace = true
 
 [dev-dependencies]
-vs-core.workspace = true
+vs-voxel.workspace = true
 tokio-tungstenite.workspace = true

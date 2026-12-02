@@ -176,3 +176,37 @@ fn nav_graph_build() {
         drop(g);
     }
 }
+
+/// What a server-run match would send: the world snapshot a client joining mid-game needs, and
+/// the frames per second of a scripted session (as sent over a network: every 66 ms turn).
+/// `cargo test --release -p vs-game --test game -- --ignored perf::network_sizes --nocapture`
+#[test]
+#[ignore]
+fn network_sizes() {
+    use vs_game::commands::CommandQueue;
+    let config = vs_game::determinism::check_config();
+    let mut sim = vs_game::build_app_with(&config);
+    let snapshot = vs_game::replica::FromSim::World(Box::new(vs_game::replica::WorldSnapshot::capture(&sim.world))).encode();
+    let save = vs_game::save::to_json(&mut sim.world);
+    let mut replicator = vs_game::replica::Replicator::new(&mut sim.world);
+    let mut commands = vs_game::determinism::script(&mut sim);
+    commands.reverse();
+    let (mut bytes, mut frames, mut biggest) = (0usize, 0usize, 0usize);
+    let ticks = 6000u64;
+    for t in 1..=ticks {
+        while commands.last().is_some_and(|(at, _)| *at == t) {
+            let (_, c) = commands.pop().unwrap();
+            sim.world.resource_mut::<CommandQueue>().push(c);
+        }
+        sim.run_tick();
+        if t % 2 == 0 {
+            let f = replicator.capture(&mut sim.world).encode();
+            bytes += f.len();
+            biggest = biggest.max(f.len());
+            frames += 1;
+        }
+    }
+    let secs = ticks as f64 / vs_game::FIXED_HZ as f64;
+    println!("world snapshot: {:.0} KB (save game {:.0} KB)", snapshot.len() as f64 / 1024.0, save.len() as f64 / 1024.0);
+    println!("frames: {frames} in {secs:.0} s, {:.1} KB/s, {:.0} bytes average, {:.1} KB biggest", bytes as f64 / secs / 1024.0, bytes as f64 / frames as f64, biggest as f64 / 1024.0);
+}

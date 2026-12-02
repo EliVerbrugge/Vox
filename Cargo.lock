@@ -2252,6 +2252,7 @@ name = "vs-server"
 version = "0.10.0"
 dependencies = [
  "axum",
+ "bevy_ecs",
  "futures-util",
  "log",
  "tokio",
@@ -2260,6 +2261,7 @@ dependencies = [
  "vs-core",
  "vs-game",
  "vs-net-protocol",
+ "vs-voxel",
 ]
 
 [[package]]
