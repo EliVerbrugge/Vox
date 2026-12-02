@@ -694,6 +694,12 @@ fn fair_keep_sites_with(terrain: &TerrainGen, w: &crate::maps::WorldSettings, pl
     let min_apart = (std::f32::consts::TAU * ring / players as f32 * 0.6).max(120.0);
     // The terrain sampled once (every 4 blocks), then every candidate on a coarse grid, inside the
     // map, with its land (capped).
+    // Sampled from a copy with the deposit and rock-bridge caches built: the same answers as
+    // the terrain as it is now (the caches only remember what it would work out), ~100× faster.
+    let mut cached = terrain.clone();
+    cached.cache_ore_nodes((-half, -half), (half, half));
+    cached.cache_arches((-half, -half), (half, half));
+    let terrain = &cached;
     let grid = StartGrid::new(terrain, half);
     let margin = START_LAND_RADIUS + 8;
     let mut candidates: Vec<(IVec2, usize)> = Vec::new();

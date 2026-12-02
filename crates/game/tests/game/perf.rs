@@ -263,3 +263,16 @@ fn carriers() {
         println!("fields {fields}: {:.2} ms a tick, worst {:.1} ms; wood {wood}; fields {ready:?}", start.elapsed().as_secs_f64() * 1000.0 / ticks as f64, worst.as_secs_f64() * 1000.0);
     }
 }
+
+/// Finding the keeps' start sites for a 4-player match on the default map.
+/// `cargo test --release -p vs-game --test game -- --ignored perf::start_sites --nocapture`
+#[test]
+#[ignore]
+fn start_sites() {
+    for players in [2u8, 4] {
+        let cfg = vs_game::maps::GameConfig { players, ..Default::default() };
+        let t = Instant::now();
+        let w = vs_game::world::WorldPlugin::for_config(&cfg);
+        println!("{players} players: {:?} to set up the world (sites {:?})", t.elapsed(), w.keep_sites);
+    }
+}
