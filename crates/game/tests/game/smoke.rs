@@ -194,3 +194,49 @@ fn shaped_runs_leave_the_gaps_that_make_pillars_arches_battlements_and_windows()
     assert!(battle[0] == 4 && battle[1] == 3, "gaps along the top: {battle:?}");
     assert!(windows[0] == 4 && windows[1] == 3, "a window every third block: {windows:?}");
 }
+
+/// A small, deep pit with a crowd of workers: everyone who can reach a block keeps digging, the
+/// pit goes all the way down, and nobody ends up stuck at the bottom.
+#[test]
+fn a_deep_narrow_pit_gets_dug_to_the_bottom_by_a_crowd() {
+    let mut app = vs_game::build_app();
+    for (_, w) in app.world.resource_mut::<vs_game::players::PerPlayer<vs_game::enemy::Waves>>().iter_mut() {
+        w.phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+    }
+    let keep = p0::<vs_game::keep::Keep>(&app.world).base.as_vec3();
+    for i in 0..14 {
+        vs_game::workers::spawn_worker(&mut app.world, vs_game::players::PlayerId(0), keep + vs_core::glam::Vec3::new(6.0 + (i % 4) as f32, 1.0, (i / 4) as f32 - 2.0));
+    }
+    run(&mut app, 0.5);
+    let (lo, hi) = (IVec2::new(10, -2), IVec2::new(14, 2));
+    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(12, 0)).unwrap().y;
+    let floor = ground - 12;
+    send(&mut app, PlayerCommand::DigArea { min: lo, max: hi, floor });
+    run(&mut app, 0.2);
+    let digs = |app: &App| p0::<vs_game::workers::Jobs>(&app.world).board.iter().filter(|(_, j)| matches!(j.data, vs_game::workers::WorkJob::Dig(_))).count();
+    let planned = digs(&app);
+    assert!(planned >= 200, "a deep pit's worth of digging ({planned})");
+    // It never stalls: every minute, some of it gets dug.
+    let mut last = planned;
+    for minute in 0..20 {
+        run(&mut app, 60.0);
+        let now = digs(&app);
+        if now == 0 {
+            break;
+        }
+        assert!(now < last, "minute {minute}: stuck at {now} blocks left");
+        last = now;
+    }
+    assert_eq!(digs(&app), 0, "dug to the bottom");
+    let nav = app.world.resource::<vs_game::nav::Navigation>();
+    let deepest = (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z))).filter_map(|c| nav.surface_at(c)).map(|s| s.y).min().unwrap();
+    assert!(deepest <= floor + 1, "the floor reached ({deepest}, wanted {floor})");
+    let _ = nav;
+    // Nobody is trapped down there: every worker can walk back to the keep.
+    let bodies: Vec<vs_core::glam::Vec3> = app.world.query::<(&vs_game::workers::Worker, &vs_physics::CharacterBody)>().iter(&app.world).map(|(_, b)| b.position).collect();
+    let nav = app.world.resource::<vs_game::nav::Navigation>();
+    for p in bodies {
+        let path = nav.find_path(p, vs_game::nav::Goal::Near { column: IVec2::new(keep.x as i32, keep.z as i32), radius: 6, level: None });
+        assert!(path.is_some(), "a worker at {p} can't get out");
+    }
+}

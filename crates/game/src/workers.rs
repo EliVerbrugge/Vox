@@ -287,7 +287,8 @@ impl Plugin for WorkersPlugin {
     }
 }
 
-fn spawn_worker(world: &mut World, owner: PlayerId, near: Vec3) {
+/// (Public for tests and tools that need more hands than the keep starts with.)
+pub fn spawn_worker(world: &mut World, owner: PlayerId, near: Vec3) {
     let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
     let pos = Vec3::new(near.x, ground + 0.05, near.z);
     let id = world.resource_mut::<NetIds>().allocate();
@@ -404,15 +405,26 @@ impl Planner<'_> {
                 mid(a).total_cmp(&mid(b))
             })
             .unwrap();
-        let len = if along.x != 0 { size.x } else { size.y };
+        // The steps start by that edge and, for a pit deeper than the edge is long, carry on round
+        // the pit's rim (one block lower per column) until they reach the floor, so even a deep,
+        // narrow pit has a way out.
         if let Some(outside) = self.nav.surface_at(start + outward).map(|s| s.y)
             && outside - floor > 1
         {
-            for i in 0..len {
-                let c = start + along * i;
-                let step = (outside - 1 - i).max(floor);
-                if let Some(f) = floors.iter_mut().find(|(col, _)| *col == c) {
-                    f.1 = step;
+            // The rim, walked round from `start` heading `along` first.
+            let rim = rim_cells(lo, hi);
+            if let Some(at) = rim.iter().position(|c| *c == start) {
+                let n = rim.len();
+                let forward = n > 1 && rim[(at + 1) % n] == start + along;
+                for i in 0..n {
+                    let c = if forward { rim[(at + i) % n] } else { rim[(at + n - i % n) % n] };
+                    let step = (outside - 1 - i as i32).max(floor);
+                    if let Some(f) = floors.iter_mut().find(|(col, _)| *col == c) {
+                        f.1 = f.1.max(step);
+                    }
+                    if step == floor {
+                        break;
+                    }
                 }
             }
         }
@@ -838,6 +850,34 @@ pub fn level_area(world: &mut World, player: PlayerId, min: IVec2, max: IVec2, h
         let earth = p.blocks.dirt;
         dig.into_iter().map(WorkJob::Dig).chain(fill.into_iter().map(|c| WorkJob::Construct(c, earth))).collect()
     });
+}
+
+/// The columns round the edge of the rectangle `lo..=hi`, in order clockwise from `lo` (each
+/// next to the one before). A single row or column is just its cells in order.
+fn rim_cells(lo: IVec2, hi: IVec2) -> Vec<IVec2> {
+    if lo.x == hi.x || lo.y == hi.y {
+        let mut v = Vec::new();
+        for z in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                v.push(IVec2::new(x, z));
+            }
+        }
+        return v;
+    }
+    let mut v = Vec::new();
+    for x in lo.x..=hi.x {
+        v.push(IVec2::new(x, lo.y));
+    }
+    for z in lo.y + 1..=hi.y {
+        v.push(IVec2::new(hi.x, z));
+    }
+    for x in (lo.x..hi.x).rev() {
+        v.push(IVec2::new(x, hi.y));
+    }
+    for z in (lo.y + 1..hi.y).rev() {
+        v.push(IVec2::new(lo.x, z));
+    }
+    v
 }
 
 /// Command handler: excavate the rectangle down to `floor` (with an access ramp).
@@ -1636,6 +1676,17 @@ pub(crate) fn worker_ai(
                     w.path = goal.and_then(|g| nav.find_path(pos, g)).unwrap_or_default();
                     if w.path.is_empty() {
                         w.stuck += 0.5; // nowhere to go; the stuck logic will eventually reset us
+                        // No way to any store: perhaps stuck down a hole. With no way home
+                        // either, dig a step out (as when no job can be reached).
+                        w.dead_ends += 1;
+                        if w.dead_ends >= 3 {
+                            w.dead_ends = 0;
+                            if nav.find_path(pos, keep_goal).is_none() {
+                                dig_step_out(&mut world, &reg, &blocks, &nav, pos, ctx.keeps[player].center());
+                            }
+                        }
+                    } else {
+                        w.dead_ends = 0;
                     }
                 }
             }
