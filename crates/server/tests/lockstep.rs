@@ -181,7 +181,8 @@ fn script() -> Vec<(u32, PlayerCommand)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_clients_stay_in_lockstep() {
     let _one_at_a_time = timed().await;
-    let url = start_server(3).await;
+    // (A clock slow enough for debug-build clients to keep up, so orders land near their turns.)
+    let url = start_server(8).await;
     let (a, b) = (Arc::new(Mutex::new(Report::default())), Arc::new(Mutex::new(Report::default())));
     const TURNS: u32 = 900; // one minute of game time
     // One client gives the orders; the other trains two workers. Both must end in the same state.
