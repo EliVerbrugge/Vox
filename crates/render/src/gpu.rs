@@ -43,6 +43,8 @@ struct Globals {
     /// Point lights: xyz = position, w = radius; rgb = colour.
     light_pos: [[f32; 4]; MAX_LIGHTS],
     light_color: [[f32; 4]; MAX_LIGHTS],
+    /// x, z = centre, y = radius (0: none), w = top of the cutaway.
+    cutaway: [f32; 4],
 }
 
 struct GpuMesh {
@@ -67,6 +69,8 @@ pub struct Renderer {
     view_format: wgpu::TextureFormat,
     depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
+    /// Used while part of the world is cut away (see `Cutaway`).
+    xray_pipeline: wgpu::RenderPipeline,
     ghost_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     shadow_view: wgpu::TextureView,
@@ -226,8 +230,10 @@ impl Renderer {
             bind_group_layouts: &[Some(&globals_layout), Some(&shadow_layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh pipeline"),
+        // (The x-ray variant draws the backs of faces too, dark: where the world is cut away,
+        // solid ground then shows as dark rock, not as sky.)
+        let main_pipeline = |label: &str, cull: Option<wgpu::Face>, fs: &str| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
             layout: Some(&main_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -235,7 +241,7 @@ impl Renderer {
                 compilation_options: Default::default(),
                 buffers: &buffers,
             },
-            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            primitive: wgpu::PrimitiveState { cull_mode: cull, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
@@ -246,7 +252,7 @@ impl Renderer {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(fs),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: view_format,
@@ -257,6 +263,8 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let pipeline = main_pipeline("mesh pipeline", Some(wgpu::Face::Back), "fs_main");
+        let xray_pipeline = main_pipeline("x-ray pipeline", None, "fs_xray");
 
         // See-through draws: blended over the solid world, without writing depth (so they never
         // hide each other or what's behind them).
@@ -332,6 +340,7 @@ impl Renderer {
             view_format,
             depth,
             pipeline,
+            xray_pipeline,
             ghost_pipeline,
             shadow_pipeline,
             shadow_view,
@@ -482,6 +491,7 @@ impl Renderer {
             light_info: [lights.len() as f32, 0.0, 0.0, 0.0],
             light_pos,
             light_color,
+            cutaway: rq.cutaway.map_or([0.0; 4], |c| [c.x, c.radius, c.z, c.top]),
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -537,7 +547,7 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(if rq.cutaway.is_some() { &self.xray_pipeline } else { &self.pipeline });
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_bind_group(1, &self.shadow_bind, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));

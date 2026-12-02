@@ -211,8 +211,28 @@ fn a_tunnel_under_the_river_gets_dug_stays_dry_and_leads_across() {
     };
     assert!(planned > 100, "a passage's worth of digging ({planned} blocks)");
     let left = |app: &App| p0::<vs_game::workers::Jobs>(&app.world).board.iter().filter(|(_, j)| matches!(j.data, vs_game::workers::WorkJob::Dig(_))).count();
-    for _ in 0..240 {
-        run(&mut app, 10.0);
+    // Nobody gets across over (or through) the water: workers reach the far end through the
+    // tunnel, under the riverbed.
+    let swimmers = |app: &mut App| -> Vec<String> {
+        let mut q = app.world.query_filtered::<&vs_physics::CharacterBody, bevy_ecs::query::With<vs_game::workers::Worker>>();
+        let feet: Vec<vs_core::glam::Vec3> = q.iter(&app.world).map(|b| b.position).collect();
+        let (nav, vw) = (app.world.resource::<Navigation>(), app.world.resource::<vs_voxel::VoxelWorld>());
+        feet.into_iter()
+            .filter(|f| {
+                let (x, z) = (f.x.floor() as i32, f.z.floor() as i32);
+                nav.is_water(IVec2::new(x, z)) && {
+                    // Above the bed: in the water, not in the tunnel below it.
+                    let bed = (0..=WATER_LEVEL).rev().find(|&y| app.world.resource::<vs_voxel::BlockRegistry>().is_solid(vw.get(vs_core::glam::IVec3::new(x, y, z)))).unwrap_or(0);
+                    f.y > bed as f32 + 0.5
+                }
+            })
+            .map(|f| format!("{f}"))
+            .collect()
+    };
+    for _ in 0..2400 {
+        run(&mut app, 1.0);
+        let s = swimmers(&mut app);
+        assert!(s.is_empty(), "workers in the river: {s:?}");
         if left(&app) == 0 {
             break;
         }

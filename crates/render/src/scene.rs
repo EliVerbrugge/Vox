@@ -199,6 +199,19 @@ pub struct RenderQueue {
     /// Point lights this frame (cleared after every frame; the nearest [`MAX_LIGHTS`] to the
     /// camera are used).
     pub(crate) lights: Vec<PointLight>,
+    /// Cut away world geometry inside this (an x-ray view); stays until changed.
+    pub cutaway: Option<Cutaway>,
+}
+
+/// A vertical cylinder of world geometry not drawn: everything above `top` within `radius` of
+/// (`x`, `z`), for seeing into what's below (pits, tunnels). Only geometry drawn with colour
+/// variation (the world) is cut; units and objects stay.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cutaway {
+    pub x: f32,
+    pub z: f32,
+    pub radius: f32,
+    pub top: f32,
 }
 
 /// Most point lights drawn at once.

@@ -243,14 +243,14 @@ pub struct WallOrder {
 
 pub const MAX_WALL_HEIGHT: i32 = 8;
 
-/// How many units a train or recruit press can ask for (0: as many as there's room for).
-pub const BATCHES: [u32; 4] = [1, 5, 10, 0];
+/// Units a train or recruit press asks for with Shift held.
+pub const SHIFT_TRAIN: u32 = 5;
 
 /// UI state (not simulation state).
 #[derive(Resource, Debug)]
 pub struct Controls {
-    /// Units each train or recruit press asks for (one of [`BATCHES`]).
-    pub batch: u32,
+    /// X-ray on: the world above this level round the cursor is cut away.
+    pub xray: Option<i32>,
     pub tool: Tool,
     /// Doorway direction the player picked with R (`None`: along the wall it's put in).
     pub door_axis: Option<IVec2>,
@@ -322,7 +322,7 @@ impl Plugin for ControlsPlugin {
         let focus = app.world.resource::<crate::players::PerPlayer<Keep>>()[local].center();
         app.world.insert_resource(RtsCamera { focus, yaw: 0.6, pitch: 0.95, distance: 48.0 });
         app.world.insert_resource(Controls {
-            batch: 1,
+            xray: None,
             tool: Tool::Select,
             selection: Vec::new(),
             hover: None,
@@ -421,13 +421,42 @@ fn cursor_ray(rq: &RenderQueue, input: &Input) -> (Vec3, Vec3) {
     (near, (far - near).normalize())
 }
 
-fn pick(input: Res<Input>, rq: Res<RenderQueue>, world: Res<VoxelWorld>, reg: Res<BlockRegistry>, mut controls: ResMut<Controls>) {
+fn pick(input: Res<Input>, mut rq: ResMut<RenderQueue>, world: Res<VoxelWorld>, reg: Res<BlockRegistry>, menu: Res<Menu>, mut controls: ResMut<Controls>) {
     let (origin, dir) = cursor_ray(&rq, &input);
+    // X-ray: V toggles it (cutting from just below the ground under the cursor), [ and ] move
+    // the cut down and up. Everything above the cut round the cursor isn't drawn, and the
+    // cursor reaches through it (into pits and tunnels).
+    if !menu.open {
+        if input.key_pressed(Key::Char('V')) {
+            controls.xray = match controls.xray {
+                Some(_) => None,
+                None => Some(controls.hover.map_or(crate::world::WATER_LEVEL, |h| h.voxel.y - 1)),
+            };
+        }
+        if let Some(level) = controls.xray.as_mut() {
+            *level += input.key_pressed(Key::Char(']')) as i32 - input.key_pressed(Key::Char('[')) as i32;
+        }
+    }
+    // Centred where the cursor's ray meets the cut.
+    let cut = controls.xray.and_then(|level| {
+        let top = level as f32 + 1.0;
+        (dir.y.abs() > 1e-4).then(|| (top - origin.y) / dir.y).filter(|t| *t > 0.0).map(|t| (origin + dir * t, top))
+    });
+    rq.cutaway = cut.map(|(c, top)| vs_render::Cutaway { x: c.x, z: c.z, radius: XRAY_RADIUS, top });
     controls.hover = raycast(origin, dir, 1000.0, |p| {
+        if let Some((c, top)) = cut
+            && p.y as f32 >= top
+            && Vec2::new(p.x as f32 + 0.5 - c.x, p.z as f32 + 0.5 - c.z).length() < XRAY_RADIUS
+        {
+            return false;
+        }
         let b = world.get(p);
         reg.is_solid(b) || reg.is_liquid(b)
     });
 }
+
+/// How far round the cursor (blocks) x-ray cuts the world away.
+pub const XRAY_RADIUS: f32 = 14.0;
 
 /// Columns covered by a drag from `a` to `b` for `tool`.
 /// Columns a drag from `a` to `b` covers with `tool`. `fill` (Shift held): pallets fill the
@@ -534,9 +563,9 @@ fn make_order(
                 if n == 0 {
                     return None;
                 }
-                let (r, per) = wall_cost();
+                let (r, _) = wall_cost();
                 let cmd = PlayerCommand::BuildBridge { from: a, to: b };
-                (cmd, format!("Build bridge: {} for {} {}?", plural(n, "block", "blocks"), n as u32 * per, resources::name(r).to_lowercase()), true)
+                (cmd, format!("Build bridge: {} for {} {}?", plural(n, "block", "blocks"), crate::workers::bridge_cost(n), resources::name(r).to_lowercase()), true)
             }
             Tool::Door => {
                 let n = planner.door_targets(a, b).len();
@@ -619,7 +648,9 @@ fn dig_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
     let plan = planner.dig_plan(d.a, d.b, floor);
     let n = plan.blocks.len();
     let ramp = plan.floors.iter().any(|&(_, f)| f != floor);
-    let mut summary = if n == 0 {
+    let mut summary = if !plan.steps_ok {
+        format!("Too deep for its size: no room for steps down to the floor. Make it wider, or at most {} deep", plan.max_depth)
+    } else if n == 0 {
         format!("Nothing to dig at depth {}", d.depth)
     } else {
         format!("Dig {} · {} deep", plural(n, "block", "blocks"), d.depth)
@@ -639,7 +670,7 @@ fn dig_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
         tool: Tool::Dig,
         preview,
         anchor,
-        allowed: n > 0,
+        allowed: n > 0 && plan.steps_ok,
         dig: Some(d),
         wall: None,
         floors: plan.floors,
@@ -770,13 +801,9 @@ pub fn tool_input(
         c.select_rect = None;
         return;
     }
-    // Train/recruit batch: cycled by its button; each press asks for this many.
-    if input.key_pressed(Key::Ui(crate::hud::UI_TRAIN_BATCH)) {
-        let at = BATCHES.iter().position(|&b| b == c.batch).unwrap_or(0);
-        c.batch = BATCHES[(at + 1) % BATCHES.len()];
-    }
-    // As many as the batch, and no more than there's room for (the rest would be refused).
-    let batch = if c.batch == 0 { hud.room } else { c.batch.min(hud.room) }.max(1);
+    // Train/recruit: one per press, five with Shift held (no more than there's room for: the
+    // rest would be refused).
+    let batch = if input.key_down(Key::Shift) { SHIFT_TRAIN.min(hud.room).max(1) } else { 1 };
     // (Naval turrets go near one of this player's docks.)
     let docks: Vec<IVec2> = owners.iter().filter(|(b, o)| o.0 == local.0 && b.kind == BuildingKind::Dock && b.complete).map(|(b, _)| buildings::footprint_centre(b)).collect();
     let planner = Planner { docks: &docks, ..pp.planner() };

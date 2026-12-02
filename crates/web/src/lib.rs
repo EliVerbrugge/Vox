@@ -806,7 +806,10 @@ impl State {
         match self.radial.hovered_action() {
             Some(radial::Action::Pick(i)) => {
                 self.app.world.resource_mut::<Input>().tap_key(Key::Ui(i));
-                self.close_radial();
+                // Training and recruiting keep the menu open for more (until a click elsewhere).
+                if i != vs_game::hud::UI_TRAIN_WORKER && i != vs_game::hud::UI_RECRUIT_SOLDIER {
+                    self.close_radial();
+                }
             }
             Some(radial::Action::Open(g)) => self.radial.show_group(&d, Some(g)),
             Some(radial::Action::Back) => self.radial.show_group(&d, None),
@@ -1460,8 +1463,13 @@ fn frame(s: &mut State) {
             set_text("detonate-label", &if lit > 0 { format!("💥 {lit} lit") } else { format!("💥 Detonate {placed}") });
         }
         set_text("recall-label", if hud.recalled { "Send workers out" } else { "Recall workers" });
-        set_text("train-batch", &if hud.batch == 0 { "×max".to_string() } else { format!("×{}", hud.batch) });
-        set_text("train-label", if hud.batch == 1 { "Train worker" } else { "Train workers" });
+        set_text("xray-label", &match hud.xray {
+            Some(level) => format!("X-ray: level {level} ([ ])"),
+            None => "X-ray".to_string(),
+        });
+        if let Some(b) = element("xray-button") {
+            let _ = b.class_list().toggle_with_force("on", hud.xray.is_some());
+        }
         if let Some(b) = element("call-wave") {
             let _ = b.style().set_property("display", if hud.creative { "none" } else { "" });
         }
@@ -1800,6 +1808,8 @@ fn map_key(code: &str) -> Option<Key> {
         "Enter" | "NumpadEnter" => Key::Enter,
         "ArrowUp" | "PageUp" => Key::Up,
         "ArrowDown" | "PageDown" => Key::Down,
+        "BracketLeft" => Key::Char('['),
+        "BracketRight" => Key::Char(']'),
         _ => {
             if let Some(d) = code.strip_prefix("Digit") {
                 Key::Digit(d.parse().ok()?)

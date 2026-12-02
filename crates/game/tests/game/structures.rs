@@ -151,17 +151,17 @@ fn carts_ferry_the_chosen_goods_up_to_their_cap() {
 }
 
 #[test]
-fn a_train_press_trains_as_many_as_the_batch() {
+fn a_shift_click_on_train_trains_five() {
     use vs_core::input::{Input, Key};
     let mut app = rich_app(0, false);
     let me = vs_game::players::PlayerId(0);
     let before = vs_game::population::of(&mut app.world, me);
-    // ×1 → ×5, then one press of "Train worker".
-    app.world.resource_mut::<Input>().tap_key(Key::Ui(vs_game::hud::UI_TRAIN_BATCH));
+    // One press of "Train worker" with Shift held.
     run_with_frames(&mut app, 0.1);
-    assert_eq!(app.world.resource::<vs_game::hud::HudState>().batch, 5);
+    app.world.resource_mut::<Input>().press_key(Key::Shift);
     app.world.resource_mut::<Input>().tap_key(Key::Ui(vs_game::hud::UI_TRAIN_WORKER));
     run_with_frames(&mut app, 0.2);
+    app.world.resource_mut::<Input>().release_key(Key::Shift);
     let after = vs_game::population::of(&mut app.world, me);
     // Five, or as many as there's room for.
     let room = before.cap - before.units - before.queued;

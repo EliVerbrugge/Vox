@@ -1926,3 +1926,8 @@ body.mp .sp-only { display: none !important; }
 .gfx-grid select option {
   background: var(--panel-solid);
 }
+
+#bar .action.on {
+  border-color: var(--accent);
+  background: #ffffff2a;
+}

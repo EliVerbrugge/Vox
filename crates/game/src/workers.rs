@@ -354,6 +354,11 @@ pub struct DigPlan {
     /// Per column, the height the ground will end up at (the ramp's steps differ from `floor`).
     pub floors: Vec<(IVec2, i32)>,
     pub floor: i32,
+    /// The steps reach the floor (else the pit is too deep for its rim: nobody could climb
+    /// out, and the order is refused).
+    pub steps_ok: bool,
+    /// How deep a pit this size can be and still have steps to its floor (blocks).
+    pub max_depth: i32,
 }
 
 /// Read-only view of what designations need. Shared by the command handlers (which post the
@@ -407,8 +412,13 @@ impl Planner<'_> {
             .unwrap();
         // The steps start by that edge and, for a pit deeper than the edge is long, carry on round
         // the pit's rim (one block lower per column) until they reach the floor, so even a deep,
-        // narrow pit has a way out.
-        if let Some(outside) = self.nav.surface_at(start + outward).map(|s| s.y)
+        // narrow pit has a way out. A pit deeper than its rim is long can't have steps all the
+        // way down: refused.
+        let rim_len = rim_cells(lo, hi).len() as i32;
+        let outside_y = self.nav.surface_at(start + outward).map(|s| s.y);
+        let max_depth = rim_len;
+        let steps_ok = outside_y.is_none_or(|outside| outside - 1 - floor < rim_len);
+        if let Some(outside) = outside_y
             && outside - floor > 1
         {
             // The rim, walked round from `start` heading `along` first.
@@ -446,7 +456,7 @@ impl Planner<'_> {
                 break;
             }
         }
-        DigPlan { blocks, floors, floor }
+        DigPlan { blocks, floors, floor, steps_ok, max_depth }
     }
 
     /// Level the rectangle to standing height `height`: every diggable block at or above it
@@ -650,6 +660,11 @@ impl Planner<'_> {
         let feet = |i: i32| floor.max(s0.y - i).max(s1.y - (n - 1 - i));
         if (0..n).all(|i| feet(i) > floor) {
             return Err("Too short to get under the water: drag further onto land at each end");
+        }
+        // Wherever there's water overhead the passage is all the way down (the steps at the
+        // ends are under dry land), so the full roof is between it and the river.
+        if cols.iter().enumerate().any(|(i, &c)| feet(i as i32) > floor && (-1..=1).any(|a| self.nav.is_water(c + side * a))) {
+            return Err("The tunnel must go fully under the water: start and end further inland");
         }
         let mut out = Vec::new();
         let mut cells = std::collections::BTreeSet::new();
@@ -882,7 +897,11 @@ fn rim_cells(lo: IVec2, hi: IVec2) -> Vec<IVec2> {
 
 /// Command handler: excavate the rectangle down to `floor` (with an access ramp).
 pub fn dig_area(world: &mut World, player: PlayerId, min: IVec2, max: IVec2, floor: i32) {
-    plan_and_post(world, player, "Dig", |_| {}, |p| p.dig_plan(min, max, floor).blocks.into_iter().map(WorkJob::Dig).collect());
+    // (A pit too deep for steps to its floor is refused: see `DigPlan::steps_ok`.)
+    plan_and_post(world, player, "Dig", |_| {}, |p| {
+        let plan = p.dig_plan(min, max, floor);
+        if plan.steps_ok { plan.blocks.into_iter().map(WorkJob::Dig).collect() } else { Vec::new() }
+    });
 }
 
 pub fn designate(world: &mut World, player: PlayerId, kind: DesignationKind, min: IVec2, max: IVec2) {
@@ -944,7 +963,18 @@ pub fn cancel_blocks(world: &mut World, player: PlayerId, cells: &[IVec3]) {
 }
 
 pub fn build_bridge(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
-    plan_and_post(world, player, "Bridge", |_| {}, |p| p.bridge_targets(from, to).into_iter().map(|(t, b)| WorkJob::Build(t, b)).collect());
+    plan_and_post(world, player, "Bridge", |_| {}, |p| bridge_jobs(p.bridge_targets(from, to)));
+}
+
+/// A bridge's jobs: three blocks in ten come free (placed without fetching stone), so a bridge
+/// costs 30% less than a wall of its size.
+pub fn bridge_jobs(targets: Vec<(IVec3, BlockId)>) -> Vec<WorkJob> {
+    targets.into_iter().enumerate().map(|(i, (t, b))| if matches!(i % 10, 1 | 4 | 7) { WorkJob::Construct(t, b) } else { WorkJob::Build(t, b) }).collect()
+}
+
+/// Stone a bridge of `blocks` blocks costs (see [`bridge_jobs`]).
+pub fn bridge_cost(blocks: usize) -> u32 {
+    (0..blocks).filter(|i| !matches!(i % 10, 1 | 4 | 7)).count() as u32 * wall_cost().1
 }
 
 pub fn build_tunnel(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {

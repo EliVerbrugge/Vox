@@ -145,7 +145,9 @@ fn job_orders_have_priorities_caps_and_cancel() {
     let mut app = vs_game::build_app();
     run(&mut app, 0.5);
     send(&mut app, PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: IVec2::new(-40, -40), max: IVec2::new(23, 23) });
-    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(9, -1), floor: 0 });
+    // (A big, deep pit that outlasts the test, with room for steps down: a 7x7 rim has 24.)
+    let ground = app.world.resource::<Navigation>().surface_at(IVec2::new(10, -4)).unwrap().y;
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -7), max: IVec2::new(13, -1), floor: ground - 18 });
     run(&mut app, 0.2);
     let ids: Vec<u32> = p0::<Orders>(&app.world).list.iter().filter(|o| !o.permanent).map(|o| o.id).collect();
     assert_eq!(ids.len(), 2, "one order per command");
@@ -1248,4 +1250,27 @@ fn the_enemy_field_stays_exact_as_the_world_is_edited() {
     let (repairs, rebuilds) = app.world.resource::<Navigation>().enemy_field_stats();
     println!("{repairs} repairs, {rebuilds} rebuilds");
     assert!(repairs >= 40, "mostly repaired, not worked out again: {repairs} repairs, {rebuilds} rebuilds");
+}
+
+/// X-ray: V turns it on (cutting just below the ground under the cursor), [ and ] move the cut,
+/// V again turns it off; while on, the renderer is told what to cut away.
+#[test]
+fn x_ray_toggles_and_moves_its_cut() {
+    use vs_core::input::{Input, Key};
+    let mut app = vs_game::build_app();
+    run_with_frames(&mut app, 0.2);
+    let press = |app: &mut App, k: Key| {
+        app.world.resource_mut::<Input>().tap_key(k);
+        run_with_frames(app, 1.0 / 60.0);
+    };
+    press(&mut app, Key::Char('V'));
+    let on = app.world.resource::<vs_game::controls::Controls>().xray.expect("x-ray on");
+    assert!(app.world.resource::<vs_render::RenderQueue>().cutaway.is_some(), "something to cut");
+    press(&mut app, Key::Char('['));
+    press(&mut app, Key::Char('['));
+    press(&mut app, Key::Char(']'));
+    assert_eq!(app.world.resource::<vs_game::controls::Controls>().xray, Some(on - 1));
+    press(&mut app, Key::Char('V'));
+    assert_eq!(app.world.resource::<vs_game::controls::Controls>().xray, None);
+    assert!(app.world.resource::<vs_render::RenderQueue>().cutaway.is_none());
 }

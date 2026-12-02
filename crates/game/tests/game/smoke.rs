@@ -240,3 +240,23 @@ fn a_deep_narrow_pit_gets_dug_to_the_bottom_by_a_crowd() {
         assert!(path.is_some(), "a worker at {p} can't get out");
     }
 }
+
+/// A pit deeper than its rim is long can't have steps down to its floor: it's refused (nothing
+/// posted), and one that fits is taken.
+#[test]
+fn a_pit_too_deep_for_steps_is_refused() {
+    use vs_game::commands::{CommandQueue, PlayerCommand};
+    let mut app = vs_game::build_app();
+    run(&mut app, 0.5);
+    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(12, 0)).unwrap().y;
+    let jobs = |app: &App| p0::<vs_game::workers::Jobs>(&app.world).board.iter().count();
+    let before = jobs(&app);
+    // 3x3: a rim of 8 columns, so at most 8 deep. 14 deep: refused.
+    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::DigArea { min: IVec2::new(12, -1), max: IVec2::new(14, 1), floor: ground - 14 });
+    run(&mut app, 0.2);
+    assert_eq!(jobs(&app), before, "too deep for steps: nothing posted");
+    // 7 deep fits.
+    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::DigArea { min: IVec2::new(12, -1), max: IVec2::new(14, 1), floor: ground - 7 });
+    run(&mut app, 0.2);
+    assert!(jobs(&app) > before, "a pit that fits is dug");
+}

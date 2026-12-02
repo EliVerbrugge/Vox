@@ -18,6 +18,8 @@ struct Globals {
     light_pos: array<vec4<f32>, 48>,
     // rgb = colour (linear)
     light_color: array<vec4<f32>, 48>,
+    // x, z = centre, y = radius (0: none), w = top: world geometry inside isn't drawn (x-ray)
+    cutaway: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -108,6 +110,26 @@ fn sun_visibility(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
 
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
+    // X-ray: the world (drawn with colour variation; units aren't) is cut away above the
+    // cutaway's top, inside its radius.
+    if g.cutaway.y > 0.0 && i.variation > 0.5 && i.world_pos.y > g.cutaway.w + 0.01
+        && distance(i.world_pos.xz, g.cutaway.xz) < g.cutaway.y {
+        discard;
+    }
+    return vec4<f32>(shade(i, i.variation), 1.0);
+}
+
+// While the world is cut away: the backs of faces show too, as dark rock (the inside of solid
+// ground, seen through the cut), and the fronts as usual.
+@fragment
+fn fs_xray(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if g.cutaway.y > 0.0 && i.variation > 0.5 && i.world_pos.y > g.cutaway.w + 0.01
+        && distance(i.world_pos.xz, g.cutaway.xz) < g.cutaway.y {
+        discard;
+    }
+    if !front {
+        return vec4<f32>(0.035, 0.03, 0.028, 1.0);
+    }
     return vec4<f32>(shade(i, i.variation), 1.0);
 }
 
