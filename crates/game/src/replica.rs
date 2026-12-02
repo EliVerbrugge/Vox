@@ -190,6 +190,7 @@ replicated_resources! {
     9 => crate::trade::Market,
     10 => PerPlayer<crate::workshop::TurretUpgrades>,
     11 => crate::players::PlayerNames,
+    12 => crate::players::PlayerPresence,
 }
 
 /// The simulating side's memory of what it last sent.
@@ -345,6 +346,8 @@ pub enum ToSim {
     Save,
     /// Join the lockstep server at this address (lobbies, then the host starts the game).
     Multiplayer(String),
+    /// Get back into a running match (lobby code, token), e.g. after the page was reloaded.
+    Rejoin(String, String),
     /// A lobby request for the server, as a JSON `ClientMsg` (this crate doesn't know the
     /// protocol; the worker does).
     Lobby(String),
@@ -367,6 +370,8 @@ pub enum FromSim {
     Status(String),
     /// The lobby side of the server connection changed: a JSON `LobbyUi`.
     Lobby(String),
+    /// Remember (lobby code, token) how to get back into the running match, or forget it.
+    Rejoin(Option<(String, String)>),
     Failed(String),
     /// How the worker is doing, averaged over the last second: ms per tick simulating and
     /// capturing frames, and KB of frame data sent per tick.
@@ -481,7 +486,7 @@ impl SimCore {
             ToSim::Paused(p) => self.paused = p,
             ToSim::Save => return self.app.as_mut().map(|app| FromSim::Saved(crate::save::to_json(&mut app.world))),
             ToSim::Multiplayer(_) => return Some(FromSim::Failed("multiplayer needs a network host".into())),
-            ToSim::Lobby(_) => {}
+            ToSim::Lobby(_) | ToSim::Rejoin(..) => {}
             ToSim::Focus(f) => self.remesher.set_focus(f),
         }
         None

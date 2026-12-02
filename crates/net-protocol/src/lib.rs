@@ -7,6 +7,13 @@
 //! exchanging only commands. Every [`HASH_EVERY`] ticks clients report a state hash; the
 //! server compares them and announces a [`ServerMsg::Desync`] if they differ.
 //!
+//! Catching up: a player who dropped out comes back with [`ClientMsg::Rejoin`] and the token
+//! they were given at the start. The server asks a player who stayed for a snapshot (a save of
+//! the game after the last turn they ran, [`ServerMsg::SnapshotRequest`]) and sends it to
+//! *everyone* with the turns since ([`ServerMsg::Resync`]): all clients reload the same state,
+//! so they stay in step even though a save doesn't hold every scrap of state a running game has.
+//! A desync is mended the same way, from a player who agrees with the majority.
+//!
 //! Messages are JSON text for now (easy to read in browser dev tools).
 
 use std::collections::VecDeque;
@@ -17,7 +24,7 @@ use vs_game::commands::{CommandQueue, PlayerCommand};
 use vs_game::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -60,7 +67,15 @@ pub enum ClientMsg {
     Commands(Vec<PlayerCommand>),
     /// The simulation's state hash after `tick`.
     Hash { tick: u64, hash: u64 },
+    /// Back into a running match after dropping out, with the token from its [`ServerMsg::Start`].
+    Rejoin { code: String, token: String },
+    /// The game as a save (`vs_game::save`), asked for with [`ServerMsg::SnapshotRequest`]:
+    /// `turn` is the next turn this client would run.
+    Snapshot { turn: u32, data: String },
 }
+
+/// A run of turns, oldest first: (turn number, commands).
+pub type Turns = Vec<(u32, Vec<(PlayerId, PlayerCommand)>)>;
 
 /// One open lobby in the list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -131,8 +146,18 @@ pub enum ServerMsg {
     Lobby(LobbyView),
     /// You are no longer in a lobby.
     Left,
-    /// Build this game as player `player`; turns follow.
-    Start { config: ConfigWire, players: u8, player: PlayerId, turn_ticks: u32, names: Vec<String> },
+    /// Build this game as player `player`; turns follow. `token` gets this player back into the
+    /// match if they drop out (keep it with the lobby code).
+    Start { config: ConfigWire, players: u8, player: PlayerId, turn_ticks: u32, names: Vec<String>, token: String },
+    /// Send a [`ClientMsg::Snapshot`] of the game as it is now (someone is catching up).
+    SnapshotRequest,
+    /// Throw the game away and continue from this snapshot (a save) as player `player`: run
+    /// `turns` (starting with turn `turn`), then the turns that follow as usual.
+    Resync { turn: u32, player: PlayerId, turn_ticks: u32, names: Vec<String>, snapshot: String, turns: Turns },
+    /// Who is connected, by player number.
+    Presence(Vec<bool>),
+    /// [`ClientMsg::Rejoin`] didn't work (the match is over, or the token is wrong): forget it.
+    RejoinFailed(String),
     /// Run these commands, then `turn_ticks` ticks. Turns arrive in order, starting at 0.
     Turn { n: u32, cmds: Vec<(PlayerId, PlayerCommand)> },
     /// Clients disagreed about the state after `tick`.
@@ -173,6 +198,15 @@ pub struct Lockstep {
 impl Lockstep {
     pub fn new(turn_ticks: u32) -> Self {
         Self { turn_ticks: turn_ticks.max(1), ..Default::default() }
+    }
+
+    /// Continue a reloaded game ([`ServerMsg::Resync`]): `turns` from turn `turn` on are queued.
+    pub fn resume(turn_ticks: u32, turn: u32, turns: Turns) -> Self {
+        let mut lock = Self { turn_ticks: turn_ticks.max(1), next_turn: turn, ..Default::default() };
+        for (n, cmds) in turns {
+            lock.push_turn(n, cmds);
+        }
+        lock
     }
 
     /// A turn arrived. Out-of-order or repeated turns are a server bug; they're ignored.
@@ -234,6 +268,19 @@ impl Lockstep {
     pub fn outgoing_hashes(&mut self) -> Vec<ClientMsg> {
         std::mem::take(&mut self.hashes)
     }
+}
+
+/// The game as a snapshot for [`ClientMsg::Snapshot`].
+pub fn snapshot(app: &mut App, lock: &Lockstep) -> ClientMsg {
+    ClientMsg::Snapshot { turn: lock.next_turn(), data: vs_game::save::to_json(&mut app.world) }
+}
+
+/// The game to continue with after a [`ServerMsg::Resync`]: the snapshot, played as `player`.
+pub fn resync_app(snapshot: &str, player: PlayerId, names: Vec<String>) -> Result<App, String> {
+    let mut app = vs_game::save::load_json(snapshot)?;
+    vs_game::players::set_local(&mut app.world, vs_game::players::PlayerId(player));
+    app.world.insert_resource(vs_game::players::PlayerNames(names));
+    Ok(app)
 }
 
 #[cfg(test)]

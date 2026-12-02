@@ -9,12 +9,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use vs_game::replica::{FromSim, SimCore, ToSim};
-use vs_net_protocol::{ClientMsg, ServerMsg, decode};
+use vs_net_protocol::{ClientMsg, decode};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::{DedicatedWorkerGlobalScope, MessageEvent};
 
-use crate::net::NetSession;
+use crate::net::{NetEvent, NetSession};
 
 /// How often the worker wakes up to run ticks (ms).
 const WAKE_MS: i32 = 8;
@@ -52,6 +52,11 @@ impl Worker {
                 Ok(s) => self.net = Some(s),
                 Err(e) => self.post(&FromSim::Status(e)),
             },
+            ToSim::Rejoin(code, token) => {
+                if let Some(session) = &mut self.net {
+                    session.try_rejoin(code, token);
+                }
+            }
             ToSim::Lobby(json) => {
                 // The page's lobby requests go to the server as they are.
                 if let (Some(session), Ok(msg)) = (&self.net, decode::<ClientMsg>(&json)) {
@@ -119,29 +124,14 @@ impl Worker {
         let mut lobby_changed = false;
         for msg in session.poll() {
             lobby_changed |= session.lobby.apply(&msg);
-            match msg {
-                ServerMsg::Start { config, players, player, turn_ticks, names } => match config.to_config() {
-                    Ok(c) => {
-                        // This client plays as the player the server numbered it.
-                        session.player = player;
-                        let mut app = vs_game::build_app_as(&c, vs_game::players::PlayerId(player));
-                        app.world.insert_resource(vs_game::players::PlayerNames(names));
+            for event in session.handle(msg, self.core.app.as_mut()) {
+                match event {
+                    NetEvent::NewGame(app) => {
                         let world = self.core.set_app(app);
                         self.post(&world);
-                        session.lock = vs_net_protocol::Lockstep::new(turn_ticks);
-                        session.started = true;
-                        session.status = format!("Multiplayer · player {} of {players} · {}", session.player + 1, c.mode.label());
                     }
-                    Err(e) => session.status = format!("Can't start: {e}"),
-                },
-                ServerMsg::Turn { n, cmds } => session.lock.push_turn(n, cmds),
-                ServerMsg::Desync { tick, hashes } => {
-                    log::error!("desync at tick {tick}: {hashes:?}");
-                    session.desynced = true;
-                    session.status = format!("Out of sync with the other players at tick {tick} (reload to rejoin a new game)");
+                    NetEvent::Rejoin(r) => self.post(&FromSim::Rejoin(r)),
                 }
-                ServerMsg::Refused(why) => session.status = format!("The server refused: {why}"),
-                _ => {}
             }
         }
         if lobby_changed {

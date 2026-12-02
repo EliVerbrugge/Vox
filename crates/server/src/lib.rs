@@ -4,8 +4,8 @@
 //! and announces desyncs. Any number of lobbies and matches run side by side. It can also serve
 //! the built client (`dist/`) with the cross-origin headers the game needs.
 //!
-//! Planned (see `docs/multiplayer-plan.md`): a headless "shadow" simulation as the reference
-//! for hashes and for snapshots when someone joins late or reconnects.
+//! A player who drops out can come back: the server has a player who stayed send a snapshot and
+//! everyone continues from it (see `vs_net_protocol`). Desyncs are mended the same way.
 
 pub mod lobbies;
 pub mod room;
@@ -28,9 +28,10 @@ use vs_net_protocol::{ClientMsg, PROTOCOL, ServerMsg, decode, encode};
 use lobbies::Lobbies;
 use room::{ConnId, Out};
 
-/// The largest message a client may send. Commands are tiny; this only stops a client from
-/// making the server buffer something huge.
-const MAX_MESSAGE: usize = 256 * 1024;
+/// The largest message a client may send. Commands are tiny, but a snapshot (a whole save game,
+/// to catch someone up) can run to megabytes; this only stops a client from making the server
+/// buffer something huge.
+const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 
 pub struct Options {
     /// Real milliseconds between turns (66 in play; tests use less to run faster).

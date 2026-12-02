@@ -1494,7 +1494,8 @@ html, body {
   font-weight: 700;
 }
 
-#players .pl.fallen {
+#players .pl.fallen,
+#players .pl.away {
   opacity: 0.5;
 }
 

@@ -99,6 +99,7 @@ pub(crate) fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut be
     app.world.insert_resource(config.clone());
     app.world.init_resource::<players::LocalPlayer>();
     app.world.init_resource::<players::PlayerNames>();
+    app.world.init_resource::<players::PlayerPresence>();
     prepare(&mut app.world);
     app.add_plugin(rng::RngPlugin { seed: 0x5eed_1234 })
         .add_plugin(resources::ResourcesPlugin)

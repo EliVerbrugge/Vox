@@ -39,6 +39,8 @@ struct State {
     /// Last HTML written to panels that are rebuilt wholesale (skip DOM work if unchanged).
     last_resources: String,
     last_players: String,
+    /// Tried to rejoin a match from before a reload (once per page).
+    rejoin_tried: bool,
     last_gameover: String,
     last_jobs: String,
     last_materials: String,
@@ -354,7 +356,10 @@ impl State {
             "create" => self.send_lobby(ClientMsg::CreateLobby { name: form.lobby_name, player: form.player, max_players: form.max_players, mode: form.mode, private: form.private }),
             "join" => self.send_lobby(ClientMsg::JoinLobby { code: arg.to_string(), player: form.player }),
             "joincode" => self.send_lobby(ClientMsg::JoinLobby { code: form.code, player: form.player }),
-            "leave" => self.send_lobby(ClientMsg::LeaveLobby),
+            "leave" => {
+                store_rejoin(None);
+                self.send_lobby(ClientMsg::LeaveLobby)
+            }
             "start" => self.send_lobby(ClientMsg::StartGame),
             "back" => set_search(""),
             _ => {}
@@ -367,6 +372,26 @@ impl State {
         if self.mp_started {
             return;
         }
+        // Back after a reload in the middle of a match: try to get into it again first.
+        if ui.ready && ui.lobby.is_none() && !self.rejoin_tried {
+            self.rejoin_tried = true;
+            if let Some((code, token)) = load_rejoin() {
+                self.lobby_ui = ui;
+                self.mp_waiting = true;
+                show_overlay("Getting you back into your game…");
+                if let Some(sim) = &mut self.sim {
+                    sim.send(&vs_game::replica::ToSim::Rejoin(code, token));
+                } else if let Some(net) = &mut self.net {
+                    net.try_rejoin(code, token);
+                }
+                return;
+            }
+        }
+        if self.mp_waiting && self.rejoin_tried && load_rejoin().is_some() {
+            // (Still waiting to hear whether the rejoin worked.)
+            self.lobby_ui = ui;
+            return;
+        }
         self.mp_waiting = false;
         hide_overlay();
         if let Some(d) = doc() {
@@ -377,6 +402,13 @@ impl State {
         if self.screen != screen {
             self.show(screen);
         }
+    }
+
+    /// The server wouldn't let us back into the match: on to the lobbies as usual.
+    fn rejoin_failed(&mut self) {
+        self.mp_waiting = false;
+        let ui = self.lobby_ui.clone();
+        self.apply_lobby(ui);
     }
 
     /// The match started: out of the lobby screens, into the game.
@@ -694,6 +726,7 @@ async fn run() -> Result<(), String> {
         radial: Radial::default(),
         last_resources: String::new(),
         last_players: String::new(),
+        rejoin_tried: false,
         last_gameover: String::new(),
         last_jobs: String::new(),
         last_materials: String::new(),
@@ -1146,10 +1179,11 @@ fn frame(s: &mut State) {
             .map(|p| {
                 let [r, g, b] = p.color;
                 format!(
-                    r#"<div class="pl{}{}"><span class="dot" style="background:rgb({r},{g},{b})"></span><span class="pname">{}</span><span class="pstat" title="Workers">⚒ {}</span><span class="pstat" title="Soldiers">⚔ {}</span><span class="pstat" title="Wave">🌊 {}</span><div class="pkeep" title="Keep health"><i style="width:{:.0}%"></i></div></div>"#,
+                    r#"<div class="pl{}{}{}"><span class="dot" style="background:rgb({r},{g},{b})"></span><span class="pname">{}</span><span class="pstat" title="Workers">⚒ {}</span><span class="pstat" title="Soldiers">⚔ {}</span><span class="pstat" title="Wave">🌊 {}</span><div class="pkeep" title="Keep health"><i style="width:{:.0}%"></i></div></div>"#,
                     if p.you { " you" } else { "" },
                     if p.fallen { " fallen" } else { "" },
-                    escape(&if p.you { format!("{} (you)", p.name) } else { p.name.clone() }),
+                    if p.away { " away" } else { "" },
+                    escape(&if p.you { format!("{} (you)", p.name) } else if p.away { format!("{} (disconnected)", p.name) } else { p.name.clone() }),
                     p.workers,
                     p.soldiers,
                     p.wave,
@@ -1286,6 +1320,40 @@ fn place_banner() {
         let _ = style.remove_property("top");
         let _ = style.remove_property("left");
     }
+}
+
+/// Where the way back into a running match is kept between page loads.
+const REJOIN_KEY: &str = "voxel-siege.rejoin";
+
+/// The tab's own storage (survives a reload of this tab) and the browser's (survives closing
+/// it), in that order: two tabs in one browser each get back into their own seat.
+fn rejoin_stores() -> Vec<web_sys::Storage> {
+    let Some(w) = web_sys::window() else { return Vec::new() };
+    [w.session_storage().ok().flatten(), w.local_storage().ok().flatten()].into_iter().flatten().collect()
+}
+
+/// Remember (for this server) how to get back into the running match, or forget it.
+fn store_rejoin(r: Option<(String, String)>) {
+    for storage in rejoin_stores() {
+        match (&r, net::server_url()) {
+            (Some((code, token)), Some(url)) => {
+                let _ = storage.set_item(REJOIN_KEY, &serde_json::json!({ "url": url, "code": code, "token": token }).to_string());
+            }
+            _ => {
+                let _ = storage.remove_item(REJOIN_KEY);
+            }
+        }
+    }
+}
+
+/// The way back into a match on this server, if one was kept (lobby code, token).
+fn load_rejoin() -> Option<(String, String)> {
+    let url = net::server_url()?;
+    rejoin_stores().into_iter().find_map(|storage| {
+        let raw = storage.get_item(REJOIN_KEY).ok().flatten()?;
+        let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        (v["url"].as_str()? == url).then(|| Some((v["code"].as_str()?.to_string(), v["token"].as_str()?.to_string())))?
+    })
 }
 
 /// Is the main pointer a finger (a phone or tablet)?
@@ -1856,39 +1924,30 @@ fn draw_minimap(s: &mut State) {
 /// up to `max_turns` of the turns that have arrived. Called every frame, and by a timer while
 /// the tab is hidden (frames don't run then).
 fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
-    use vs_net_protocol::ServerMsg;
     let mut lobby_changed = false;
     for msg in session.poll() {
         lobby_changed |= session.lobby.apply(&msg);
-        match msg {
-            ServerMsg::Start { config, players, player, turn_ticks, names } => match config.to_config() {
-                Ok(c) => {
-                    // This client plays as the player the server numbered it.
-                    let mode = c.mode.label();
-                    session.player = player;
-                    s.app = vs_game::build_app_as(&c, vs_game::players::PlayerId(session.player));
-                    s.app.world.insert_resource(vs_game::players::PlayerNames(names));
-                    s.config = c;
-                    s.renderer.clear_meshes();
-                    s.last_tool = None;
-                    s.last_resources.clear();
-                    s.last_gameover.clear();
-                    s.last_jobs.clear();
-                    s.minimap_version = u32::MAX;
-                    session.lock = vs_net_protocol::Lockstep::new(turn_ticks);
-                    session.started = true;
-                    session.status = format!("Multiplayer · player {} of {players} · {mode}", session.player + 1);
+        let app = session.started.then_some(&mut s.app);
+        for event in session.handle(msg, app) {
+            match event {
+                net::NetEvent::NewGame(app) => {
+                    let camera = s.mp_started.then(|| s.app.world.get_resource::<vs_game::controls::RtsCamera>().cloned()).flatten();
+                    s.config = app.world.resource::<vs_game::maps::GameConfig>().clone();
+                    s.app = app;
+                    // (Everyone reloading mid-match keeps looking where they were.)
+                    if let Some(c) = camera {
+                        s.app.world.insert_resource(c);
+                    }
+                    s.reset_views();
                 }
-                Err(e) => session.status = format!("Can't start: {e}"),
-            },
-            ServerMsg::Turn { n, cmds } => session.lock.push_turn(n, cmds),
-            ServerMsg::Desync { tick, hashes } => {
-                log::error!("desync at tick {tick}: {hashes:?}");
-                session.desynced = true;
-                session.status = format!("Out of sync with the other players at tick {tick} (reload to rejoin a new game)");
+                net::NetEvent::Rejoin(r) => {
+                    let failed = r.is_none();
+                    store_rejoin(r);
+                    if failed && !s.mp_started {
+                        s.rejoin_failed();
+                    }
+                }
             }
-            ServerMsg::Refused(why) => session.status = format!("The server refused: {why}"),
-            _ => {}
         }
     }
     if lobby_changed {
@@ -1930,7 +1989,12 @@ fn sim_frame(s: &mut State, dt: f32) {
                 // A game started or loaded (here or by the multiplayer server): the mirror is
                 // built from its world, without generating it again.
                 s.config = snapshot.config.clone();
+                let camera = (s.multiplayer && s.mp_started).then(|| s.app.world.get_resource::<vs_game::controls::RtsCamera>().cloned()).flatten();
                 s.app = vs_game::replica::build_mirror(*snapshot);
+                // (Everyone reloading mid-match keeps looking where they were.)
+                if let Some(c) = camera {
+                    s.app.world.insert_resource(c);
+                }
                 s.reset_views();
                 s.sent_paused = None;
                 if s.awaiting_world {
@@ -1944,6 +2008,13 @@ fn sim_frame(s: &mut State, dt: f32) {
             FromSim::Lobby(json) => {
                 if let Ok(ui) = serde_json::from_str(&json) {
                     s.apply_lobby(ui);
+                }
+            }
+            FromSim::Rejoin(r) => {
+                let failed = r.is_none();
+                store_rejoin(r);
+                if failed && !s.mp_started {
+                    s.rejoin_failed();
                 }
             }
             FromSim::Status(text) => {

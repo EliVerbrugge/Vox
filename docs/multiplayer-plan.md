@@ -124,6 +124,21 @@ soldiers and trading. Single player keeps working and stays deterministic.
    - **Step 4 (done):** the HUD counts the local player's workers, soldiers, population, houses and their own waves' enemies; only your own units can be selected; the minimap marks rival keeps and your own wave spawns. The Multiplayer menu asks how the match is won (last keep standing, co-op 10 or 20 waves); the first player to join picks (sent in their `Hello`), unless `vs-server --mode` fixed it, and every status line shows the mode. `four_bots_survive_their_own_waves_together`: four headless bot clients on a real server each build turrets and beat their own first wave, a co-op win for all, in step. Phase 2 is done.
    - The server tests run on a small map and the timing-sensitive ones one at a time (they were flaky when the machine was busy, and a two-client test assumed join order).
 3. **Robustness.** Snapshot and rejoin, catch-up, desync resync. Done when snapshot → restore → continue gives identical hashes, and reconnecting mid-match works.
+   - **Status (0.10.0): rejoin and desync repair work, without a shadow sim.** Each player gets a
+     token at the start (kept in the tab's session storage and the browser's local storage). A
+     player who drops out (closed tab, reload, lost connection: the client reconnects every 3 s
+     by itself) sends `Rejoin { code, token }`; the server asks a player who stayed for a
+     snapshot (a save game, `ClientMsg::Snapshot`) and sends it with the turns since to
+     *everyone* (`ServerMsg::Resync`). All clients reload the same state, so they agree even
+     though a save leaves out some running state (worker paths, AI timers). A desync is mended the
+     same way from a player who agrees with the most others (up to three times a match).
+     `ServerMsg::Presence` drives "(disconnected)" in the players panel.
+   - **Tested:** room unit tests (rejoin, a provider who leaves, desync repair) and
+     `a_player_who_drops_out_rejoins_and_everyone_stays_in_step` (real server, two headless
+     clients, one drops at turn 200 and rejoins; identical hashes after). In Chromium a reloaded
+     tab came back into its seat; the server logged the snapshot and no desync.
+   - **Not yet:** joining a match that started without you (needs a new keep), resuming a saved
+     match on the server, and a cost: everyone hitches for the second or two a reload takes.
 4. **Soldiers and PvP.** Factions, melee, breaking blocks.
 5. **Trading.** UI plus a property test that total resources are conserved.
 6. **Deploy.** Lobby and room codes, VPS, TLS, metrics.

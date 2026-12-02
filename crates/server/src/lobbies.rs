@@ -57,6 +57,21 @@ impl Lobbies {
         }
     }
 
+    /// A rejoin token: 24 characters from the code alphabet (about 118 bits), drawn from a
+    /// generator seeded with the server's start time and mixed with the clock at each draw.
+    fn new_token(rng: &mut u64) -> String {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        *rng ^= nanos.rotate_left(17);
+        (0..24)
+            .map(|_| {
+                *rng ^= *rng << 13;
+                *rng ^= *rng >> 7;
+                *rng ^= *rng << 17;
+                CODE_ALPHABET[(*rng >> 32) as usize % CODE_ALPHABET.len()] as char
+            })
+            .collect()
+    }
+
     fn notice(conn: ConnId, why: impl Into<String>) -> Vec<Out> {
         vec![Out::one(conn, ServerMsg::Notice(why.into()))]
     }
@@ -98,15 +113,31 @@ impl Lobbies {
             ClientMsg::LeaveLobby => self.leave(conn, true),
             ClientMsg::StartGame => {
                 let Some(room) = self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) else { return Self::notice(conn, "you are not in a lobby") };
-                match room.start(conn) {
+                let rng = &mut self.rng;
+                match room.start(conn, &mut || Self::new_token(rng)) {
                     Ok(out) => {
-                        log::info!("lobby {} started with {} player(s)", room.code, out.len());
+                        let players = out.iter().filter(|o| matches!(o.msg, ServerMsg::Start { .. })).count();
+                        log::info!("lobby {} started with {players} player(s)", room.code);
                         out
                     }
                     Err(why) => Self::notice(conn, why),
                 }
             }
-            msg @ (ClientMsg::Commands(_) | ClientMsg::Hash { .. }) => match self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) {
+            ClientMsg::Rejoin { code, token } => {
+                if self.in_room.contains_key(&conn) {
+                    return Self::notice(conn, "you are already in a lobby");
+                }
+                let code = code.trim().to_uppercase();
+                let Some(room) = self.rooms.get_mut(&code) else { return vec![Out::one(conn, ServerMsg::RejoinFailed("that game is over".into()))] };
+                match room.rejoin(conn, &token) {
+                    Ok(out) => {
+                        self.in_room.insert(conn, code);
+                        out
+                    }
+                    Err(why) => vec![Out::one(conn, ServerMsg::RejoinFailed(why))],
+                }
+            }
+            msg @ (ClientMsg::Commands(_) | ClientMsg::Hash { .. } | ClientMsg::Snapshot { .. }) => match self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) {
                 Some(room) => room.message(conn, msg),
                 None => vec![],
             },

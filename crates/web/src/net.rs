@@ -16,9 +16,15 @@ use web_sys::{MessageEvent, WebSocket};
 
 pub struct NetSession {
     ws: WebSocket,
+    url: String,
     inbox: Rc<RefCell<VecDeque<ServerMsg>>>,
     open: Rc<Cell<bool>>,
     closed: Rc<Cell<bool>>,
+    /// The lobby code and token that get us back into the running match; said right after the
+    /// hello whenever the socket (re)opens.
+    rejoin: Rc<RefCell<Option<(String, String)>>>,
+    /// When we last tried to reconnect (ms).
+    reconnect_at: f64,
     pub lock: Lockstep,
     /// The lobby side: open lobbies, the one we're in, the server's last notice.
     pub lobby: LobbyUi,
@@ -29,7 +35,20 @@ pub struct NetSession {
     /// When the last turn ran (ms), for smoothing between ticks.
     pub last_turn_at: f64,
     pub desynced: bool,
+    /// Who is connected, by player number (the last the server said).
+    pub presence: Vec<bool>,
 }
+
+/// What the game driver (the worker, or the page without one) has to do after a server message.
+pub enum NetEvent {
+    /// Start over with this game (the match began, or everyone reloaded a snapshot).
+    NewGame(vs_core::App),
+    /// Remember (`Some`: lobby code, token) or forget (`None`) how to get back into the match.
+    Rejoin(Option<(String, String)>),
+}
+
+/// How long to wait between reconnection attempts (ms).
+const RECONNECT_MS: f64 = 3000.0;
 
 /// The server to join, if the page asked for multiplayer.
 pub fn server_url() -> Option<String> {
@@ -54,44 +73,18 @@ pub fn server_url() -> Option<String> {
 
 impl NetSession {
     pub fn connect(url: &str) -> Result<Self, String> {
-        let ws = WebSocket::new(url).map_err(|e| format!("can't open {url}: {e:?}"))?;
         let inbox: Rc<RefCell<VecDeque<ServerMsg>>> = Rc::default();
         let (open, closed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
-        {
-            let inbox = inbox.clone();
-            let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
-                if let Some(text) = e.data().as_string() {
-                    match decode::<ServerMsg>(&text) {
-                        Ok(m) => inbox.borrow_mut().push_back(m),
-                        Err(err) => log::warn!("{err}"),
-                    }
-                }
-            });
-            ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-            on_message.forget();
-        }
-        {
-            // Say hello the moment the socket opens (frames don't run in background tabs).
-            let open = open.clone();
-            let ws2 = ws.clone();
-            let on_open = Closure::<dyn FnMut()>::new(move || {
-                open.set(true);
-                let _ = ws2.send_with_str(&encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version() }));
-            });
-            ws.set_onopen(Some(on_open.as_ref().unchecked_ref()));
-            on_open.forget();
-        }
-        {
-            let closed = closed.clone();
-            let on_close = Closure::<dyn FnMut()>::new(move || closed.set(true));
-            ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
-            on_close.forget();
-        }
+        let rejoin: Rc<RefCell<Option<(String, String)>>> = Rc::default();
+        let ws = open_socket(url, &inbox, &open, &closed, &rejoin)?;
         Ok(Self {
             ws,
+            url: url.to_string(),
             inbox,
             open,
             closed,
+            rejoin,
+            reconnect_at: 0.0,
             lock: Lockstep::default(),
             lobby: LobbyUi::default(),
             started: false,
@@ -99,7 +92,81 @@ impl NetSession {
             status: format!("Connecting to {url}…"),
             last_turn_at: 0.0,
             desynced: false,
+            presence: Vec::new(),
         })
+    }
+
+    /// Try to get back into the match whose code and token these are (e.g. after the page was
+    /// reloaded): sent as soon as the socket is open.
+    pub fn try_rejoin(&mut self, code: String, token: String) {
+        let msg = ClientMsg::Rejoin { code: code.clone(), token: token.clone() };
+        *self.rejoin.borrow_mut() = Some((code, token));
+        self.send(&msg);
+    }
+
+    /// Handle a message about the running game (lobby messages are [`LobbyUi`]'s). `app` is the
+    /// game being played, if any.
+    pub fn handle(&mut self, msg: ServerMsg, app: Option<&mut vs_core::App>) -> Vec<NetEvent> {
+        let mut events = Vec::new();
+        match msg {
+            ServerMsg::Start { config, players, player, turn_ticks, names, token } => match config.to_config() {
+                Ok(c) => {
+                    // This client plays as the player the server numbered it.
+                    self.player = player;
+                    let mut app = vs_game::build_app_as(&c, vs_game::players::PlayerId(player));
+                    app.world.insert_resource(vs_game::players::PlayerNames(names));
+                    events.push(NetEvent::NewGame(app));
+                    self.lock = Lockstep::new(turn_ticks);
+                    self.started = true;
+                    self.status = format!("Multiplayer · player {} of {players} · {}", player + 1, c.mode.label());
+                    let code = self.lobby.lobby.as_ref().map(|l| l.code.clone()).unwrap_or_default();
+                    *self.rejoin.borrow_mut() = Some((code.clone(), token.clone()));
+                    events.push(NetEvent::Rejoin(Some((code, token))));
+                }
+                Err(e) => self.status = format!("Can't start: {e}"),
+            },
+            ServerMsg::Turn { n, cmds } => self.lock.push_turn(n, cmds),
+            ServerMsg::SnapshotRequest => {
+                if let Some(app) = app {
+                    let snapshot = vs_net_protocol::snapshot(app, &self.lock);
+                    self.send(&snapshot);
+                }
+            }
+            ServerMsg::Resync { turn, player, turn_ticks, names, snapshot, turns } => match vs_net_protocol::resync_app(&snapshot, player, names) {
+                Ok(mut app) => {
+                    app.world.insert_resource(vs_game::players::PlayerPresence(self.presence.clone()));
+                    let players = vs_game::players::count(&app.world);
+                    let mode = app.world.resource::<vs_game::maps::GameConfig>().mode.label();
+                    events.push(NetEvent::NewGame(app));
+                    self.player = player;
+                    self.lock = Lockstep::resume(turn_ticks, turn, turns);
+                    self.started = true;
+                    self.desynced = false;
+                    self.status = format!("Multiplayer · player {} of {players} · {mode}", player + 1);
+                }
+                Err(e) => self.status = format!("Couldn't catch up with the others: {e}"),
+            },
+            ServerMsg::Presence(present) => {
+                if let Some(app) = app {
+                    app.world.insert_resource(vs_game::players::PlayerPresence(present.clone()));
+                }
+                self.presence = present;
+            }
+            ServerMsg::RejoinFailed(why) => {
+                *self.rejoin.borrow_mut() = None;
+                self.status = format!("Couldn't get back into that game: {why}");
+                events.push(NetEvent::Rejoin(None));
+            }
+            ServerMsg::Desync { tick, hashes } => {
+                // The server mends it from a snapshot (a Resync follows).
+                log::error!("desync at tick {tick}: {hashes:?}");
+                self.desynced = true;
+                self.status = format!("Out of sync with the other players at tick {tick}: catching up…");
+            }
+            ServerMsg::Refused(why) => self.status = format!("The server refused: {why}"),
+            ServerMsg::Lobbies(_) | ServerMsg::Lobby(_) | ServerMsg::Left | ServerMsg::Notice(_) => {}
+        }
+        events
     }
 
     pub fn send(&self, msg: &ClientMsg) {
@@ -108,15 +175,75 @@ impl NetSession {
         }
     }
 
-    /// Messages that arrived since the last call.
+    /// Messages that arrived since the last call. A dropped connection during a match is
+    /// reopened every few seconds, and the match rejoined.
     pub fn poll(&mut self) -> Vec<ServerMsg> {
-        if self.closed.get() && !self.status.starts_with("Disconnected") {
-            self.status = if self.open.get() {
-                "Disconnected from the server".into()
-            } else {
-                "Couldn't reach the server (is vs-server running?)".into()
-            };
+        if self.closed.get() {
+            let in_match = self.started && self.rejoin.borrow().is_some();
+            let now = js_sys::Date::now();
+            if in_match && now - self.reconnect_at > RECONNECT_MS {
+                self.reconnect_at = now;
+                self.status = "Disconnected from the server: reconnecting…".into();
+                self.open.set(false);
+                self.closed.set(false);
+                match open_socket(&self.url, &self.inbox, &self.open, &self.closed, &self.rejoin) {
+                    Ok(ws) => self.ws = ws,
+                    Err(_) => self.closed.set(true),
+                }
+            } else if !in_match && !self.status.starts_with("Disconnected") {
+                self.status = if self.open.get() {
+                    "Disconnected from the server".into()
+                } else {
+                    "Couldn't reach the server (is vs-server running?)".into()
+                };
+            }
         }
         self.inbox.borrow_mut().drain(..).collect()
     }
+}
+
+/// Open the WebSocket: messages land in `inbox`, `open`/`closed` follow its state, and the hello
+/// (plus a rejoin, if there's one to make) goes out the moment it opens.
+fn open_socket(
+    url: &str,
+    inbox: &Rc<RefCell<VecDeque<ServerMsg>>>,
+    open: &Rc<Cell<bool>>,
+    closed: &Rc<Cell<bool>>,
+    rejoin: &Rc<RefCell<Option<(String, String)>>>,
+) -> Result<WebSocket, String> {
+    let ws = WebSocket::new(url).map_err(|e| format!("can't open {url}: {e:?}"))?;
+    {
+        let inbox = inbox.clone();
+        let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
+            if let Some(text) = e.data().as_string() {
+                match decode::<ServerMsg>(&text) {
+                    Ok(m) => inbox.borrow_mut().push_back(m),
+                    Err(err) => log::warn!("{err}"),
+                }
+            }
+        });
+        ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+        on_message.forget();
+    }
+    {
+        // Say hello the moment the socket opens (frames don't run in background tabs).
+        let (open, rejoin) = (open.clone(), rejoin.clone());
+        let ws2 = ws.clone();
+        let on_open = Closure::<dyn FnMut()>::new(move || {
+            open.set(true);
+            let _ = ws2.send_with_str(&encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version() }));
+            if let Some((code, token)) = rejoin.borrow().clone() {
+                let _ = ws2.send_with_str(&encode(&ClientMsg::Rejoin { code, token }));
+            }
+        });
+        ws.set_onopen(Some(on_open.as_ref().unchecked_ref()));
+        on_open.forget();
+    }
+    {
+        let closed = closed.clone();
+        let on_close = Closure::<dyn FnMut()>::new(move || closed.set(true));
+        ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
+        on_close.forget();
+    }
+    Ok(ws)
 }

@@ -29,7 +29,15 @@ struct Member {
     name: String,
     /// False once they've left a running match (their number stays theirs).
     present: bool,
+    /// Gets them back into the running match ([`ClientMsg::Rejoin`]); handed out at the start.
+    token: String,
+    /// Back, but waiting for the snapshot that catches them up: they can't supply one.
+    catching_up: bool,
 }
+
+/// How many times a match mends a desync from a snapshot before it stops trying (a desync that
+/// keeps coming back is a bug that a snapshot won't fix).
+const MAX_DESYNC_RESYNCS: u32 = 3;
 
 pub struct Room {
     pub code: String,
@@ -50,7 +58,17 @@ pub struct Room {
     /// Ticks whose hashes everyone agreed on.
     pub agreed: u64,
     pub desyncs: Vec<u64>,
+    /// Every turn sent since the last snapshot, to replay after it.
+    log: crate::room::TurnLog,
+    /// Waiting for a snapshot from this connection.
+    snapshot_from: Option<ConnId>,
+    /// Desyncs mended from a snapshot so far.
+    desync_resyncs: u32,
+    /// Most turns kept in `log` (how far back a snapshot can be caught up from).
+    pub log_cap: usize,
 }
+
+pub type TurnLog = vs_net_protocol::Turns;
 
 /// A name without control characters, at most `MAX_NAME` long; `fallback` if nothing is left.
 pub fn clean_name(raw: &str, fallback: &str) -> String {
@@ -72,13 +90,19 @@ impl Room {
             private,
             max_players: max_players.clamp(min_players(mode), MAX_PLAYERS),
             config,
-            members: vec![Member { conn: host.0, name: host_name, present: true }],
+            members: vec![Member { conn: host.0, name: host_name, present: true, token: String::new(), catching_up: false }],
             started: false,
             turn: 0,
             pending: Vec::new(),
             hashes: BTreeMap::new(),
             agreed: 0,
             desyncs: Vec::new(),
+            log: Vec::new(),
+            snapshot_from: None,
+            desync_resyncs: 0,
+            // Four hours of turns at 66 ms; a match that runs longer without anyone catching up
+            // drops the oldest (and can no longer be caught up from before them).
+            log_cap: 4 * 3600 * 1000 / vs_net_protocol::TURN_MS as usize,
         }
     }
 
@@ -131,7 +155,7 @@ impl Room {
         if self.members.len() >= self.max_players as usize {
             return Err("that lobby is full".into());
         }
-        self.members.push(Member { conn, name: clean_name(name, "Player"), present: true });
+        self.members.push(Member { conn, name: clean_name(name, "Player"), present: true, token: String::new(), catching_up: false });
         Ok(self.announce())
     }
 
@@ -139,19 +163,28 @@ impl Room {
     /// the next player hosts; a running match goes on without them.
     pub fn leave(&mut self, conn: ConnId) -> Vec<Out> {
         if self.started {
-            if let Some(m) = self.members.iter_mut().find(|m| m.conn == conn) {
+            if let Some(m) = self.members.iter_mut().find(|m| m.conn == conn && m.present) {
                 m.present = false;
+                m.catching_up = false;
             }
             // Their hash no longer holds up the comparison.
-            self.check_hashes()
+            let mut out = self.check_hashes();
+            // They were to send a snapshot: ask someone else.
+            if self.snapshot_from == Some(conn) {
+                self.snapshot_from = None;
+                out.extend(self.request_snapshot(None));
+            }
+            out.extend(self.presence());
+            out
         } else {
             self.members.retain(|m| m.conn != conn);
             if self.members.is_empty() { Vec::new() } else { self.announce() }
         }
     }
 
-    /// The host starts the match with whoever is in the lobby.
-    pub fn start(&mut self, conn: ConnId) -> Result<Vec<Out>, String> {
+    /// The host starts the match with whoever is in the lobby. `token` makes each player's
+    /// rejoin token.
+    pub fn start(&mut self, conn: ConnId, token: &mut dyn FnMut() -> String) -> Result<Vec<Out>, String> {
         if self.started {
             return Err("the game has already started".into());
         }
@@ -171,12 +204,95 @@ impl Room {
             config.world = vs_game::maps::WorldSettings::for_players(players);
         }
         let names: Vec<String> = self.members.iter().map(|m| m.name.clone()).collect();
-        Ok(self
+        for m in &mut self.members {
+            m.token = token();
+        }
+        self.config = config.clone();
+        let mut out: Vec<Out> = self
             .members
             .iter()
             .enumerate()
-            .map(|(i, m)| Out::one(m.conn, ServerMsg::Start { config: config.clone(), players, player: i as PlayerId, turn_ticks: TURN_TICKS, names: names.clone() }))
-            .collect())
+            .map(|(i, m)| Out::one(m.conn, ServerMsg::Start { config: config.clone(), players, player: i as PlayerId, turn_ticks: TURN_TICKS, names: names.clone(), token: m.token.clone() }))
+            .collect();
+        out.extend(self.presence());
+        Ok(out)
+    }
+
+    /// Everyone connected hears who is (by player number).
+    fn presence(&self) -> Vec<Out> {
+        vec![Out { to: self.conns(), msg: ServerMsg::Presence(self.members.iter().map(|m| m.present).collect()) }]
+    }
+
+    /// A player who dropped out comes back (on a new connection) with their token. Everyone
+    /// then reloads from a snapshot one of the others sends (see [`Room::snapshot`]).
+    pub fn rejoin(&mut self, conn: ConnId, token: &str) -> Result<Vec<Out>, String> {
+        if !self.started {
+            return Err("that game hasn't started".into());
+        }
+        let Some(i) = self.members.iter().position(|m| !m.token.is_empty() && m.token == token) else {
+            return Err("that game doesn't know you (it may be a new one with the same code)".into());
+        };
+        // (Still marked here on an old connection that hasn't noticed it's dead: this one wins.)
+        let m = &mut self.members[i];
+        m.conn = conn;
+        m.present = true;
+        m.catching_up = true;
+        log::info!("{} rejoined {} as player {i}", m.name, self.code);
+        let mut out = self.request_snapshot(None);
+        if out.is_empty() && self.snapshot_from.is_none() {
+            // Nobody to catch them up from.
+            let m = &mut self.members[i];
+            m.present = false;
+            m.catching_up = false;
+            return Err("nobody else is still in that game to catch you up".into());
+        }
+        out.extend(self.presence());
+        Ok(out)
+    }
+
+    /// Ask a player who is up to date for a snapshot (unless one is already coming). `prefer`:
+    /// ask this player number if they can.
+    fn request_snapshot(&mut self, prefer: Option<PlayerId>) -> Vec<Out> {
+        if self.snapshot_from.is_some() {
+            return Vec::new();
+        }
+        let able = |m: &Member| m.present && !m.catching_up;
+        let from = prefer.and_then(|p| self.members.get(p as usize).filter(|m| able(m))).or_else(|| self.members.iter().find(|m| able(m)));
+        let Some(from) = from.map(|m| m.conn) else { return Vec::new() };
+        self.snapshot_from = Some(from);
+        vec![Out::one(from, ServerMsg::SnapshotRequest)]
+    }
+
+    /// The snapshot arrived: everyone continues from it, with the turns sent since.
+    fn snapshot(&mut self, from: ConnId, turn: u32, data: String) -> Vec<Out> {
+        if self.snapshot_from != Some(from) {
+            return Vec::new();
+        }
+        self.snapshot_from = None;
+        // Turns before the snapshot are in it; keep the ones after for whoever comes back next.
+        self.log.retain(|(n, _)| *n >= turn);
+        let covered = match self.log.first() {
+            Some((n, _)) => *n == turn,
+            None => turn == self.turn,
+        };
+        if !covered {
+            // (The log was capped past the snapshot's turn: it can't be caught up from.)
+            log::warn!("{}: snapshot at turn {turn} is older than the turns kept", self.code);
+            return Vec::new();
+        }
+        // Old hash reports describe states that are about to be thrown away.
+        self.hashes.clear();
+        let names: Vec<String> = self.members.iter().map(|m| m.name.clone()).collect();
+        let mut out = Vec::new();
+        for (i, m) in self.members.iter_mut().enumerate().filter(|(_, m)| m.present) {
+            m.catching_up = false;
+            out.push(Out::one(
+                m.conn,
+                ServerMsg::Resync { turn, player: i as PlayerId, turn_ticks: TURN_TICKS, names: names.clone(), snapshot: data.clone(), turns: self.log.clone() },
+            ));
+        }
+        log::info!("{}: everyone continues from a snapshot at turn {turn}", self.code);
+        out
     }
 
     fn seat(&self, conn: ConnId) -> Option<PlayerId> {
@@ -190,6 +306,10 @@ impl Room {
             ClientMsg::Commands(cmds) => {
                 self.pending.extend(cmds.into_iter().map(|c| (from, c)));
                 vec![]
+            }
+            ClientMsg::Snapshot { turn, data } => {
+                let conn = self.members[from as usize].conn;
+                self.snapshot(conn, turn, data)
             }
             ClientMsg::Hash { tick, hash } if tick > self.agreed => {
                 let reports = self.hashes.entry(tick).or_default();
@@ -218,7 +338,15 @@ impl Room {
             } else {
                 log::warn!("desync in {} at tick {tick}: {reports:?}", self.code);
                 self.desyncs.push(tick);
-                out.push(Out { to: self.conns(), msg: ServerMsg::Desync { tick, hashes: reports } });
+                out.push(Out { to: self.conns(), msg: ServerMsg::Desync { tick, hashes: reports.clone() } });
+                // Mend it: everyone reloads from a player who agrees with the most others.
+                if self.desync_resyncs < MAX_DESYNC_RESYNCS && self.snapshot_from.is_none() {
+                    let votes = |h: u64| reports.iter().filter(|r| r.1 == h).count();
+                    if let Some(&(p, _)) = reports.iter().max_by_key(|r| (votes(r.1), std::cmp::Reverse(r.0))) {
+                        self.desync_resyncs += 1;
+                        out.extend(self.request_snapshot(Some(p)));
+                    }
+                }
             }
         }
         out
@@ -229,7 +357,13 @@ impl Room {
         if !self.started {
             return None;
         }
-        let msg = ServerMsg::Turn { n: self.turn, cmds: std::mem::take(&mut self.pending) };
+        let cmds = std::mem::take(&mut self.pending);
+        self.log.push((self.turn, cmds.clone()));
+        if self.log.len() > self.log_cap {
+            let extra = self.log.len() - self.log_cap;
+            self.log.drain(..extra);
+        }
+        let msg = ServerMsg::Turn { n: self.turn, cmds };
         self.turn += 1;
         Some(Out { to: self.conns(), msg })
     }
@@ -247,6 +381,15 @@ mod tests {
         Room::new("ABCD".into(), (1, "Host"), "", max, mode, false, &base())
     }
 
+    /// Tokens "t0", "t1", … in order.
+    fn tokens() -> impl FnMut() -> String {
+        let mut n = 0;
+        move || {
+            n += 1;
+            format!("t{}", n - 1)
+        }
+    }
+
     fn seats(out: &[Out]) -> Vec<(ConnId, PlayerId, ConfigWire)> {
         out.iter().filter_map(|o| if let ServerMsg::Start { config, player, .. } = &o.msg { Some((o.to[0], *player, config.clone())) } else { None }).collect()
     }
@@ -257,22 +400,22 @@ mod tests {
         assert!(room.next_turn().is_none(), "waits in the lobby");
         room.join(2, "Bea").unwrap();
         room.join(3, "Cy").unwrap();
-        assert!(room.start(2).is_err(), "only the host starts");
-        let seats = seats(&room.start(1).unwrap());
+        assert!(room.start(2, &mut tokens()).is_err(), "only the host starts");
+        let seats = seats(&room.start(1, &mut tokens()).unwrap());
         assert_eq!(seats.iter().map(|s| (s.0, s.1)).collect::<Vec<_>>(), [(1, 0), (2, 1), (3, 2)]);
         let config = &seats[0].2;
         assert_eq!((config.players, config.mode, config.world), (3, MatchMode::Coop { waves: 10 }, vs_game::maps::WorldSettings::for_players(3)));
         assert!(room.join(4, "Late").is_err(), "no joining mid-game");
-        assert!(room.start(1).is_err(), "only once");
+        assert!(room.start(1, &mut tokens()).is_err(), "only once");
     }
 
     #[test]
     fn a_versus_match_needs_two_players_and_a_lobby_fills_up() {
         let mut room = room(2, MatchMode::LastKeepStanding);
-        assert!(room.start(1).unwrap_err().contains("at least 2"));
+        assert!(room.start(1, &mut tokens()).unwrap_err().contains("at least 2"));
         room.join(2, "Bea").unwrap();
         assert!(room.join(3, "Cy").unwrap_err().contains("full"));
-        assert!(room.start(1).is_ok());
+        assert!(room.start(1, &mut tokens()).is_ok());
         // The cap is at least the fewest players a match can start with, and at most the most.
         assert_eq!(Room::new("X".into(), (1, "a"), "", 1, MatchMode::LastKeepStanding, false, &base()).info().max_players, 2);
         assert_eq!(Room::new("X".into(), (1, "a"), "", 200, MatchMode::Survival, false, &base()).info().max_players, MAX_PLAYERS);
@@ -284,8 +427,8 @@ mod tests {
         room.join(2, "Bea").unwrap();
         room.join(3, "Cy").unwrap();
         assert_eq!(room.leave(1).len(), 2, "the others hear about it");
-        assert!(room.start(1).is_err());
-        let seats = seats(&room.start(2).unwrap());
+        assert!(room.start(1, &mut tokens()).is_err());
+        let seats = seats(&room.start(2, &mut tokens()).unwrap());
         assert_eq!(seats.iter().map(|s| (s.0, s.1)).collect::<Vec<_>>(), [(2, 0), (3, 1)], "no gap where the old host was");
         room.leave(2);
         assert!(!room.is_empty());
@@ -299,7 +442,7 @@ mod tests {
         room.join(2, "Bea").unwrap();
         room.message(1, ClientMsg::Commands(vec![PlayerCommand::TrainWorker]));
         assert!(room.next_turn().is_none(), "not before the start");
-        room.start(1).unwrap();
+        room.start(1, &mut tokens()).unwrap();
         room.message(2, ClientMsg::Commands(vec![PlayerCommand::TrainWorker]));
         let Some(Out { to, msg: ServerMsg::Turn { n: 0, cmds } }) = room.next_turn() else { panic!() };
         // Sent as player 1 (their number in the match), not as connection 2.
@@ -310,13 +453,76 @@ mod tests {
         assert_eq!(room.agreed, 30);
         room.message(1, ClientMsg::Hash { tick: 60, hash: 1 });
         let out = room.message(2, ClientMsg::Hash { tick: 60, hash: 2 });
-        assert!(matches!(out.as_slice(), [Out { msg: ServerMsg::Desync { tick: 60, .. }, .. }]));
+        assert!(matches!(out.first(), Some(Out { msg: ServerMsg::Desync { tick: 60, .. }, .. })), "{out:?}");
 
         // Someone leaving a running match doesn't hold up the comparison of the rest.
         room.message(1, ClientMsg::Hash { tick: 90, hash: 5 });
         room.leave(2);
         assert_eq!(room.agreed, 90);
         assert_eq!(room.next_turn().unwrap().to, vec![1], "turns only go to who's still here");
+    }
+
+    #[test]
+    fn a_player_who_drops_out_rejoins_and_everyone_continues_from_a_snapshot() {
+        let mut room = room(3, MatchMode::Coop { waves: 5 });
+        room.join(2, "Bea").unwrap();
+        room.join(3, "Cy").unwrap();
+        room.start(1, &mut tokens()).unwrap();
+        for _ in 0..5 {
+            room.next_turn();
+        }
+        // Bea (player 1, token "t1") drops out, then comes back on connection 7.
+        room.leave(2);
+        assert!(room.rejoin(8, "nope").is_err(), "a wrong token gets nowhere");
+        let out = room.rejoin(7, "t1").unwrap();
+        // The first player who stayed is asked for a snapshot; everyone hears Bea is back.
+        assert!(out.iter().any(|o| o.to == vec![1] && matches!(o.msg, ServerMsg::SnapshotRequest)), "{out:?}");
+        assert!(out.iter().any(|o| matches!(&o.msg, ServerMsg::Presence(p) if *p == vec![true, true, true])));
+        room.next_turn(); // turn 5 goes out while the snapshot is on its way
+        // Only the asked player's snapshot counts. It was made before turn 4 ran.
+        assert!(room.message(3, ClientMsg::Snapshot { turn: 4, data: "x".into() }).is_empty());
+        let out = room.message(1, ClientMsg::Snapshot { turn: 4, data: "save".into() });
+        let resyncs: Vec<_> = out.iter().filter_map(|o| if let ServerMsg::Resync { player, turn, turns, snapshot, .. } = &o.msg { Some((o.to[0], *player, *turn, turns.iter().map(|t| t.0).collect::<Vec<_>>(), snapshot.clone())) } else { None }).collect();
+        assert_eq!(resyncs.len(), 3, "everyone reloads, not just Bea: {resyncs:?}");
+        assert!(resyncs.contains(&(7, 1, 4, vec![4, 5], "save".into())), "Bea keeps her number and gets the turns since: {resyncs:?}");
+        // Her commands are hers again.
+        room.message(7, ClientMsg::Commands(vec![PlayerCommand::TrainWorker]));
+        let Some(Out { msg: ServerMsg::Turn { cmds, .. }, .. }) = room.next_turn() else { panic!() };
+        assert_eq!(cmds, vec![(1, PlayerCommand::TrainWorker)]);
+    }
+
+    #[test]
+    fn a_snapshot_comes_from_someone_else_if_the_asked_player_leaves_and_nobody_left_means_no_rejoin() {
+        let mut room = room(3, MatchMode::Coop { waves: 5 });
+        room.join(2, "Bea").unwrap();
+        room.join(3, "Cy").unwrap();
+        room.start(1, &mut tokens()).unwrap();
+        room.leave(3);
+        room.rejoin(9, "t2").unwrap();
+        let out = room.leave(1);
+        assert!(out.iter().any(|o| o.to == vec![2] && matches!(o.msg, ServerMsg::SnapshotRequest)), "Bea is asked instead: {out:?}");
+        // Everyone else gone: nobody can catch a rejoiner up.
+        let mut alone = self::room(2, MatchMode::Coop { waves: 5 });
+        alone.join(2, "Bea").unwrap();
+        alone.start(1, &mut tokens()).unwrap();
+        alone.leave(2);
+        alone.leave(1);
+        assert!(alone.rejoin(5, "t1").is_err());
+    }
+
+    #[test]
+    fn a_desync_is_mended_from_a_player_who_agrees_with_the_most_others() {
+        let mut room = room(3, MatchMode::Coop { waves: 5 });
+        room.join(2, "Bea").unwrap();
+        room.join(3, "Cy").unwrap();
+        room.start(1, &mut tokens()).unwrap();
+        room.message(1, ClientMsg::Hash { tick: 30, hash: 9 });
+        room.message(2, ClientMsg::Hash { tick: 30, hash: 4 });
+        let out = room.message(3, ClientMsg::Hash { tick: 30, hash: 4 });
+        assert!(out.iter().any(|o| matches!(o.msg, ServerMsg::Desync { .. })));
+        assert!(out.iter().any(|o| o.to == vec![2] && matches!(o.msg, ServerMsg::SnapshotRequest)), "asked Bea (with the majority): {out:?}");
+        let out = room.message(2, ClientMsg::Snapshot { turn: 0, data: "s".into() });
+        assert_eq!(out.iter().filter(|o| matches!(o.msg, ServerMsg::Resync { .. })).count(), 3);
     }
 
     #[test]

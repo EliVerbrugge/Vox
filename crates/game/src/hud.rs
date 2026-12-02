@@ -130,6 +130,8 @@ pub struct PlayerView {
     pub keep: f32,
     /// Out of the game: their keep fell.
     pub fallen: bool,
+    /// Dropped out of the match (they can come back).
+    pub away: bool,
     pub workers: u32,
     pub soldiers: u32,
     /// The wave they are on.
@@ -244,6 +246,7 @@ struct HudExtra<'w, 's> {
     traders: Query<'w, 's, &'static crate::markets::Trader>,
     routes: Query<'w, 's, (&'static crate::routes::Route, &'static vs_core::NetId)>,
     names: Res<'w, crate::players::PlayerNames>,
+    presence: Res<'w, crate::players::PlayerPresence>,
     keeps: Res<'w, crate::players::PerPlayer<Keep>>,
     all_waves: Res<'w, crate::players::PerPlayer<Waves>>,
 }
@@ -366,6 +369,7 @@ fn update_hud(
                 you: p == me,
                 keep: (k.hp / k.max_hp.max(1.0)).clamp(0.0, 1.0),
                 fallen: k.destroyed() || extra.all_waves.get(p).is_some_and(|w| w.phase == WavePhase::GameOver),
+                away: !extra.presence.here(p),
                 workers: all_workers.iter().filter(|(_, o)| owned(*o)).count() as u32,
                 soldiers: all_soldiers.iter().filter(|o| owned(*o)).count() as u32,
                 wave: extra.all_waves.get(p).map_or(0, |w| w.wave),

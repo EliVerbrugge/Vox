@@ -408,3 +408,126 @@ async fn four_bots_survive_their_own_waves_together() {
         assert_eq!(b.hashes[..n], r[0].hashes[..n], "every client computed the same states");
     }
 }
+
+/// What a client that can drop out and come back saw.
+#[derive(Default)]
+struct RejoinReport {
+    /// (tick, hash) computed after the last resync.
+    hashes: Vec<(u64, u64)>,
+    /// Desyncs announced after the last resync.
+    desyncs: usize,
+    resyncs: usize,
+    snapshots_sent: usize,
+    me: Option<u8>,
+}
+
+/// A client that plays `turns` turns, answering snapshot requests and reloading on resyncs.
+/// `drop_at`: close the connection at this turn, wait, and rejoin with the token from the start.
+async fn rejoining_client(url: String, role: Role, turns: u32, script: Vec<(u32, PlayerCommand)>, drop_at: Option<u32>, report: Arc<Mutex<RejoinReport>>) {
+    let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.expect("connect");
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    let mut lobbying = Lobbying::new(role, "rejoiner");
+    let (mut app, mut lock) = (None, Lockstep::default());
+    let (mut code, mut token) = (String::new(), String::new());
+    let mut script = script.into_iter().peekable();
+    let mut dropped = false;
+    loop {
+        let Some(Ok(msg)) = ws.next().await else { break };
+        let Message::Text(text) = msg else { continue };
+        let msg = decode::<ServerMsg>(&text).unwrap();
+        lobbying.on(&mut ws, &msg).await;
+        match msg {
+            ServerMsg::Lobby(view) => code = view.code,
+            ServerMsg::Start { config, turn_ticks, player, token: t, .. } => {
+                token = t;
+                report.lock().unwrap().me = Some(player);
+                app = Some(vs_game::build_app_as(&config.to_config().unwrap(), vs_game::players::PlayerId(player)));
+                lock = Lockstep::new(turn_ticks);
+            }
+            ServerMsg::Turn { n, cmds } => lock.push_turn(n, cmds),
+            ServerMsg::SnapshotRequest => {
+                if let Some(app) = app.as_mut() {
+                    report.lock().unwrap().snapshots_sent += 1;
+                    let m = vs_net_protocol::snapshot(app, &lock);
+                    ws.send(Message::Text(encode(&m).into())).await.unwrap();
+                }
+            }
+            ServerMsg::Resync { turn, player, turn_ticks, names, snapshot, turns } => {
+                app = Some(vs_net_protocol::resync_app(&snapshot, player, names).expect("the snapshot loads"));
+                lock = Lockstep::resume(turn_ticks, turn, turns);
+                let mut r = report.lock().unwrap();
+                r.resyncs += 1;
+                r.hashes.clear();
+                r.desyncs = 0;
+            }
+            ServerMsg::Desync { .. } => report.lock().unwrap().desyncs += 1,
+            ServerMsg::RejoinFailed(why) => panic!("rejoin refused: {why}"),
+            ServerMsg::Refused(why) | ServerMsg::Notice(why) => panic!("refused: {why}"),
+            _ => {}
+        }
+        let Some(a) = app.as_mut() else { continue };
+        while script.peek().is_some_and(|(t, _)| *t <= lock.next_turn()) {
+            let (_, c) = script.next().unwrap();
+            a.world.resource_mut::<CommandQueue>().push(c);
+        }
+        if let Some(m) = lock.outgoing_commands(a) {
+            ws.send(Message::Text(encode(&m).into())).await.unwrap();
+        }
+        lock.run(a, 8);
+        for h in lock.outgoing_hashes() {
+            if let ClientMsg::Hash { tick, hash } = h {
+                report.lock().unwrap().hashes.push((tick, hash));
+            }
+            ws.send(Message::Text(encode(&h).into())).await.unwrap();
+        }
+        if !dropped && drop_at.is_some_and(|t| lock.next_turn() >= t) {
+            // The connection drops (and the game with it, as if the tab was closed).
+            dropped = true;
+            let _ = ws.close(None).await;
+            app = None;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let (new_ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.expect("reconnect");
+            ws = new_ws;
+            say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+            say(&mut ws, &ClientMsg::Rejoin { code: code.clone(), token: token.clone() }).await;
+            continue;
+        }
+        if app.is_some() && lock.next_turn() >= turns {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            break;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_player_who_drops_out_rejoins_and_everyone_stays_in_step() {
+    let _one_at_a_time = timed().await;
+    // (Turns slow enough that a debug build keeps up while also saving and loading the game.)
+    let url = start_server(25).await;
+    let (a, b) = (Arc::new(Mutex::new(RejoinReport::default())), Arc::new(Mutex::new(RejoinReport::default())));
+    const TURNS: u32 = 600;
+    let coop = Role::Host { players: 2, mode: MatchMode::Coop { waves: 10 } };
+    let ta = tokio::spawn(rejoining_client(url.clone(), coop, TURNS, script(), None, a.clone()));
+    // The guest gives orders before and after it drops out, so the snapshot has work in it.
+    let guest_script = vec![
+        (10, PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-60, -60), max: IVec2::new(60, 60) }),
+        (150, PlayerCommand::TrainWorker),
+        (400, PlayerCommand::TrainWorker),
+    ];
+    let tb = tokio::spawn(rejoining_client(url, Role::Guest, TURNS, guest_script, Some(200), b.clone()));
+    tokio::time::timeout(Duration::from_secs(240), async {
+        ta.await.unwrap();
+        tb.await.unwrap();
+    })
+    .await
+    .expect("finished in time");
+    let (a, b) = (a.lock().unwrap(), b.lock().unwrap());
+    assert_eq!(b.me, Some(1), "the guest kept its number");
+    assert_eq!(a.snapshots_sent, 1, "the player who stayed sent one snapshot");
+    assert_eq!((a.resyncs, b.resyncs), (1, 1), "both reloaded it");
+    assert!(a.hashes.len() >= 10, "hashes after the rejoin: {}", a.hashes.len());
+    let common: Vec<_> = a.hashes.iter().filter(|h| b.hashes.contains(h)).collect();
+    let a_ticks: Vec<u64> = a.hashes.iter().map(|h| h.0).filter(|t| b.hashes.iter().any(|h| h.0 == *t)).collect();
+    assert_eq!(common.len(), a_ticks.len(), "the same state at every tick both reported after the rejoin");
+    assert_eq!(a.desyncs + b.desyncs, 0, "no desync after the rejoin");
+}

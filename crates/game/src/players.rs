@@ -30,6 +30,18 @@ pub struct LocalPlayer(pub PlayerId);
 #[derive(Resource, Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlayerNames(pub Vec<String>);
 
+/// Who is connected to the match right now, by player number (multiplayer; empty otherwise).
+/// Presentation only, set from what the server says.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlayerPresence(pub Vec<bool>);
+
+impl PlayerPresence {
+    /// Connected (or not known to have left).
+    pub fn here(&self, p: PlayerId) -> bool {
+        self.0.get(p.index()).copied().unwrap_or(true)
+    }
+}
+
 /// A player's colour (hats, the players panel): blue, green, orange, purple, teal, pink, white
 /// and lime, picked to look different from each other and from the enemies' red.
 pub fn color(p: PlayerId) -> [f32; 3] {
