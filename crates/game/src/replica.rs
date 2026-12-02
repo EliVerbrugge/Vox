@@ -310,7 +310,7 @@ impl Mirror {
             world.despawn(e);
         }
         for &(pos, aoe_radius) in &frame.projectiles {
-            let p = vs_combat::Projectile { target: Entity::PLACEHOLDER, target_pos: pos, speed: 0.0, damage: 0.0, aoe_radius, effects: Vec::new() };
+            let p = vs_combat::Projectile { team: None, target: Entity::PLACEHOLDER, target_pos: pos, speed: 0.0, damage: 0.0, aoe_radius, effects: Vec::new() };
             world.spawn((p, vs_core::Position(pos)));
         }
         world.resource_mut::<Effects>().replay(&frame.effects);

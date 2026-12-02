@@ -89,7 +89,7 @@ pub struct MilitaryPlugin;
 
 impl Plugin for MilitaryPlugin {
     fn build(&self, app: &mut App) {
-        app.fixed.add_systems(soldier_ai.in_set(SimSet::Act));
+        app.fixed.add_systems((assign_teams, soldier_ai).chain().in_set(SimSet::Act));
         app.fixed.add_systems(soldier_deaths.in_set(SimSet::Cleanup));
     }
 }
@@ -155,19 +155,84 @@ pub(crate) fn spawn_soldier(world: &mut World, owner: PlayerId, id: vs_core::Net
     ));
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Which side a player is on: in a last-keep-standing match everyone is their own; otherwise
+/// (co-op, survival) everyone is on one side, so nobody fights anybody but the waves.
+pub fn team_of(config: &crate::maps::GameConfig, player: PlayerId) -> vs_combat::Team {
+    match config.mode {
+        crate::maps::MatchMode::LastKeepStanding => vs_combat::Team(player.0),
+        _ => vs_combat::Team(0),
+    }
+}
+
+/// Units, soldiers and turrets join their owner's side (turrets then fire at rivals, soldiers
+/// fight them).
+#[allow(clippy::type_complexity)]
+fn assign_teams(
+    mut commands: Commands,
+    config: Res<crate::maps::GameConfig>,
+    q: Query<(Entity, &Owner), (Without<vs_combat::Team>, Or<(With<crate::workers::Worker>, With<Soldier>, With<vs_combat::Turret>)>)>,
+) {
+    for (e, owner) in &q {
+        commands.entity(e).insert(team_of(&config, owner.0));
+    }
+}
+
+/// Damage a soldier deals to a keep per blow.
+const KEEP_DAMAGE: f32 = 2.5;
+/// A soldier this close (horizontally) to a rival keep's wall hits it.
+const KEEP_REACH: f32 = 1.5;
+/// Hits a soldier's blow does to a rival turret's pillar block.
+const PILLAR_HITS: u8 = 2;
+
+/// Something a soldier can go for, as it was at the start of the tick.
+#[derive(Clone, Copy)]
+struct Foe {
+    entity: Entity,
+    at: Vec3,
+    id: vs_core::NetId,
+    team: Option<vs_combat::Team>,
+    wave: bool,
+}
+
+/// What a soldier does about a foe it picked.
+enum Aim {
+    Unit(Entity, Vec3),
+    Pillar(vs_core::glam::IVec3),
+    Keep(PlayerId, Vec3),
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn soldier_ai(
     time: Res<Time>,
     physics: Res<PhysicsConfig>,
-    world: Res<VoxelWorld>,
+    mut world: ResMut<VoxelWorld>,
     reg: Res<BlockRegistry>,
     blocks: Res<Blocks>,
-    mut soldiers: Query<(&mut Soldier, &mut CharacterBody, &mut Position, &mut Health), Without<Enemy>>,
-    mut enemies: Query<(&Position, &mut Health, &vs_core::NetId), (With<Enemy>, Without<Soldier>)>,
+    mut keeps: ResMut<PerPlayer<Keep>>,
+    mut damage: ResMut<crate::enemy::BlockDamage>,
+    mut set: ParamSet<(
+        Query<(Entity, &mut Soldier, &mut CharacterBody, &mut Position, &mut Health, &vs_core::NetId, Option<&vs_combat::Team>), Without<Enemy>>,
+        Query<(Entity, &Position, &Health, &vs_core::NetId, Option<&vs_combat::Team>, Has<Enemy>), Or<(With<Enemy>, With<vs_combat::Team>)>>,
+        Query<&mut Health>,
+    )>,
+    pillars: Query<(&crate::turrets::TurretMount, &vs_core::NetId, Option<&vs_combat::Team>)>,
     mut scratch: Local<Vec<Aabb>>,
 ) {
     let dt = time.fixed_dt;
-    for (mut s, mut body, mut position, mut health) in &mut soldiers {
+    // Everything that could be fought, as it stands now: wave enemies and units on a team.
+    let foes: Vec<Foe> = set.p1().iter().filter(|(_, _, h, ..)| !h.dead()).map(|(e, p, _, id, team, wave)| Foe { entity: e, at: p.0, id: *id, team: team.copied(), wave }).collect();
+    // Rival turrets' pillar blocks still standing, in NetId order.
+    let mut pillar_blocks: Vec<(vs_core::NetId, Option<vs_combat::Team>, vs_core::glam::IVec3)> =
+        pillars.iter().flat_map(|(m, id, team)| m.blocks.map(|b| (*id, team.copied(), b))).filter(|(.., b)| world.get(*b) != vs_voxel::BlockId::AIR).collect();
+    pillar_blocks.sort_by_key(|(id, _, b)| (*id, b.y));
+    let keep_teams: Vec<(PlayerId, vs_combat::Team, bool)> = keeps.iter().map(|(p, k)| (p, vs_combat::Team(p.0), k.destroyed())).collect();
+    // (A keep's side is its player's in a versus match; elsewhere every side is one.)
+    let versus = keeps.len() > 1;
+    let mut hits: Vec<(vs_core::NetId, vs_core::NetId, Entity, f32)> = Vec::new();
+    let mut keep_hits: Vec<(PlayerId, f32)> = Vec::new();
+    let mut digs: Vec<vs_core::glam::IVec3> = Vec::new();
+    for (me, mut s, mut body, mut position, mut health, my_id, my_team) in set.p0().iter_mut() {
+        let my_team = my_team.copied();
         s.calm = if health.hp < s.last_hp { 0.0 } else { s.calm + dt };
         if s.calm > HEAL_DELAY {
             health.hp = (health.hp + HEAL_RATE * dt).min(health.max);
@@ -178,45 +243,95 @@ fn soldier_ai(
         let center = body.aabb().center();
         // Guards fight what comes near their post; others what comes near them.
         let guard = s.guard;
-        let target = enemies
-            .iter_mut()
-            .filter(|(_, h, _)| !h.dead())
-            .filter(|(p, ..)| match guard {
-                Some(post) => Vec2::new(p.0.x - post.x, p.0.z - post.z).length() < DEFEND_RADIUS,
-                None => p.0.distance(center) < AGGRO_RANGE,
-            })
-            .map(|(p, h, id)| (p.0.distance(center), p.0, h, *id))
-            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.3.cmp(&b.3)));
+        let near = |at: Vec3| match guard {
+            Some(post) => Vec2::new(at.x - post.x, at.z - post.z).length() < DEFEND_RADIUS,
+            None => at.distance(center) < AGGRO_RANGE,
+        };
+        let rival = |team: Option<vs_combat::Team>| versus && vs_combat::is_target(my_team, false, team);
+        // The nearest wave enemy or rival unit (ties: lowest NetId), else a rival turret, else a
+        // rival keep.
+        let unit = foes
+            .iter()
+            .filter(|f| f.entity != me && (f.wave || rival(f.team)) && near(f.at))
+            .min_by(|a, b| a.at.distance(center).total_cmp(&b.at.distance(center)).then(a.id.cmp(&b.id)))
+            .map(|f| Aim::Unit(f.entity, f.at));
+        let pillar = || {
+            pillar_blocks
+                .iter()
+                .filter(|(_, team, b)| rival(*team) && near(b.as_vec3() + Vec3::splat(0.5)))
+                .min_by(|a, b| (a.2.as_vec3() + Vec3::splat(0.5)).distance(center).total_cmp(&(b.2.as_vec3() + Vec3::splat(0.5)).distance(center)))
+                .map(|(.., b)| Aim::Pillar(*b))
+        };
+        let keep = || {
+            keep_teams
+                .iter()
+                .filter(|(_, team, fallen)| !fallen && rival(Some(*team)))
+                .map(|(p, ..)| (*p, keeps[*p].distance_xz(center), keeps[*p].center()))
+                .filter(|(_, d, at)| *d < AGGRO_RANGE && near(*at) || *d < KEEP_REACH)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(p, _, at)| Aim::Keep(p, at))
+        };
+        let aim = unit.or_else(pillar).or_else(keep);
 
         let here = body.position;
         let mut wish = Vec2::ZERO;
-        s.engaged = target.is_some();
-        if let Some((dist, at, mut h, _)) = target {
-            if dist < MELEE_RANGE {
-                if s.attack_cooldown <= 0.0 {
-                    h.damage(DAMAGE);
-                    s.attack_cooldown = ATTACK_INTERVAL;
+        s.engaged = aim.is_some();
+        let ready = s.attack_cooldown <= 0.0;
+        let mut struck = false;
+        match aim {
+            Some(Aim::Unit(target, at)) => {
+                if at.distance(center) < MELEE_RANGE {
+                    if ready {
+                        let id = foes.iter().find(|f| f.entity == target).map_or(vs_core::NetId(u32::MAX), |f| f.id);
+                        hits.push((id, *my_id, target, DAMAGE));
+                        struck = true;
+                    }
+                } else {
+                    wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * SPEED;
                 }
-            } else {
-                wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * SPEED;
             }
-        } else {
-            while let Some(&wp) = s.path.first() {
-                let d = Vec2::new(wp.x - here.x, wp.z - here.z);
-                if d.length() < 0.3 || (s.path.len() > 1 && d.length() < 0.6) {
-                    s.path.remove(0);
-                    continue;
+            Some(Aim::Pillar(b)) => {
+                let at = b.as_vec3() + Vec3::splat(0.5);
+                if Vec2::new(at.x - center.x, at.z - center.z).length() < MELEE_RANGE + 0.3 {
+                    if ready {
+                        digs.push(b);
+                        struck = true;
+                    }
+                } else {
+                    wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * SPEED;
                 }
-                wish = d.normalize() * SPEED;
-                break;
             }
-            // Back to the post after a fight (straight there: fights stay close to it).
-            if let (true, Some(post)) = (s.path.is_empty(), guard) {
-                let d = Vec2::new(post.x - here.x, post.z - here.z);
-                if d.length() > 1.0 {
+            Some(Aim::Keep(p, at)) => {
+                if keeps[p].distance_xz(center) < KEEP_REACH {
+                    if ready {
+                        keep_hits.push((p, KEEP_DAMAGE));
+                        struck = true;
+                    }
+                } else {
+                    wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * SPEED;
+                }
+            }
+            None => {
+                while let Some(&wp) = s.path.first() {
+                    let d = Vec2::new(wp.x - here.x, wp.z - here.z);
+                    if d.length() < 0.3 || (s.path.len() > 1 && d.length() < 0.6) {
+                        s.path.remove(0);
+                        continue;
+                    }
                     wish = d.normalize() * SPEED;
+                    break;
+                }
+                // Back to the post after a fight (straight there: fights stay close to it).
+                if let (true, Some(post)) = (s.path.is_empty(), guard) {
+                    let d = Vec2::new(post.x - here.x, post.z - here.z);
+                    if d.length() > 1.0 {
+                        wish = d.normalize() * SPEED;
+                    }
                 }
             }
+        }
+        if struck {
+            s.attack_cooldown = ATTACK_INTERVAL;
         }
 
         // In deep water: swim slowly, floating up to the surface.
@@ -236,6 +351,30 @@ fn soldier_ai(
             body.velocity.y = JUMP_SPEED;
         }
         position.0 = body.aabb().center();
+    }
+    // Blows land after everyone has chosen, in a fixed order (target, then attacker) so every
+    // machine subtracts them the same way.
+    hits.sort_by_key(|(target, attacker, ..)| (*target, *attacker));
+    let mut healths = set.p2();
+    for (.., target, amount) in hits {
+        if let Ok(mut h) = healths.get_mut(target) {
+            h.damage(amount);
+        }
+    }
+    for (p, amount) in keep_hits {
+        let k = &mut keeps[p];
+        k.hp = (k.hp - amount).max(0.0);
+    }
+    for b in digs {
+        let def = reg.get(world.get(b));
+        if def.hardness == 0 {
+            continue;
+        }
+        damage.hit(b, PILLAR_HITS);
+        if damage.hits(b) >= def.hardness {
+            damage.clear(b);
+            world.set(b, vs_voxel::BlockId::AIR);
+        }
     }
 }
 

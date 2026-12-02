@@ -1,7 +1,8 @@
 //! Combat: health, status effects, turrets and projectiles.
 //!
 //! Works purely on [`Position`] + components defined here, so it doesn't care whether targets
-//! walk on voxels, navmeshes or anything else. Turrets fire at entities marked [`Hostile`].
+//! walk on voxels, navmeshes or anything else. Turrets fire at entities marked [`Hostile`], and
+//! at entities on another [`Team`] than their own (sides in a versus match).
 //! Modifiers compose: a turret has base damage, an optional area-of-effect radius, and any list
 //! of [`Effect`]s applied on hit.
 //!
@@ -33,6 +34,16 @@ impl Health {
 /// Turrets shoot at entities with this marker.
 #[derive(Component, Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct Hostile;
+
+/// Which side something is on. Turrets fire at anything on another team (as well as at
+/// [`Hostile`]s); a turret without a team only fires at hostiles.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Team(pub u8);
+
+/// Is something on team `them` (and `hostile` or not) a target for a shooter on team `us`?
+pub fn is_target(us: Option<Team>, hostile: bool, them: Option<Team>) -> bool {
+    hostile || matches!((us, them), (Some(a), Some(b)) if a != b)
+}
 
 /// An on-hit modifier.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -119,6 +130,8 @@ impl Turret {
 
 #[derive(Component, Debug, Clone)]
 pub struct Projectile {
+    /// The shooter's team: an area hit spares its own side.
+    pub team: Option<Team>,
     pub target: Entity,
     pub target_pos: Vec3,
     pub speed: f32,
@@ -144,32 +157,32 @@ fn tick_status(time: Res<Time>, mut q: Query<(&mut Status, &mut Health)>) {
     }
 }
 
-fn turret_fire(
-    mut commands: Commands,
-    time: Res<Time>,
-    mut turrets: Query<(&mut Turret, &Position)>,
-    hostiles: Query<(Entity, &Position, &Health, Option<&NetId>), With<Hostile>>,
-) {
-    for (mut turret, tp) in &mut turrets {
+/// What turrets and projectiles can hit: hostiles, and things on a team.
+type Targets<'w, 's> = Query<'w, 's, (Entity, &'static Position, &'static Health, Option<&'static NetId>, Has<Hostile>, Option<&'static Team>), Or<(With<Hostile>, With<Team>)>>;
+
+fn turret_fire(mut commands: Commands, time: Res<Time>, mut turrets: Query<(&mut Turret, &Position, Option<&Team>)>, targets: Targets) {
+    for (mut turret, tp, team) in &mut turrets {
+        let team = team.copied();
+        let hostiles = || targets.iter().filter(|(.., hostile, them)| is_target(team, *hostile, them.copied()));
         turret.cooldown -= time.fixed_dt;
         let range2 = turret.stats.range * turret.stats.range;
 
         // Keep the current target while it's valid, otherwise take the nearest.
         let current = turret
             .target
-            .and_then(|e| hostiles.get(e).ok())
-            .filter(|(_, p, h, _)| !h.dead() && p.0.distance_squared(tp.0) <= range2);
+            .and_then(|e| targets.get(e).ok())
+            .filter(|(.., hostile, them)| is_target(team, *hostile, them.copied()))
+            .filter(|(_, p, h, ..)| !h.dead() && p.0.distance_squared(tp.0) <= range2);
         // Nearest in range; equal distances go to the lowest NetId so every machine agrees.
         let key = |id: Option<&NetId>| id.map_or(u32::MAX, |n| n.0);
         let target = current.or_else(|| {
-            hostiles
-                .iter()
-                .filter(|(_, p, h, _)| !h.dead() && p.0.distance_squared(tp.0) <= range2)
+            hostiles()
+                .filter(|(_, p, h, ..)| !h.dead() && p.0.distance_squared(tp.0) <= range2)
                 .min_by(|a, b| a.1.0.distance_squared(tp.0).total_cmp(&b.1.0.distance_squared(tp.0)).then(key(a.3).cmp(&key(b.3))))
         });
 
         turret.target = target.map(|t| t.0);
-        let Some((entity, pos, _, _)) = target else { continue };
+        let Some((entity, pos, ..)) = target else { continue };
         turret.aim = (pos.0 - tp.0).normalize_or(turret.aim);
         if turret.cooldown > 0.0 || !turret.enabled {
             continue;
@@ -179,6 +192,7 @@ fn turret_fire(
         commands.spawn((
             Position(tp.0),
             Projectile {
+                team,
                 target: entity,
                 target_pos: pos.0,
                 speed: s.projectile_speed,
@@ -193,12 +207,12 @@ fn turret_fire(
 fn move_projectiles(
     mut commands: Commands,
     time: Res<Time>,
-    mut projectiles: Query<(Entity, &mut Projectile, &mut Position), Without<Hostile>>,
-    mut hostiles: Query<(Entity, &Position, &mut Health, Option<&mut Status>), With<Hostile>>,
+    mut projectiles: Query<(Entity, &mut Projectile, &mut Position), (Without<Hostile>, Without<Team>)>,
+    mut hostiles: Query<(Entity, &Position, &mut Health, Option<&mut Status>, Has<Hostile>, Option<&Team>), Or<(With<Hostile>, With<Team>)>>,
 ) {
     let dt = time.fixed_dt;
     for (pe, mut proj, mut pos) in &mut projectiles {
-        if let Ok((_, tp, _, _)) = hostiles.get(proj.target) {
+        if let Ok((_, tp, ..)) = hostiles.get(proj.target) {
             proj.target_pos = tp.0;
         }
         let to = proj.target_pos - pos.0;
@@ -212,7 +226,10 @@ fn move_projectiles(
         let impact = proj.target_pos;
         commands.entity(pe).despawn();
         let r2 = proj.aoe_radius * proj.aoe_radius;
-        for (e, p, mut h, status) in &mut hostiles {
+        for (e, p, mut h, status, hostile, them) in &mut hostiles {
+            if !is_target(proj.team, hostile, them.copied()) {
+                continue;
+            }
             let hit = if proj.aoe_radius > 0.0 { p.0.distance_squared(impact) <= r2 } else { e == proj.target };
             if !hit || h.dead() {
                 continue;
@@ -269,5 +286,24 @@ mod tests {
         assert!(app.world.get::<Health>(b).unwrap().hp < 3.0, "splash hits the neighbour");
         assert!(app.world.get::<Status>(b).unwrap().slowed());
         assert_eq!(app.world.get::<Health>(far).unwrap().hp, 3.0);
+    }
+
+    #[test]
+    fn a_turret_on_a_team_fires_at_rivals_and_spares_its_own_side() {
+        let mut app = App::new(60.0);
+        app.add_plugin(CombatPlugin);
+        let stats = TurretStats { range: 10.0, fire_interval: 0.3, damage: 1.0, projectile_speed: 30.0, aoe_radius: 3.0, effects: Vec::new() };
+        app.world.spawn((Turret::new(stats.clone()), Position(Vec3::ZERO), Team(0)));
+        let friend = app.world.spawn((Team(0), Position(Vec3::new(4.0, 0.0, 0.2)), Health::new(5.0))).id();
+        let rival = app.world.spawn((Team(1), Position(Vec3::new(4.0, 0.0, 0.0)), Health::new(5.0))).id();
+        // A turret with no team (single player) ignores teams altogether.
+        app.world.spawn((Turret::new(stats), Position(Vec3::new(100.0, 0.0, 0.0))));
+        let bystander = app.world.spawn((Team(1), Position(Vec3::new(104.0, 0.0, 0.0)), Health::new(5.0))).id();
+        for _ in 0..60 {
+            app.update(1.0 / 60.0);
+        }
+        assert!(app.world.get::<Health>(rival).unwrap().hp < 5.0, "the rival is shot");
+        assert_eq!(app.world.get::<Health>(friend).unwrap().hp, 5.0, "the splash spares its own side");
+        assert_eq!(app.world.get::<Health>(bystander).unwrap().hp, 5.0, "no team, no rivals");
     }
 }

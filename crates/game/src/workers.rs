@@ -880,7 +880,13 @@ pub fn order_move(world: &mut World, player: PlayerId, units: &[NetId], to: IVec
                 let target = to + OFFSETS[i % OFFSETS.len()] * (1 + i as i32 / 9);
                 let level = nav.surface_at(to).map(|s| s.y);
                 if let Some(mut soldier) = ent.get_mut::<Soldier>() {
-                    soldier.set_path(nav.find_path(pos, Goal::Near { column: target, radius: 1, level }).unwrap_or_default());
+                    // Soldiers march far (to a rival keep): a long search, and if there's no way on
+                    // foot (a river in between), straight there, swimming what's in the way.
+                    let path = nav.find_path_within(pos, Goal::Near { column: target, radius: 1, level }, crate::markets::TRIP_SEARCH).unwrap_or_else(|| {
+                        let y = nav.surface_at(target).map_or(pos.y, |s| s.y as f32);
+                        vec![Vec3::new(target.x as f32 + 0.5, y, target.y as f32 + 0.5)]
+                    });
+                    soldier.set_path(path);
                     continue;
                 }
                 let Some(mut w) = ent.get_mut::<Worker>() else { continue };

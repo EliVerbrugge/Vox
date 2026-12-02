@@ -217,3 +217,51 @@ fn when_a_keep_falls_its_attackers_go_for_the_next_nearest() {
     let (start_d, end_d) = (to(vs_core::glam::Vec3::new(k[1].base.x as f32, 0.0, k[1].base.z as f32), &k[0]), to(end, &k[0]));
     assert!(end_d < start_d - 150.0, "with it fallen, they head for player 0's keep: {start_d:.0} -> {end_d:.0} blocks from it");
 }
+
+/// Player 1 recruits soldiers and marches them to player 0's keep. In a last-keep-standing match
+/// they fight player 0's workers and batter the keep; in co-op they leave it alone.
+fn raid(mode: vs_game::maps::MatchMode) -> (App, f32) {
+    let mut app = vs_game::build_app_with(&GameConfig { players: 2, world: WorldSettings::for_players(2), creative: true, mode, ..Default::default() });
+    run(&mut app, 0.5);
+    for r in [vs_game::resources::IRON, vs_game::resources::FOOD] {
+        vs_game::storage::add_to_keep_of(&mut app.world, PlayerId(1), r, 400);
+    }
+    for _ in 0..4 {
+        send_as(&mut app, 1, PlayerCommand::RecruitSoldier);
+    }
+    run(&mut app, 5.0);
+    let soldiers: Vec<NetId> = {
+        let mut q = app.world.query_filtered::<(&NetId, &Owner), bevy_ecs::query::With<vs_game::military::Soldier>>();
+        q.iter(&app.world).filter(|(_, o)| o.0 == PlayerId(1)).map(|(n, _)| *n).collect()
+    };
+    assert_eq!(soldiers.len(), 4, "recruited");
+    // (They'd march there; here they start close, so the test doesn't depend on the map between.)
+    let k0 = keeps(&app)[0].clone();
+    let near = IVec2::new(k0.base.x + k0.half + 6, k0.base.z);
+    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(near).unwrap().as_vec3() + vs_core::glam::Vec3::new(0.5, 0.05, 0.5);
+    {
+        let mut q = app.world.query_filtered::<(&mut vs_physics::CharacterBody, &Owner), bevy_ecs::query::With<vs_game::military::Soldier>>();
+        for (mut b, o) in q.iter_mut(&mut app.world) {
+            if o.0 == PlayerId(1) {
+                b.position = ground;
+            }
+        }
+    }
+    send_as(&mut app, 1, PlayerCommand::MoveUnits { units: soldiers, to: IVec2::new(k0.base.x + k0.half + 2, k0.base.z) });
+    run(&mut app, 30.0);
+    let hp = keeps(&app)[0].hp;
+    (app, hp)
+}
+
+#[test]
+fn in_a_versus_match_soldiers_attack_a_rival_keep() {
+    let (app, hp) = raid(vs_game::maps::MatchMode::LastKeepStanding);
+    let k = &keeps(&app)[0];
+    assert!(hp < k.max_hp, "the rival keep took damage: {hp} / {}", k.max_hp);
+}
+
+#[test]
+fn in_co_op_soldiers_leave_an_ally_alone() {
+    let (app, hp) = raid(vs_game::maps::MatchMode::Coop { waves: 10 });
+    assert_eq!(hp, keeps(&app)[0].max_hp, "an ally's keep is untouched");
+}
