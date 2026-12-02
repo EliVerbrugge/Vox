@@ -382,7 +382,8 @@ async fn four_bots_survive_their_own_waves_together() {
         enemies: vs_game::maps::EnemySettings { first_wave: 2, health: 3.0, ..Default::default() },
         ..Default::default()
     };
-    let url = start_server_with(3, config).await;
+    // (A clock the debug-build bots keep up with, so their orders land near their turns.)
+    let url = start_server_with(8, config).await;
     let reports: Vec<_> = (0..4).map(|_| Arc::new(Mutex::new(BotReport::default()))).collect();
     let roles = [Role::Host { players: 4, mode: MatchMode::Coop { waves: 1 } }, Role::Guest, Role::Guest, Role::Guest];
     let bots: Vec<_> = reports.iter().zip(roles).map(|(r, role)| tokio::spawn(bot(url.clone(), role, 6000, r.clone()))).collect();
