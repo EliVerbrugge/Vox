@@ -375,6 +375,8 @@ pub enum FromSim {
     Rejoin(Option<(String, String)>),
     /// A chat line from the server: who, their player number in a match, what they said.
     Chat(String, Option<u8>, String),
+    /// The multiplayer match ended (the host brought everyone back to the lobby).
+    BackToLobby,
     Failed(String),
     /// How the worker is doing, averaged over the last second: ms per tick simulating and
     /// capturing frames, and KB of frame data sent per tick.

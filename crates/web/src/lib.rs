@@ -44,6 +44,8 @@ struct State {
     trade_with: Option<u8>,
     /// Tried to rejoin a match from before a reload (once per page).
     rejoin_tried: bool,
+    /// Out of the match (or it's over) but watching on: the game-over screen stays away.
+    watching: bool,
     last_gameover: String,
     last_jobs: String,
     last_materials: String,
@@ -364,6 +366,7 @@ impl State {
                 self.send_lobby(ClientMsg::LeaveLobby)
             }
             "start" => self.send_lobby(ClientMsg::StartGame),
+            "end" => self.send_lobby(ClientMsg::EndMatch),
             "back" => set_search(""),
             _ => {}
         }
@@ -407,6 +410,17 @@ impl State {
         }
     }
 
+    /// The host ended the match: out of the game, into the lobby room again.
+    fn back_to_lobby(&mut self) {
+        self.mp_started = false;
+        self.watching = false;
+        if let Some(el) = element("gameover") {
+            let _ = el.style().set_property("display", "none");
+        }
+        let ui = self.lobby_ui.clone();
+        self.apply_lobby(ui);
+    }
+
     /// The server wouldn't let us back into the match: on to the lobbies as usual.
     fn rejoin_failed(&mut self) {
         self.mp_waiting = false;
@@ -428,6 +442,7 @@ impl State {
         let mut parts = action.split(':');
         match (parts.next(), parts.next(), parts.next().and_then(|n| n.parse::<usize>().ok())) {
             (Some("main-menu"), ..) => self.show(menus::Screen::Main),
+            (Some("gameover"), Some("watch"), _) => self.watching = true,
             (Some("save-game"), ..) => self.save_game(),
             // Multiplayer is a page of its own (reload with ?mode=mp): it connects to the server
             // and the lobby screens take over.
@@ -732,6 +747,7 @@ async fn run() -> Result<(), String> {
         last_offers: String::new(),
         trade_with: None,
         rejoin_tried: false,
+        watching: false,
         last_gameover: String::new(),
         last_jobs: String::new(),
         last_materials: String::new(),
@@ -903,7 +919,12 @@ fn frame(s: &mut State) {
     // Game over screen.
     let game_over = s.app.world.resource::<HudState>().game_over.clone();
     if let Some(el) = element("gameover") {
-        let _ = el.style().set_property("display", if game_over.is_some() && !s.in_menu() { "flex" } else { "none" });
+        let _ = el.style().set_property("display", if game_over.is_some() && !s.in_menu() && !s.watching { "flex" } else { "none" });
+    }
+    // In a match only the host can bring everyone back to the lobby.
+    if let Some(b) = element("go-lobby") {
+        let host = s.lobby_ui.lobby.as_ref().is_some_and(|l| l.you == 0);
+        let _ = b.style().set_property("display", if host { "block" } else { "none" });
     }
     if let Some(rows) = game_over {
         let won = vs_game::players::mine::<vs_game::stats::GameStats>(&s.app.world).won;
@@ -1729,6 +1750,17 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         })?;
     }
 
+    // Lobby: the host's map, difficulty and creative choices.
+    if let Some(settings) = document.get_element_by_id("room-settings") {
+        let s = state.clone();
+        listen(settings.as_ref(), "change", move |_: web_sys::Event| {
+            let pick = |id: &str| element(id).and_then(|e| e.dyn_into::<web_sys::HtmlSelectElement>().ok()).and_then(|s| s.value().parse::<u8>().ok()).unwrap_or(0);
+            let creative = element("room-creative").and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()).is_some_and(|i| i.checked());
+            let msg = vs_net_protocol::ClientMsg::LobbySettings { map: pick("room-map"), difficulty: pick("room-difficulty"), creative };
+            with_state(&s, |st| st.send_lobby(msg));
+        })?;
+    }
+
     // Chat: Enter sends the line, Esc leaves the box.
     if let Some(input) = document.get_element_by_id("chat-input") {
         let s = state.clone();
@@ -2115,6 +2147,7 @@ fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
                     }
                 }
                 net::NetEvent::Chat(from, player, text) => add_chat(&from, player, &text),
+                net::NetEvent::BackToLobby => s.back_to_lobby(),
             }
         }
     }
@@ -2179,6 +2212,7 @@ fn sim_frame(s: &mut State, dt: f32) {
                 }
             }
             FromSim::Chat(from, player, text) => add_chat(&from, player, &text),
+            FromSim::BackToLobby => s.back_to_lobby(),
             FromSim::Rejoin(r) => {
                 let failed = r.is_none();
                 store_rejoin(r);

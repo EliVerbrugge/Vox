@@ -115,9 +115,13 @@
       <div class="screen-panel wide">
         <h2 id="gameover-title">The keep has fallen</h2>
         <table id="gameover-stats"></table>
-        <div class="stack">
+        <div class="stack sp-only">
           <button data-menu="restart-yes" class="primary">Play again</button>
           <button data-ui="main-menu">Main menu</button>
+        </div>
+        <div class="stack mp-only">
+          <button id="go-lobby" data-ui="lobby:end" class="primary">Back to the lobby (rematch)</button>
+          <button data-ui="gameover:watch">Keep watching</button>
         </div>
       </div>
     </div>
@@ -202,6 +206,7 @@
         <p class="tagline">Code <b id="room-code" class="code"></b></p>
         <p id="room-meta" class="hint"></p>
         <div id="room-members" class="lobby-list"></div>
+        <div id="room-settings" class="lobby-form"></div>
         <p id="room-wait" class="hint"></p>
         <p id="room-notice" class="notice"></p>
         <div class="stack">

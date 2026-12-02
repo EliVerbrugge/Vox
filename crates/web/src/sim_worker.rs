@@ -132,6 +132,11 @@ impl Worker {
                     }
                     NetEvent::Rejoin(r) => self.post(&FromSim::Rejoin(r)),
                     NetEvent::Chat(from, player, text) => self.post(&FromSim::Chat(from, player, text)),
+                    NetEvent::BackToLobby => {
+                        // No game to run until the next one starts.
+                        self.core.app = None;
+                        self.post(&FromSim::BackToLobby);
+                    }
                 }
             }
         }

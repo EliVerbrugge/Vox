@@ -47,6 +47,8 @@ pub enum NetEvent {
     Rejoin(Option<(String, String)>),
     /// A chat line: who said it (and their player number in a match), and what.
     Chat(String, Option<u8>, String),
+    /// The host ended the match: back to the lobby.
+    BackToLobby,
 }
 
 /// How long to wait between reconnection attempts (ms).
@@ -166,6 +168,15 @@ impl NetSession {
                 self.status = format!("Out of sync with the other players at tick {tick}: catching up…");
             }
             ServerMsg::Chat { from, player, text } => events.push(NetEvent::Chat(from, player, text)),
+            ServerMsg::BackToLobby => {
+                self.started = false;
+                self.lock = Lockstep::default();
+                self.desynced = false;
+                *self.rejoin.borrow_mut() = None;
+                self.status = "Back in the lobby".into();
+                events.push(NetEvent::Rejoin(None));
+                events.push(NetEvent::BackToLobby);
+            }
             ServerMsg::Refused(why) => self.status = format!("The server refused: {why}"),
             ServerMsg::Lobbies(_) | ServerMsg::Lobby(_) | ServerMsg::Left | ServerMsg::Notice(_) => {}
         }

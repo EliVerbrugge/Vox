@@ -455,6 +455,30 @@ pub fn render_lobby(doc: &Document, ui: &vs_net_protocol::LobbyUi) {
         list.set_inner_html(&members);
     }
     let host = lobby.you == 0;
+    // The host picks the map, difficulty and whether enemies come; the others see the choice.
+    let maps = vs_game::maps::presets();
+    let levels = vs_game::maps::EnemySettings::presets();
+    let (map, level) = (lobby.map.unwrap_or(0) as usize, lobby.difficulty.unwrap_or(1) as usize);
+    let settings = if host {
+        let map_options: String = maps.iter().enumerate().map(|(i, p)| format!(r#"<option value="{i}"{}>{}</option>"#, if i == map { " selected" } else { "" }, escape(p.name))).collect();
+        let level_options: String = levels.iter().enumerate().map(|(i, (name, _))| format!(r#"<option value="{i}"{}>{}</option>"#, if i == level { " selected" } else { "" }, escape(name))).collect();
+        format!(
+            r#"<select id="room-map" title="Map">{map_options}</select><select id="room-difficulty" title="How tough the waves are">{level_options}</select><label class="check"><input type="checkbox" id="room-creative"{}> No enemies</label>"#,
+            if lobby.creative { " checked" } else { "" }
+        )
+    } else {
+        format!(
+            r#"<span class="hint">{} · {}{}</span>"#,
+            escape(maps.get(map).map_or("", |p| p.name)),
+            escape(levels.get(level).map_or("", |l| l.0)),
+            if lobby.creative { " · no enemies" } else { "" }
+        )
+    };
+    if let Some(el) = el(doc, "room-settings")
+        && el.inner_html() != settings
+    {
+        el.set_inner_html(&settings);
+    }
     let enough = lobby.players.len() >= lobby.min_to_start as usize;
     if let Some(b) = el(doc, "room-start") {
         let _ = b.style().set_property("display", if host { "block" } else { "none" });

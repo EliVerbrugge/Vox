@@ -68,6 +68,10 @@ pub struct Room {
     desync_resyncs: u32,
     /// Most turns kept in `log` (how far back a snapshot can be caught up from).
     pub log_cap: usize,
+    /// The host's choices: map preset, difficulty preset (`None`: the server's), no enemies.
+    map: Option<u8>,
+    difficulty: Option<u8>,
+    creative: bool,
 }
 
 pub type TurnLog = vs_net_protocol::Turns;
@@ -105,6 +109,9 @@ impl Room {
             // Four hours of turns at 66 ms; a match that runs longer without anyone catching up
             // drops the oldest (and can no longer be caught up from before them).
             log_cap: 4 * 3600 * 1000 / vs_net_protocol::TURN_MS as usize,
+            map: None,
+            difficulty: None,
+            creative: base.creative,
         }
     }
 
@@ -141,6 +148,9 @@ impl Room {
             players: self.members.iter().map(|m| m.name.clone()).collect(),
             you: you as u8,
             teams: self.members.iter().map(|m| m.team).collect(),
+            map: self.map,
+            difficulty: self.difficulty,
+            creative: self.creative,
             min_to_start: min_players(self.config.mode),
         }
     }
@@ -183,6 +193,48 @@ impl Room {
             self.members.retain(|m| m.conn != conn);
             if self.members.is_empty() { Vec::new() } else { self.announce() }
         }
+    }
+
+    /// The host picks the map, difficulty and whether enemies come (before the start).
+    pub fn settings(&mut self, conn: ConnId, map: u8, difficulty: u8, creative: bool) -> Result<Vec<Out>, String> {
+        if self.started {
+            return Err("the game has already started".into());
+        }
+        if self.members.first().map(|m| m.conn) != Some(conn) {
+            return Err("only the host picks the map".into());
+        }
+        self.map = Some(map.min(vs_game::maps::presets().len().saturating_sub(1) as u8));
+        self.difficulty = Some(difficulty.min(vs_game::maps::EnemySettings::presets().len().saturating_sub(1) as u8));
+        self.creative = creative;
+        Ok(self.announce())
+    }
+
+    /// The host ends the match: everyone still here is back in the lobby, ready for another.
+    pub fn end_match(&mut self, conn: ConnId) -> Result<Vec<Out>, String> {
+        if !self.started {
+            return Err("there's no match to end".into());
+        }
+        // (The host is the first player still here.)
+        if self.members.iter().find(|m| m.present).map(|m| m.conn) != Some(conn) {
+            return Err("only the host can end the match".into());
+        }
+        self.members.retain(|m| m.present);
+        for m in &mut self.members {
+            m.token.clear();
+            m.catching_up = false;
+        }
+        self.started = false;
+        self.turn = 0;
+        self.pending.clear();
+        self.hashes.clear();
+        self.agreed = 0;
+        self.log.clear();
+        self.snapshot_from = None;
+        self.desync_resyncs = 0;
+        log::info!("{}: back to the lobby", self.code);
+        let mut out = vec![Out { to: self.conns(), msg: ServerMsg::BackToLobby }];
+        out.extend(self.announce());
+        Ok(out)
     }
 
     /// A player picks their team before the start (everyone hears).
@@ -233,6 +285,17 @@ impl Room {
         // A keep each: the map (unless the server was given one) grows with the players.
         let mut config = self.config.clone();
         config.players = players;
+        // The host's map and difficulty.
+        if let Some(p) = self.map.and_then(|m| vs_game::maps::presets().into_iter().nth(m as usize)) {
+            config.map = match p.map {
+                vs_game::maps::MapChoice::RiverValley => vs_game::maps::MapWire::RiverValley,
+                vs_game::maps::MapChoice::Painted(m) => vs_game::maps::MapWire::Painted(m.to_digits()),
+            };
+        }
+        if let Some((_, e)) = self.difficulty.and_then(|d| vs_game::maps::EnemySettings::presets().get(d as usize).copied()) {
+            config.enemies = e;
+        }
+        config.creative = self.creative;
         if config.world == vs_game::maps::WorldSettings::default() {
             config.world = vs_game::maps::WorldSettings::for_players(players);
         }
@@ -241,7 +304,6 @@ impl Room {
         for m in &mut self.members {
             m.token = token();
         }
-        self.config = config.clone();
         let mut out: Vec<Out> = self
             .members
             .iter()
@@ -586,6 +648,34 @@ mod tests {
         let seats = seats(&room.start(1, &mut tokens()).unwrap());
         assert_eq!(seats[0].2.teams, vec![1, 1, vs_net_protocol::MAX_TEAMS], "the match gets the teams");
         assert!(room.set_team(1, 2).is_err(), "not after the start");
+    }
+
+    #[test]
+    fn the_host_picks_the_map_and_difficulty_and_can_bring_everyone_back_for_a_rematch() {
+        let mut room = room(3, MatchMode::Coop { waves: 5 });
+        room.join(2, "Bea").unwrap();
+        room.join(3, "Cy").unwrap();
+        assert!(room.settings(2, 1, 2, true).is_err(), "only the host");
+        room.settings(1, 1, 2, true).unwrap();
+        let seats = seats(&room.start(1, &mut tokens()).unwrap());
+        let config = seats[0].2.to_config().unwrap();
+        assert!(matches!(config.map, vs_game::maps::MapChoice::Painted(_)), "the second preset is a painted map");
+        assert_eq!((config.enemies, config.creative), (vs_game::maps::EnemySettings::presets()[2].1, true));
+        for _ in 0..5 {
+            room.next_turn();
+        }
+        // Cy has gone; the host ends the match and the other two are back in the lobby.
+        room.leave(3);
+        assert!(room.end_match(2).is_err(), "only the host");
+        let out = room.end_match(1).unwrap();
+        assert!(out.iter().any(|o| matches!(o.msg, ServerMsg::BackToLobby) && o.to == vec![1, 2]));
+        assert!(out.iter().any(|o| matches!(&o.msg, ServerMsg::Lobby(v) if v.players.len() == 2)), "{out:?}");
+        assert!(room.next_turn().is_none(), "no turns in the lobby");
+        // Another match starts from turn 0.
+        let again = self::seats(&room.start(1, &mut tokens()).unwrap());
+        assert_eq!(again.len(), 2);
+        let Some(Out { msg: ServerMsg::Turn { n, .. }, .. }) = room.next_turn() else { panic!() };
+        assert_eq!(n, 0);
     }
 
     #[test]

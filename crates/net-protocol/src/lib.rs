@@ -24,7 +24,7 @@ use vs_game::commands::{CommandQueue, PlayerCommand};
 use vs_game::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -69,6 +69,11 @@ pub enum ClientMsg {
     StartGame,
     /// In the lobby: play on this team (1 and up) in a last-keep-standing match, or alone (0).
     SetTeam(u8),
+    /// The host picks the map (`vs_game::maps::presets` index), difficulty
+    /// (`EnemySettings::presets` index) and whether enemies come at all.
+    LobbySettings { map: u8, difficulty: u8, creative: bool },
+    /// The host ends the match and brings everyone still here back to the lobby (a rematch).
+    EndMatch,
     /// Commands the player issued; the server puts them in its next turn.
     Commands(Vec<PlayerCommand>),
     /// The simulation's state hash after `tick`.
@@ -111,6 +116,13 @@ pub struct LobbyView {
     /// Each player's team (0: alone), as in `players`.
     #[serde(default)]
     pub teams: Vec<u8>,
+    /// The host's choices: map preset, difficulty preset (`None`: the server's), no enemies.
+    #[serde(default)]
+    pub map: Option<u8>,
+    #[serde(default)]
+    pub difficulty: Option<u8>,
+    #[serde(default)]
+    pub creative: bool,
     /// The match can start with this many players.
     pub min_to_start: u8,
 }
@@ -169,6 +181,8 @@ pub enum ServerMsg {
     Presence(Vec<bool>),
     /// Someone in the lobby or match said something. `player`: their number once the match runs.
     Chat { from: String, player: Option<PlayerId>, text: String },
+    /// The host ended the match: leave the game for the lobby (a [`ServerMsg::Lobby`] follows).
+    BackToLobby,
     /// [`ClientMsg::Rejoin`] didn't work (the match is over, or the token is wrong): forget it.
     RejoinFailed(String),
     /// Run these commands, then `turn_ticks` ticks. Turns arrive in order, starting at 0.
