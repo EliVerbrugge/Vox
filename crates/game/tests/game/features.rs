@@ -1238,9 +1238,16 @@ fn the_enemy_field_stays_exact_as_the_world_is_edited() {
             }
         }
         app.run_tick();
-        // (A change too big to repair is worked out again over the next ticks.)
+        // (A change too big to repair is worked out again over the next ticks, on the live
+        // graph: keep editing for a while as it runs, then let it settle.)
         let mut waited = 0;
-        while app.world.resource::<Navigation>().check_enemy_field() == Err("being worked out again".into()) && waited < 2000 {
+        while app.world.resource::<Navigation>().check_enemy_field() == Err("being worked out again".into()) && waited < 4000 {
+            if waited < 40 && waited % 4 == 0 {
+                let c = IVec2::new(rand(240) - 120, rand(240) - 120);
+                let y = app.world.resource::<Navigation>().surface_at(c).map_or(20, |s| s.y);
+                let (p, solid) = if rand(2) == 0 { (IVec3::new(c.x, y - 1, c.y), false) } else { (IVec3::new(c.x, y, c.y), true) };
+                app.world.resource_mut::<vs_voxel::VoxelWorld>().set(p, if solid { stone } else { vs_voxel::BlockId::AIR });
+            }
             app.run_tick();
             waited += 1;
         }

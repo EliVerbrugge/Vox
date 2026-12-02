@@ -259,29 +259,6 @@ impl VoxelNavGraph {
         splices
     }
 
-    /// Each node of `old` (an earlier copy of this graph, same area) in this one: the node in the
-    /// same column at the same height, or `NO_NODE`. One pass however much changed between.
-    pub fn node_map_from(&self, old: &VoxelNavGraph) -> Vec<NodeId> {
-        let mut map = vec![vs_nav::NO_NODE; old.nodes.len()];
-        let cols = self.col_start.len().min(old.col_start.len()).saturating_sub(1);
-        for i in 0..cols {
-            let (o, n) = (old.column_nodes(i), self.column_nodes(i));
-            if o.len() == n.len() && old.nodes[o.start as usize..o.end as usize].iter().zip(&self.nodes[n.start as usize..n.end as usize]).all(|(a, b)| a.y == b.y) {
-                for (k, id) in o.enumerate() {
-                    map[id as usize] = n.start + k as u32;
-                }
-            } else {
-                for id in o {
-                    let y = old.nodes[id as usize].y;
-                    if let Some(m) = n.clone().find(|&m| self.nodes[m as usize].y == y) {
-                        map[id as usize] = m;
-                    }
-                }
-            }
-        }
-        map
-    }
-
     /// Every node in the columns round `column` (world x, z) and in it: the nodes whose edges
     /// may change when that column changes (a flow field repairs from these).
     pub fn nodes_around(&self, column: IVec2, out: &mut Vec<NodeId>) {

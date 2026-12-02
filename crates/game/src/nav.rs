@@ -215,13 +215,9 @@ pub(crate) struct LiveField {
 
 /// A field being worked out from scratch on a snapshot of the graph.
 struct PendingField {
-    graph: VoxelNavGraph,
     job: FlowFieldJob,
     goals: Vec<NodeId>,
-    /// How the live graph was renumbered since the snapshot, in order, and what changed.
-    renumbered: Vec<Vec<Splice>>,
-    /// Some edit since the snapshot changed how many surfaces a column has (node ids moved).
-    moved: bool,
+    /// Columns changed while it ran (repaired once it's done).
     dirty: BTreeSet<(i32, i32)>,
 }
 
@@ -251,8 +247,10 @@ impl LiveField {
             self.dirty.extend(columns.iter().map(|c| (c.x, c.y)));
         }
         if let Some(p) = &mut self.pending {
-            p.renumbered.push(splices.to_vec());
-            p.moved |= splices.iter().any(|s| s.old_len != s.new_len);
+            // It works on the live graph: it follows the renumbering, and what changed is
+            // repaired once it's done.
+            p.job.renumber(splices);
+            p.goals = p.goals.iter().filter_map(|&g| vs_nav::renumbered(splices, g)).collect();
             p.dirty.extend(columns.iter().map(|c| (c.x, c.y)));
         }
     }
@@ -275,7 +273,7 @@ impl LiveField {
             && !p.job.is_done()
         {
             let _t = vs_core::profile::scope("field: rebuild slice");
-            p.job.step(&self.kind.view(&p.graph), work);
+            p.job.step(&self.kind.view(graph), work);
             // (Finishing waits for the next tick; edits made meanwhile are caught up then.)
             if !p.job.is_done() || work != usize::MAX {
                 return;
@@ -287,17 +285,10 @@ impl LiveField {
             self.rest = FIELD_REBUILD_REST;
             self.ready = true;
             self.orphans.clear();
-            // Catch up with the edits made while it was being worked out: in one pass from the
-            // snapshot to the graph as it is now, however many there were. (No node moved: the
-            // ids still hold, and what changed is repaired next tick.)
-            if !p.moved {
-                self.field = p.job.finish();
-                self.goals = p.goals;
-            } else {
-                let map = graph.node_map_from(&p.graph);
-                (self.field, self.orphans) = p.job.finish_remapped(&map, graph.node_count());
-                self.goals = p.goals.iter().filter_map(|&g| map.get(g as usize).copied().filter(|&m| m != vs_nav::NO_NODE)).collect();
-            }
+            // It followed the live graph as it went: what changed meanwhile is repaired next tick.
+            self.orphans = p.job.orphans().to_vec();
+            self.field = p.job.finish();
+            self.goals = p.goals;
             self.dirty.extend(p.dirty);
             if work != usize::MAX {
                 return;
@@ -337,9 +328,9 @@ impl LiveField {
         // (The snapshot has every edit so far.)
         self.dirty.clear();
         self.orphans.clear();
-        let snapshot = graph.clone();
-        let job = FlowFieldJob::new(&self.kind.view(&snapshot), &goals);
-        self.pending = Some(PendingField { graph: snapshot, job, goals, renumbered: Vec::new(), moved: false, dirty: BTreeSet::new() });
+        // (On the live graph: no snapshot to copy.)
+        let job = FlowFieldJob::new(&self.kind.view(graph), &goals);
+        self.pending = Some(PendingField { job, goals, dirty: BTreeSet::new() });
     }
 
     /// Finish now if there's no field to follow yet.

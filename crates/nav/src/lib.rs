@@ -48,6 +48,43 @@ pub struct Splice {
     pub new_len: u32,
 }
 
+/// Maps old node ids to new ones after `splices`, fast for ids that come near each other (a
+/// node's next step is nearly always a neighbour): it tries the stretch between splices the
+/// last id was in before searching.
+struct Renumberer {
+    /// Old ids from one splice's end to the next one's start, and how far they moved.
+    gaps: Vec<(u32, u32, i64)>,
+    last: usize,
+}
+
+impl Renumberer {
+    fn new(splices: &[Splice]) -> Self {
+        let mut gaps = Vec::with_capacity(splices.len() + 1);
+        let (mut from, mut shift) = (0u32, 0i64);
+        for sp in splices {
+            gaps.push((from, sp.start, shift));
+            shift += sp.new_len as i64 - sp.old_len as i64;
+            from = sp.start + sp.old_len;
+        }
+        gaps.push((from, u32::MAX, shift));
+        Self { gaps, last: 0 }
+    }
+
+    /// Where old id `n` is now (`None`: replaced).
+    fn map(&mut self, n: NodeId) -> Option<NodeId> {
+        let (lo, hi, sh) = self.gaps[self.last];
+        if (lo..hi).contains(&n) {
+            return Some((n as i64 + sh) as NodeId);
+        }
+        let k = self.gaps.partition_point(|g| g.1 <= n);
+        let &(lo, _, sh) = self.gaps.get(k)?;
+        (lo <= n).then(|| {
+            self.last = k;
+            (n as i64 + sh) as NodeId
+        })
+    }
+}
+
 /// Move each run (old start, old end, shift) of `v` by its shift, in place. The runs are in
 /// order and keep it, so those moving left go first (left to right), then those moving right
 /// (right to left): nothing is overwritten before it has moved. `v` must already be long
@@ -174,39 +211,19 @@ impl FlowField {
             }
         }
         let next = &mut self.next;
-        // Next steps, in old ids, to new ones. A next step is nearly always a neighbour, between
-        // the same two splices as the node itself, so shifted the same: try that first (the
-        // binary search over every splice only when it isn't).
-        // `gaps[k]`: old ids from splices[k-1]'s end to splices[k]'s start, and their shift.
-        let mut gaps: Vec<(u32, u32, i64)> = Vec::with_capacity(splices.len() + 1);
-        let (mut from, mut shift) = (0u32, 0i64);
-        for sp in splices {
-            gaps.push((from, sp.start, shift));
-            shift += sp.new_len as i64 - sp.old_len as i64;
-            from = sp.start + sp.old_len;
-        }
-        gaps.push((from, u32::MAX, shift));
-        let mut k = 0;
+        // Next steps, in old ids, to new ones.
+        let mut ids = Renumberer::new(splices);
         for (i, n) in next.iter_mut().enumerate() {
             if *n == NO_NODE {
                 continue;
             }
-            // The gap (in new ids) this node is in: walk forward, nodes come in order.
-            while k + 1 < gaps.len() && (i as i64) >= gaps[k + 1].0 as i64 + gaps[k + 1].2 {
-                k += 1;
-            }
-            let (lo, hi, sh) = gaps[k];
-            *n = if (lo..hi).contains(n) {
-                (*n as i64 + sh) as NodeId
-            } else {
-                match renumbered(splices, *n) {
-                    Some(m) => m,
-                    None => {
-                        orphans.push(i as NodeId);
-                        NO_NODE
-                    }
+            match ids.map(*n) {
+                Some(m) => *n = m,
+                None => {
+                    orphans.push(i as NodeId);
+                    *n = NO_NODE;
                 }
-            };
+            }
         }
         orphans
     }
@@ -354,7 +371,9 @@ impl FlowField {
 ///
 /// [`step`](Self::step) does a fixed amount of work (counted in nodes, never in wall-clock
 /// time), so the same graph and budgets give the same result after the same number of steps on
-/// every machine. The graph must not change between steps.
+/// every machine. The graph may change between steps, as long as the job is told
+/// ([`FlowFieldJob::renumber`]) and whatever changed is repaired once it's done
+/// ([`FlowField::repair`] from the nodes round the changes and [`FlowFieldJob::orphans`]).
 ///
 /// It's Dijkstra outward from the goals, asking each node reached for its incoming edges
 /// ([`NavGraph::predecessors`]) rather than first gathering and sorting every edge of the graph
@@ -366,6 +385,8 @@ pub struct FlowFieldJob {
     heap: RadixHeap,
     buf: Vec<(NodeId, f32)>,
     done: bool,
+    /// Nodes whose next step was renumbered away while it ran (current ids): repair them.
+    orphans: Vec<NodeId>,
 }
 
 /// Work units per node taken from the queue (asking it for its incoming edges is most of it).
@@ -380,7 +401,7 @@ impl FlowFieldJob {
             best[g as usize].0 = 0.0;
             heap.push(Entry { cost: 0.0, node: g });
         }
-        Self { best, heap, buf: Vec::new(), done: false }
+        Self { best, heap, buf: Vec::new(), done: false, orphans: Vec::new() }
     }
 
     /// Do up to `budget` units of work (roughly: nodes expanded). Returns true once the field is
@@ -393,7 +414,9 @@ impl FlowFieldJob {
                 break;
             };
             left = left.saturating_sub(UNITS_PER_POP);
-            if cost > self.best[node as usize].0 {
+            // (Not the node's value any more: a better one came along, or it was thrown away
+            // when the graph changed.)
+            if cost != self.best[node as usize].0 {
                 continue;
             }
             self.buf.clear();
@@ -414,6 +437,77 @@ impl FlowFieldJob {
         self.done
     }
 
+    /// The graph's nodes were renumbered by `splices` (sorted, not overlapping, old ids)
+    /// while this ran: follow them. Replaced nodes start over with no value (they're round
+    /// a change, to be repaired); nodes whose next step was replaced lose their value too (see
+    /// [`FlowFieldJob::orphans`]).
+    pub fn renumber(&mut self, splices: &[Splice]) {
+        if splices.is_empty() {
+            return;
+        }
+        // The usual edit keeps every column's node count: the changed nodes start over.
+        if splices.iter().all(|s| s.old_len == s.new_len) {
+            for s in splices {
+                for i in s.start..s.start + s.new_len {
+                    self.best[i as usize] = (f32::INFINITY, NO_NODE);
+                }
+            }
+            return;
+        }
+        let old_len = self.best.len();
+        let grow: i64 = splices.iter().map(|s| s.new_len as i64 - s.old_len as i64).sum();
+        let new_len = (old_len as i64 + grow) as usize;
+        let mut runs: Vec<(usize, usize, i64)> = Vec::with_capacity(splices.len() + 1);
+        let mut fresh: Vec<(usize, usize)> = Vec::with_capacity(splices.len());
+        let (mut from, mut shift) = (0usize, 0i64);
+        for sp in splices {
+            runs.push((from, sp.start as usize, shift));
+            fresh.push(((sp.start as i64 + shift) as usize, sp.new_len as usize));
+            shift += sp.new_len as i64 - sp.old_len as i64;
+            from = (sp.start + sp.old_len) as usize;
+        }
+        runs.push((from, old_len, shift));
+        if new_len > old_len {
+            self.best.resize(new_len, (f32::INFINITY, NO_NODE));
+        }
+        shift_runs(&mut self.best, &runs);
+        self.best.truncate(new_len);
+        for &(at, n) in &fresh {
+            for b in &mut self.best[at..at + n] {
+                *b = (f32::INFINITY, NO_NODE);
+            }
+        }
+        // Next steps to new ids (a next step is nearly always a neighbour: same shift).
+        let mut ids = Renumberer::new(splices);
+        for (i, b) in self.best.iter_mut().enumerate() {
+            if b.1 == NO_NODE {
+                continue;
+            }
+            match ids.map(b.1) {
+                Some(m) => b.1 = m,
+                None => {
+                    *b = (f32::INFINITY, NO_NODE);
+                    self.orphans.push(i as NodeId);
+                }
+            }
+        }
+        self.orphans.retain_mut(|n| match renumbered(splices, *n) {
+            Some(m) => {
+                *n = m;
+                true
+            }
+            None => false,
+        });
+        self.orphans.sort_unstable();
+        self.orphans.dedup();
+        self.heap.renumber(splices);
+    }
+
+    /// Nodes that lost their value when the graph changed while this ran (current ids).
+    pub fn orphans(&self) -> &[NodeId] {
+        &self.orphans
+    }
+
     /// The search is over: [`finish`](Self::finish) it.
     pub fn is_done(&self) -> bool {
         self.done
@@ -422,30 +516,6 @@ impl FlowFieldJob {
     /// Which phase it's in (for measuring): "search" or "done".
     pub fn phase(&self) -> &'static str {
         if self.done { "done" } else { "search" }
-    }
-
-    /// The finished field, for a graph whose nodes were renumbered since (`map`: each node's new
-    /// id, or [`NO_NODE`]; the graph now has `len` nodes), in one pass. Also the nodes that lost
-    /// their next step (repair them, with the nodes round whatever changed: nodes new since have
-    /// no value yet).
-    pub fn finish_remapped(self, map: &[NodeId], len: usize) -> (FlowField, Vec<NodeId>) {
-        debug_assert!(self.done);
-        let (mut distance, mut next) = (vec![f32::INFINITY; len], vec![NO_NODE; len]);
-        let mut orphans = Vec::new();
-        for (old, &(d, n)) in self.best.iter().enumerate() {
-            let Some(&new) = map.get(old) else { break };
-            if new == NO_NODE {
-                continue;
-            }
-            if n == NO_NODE {
-                distance[new as usize] = d;
-            } else if let Some(m) = map.get(n as usize).copied().filter(|&m| m != NO_NODE) {
-                (distance[new as usize], next[new as usize]) = (d, m);
-            } else {
-                orphans.push(new);
-            }
-        }
-        (FlowField { distance, next }, orphans)
     }
 
     /// The finished field. Call after [`step`](Self::step) returned true.
@@ -536,6 +606,22 @@ impl RadixHeap {
         debug_assert!(key >= self.last, "monotone: never below what was taken out");
         self.buckets[Self::bucket(self.last, key)].push((key, e.node));
         self.len += 1;
+    }
+
+    /// Follow nodes renumbered by `splices`; entries for replaced nodes go.
+    fn renumber(&mut self, splices: &[Splice]) {
+        let mut len = 0;
+        for b in &mut self.buckets {
+            b.retain_mut(|(_, n)| match renumbered(splices, *n) {
+                Some(m) => {
+                    *n = m;
+                    true
+                }
+                None => false,
+            });
+            len += b.len();
+        }
+        self.len = len;
     }
 
     fn pop(&mut self) -> Option<Entry> {
