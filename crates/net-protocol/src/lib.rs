@@ -24,7 +24,7 @@ use vs_game::commands::{CommandQueue, PlayerCommand};
 use vs_game::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 8;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -71,9 +71,11 @@ pub enum ClientMsg {
     SetTeam(u8),
     /// The host picks the map (`vs_game::maps::presets` index), difficulty
     /// (`EnemySettings::presets` index) and whether enemies come at all.
-    LobbySettings { map: u8, difficulty: u8, creative: bool },
+    LobbySettings { map: u8, difficulty: u8, creative: bool, pick_starts: bool },
     /// The host ends the match and brings everyone still here back to the lobby (a rematch).
     EndMatch,
+    /// While players pick their starts: this spot (x, z) is mine.
+    PickStart([i32; 2]),
     /// Commands the player issued; the server puts them in its next turn.
     Commands(Vec<PlayerCommand>),
     /// The simulation's state hash after `tick`.
@@ -123,9 +125,27 @@ pub struct LobbyView {
     pub difficulty: Option<u8>,
     #[serde(default)]
     pub creative: bool,
+    /// Players pick where they start before the match (otherwise the sites are dealt at random).
+    #[serde(default)]
+    pub pick_starts: bool,
+    /// Players are picking their starts right now.
+    #[serde(default)]
+    pub picking: Option<Picking>,
     /// The match can start with this many players.
     pub min_to_start: u8,
 }
+
+/// The start-picking phase: the match's config (to draw its map), seconds left, and each
+/// player's pick so far.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Picking {
+    pub config: ConfigWire,
+    pub seconds_left: u32,
+    pub picks: Vec<Option<[i32; 2]>>,
+}
+
+/// How long players have to pick their starts (seconds).
+pub const PICK_SECS: u32 = 60;
 
 /// What a client shows of the lobby side of the connection: the open lobbies, the lobby it is
 /// in (if any) and the last thing the server said about a request that didn't work. The

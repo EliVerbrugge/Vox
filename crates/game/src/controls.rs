@@ -144,7 +144,8 @@ impl Tool {
             Tool::Level => "📏",
             Tool::Chop => "🪓",
             Tool::Wall => "🧱",
-            Tool::Stairs => "🪜",
+            // (A stone step: stairs are blocks, not a ladder.)
+            Tool::Stairs => "▟",
             Tool::Door => "🚪",
             Tool::Block => "🟫",
             Tool::Bridge => "🌉",

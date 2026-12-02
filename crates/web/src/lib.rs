@@ -64,6 +64,9 @@ struct State {
     /// Minimap terrain version last uploaded, and the offscreen canvas holding it.
     minimap_version: u32,
     minimap_terrain: Option<HtmlCanvasElement>,
+    /// The start-picking map: the config it's of (as JSON), its picture, the map's half-size in
+    /// blocks, and the suggested sites.
+    pick_map: Option<(String, HtmlCanvasElement, i32, Vec<vs_core::glam::IVec2>)>,
     /// Settings of the current game (reused by Restart).
     config: vs_game::maps::GameConfig,
     screen: menus::Screen,
@@ -403,10 +406,106 @@ impl State {
         if let Some(d) = doc() {
             menus::render_lobby(&d, &ui);
         }
+        self.render_start_pick(&ui);
         let screen = if ui.lobby.is_some() { menus::Screen::LobbyRoom } else { menus::Screen::LobbyBrowser };
         self.lobby_ui = ui;
         if self.screen != screen {
             self.show(screen);
+        }
+    }
+
+    /// Picking starts: the map with suggested sites, everyone's picks, the time left.
+    fn render_start_pick(&mut self, ui: &vs_net_protocol::LobbyUi) {
+        let Some(el) = element("start-pick") else { return };
+        let Some((lobby, p)) = ui.lobby.as_ref().and_then(|l| l.picking.as_ref().map(|p| (l, p))) else {
+            let _ = el.class_list().remove_1("open");
+            return;
+        };
+        let _ = el.class_list().add_1("open");
+        set_text("pick-timer", &format!("{} s left · the match starts when time is up or everyone has picked", p.seconds_left));
+        // The map's picture, made once per match config.
+        let key = serde_json::to_string(&p.config).unwrap_or_default();
+        if self.pick_map.as_ref().is_none_or(|m| m.0 != key)
+            && let Ok(config) = p.config.to_config()
+        {
+            const N: u32 = 220;
+            let plugin = vs_game::world::WorldPlugin::for_config(&config);
+            let half = (config.world.half_chunks * vs_voxel::CHUNK_SIZE) as i32;
+            let t = &plugin.terrain;
+            let mut px = Vec::with_capacity((N * N * 4) as usize);
+            for z in 0..N {
+                for x in 0..N {
+                    let wx = -half + ((x as f32 + 0.5) * (2 * half) as f32 / N as f32) as i32;
+                    let wz = -half + ((z as f32 + 0.5) * (2 * half) as f32 / N as f32) as i32;
+                    let c = t.column(wx, wz);
+                    let rgb = if c.river || c.height <= t.water_level {
+                        [40, 95, 160]
+                    } else if c.beach {
+                        [214, 196, 140]
+                    } else {
+                        let up = (c.height - t.water_level).clamp(0, 40) as f32 / 40.0;
+                        if up > 0.55 { [(120.0 + 80.0 * up) as u8, (118.0 + 70.0 * up) as u8, (110.0 + 70.0 * up) as u8] } else { [(80.0 + 60.0 * up) as u8, (140.0 - 20.0 * up) as u8, (70.0 + 20.0 * up) as u8] }
+                    };
+                    px.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                }
+            }
+            if let Some(off) = doc().and_then(|d| d.create_element("canvas").ok()).map(|c| c.unchecked_into::<HtmlCanvasElement>()) {
+                off.set_width(N);
+                off.set_height(N);
+                if let (Some(ctx), Ok(img)) = (
+                    off.get_context("2d").ok().flatten().and_then(|c| c.dyn_into::<web_sys::CanvasRenderingContext2d>().ok()),
+                    web_sys::ImageData::new_with_u8_clamped_array_and_sh(wasm_bindgen::Clamped(&px), N, N),
+                ) {
+                    let _ = ctx.put_image_data(&img, 0.0, 0.0);
+                }
+                self.pick_map = Some((key, off, half, plugin.keep_sites.clone()));
+            }
+        }
+        let Some((_, picture, half, suggested)) = &self.pick_map else { return };
+        let Some(canvas) = element("pick-map").and_then(|e| e.dyn_into::<HtmlCanvasElement>().ok()) else { return };
+        let Some(ctx) = canvas.get_context("2d").ok().flatten().and_then(|c| c.dyn_into::<web_sys::CanvasRenderingContext2d>().ok()) else { return };
+        let (w, h) = (canvas.width() as f64, canvas.height() as f64);
+        ctx.set_image_smoothing_enabled(false);
+        let _ = ctx.draw_image_with_html_canvas_element_and_dw_and_dh(picture, 0.0, 0.0, w, h);
+        let to_px = |x: i32, z: i32| (((x + half) as f64 / (2 * half) as f64) * w, ((z + half) as f64 / (2 * half) as f64) * h);
+        // Good spots, ringed.
+        ctx.set_stroke_style_str("rgba(255,255,255,0.75)");
+        ctx.set_line_width(2.0);
+        for s in suggested {
+            let (x, y) = to_px(s.x, s.y);
+            ctx.begin_path();
+            let _ = ctx.arc(x, y, 9.0, 0.0, std::f64::consts::TAU);
+            ctx.stroke();
+        }
+        // Everyone's picks, in their colours (yours with a white ring).
+        for (i, pick) in p.picks.iter().enumerate() {
+            let Some([x, z]) = pick else { continue };
+            let (px, py) = to_px(*x, *z);
+            let [r, g, b] = vs_game::players::color_rgb(vs_game::players::PlayerId(i as u8));
+            ctx.set_fill_style_str(&format!("rgb({r},{g},{b})"));
+            ctx.begin_path();
+            let _ = ctx.arc(px, py, 7.0, 0.0, std::f64::consts::TAU);
+            ctx.fill();
+            ctx.set_stroke_style_str(if i == lobby.you as usize { "#ffffff" } else { "rgba(0,0,0,0.7)" });
+            ctx.set_line_width(if i == lobby.you as usize { 3.0 } else { 1.5 });
+            ctx.stroke();
+        }
+        let rows: String = lobby
+            .players
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let [r, g, b] = vs_game::players::color_rgb(vs_game::players::PlayerId(i as u8));
+                let state = if p.picks.get(i).copied().flatten().is_some() { "picked" } else { "choosing…" };
+                format!(
+                    r#"<div class="lobby-row"><div class="lobby-info"><b><span class="dot" style="background:rgb({r},{g},{b})"></span>{}{}</b><span>{state}</span></div></div>"#,
+                    escape(name),
+                    if i == lobby.you as usize { " (you)" } else { "" }
+                )
+            })
+            .collect();
+        if let Some(list) = element("pick-players") {
+            list.set_inner_html(&rows);
         }
     }
 
@@ -431,6 +530,9 @@ impl State {
     /// The match started: out of the lobby screens, into the game.
     fn lobby_over(&mut self) {
         self.mp_started = true;
+        if let Some(el) = element("start-pick") {
+            let _ = el.class_list().remove_1("open");
+        }
         self.mp_waiting = false;
         hide_overlay();
         self.show(menus::Screen::None);
@@ -760,6 +862,7 @@ async fn run() -> Result<(), String> {
         saves_back: menus::Screen::Main,
         minimap_version: u32::MAX,
         minimap_terrain: None,
+        pick_map: None,
         config,
         screen: menus::Screen::None,
         editor: None,
@@ -1755,13 +1858,29 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         })?;
     }
 
+    // Picking starts: a click on the map picks that spot.
+    if let Some(map) = document.get_element_by_id("pick-map") {
+        let s = state.clone();
+        let canvas: HtmlElement = map.clone().unchecked_into();
+        listen(map.as_ref(), "click", move |e: MouseEvent| {
+            let r = canvas.get_bounding_client_rect();
+            let (fx, fz) = ((e.client_x() as f64 - r.left()) / r.width(), (e.client_y() as f64 - r.top()) / r.height());
+            with_state(&s, |st| {
+                let Some((_, _, half, _)) = &st.pick_map else { return };
+                let half = *half as f64;
+                let at = [(-half + fx * 2.0 * half) as i32, (-half + fz * 2.0 * half) as i32];
+                st.send_lobby(vs_net_protocol::ClientMsg::PickStart(at));
+            });
+        })?;
+    }
+
     // Lobby: the host's map, difficulty and creative choices.
     if let Some(settings) = document.get_element_by_id("room-settings") {
         let s = state.clone();
         listen(settings.as_ref(), "change", move |_: web_sys::Event| {
             let pick = |id: &str| element(id).and_then(|e| e.dyn_into::<web_sys::HtmlSelectElement>().ok()).and_then(|s| s.value().parse::<u8>().ok()).unwrap_or(0);
-            let creative = element("room-creative").and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()).is_some_and(|i| i.checked());
-            let msg = vs_net_protocol::ClientMsg::LobbySettings { map: pick("room-map"), difficulty: pick("room-difficulty"), creative };
+            let checked = |id: &str| element(id).and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()).is_some_and(|i| i.checked());
+            let msg = vs_net_protocol::ClientMsg::LobbySettings { map: pick("room-map"), difficulty: pick("room-difficulty"), creative: checked("room-creative"), pick_starts: checked("room-pick") };
             with_state(&s, |st| st.send_lobby(msg));
         })?;
     }

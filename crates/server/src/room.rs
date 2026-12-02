@@ -72,6 +72,10 @@ pub struct Room {
     map: Option<u8>,
     difficulty: Option<u8>,
     creative: bool,
+    /// Players pick their starts before the match (else the sites are dealt at random).
+    pick_starts: bool,
+    /// Picking now: the match's config, turns of the clock left, each player's pick.
+    picking: Option<(ConfigWire, u32, Vec<Option<[i32; 2]>>)>,
 }
 
 pub type TurnLog = vs_net_protocol::Turns;
@@ -112,6 +116,8 @@ impl Room {
             map: None,
             difficulty: None,
             creative: base.creative,
+            pick_starts: false,
+            picking: None,
         }
     }
 
@@ -131,7 +137,7 @@ impl Room {
 
     /// Listed for browsing: public and not yet started.
     pub fn listed(&self) -> bool {
-        !self.private && !self.started
+        !self.private && !self.started && self.picking.is_none()
     }
 
     pub fn info(&self) -> LobbyInfo {
@@ -151,6 +157,12 @@ impl Room {
             map: self.map,
             difficulty: self.difficulty,
             creative: self.creative,
+            pick_starts: self.pick_starts,
+            picking: self.picking.as_ref().map(|(config, ticks, picks)| vs_net_protocol::Picking {
+                config: config.clone(),
+                seconds_left: (*ticks as u64 * vs_net_protocol::TURN_MS).div_ceil(1000) as u32,
+                picks: picks.clone(),
+            }),
             min_to_start: min_players(self.config.mode),
         }
     }
@@ -162,7 +174,7 @@ impl Room {
 
     /// A player joins the lobby. Fails if it's full or the match is already running.
     pub fn join(&mut self, conn: ConnId, name: &str) -> Result<Vec<Out>, String> {
-        if self.started {
+        if self.started || self.picking.is_some() {
             return Err("that game has already started (joining mid-game comes later)".into());
         }
         if self.members.len() >= self.max_players as usize {
@@ -190,14 +202,27 @@ impl Room {
             out.extend(self.presence());
             out
         } else {
+            if let (Some(i), Some((_, _, picks))) = (self.members.iter().position(|m| m.conn == conn), self.picking.as_mut()) {
+                if i < picks.len() {
+                    picks.remove(i);
+                }
+            }
             self.members.retain(|m| m.conn != conn);
-            if self.members.is_empty() { Vec::new() } else { self.announce() }
+            if let Some((config, ..)) = self.picking.as_mut() {
+                config.players = self.members.len() as u8;
+            }
+            if self.members.is_empty() {
+                self.picking = None;
+                Vec::new()
+            } else {
+                self.announce()
+            }
         }
     }
 
     /// The host picks the map, difficulty and whether enemies come (before the start).
-    pub fn settings(&mut self, conn: ConnId, map: u8, difficulty: u8, creative: bool) -> Result<Vec<Out>, String> {
-        if self.started {
+    pub fn settings(&mut self, conn: ConnId, map: u8, difficulty: u8, creative: bool, pick_starts: bool) -> Result<Vec<Out>, String> {
+        if self.started || self.picking.is_some() {
             return Err("the game has already started".into());
         }
         if self.members.first().map(|m| m.conn) != Some(conn) {
@@ -206,6 +231,7 @@ impl Room {
         self.map = Some(map.min(vs_game::maps::presets().len().saturating_sub(1) as u8));
         self.difficulty = Some(difficulty.min(vs_game::maps::EnemySettings::presets().len().saturating_sub(1) as u8));
         self.creative = creative;
+        self.pick_starts = pick_starts;
         Ok(self.announce())
     }
 
@@ -261,7 +287,7 @@ impl Room {
     /// The host starts the match with whoever is in the lobby. `token` makes each player's
     /// rejoin token.
     pub fn start(&mut self, conn: ConnId, token: &mut dyn FnMut() -> String) -> Result<Vec<Out>, String> {
-        if self.started {
+        if self.started || self.picking.is_some() {
             return Err("the game has already started".into());
         }
         if self.members.first().map(|m| m.conn) != Some(conn) {
@@ -281,7 +307,6 @@ impl Room {
                 return Err("everyone is on the same team: someone has to be on another side".into());
             }
         }
-        self.started = true;
         // A keep each: the map (unless the server was given one) grows with the players.
         let mut config = self.config.clone();
         config.players = players;
@@ -300,10 +325,58 @@ impl Room {
             config.world = vs_game::maps::WorldSettings::for_players(players);
         }
         config.teams = if config.mode == MatchMode::LastKeepStanding { self.members.iter().map(|m| m.team).collect() } else { Vec::new() };
-        let names: Vec<String> = self.members.iter().map(|m| m.name.clone()).collect();
         for m in &mut self.members {
             m.token = token();
         }
+        if self.pick_starts {
+            // Everyone picks a start first (see `clock` and `pick`).
+            let ticks = (vs_net_protocol::PICK_SECS as u64 * 1000 / vs_net_protocol::TURN_MS) as u32;
+            self.picking = Some((config, ticks, vec![None; players as usize]));
+            log::info!("{}: picking starts", self.code);
+            return Ok(self.announce());
+        }
+        // Dealt at random: a seed from the token generator.
+        config.start_seed = token().bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)) | 1;
+        Ok(self.begin(config))
+    }
+
+    /// Picking: the clock ticked. When time is up the match begins with whatever was picked;
+    /// once a second everyone hears how long is left.
+    pub fn clock(&mut self) -> Vec<Out> {
+        let Some((_, ticks, _)) = self.picking.as_mut() else { return Vec::new() };
+        *ticks = ticks.saturating_sub(1);
+        let left = *ticks;
+        if left == 0 {
+            return self.end_picking();
+        }
+        if (left as u64 * vs_net_protocol::TURN_MS) % 1000 < vs_net_protocol::TURN_MS { self.announce() } else { Vec::new() }
+    }
+
+    /// A player picks where they start (while picking). Once everyone has, the match begins.
+    pub fn pick(&mut self, conn: ConnId, at: [i32; 2]) -> Result<Vec<Out>, String> {
+        let Some(i) = self.members.iter().position(|m| m.conn == conn) else { return Err("you are not in this lobby".into()) };
+        let Some((_, _, picks)) = self.picking.as_mut() else { return Err("nobody is picking starts now".into()) };
+        if let Some(p) = picks.get_mut(i) {
+            *p = Some(at);
+        }
+        if picks.iter().all(Option::is_some) {
+            return Ok(self.end_picking());
+        }
+        Ok(self.announce())
+    }
+
+    fn end_picking(&mut self) -> Vec<Out> {
+        let Some((mut config, _, picks)) = self.picking.take() else { return Vec::new() };
+        config.starts = picks;
+        log::info!("{}: starts picked", self.code);
+        self.begin(config)
+    }
+
+    /// The match begins with this config: everyone gets their number and token.
+    fn begin(&mut self, config: ConfigWire) -> Vec<Out> {
+        self.started = true;
+        let players = self.members.len() as u8;
+        let names: Vec<String> = self.members.iter().map(|m| m.name.clone()).collect();
         let mut out: Vec<Out> = self
             .members
             .iter()
@@ -311,7 +384,7 @@ impl Room {
             .map(|(i, m)| Out::one(m.conn, ServerMsg::Start { config: config.clone(), players, player: i as PlayerId, turn_ticks: TURN_TICKS, names: names.clone(), token: m.token.clone() }))
             .collect();
         out.extend(self.presence());
-        Ok(out)
+        out
     }
 
     /// Everyone connected hears who is (by player number).
@@ -655,8 +728,8 @@ mod tests {
         let mut room = room(3, MatchMode::Coop { waves: 5 });
         room.join(2, "Bea").unwrap();
         room.join(3, "Cy").unwrap();
-        assert!(room.settings(2, 1, 2, true).is_err(), "only the host");
-        room.settings(1, 1, 2, true).unwrap();
+        assert!(room.settings(2, 1, 2, true, false).is_err(), "only the host");
+        room.settings(1, 1, 2, true, false).unwrap();
         let seats = seats(&room.start(1, &mut tokens()).unwrap());
         let config = seats[0].2.to_config().unwrap();
         assert!(matches!(config.map, vs_game::maps::MapChoice::Painted(_)), "the second preset is a painted map");
@@ -676,6 +749,42 @@ mod tests {
         assert_eq!(again.len(), 2);
         let Some(Out { msg: ServerMsg::Turn { n, .. }, .. }) = room.next_turn() else { panic!() };
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn players_pick_their_starts_before_the_match_or_get_a_random_deal() {
+        let mut room = room(3, MatchMode::Coop { waves: 5 });
+        room.join(2, "Bea").unwrap();
+        // Dealt at random: the match starts at once, with a shuffle.
+        let seats_now = seats(&room.start(1, &mut tokens()).unwrap());
+        assert!(seats_now[0].2.start_seed != 0 && seats_now[0].2.starts.is_empty());
+        let mut room = self::room(3, MatchMode::Coop { waves: 5 });
+        room.join(2, "Bea").unwrap();
+        room.join(3, "Cy").unwrap();
+        room.settings(1, 0, 1, false, true).unwrap();
+        let out = room.start(1, &mut tokens()).unwrap();
+        assert!(out.iter().all(|o| matches!(&o.msg, ServerMsg::Lobby(v) if v.picking.as_ref().is_some_and(|p| p.seconds_left == vs_net_protocol::PICK_SECS))), "picking, not started: {out:?}");
+        room.pick(2, [100, -50]).unwrap();
+        // Cy leaves; the host picks; that's everyone, so the match begins.
+        room.leave(3);
+        let starts = seats(&room.pick(1, [-200, 30]).unwrap());
+        assert_eq!(starts.len(), 2);
+        assert_eq!(starts[0].2.starts, vec![Some([-200, 30]), Some([100, -50])]);
+        assert_eq!(starts[0].2.players, 2);
+        // Time running out starts it with whatever was picked.
+        let mut room = self::room(2, MatchMode::Coop { waves: 5 });
+        room.join(2, "Bea").unwrap();
+        room.settings(1, 0, 1, false, true).unwrap();
+        room.start(1, &mut tokens()).unwrap();
+        room.pick(2, [5, 5]).unwrap();
+        let mut begun = Vec::new();
+        for _ in 0..2000 {
+            begun = seats(&room.clock());
+            if !begun.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(begun[0].2.starts, vec![None, Some([5, 5])], "time ran out");
     }
 
     #[test]

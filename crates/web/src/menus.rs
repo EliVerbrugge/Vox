@@ -463,8 +463,9 @@ pub fn render_lobby(doc: &Document, ui: &vs_net_protocol::LobbyUi) {
         let map_options: String = maps.iter().enumerate().map(|(i, p)| format!(r#"<option value="{i}"{}>{}</option>"#, if i == map { " selected" } else { "" }, escape(p.name))).collect();
         let level_options: String = levels.iter().enumerate().map(|(i, (name, _))| format!(r#"<option value="{i}"{}>{}</option>"#, if i == level { " selected" } else { "" }, escape(name))).collect();
         format!(
-            r#"<select id="room-map" title="Map">{map_options}</select><select id="room-difficulty" title="How tough the waves are">{level_options}</select><label class="check"><input type="checkbox" id="room-creative"{}> No enemies</label>"#,
-            if lobby.creative { " checked" } else { "" }
+            r#"<select id="room-map" title="Map">{map_options}</select><select id="room-difficulty" title="How tough the waves are">{level_options}</select><label class="check"><input type="checkbox" id="room-creative"{}> No enemies</label><label class="check" title="Before the match, everyone has 60 seconds to pick where they start (otherwise starts are dealt at random)"><input type="checkbox" id="room-pick"{}> Pick starts</label>"#,
+            if lobby.creative { " checked" } else { "" },
+            if lobby.pick_starts { " checked" } else { "" }
         )
     } else {
         format!(
@@ -472,7 +473,7 @@ pub fn render_lobby(doc: &Document, ui: &vs_net_protocol::LobbyUi) {
             escape(maps.get(map).map_or("", |p| p.name)),
             escape(levels.get(level).map_or("", |l| l.0)),
             if lobby.creative { " · no enemies" } else { "" }
-        )
+        ) + if lobby.pick_starts { r#"<span class="hint"> · pick your start</span>"# } else { r#"<span class="hint"> · random starts</span>"# }
     };
     if let Some(el) = el(doc, "room-settings")
         && el.inner_html() != settings

@@ -117,14 +117,20 @@ impl Lobbies {
                 match room.start(conn, &mut || Self::new_token(rng)) {
                     Ok(out) => {
                         let players = out.iter().filter(|o| matches!(o.msg, ServerMsg::Start { .. })).count();
-                        log::info!("lobby {} started with {players} player(s)", room.code);
+                        if players > 0 {
+                            log::info!("lobby {} started with {players} player(s)", room.code);
+                        }
                         out
                     }
                     Err(why) => Self::notice(conn, why),
                 }
             }
-            ClientMsg::LobbySettings { map, difficulty, creative } => match self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) {
-                Some(room) => room.settings(conn, map, difficulty, creative).unwrap_or_else(|why| Self::notice(conn, why)),
+            ClientMsg::LobbySettings { map, difficulty, creative, pick_starts } => match self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) {
+                Some(room) => room.settings(conn, map, difficulty, creative, pick_starts).unwrap_or_else(|why| Self::notice(conn, why)),
+                None => Self::notice(conn, "you are not in a lobby"),
+            },
+            ClientMsg::PickStart(at) => match self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) {
+                Some(room) => room.pick(conn, at).unwrap_or_else(|why| Self::notice(conn, why)),
                 None => Self::notice(conn, "you are not in a lobby"),
             },
             ClientMsg::EndMatch => match self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) {
@@ -181,7 +187,14 @@ impl Lobbies {
 
     /// The turn clock ticked: the next turn of every running match.
     pub fn tick(&mut self) -> Vec<Out> {
-        self.rooms.values_mut().filter_map(Room::next_turn).collect()
+        self.rooms
+            .values_mut()
+            .flat_map(|r| {
+                let mut out = r.clock();
+                out.extend(r.next_turn());
+                out
+            })
+            .collect()
     }
 }
 
