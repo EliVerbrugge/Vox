@@ -169,6 +169,7 @@ impl Plugin for CommandsPlugin {
 /// Run every queued command for the player who issued it. Commands about units or buildings
 /// another player owns do nothing.
 pub fn apply_commands(world: &mut World) {
+    let _profile = vs_core::profile::scope("apply_commands");
     let cmds = std::mem::take(&mut world.resource_mut::<CommandQueue>().cmds);
     for (p, cmd) in cmds {
         if p.index() >= crate::players::count(world) {

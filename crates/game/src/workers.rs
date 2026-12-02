@@ -1190,6 +1190,7 @@ pub(crate) fn worker_ai(
     mut scratch: Local<Vec<Aabb>>,
     mut dig_cache: Local<Vec<Option<(u64, DigTops)>>>,
 ) {
+    let _profile = vs_core::profile::scope("worker_ai");
     let dt = time.fixed_dt;
     let tick = time.tick;
     let sites: std::collections::BTreeMap<NetId, (IVec3, i32)> = ctx.demands.iter().map(|(d, id)| (*id, (d.site, d.radius))).collect();
@@ -1964,6 +1965,7 @@ fn validate_jobs(
     demands: Query<&NetId, With<Demand>>,
     forges: Query<(&Building, &crate::forge::Forge)>,
 ) {
+    let _profile = vs_core::profile::scope("validate_jobs");
     if !time.tick.is_multiple_of(15) {
         return;
     }

@@ -162,6 +162,7 @@ fn wave_director(
     bounds: Res<crate::world::WorldBounds>,
     enemies: Query<&WaveOf, With<Enemy>>,
 ) {
+    let _profile = vs_core::profile::scope("wave_director");
     // Creative: no enemies, ever.
     if config.creative {
         return;
@@ -299,6 +300,7 @@ fn enemy_ai(
     mut scratch: Local<Vec<Aabb>>,
     mut buckets: Local<HashMap<IVec2, Vec<(NetId, Vec2)>>>,
 ) {
+    let _profile = vs_core::profile::scope("enemy_ai");
     let dt = time.fixed_dt;
     let settings = &config.enemies;
     // Turret pillar blocks, in NetId order so ties break the same way everywhere.

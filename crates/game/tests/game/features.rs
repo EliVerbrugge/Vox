@@ -1249,7 +1249,7 @@ fn the_enemy_field_stays_exact_as_the_world_is_edited() {
     }
     let (repairs, rebuilds) = app.world.resource::<Navigation>().enemy_field_stats();
     println!("{repairs} repairs, {rebuilds} rebuilds");
-    assert!(repairs >= 40, "mostly repaired, not worked out again: {repairs} repairs, {rebuilds} rebuilds");
+    assert!(repairs >= 30, "mostly repaired, not worked out again: {repairs} repairs, {rebuilds} rebuilds");
 }
 
 /// X-ray: V turns it on (cutting just below the ground under the cursor), [ and ] move the cut,

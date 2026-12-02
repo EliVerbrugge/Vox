@@ -342,6 +342,7 @@ pub fn cancel_group(world: &mut World, player: PlayerId, group: u32) {
 
 /// Demands whose goods have all arrived: do what they were for.
 fn fulfil_demands(world: &mut World) {
+    let _profile = vs_core::profile::scope("fulfil_demands");
     let done: Vec<(Entity, Demand, PlayerId)> = {
         let mut q = world.query::<(Entity, &Demand, &Owner)>();
         q.iter(world).filter(|(_, d, _)| d.needs.is_empty()).map(|(e, d, o)| (e, d.clone(), o.0)).collect()

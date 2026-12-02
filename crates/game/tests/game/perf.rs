@@ -276,3 +276,16 @@ fn start_sites() {
         println!("{players} players: {:?} to set up the world (sites {:?})", t.elapsed(), w.keep_sites);
     }
 }
+
+/// The enemies' flow field worked out from scratch on the default map, by phase.
+/// `cargo test --release -p vs-game --test game -- --ignored perf::enemy_field_phases --nocapture`
+#[test]
+#[ignore]
+fn enemy_field_phases() {
+    let app = vs_game::build_app();
+    let start = Instant::now();
+    let clock = || start.elapsed().as_secs_f64() * 1000.0;
+    let nav = app.world.resource::<vs_game::nav::Navigation>();
+    let (phases, slices) = nav.time_enemy_field(40_000, &clock);
+    println!("{} nodes; {slices} slices of 40k; {phases:?}", nav.graph.node_count());
+}

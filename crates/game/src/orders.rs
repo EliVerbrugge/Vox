@@ -222,6 +222,7 @@ fn count_workforce(mut orders: ResMut<PerPlayer<Orders>>, workers: Query<&Owner,
 
 /// Orders whose jobs are all done disappear (standing orders stay).
 fn retire_finished(time: Res<Time>, jobs: Res<PerPlayer<Jobs>>, mut orders: ResMut<PerPlayer<Orders>>) {
+    let _profile = vs_core::profile::scope("retire_finished");
     if !time.tick.is_multiple_of(15) {
         return;
     }

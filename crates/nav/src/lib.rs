@@ -18,6 +18,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+// (BinaryHeap: A*, whose costs aren't monotone.)
 
 use vs_core::bevy_ecs::prelude::*;
 use vs_core::glam::Vec3;
@@ -155,6 +156,36 @@ impl FlowField {
         orphans
     }
 
+    /// Follow a graph whose nodes were renumbered any number of times at once: `map` gives each
+    /// old node's new id ([`NO_NODE`]: gone), and the graph now has `len` nodes. Like
+    /// [`FlowField::renumber`], it returns the nodes left without a value or a next step.
+    pub fn remap(&mut self, map: &[NodeId], len: usize) -> Vec<NodeId> {
+        let (mut distance, mut next) = (vec![f32::INFINITY; len], vec![NO_NODE; len]);
+        let mut filled = vec![false; len];
+        let mut orphans = Vec::new();
+        for (old, &new) in map.iter().enumerate() {
+            if new == NO_NODE || old >= self.distance.len() {
+                continue;
+            }
+            let (d, n) = (self.distance[old], self.next[old]);
+            distance[new as usize] = d;
+            filled[new as usize] = true;
+            if n != NO_NODE {
+                match map.get(n as usize).copied().filter(|&m| m != NO_NODE) {
+                    Some(m) => next[new as usize] = m,
+                    None => {
+                        distance[new as usize] = f32::INFINITY;
+                        orphans.push(new);
+                    }
+                }
+            }
+        }
+        orphans.extend((0..len).filter(|&i| !filled[i]).map(|i| i as NodeId));
+        self.distance = distance;
+        self.next = next;
+        orphans
+    }
+
     /// Bring the field up to date with a change to the graph: `seeds` are the nodes whose
     /// edges may have changed (their old values are thrown away, with every node whose route
     /// led through them), and the goals went from `old_goals` to `goals`. Does at most
@@ -227,7 +258,7 @@ impl FlowField {
         let invalid_order: Vec<NodeId> = queue.into_iter().filter(|u| invalid.contains(u)).collect();
 
         // 2. Each thrown-away node's best step to a node still holding its value (or 0 at a goal).
-        let mut heap = BinaryHeap::new();
+        let mut heap = RadixHeap::default();
         let mut seen: HashSet<NodeId> = HashSet::new();
         for &u in &invalid_order {
             if !seen.insert(u) {
@@ -296,139 +327,76 @@ impl FlowField {
 
 /// A [`FlowField`] computed a slice at a time, so a big graph doesn't stall one frame.
 ///
-/// [`step`](Self::step) does a fixed amount of work (counted in nodes and edges, never in
-/// wall-clock time), so the same graph and budgets give the same result after the same number
-/// of steps on every machine. The graph must not change between steps.
+/// [`step`](Self::step) does a fixed amount of work (counted in nodes, never in wall-clock
+/// time), so the same graph and budgets give the same result after the same number of steps on
+/// every machine. The graph must not change between steps.
+///
+/// It's Dijkstra outward from the goals, asking each node reached for its incoming edges
+/// ([`NavGraph::predecessors`]) rather than first gathering and sorting every edge of the graph
+/// (on a big map that was hundreds of megabytes per field).
 #[derive(Debug, Clone)]
 pub struct FlowFieldJob {
-    phase: Phase,
-    /// Next node (Edges) or edge (Reverse) to process.
-    cursor: usize,
-    /// Forward edges `(from, to, cost)` collected in the first phase.
-    edges: Vec<(NodeId, NodeId, f32)>,
-    /// Reverse adjacency (CSR): incoming edges of node `i` are `rev[start[i]..start[i + 1]]`.
-    start: Vec<u32>,
-    fill: Vec<u32>,
-    rev: Vec<(NodeId, f32)>,
     /// Cost-to-goal and next node, side by side (one cache miss per relaxation, not two).
     best: Vec<(f32, NodeId)>,
-    heap: BinaryHeap<Entry>,
-    goals: Vec<NodeId>,
+    heap: RadixHeap,
+    buf: Vec<(NodeId, f32)>,
+    done: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    /// Gather every node's outgoing edges.
-    Edges,
-    /// Bucket them by target node.
-    Reverse,
-    /// Dijkstra outward from the goals along incoming edges.
-    Search,
-    Done,
-}
-
-/// Work units are balanced so one costs about the same in every phase: gathering one node's
-/// edges is a unit, bucketing this many edges is a unit, and a search pop is this many units.
-const EDGES_PER_UNIT: usize = 16;
-const SEARCH_UNITS_PER_POP: usize = 2;
+/// Work units per node taken from the queue (asking it for its incoming edges is most of it).
+const UNITS_PER_POP: usize = 3;
 
 impl FlowFieldJob {
     pub fn new(graph: &dyn NavGraph, goals: &[NodeId]) -> Self {
         let n = graph.node_count();
-        Self {
-            phase: Phase::Edges,
-            cursor: 0,
-            edges: Vec::with_capacity(n * 8),
-            start: vec![0; n + 1],
-            fill: Vec::new(),
-            rev: Vec::new(),
-            best: Vec::new(),
-            heap: BinaryHeap::new(),
-            goals: goals.iter().copied().filter(|&g| (g as usize) < n).collect(),
+        let mut best = vec![(f32::INFINITY, NO_NODE); n];
+        let mut heap = RadixHeap::default();
+        for &g in goals.iter().filter(|&&g| (g as usize) < n) {
+            best[g as usize].0 = 0.0;
+            heap.push(Entry { cost: 0.0, node: g });
         }
+        Self { best, heap, buf: Vec::new(), done: false }
     }
 
     /// Do up to `budget` units of work (roughly: nodes expanded). Returns true once the field is
     /// complete.
     pub fn step(&mut self, graph: &dyn NavGraph, budget: usize) -> bool {
-        let n = self.start.len() - 1;
         let mut left = budget;
-        let mut buf = Vec::new();
-        while left > 0 {
-            match self.phase {
-                Phase::Edges => {
-                    let end = n.min(self.cursor.saturating_add(left));
-                    for from in self.cursor..end {
-                        buf.clear();
-                        graph.neighbors(from as NodeId, &mut buf);
-                        for &(to, c) in &buf {
-                            self.start[to as usize + 1] += 1;
-                            self.edges.push((from as NodeId, to, c));
-                        }
-                    }
-                    left -= end - self.cursor;
-                    self.cursor = end;
-                    if end == n {
-                        for i in 0..n {
-                            self.start[i + 1] += self.start[i];
-                        }
-                        self.fill = self.start[..n].to_vec();
-                        self.rev = vec![(0, 0.0); self.edges.len()];
-                        (self.phase, self.cursor) = (Phase::Reverse, 0);
-                    }
+        while left > 0 && !self.done {
+            let Some(Entry { cost, node }) = self.heap.pop() else {
+                self.done = true;
+                break;
+            };
+            left = left.saturating_sub(UNITS_PER_POP);
+            if cost > self.best[node as usize].0 {
+                continue;
+            }
+            self.buf.clear();
+            graph.predecessors(node, &mut self.buf);
+            for &(from, c) in &self.buf {
+                let d = cost + c;
+                let b = &mut self.best[from as usize];
+                // (Equally short: the lowest next node, so a field repaired later is identical
+                // to one computed from scratch.)
+                if d < b.0 {
+                    *b = (d, node);
+                    self.heap.push(Entry { cost: d, node: from });
+                } else if d == b.0 && node < b.1 && b.0 != 0.0 {
+                    b.1 = node;
                 }
-                Phase::Reverse => {
-                    let end = self.edges.len().min(self.cursor.saturating_add(left.saturating_mul(EDGES_PER_UNIT)));
-                    for &(from, to, c) in &self.edges[self.cursor..end] {
-                        let slot = &mut self.fill[to as usize];
-                        self.rev[*slot as usize] = (from, c);
-                        *slot += 1;
-                    }
-                    left = left.saturating_sub((end - self.cursor).div_ceil(EDGES_PER_UNIT).max(1));
-                    self.cursor = end;
-                    if end == self.edges.len() {
-                        self.edges = Vec::new();
-                        self.fill = Vec::new();
-                        self.best = vec![(f32::INFINITY, NO_NODE); n];
-                        for &g in &self.goals {
-                            self.best[g as usize].0 = 0.0;
-                            self.heap.push(Entry { cost: 0.0, node: g });
-                        }
-                        self.phase = Phase::Search;
-                    }
-                }
-                Phase::Search => {
-                    let Some(Entry { cost, node }) = self.heap.pop() else {
-                        self.phase = Phase::Done;
-                        continue;
-                    };
-                    left = left.saturating_sub(SEARCH_UNITS_PER_POP);
-                    if cost > self.best[node as usize].0 {
-                        continue;
-                    }
-                    let (a, b) = (self.start[node as usize] as usize, self.start[node as usize + 1] as usize);
-                    for &(from, c) in &self.rev[a..b] {
-                        let d = cost + c;
-                        let b = &mut self.best[from as usize];
-                        // (Equally short: the lowest next node, so a field repaired later is
-                        // identical to one computed from scratch.)
-                        if d < b.0 {
-                            *b = (d, node);
-                            self.heap.push(Entry { cost: d, node: from });
-                        } else if d == b.0 && node < b.1 && b.0 != 0.0 {
-                            b.1 = node;
-                        }
-                    }
-                }
-                Phase::Done => return true,
             }
         }
-        self.phase == Phase::Done
+        self.done
+    }
+
+    /// Which phase it's in (for measuring): "search" or "done".
+    pub fn phase(&self) -> &'static str {
+        if self.done { "done" } else { "search" }
     }
 
     /// The finished field. Call after [`step`](Self::step) returned true.
     pub fn finish(self) -> FlowField {
-        debug_assert_eq!(self.phase, Phase::Done);
+        debug_assert!(self.done);
         FlowField { distance: self.best.iter().map(|b| b.0).collect(), next: self.best.iter().map(|b| b.1).collect() }
     }
 }
@@ -483,6 +451,55 @@ pub fn astar(
         }
     }
     None
+}
+
+/// A priority queue for Dijkstra (costs never go below the last one taken out): a radix heap
+/// over the costs' bits (non-negative floats order like their bits). Far cheaper than a binary
+/// heap on a field of a million nodes; ties come out in a fixed order, and the field doesn't
+/// depend on it (equal routes go to the lowest node id either way).
+#[derive(Debug, Clone)]
+struct RadixHeap {
+    /// The last key taken out; bucket i holds keys whose highest bit differing from it is i - 1
+    /// (bucket 0: equal to it).
+    last: u32,
+    buckets: [Vec<(u32, NodeId)>; 33],
+    len: usize,
+}
+
+impl Default for RadixHeap {
+    fn default() -> Self {
+        Self { last: 0, buckets: std::array::from_fn(|_| Vec::new()), len: 0 }
+    }
+}
+
+impl RadixHeap {
+    fn bucket(last: u32, key: u32) -> usize {
+        if key == last { 0 } else { 32 - (key ^ last).leading_zeros() as usize }
+    }
+
+    fn push(&mut self, e: Entry) {
+        let key = e.cost.to_bits();
+        debug_assert!(key >= self.last, "monotone: never below what was taken out");
+        self.buckets[Self::bucket(self.last, key)].push((key, e.node));
+        self.len += 1;
+    }
+
+    fn pop(&mut self) -> Option<Entry> {
+        if self.len == 0 {
+            return None;
+        }
+        if self.buckets[0].is_empty() {
+            let i = (1..33).find(|&i| !self.buckets[i].is_empty())?;
+            let moved = std::mem::take(&mut self.buckets[i]);
+            self.last = moved.iter().map(|&(k, _)| k).min()?;
+            for (k, n) in moved {
+                self.buckets[Self::bucket(self.last, k)].push((k, n));
+            }
+        }
+        let (k, node) = self.buckets[0].pop()?;
+        self.len -= 1;
+        Some(Entry { cost: f32::from_bits(k), node })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

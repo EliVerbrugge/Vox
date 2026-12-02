@@ -33,6 +33,13 @@ struct Worker {
     perf: (f64, f64, usize, u64, f64),
     /// This second's work in all (ms) and meshing (ms).
     busy: (f64, f64),
+    /// Development aid: act as if the CPU were this many times slower (`?slow=N`).
+    slowdown: f32,
+}
+
+/// The worker's clock (ms), for `vs_core::profile`.
+fn worker_now() -> f64 {
+    js_sys::global().dyn_into::<DedicatedWorkerGlobalScope>().ok().and_then(|s| s.performance()).map_or(0.0, |p| p.now())
 }
 
 impl Worker {
@@ -54,6 +61,11 @@ impl Worker {
                 Ok(s) => self.net = Some(s),
                 Err(e) => self.post(&FromSim::Status(e)),
             },
+            ToSim::Slowdown(f) => {
+                self.slowdown = f.max(1.0);
+                // (Also time the systems from now on: the overlay shows which cost most.)
+                vs_core::profile::set_clock(worker_now);
+            }
             ToSim::Rejoin(code, token) => {
                 if let Some(session) = &mut self.net {
                     session.try_rejoin(code, token);
@@ -106,6 +118,11 @@ impl Worker {
         let end = self.now();
         self.busy.0 += end - t;
         self.busy.1 += end - t_capture;
+        // A slower CPU: wait out the rest of what this work would have taken.
+        if self.slowdown > 1.0 {
+            let until = end + (end - t) * (self.slowdown as f64 - 1.0);
+            while self.now() < until {}
+        }
         // Per-tick timings, reported once a second (shown in the page's performance line).
         if ran {
             self.perf.0 += t_ticks - t;
@@ -124,6 +141,12 @@ impl Worker {
                 busy: (self.busy.0 / span) as f32,
                 mesh_ms: (self.busy.1 * 1000.0 / span) as f32,
                 ticks: (n as f64 * 1000.0 / span).round() as u32,
+                systems: {
+                    let mut v: Vec<(String, f32, f32)> = vs_core::profile::take().into_iter().map(|(name, st)| (name.to_string(), (st.total_ms / k) as f32, st.max_ms as f32)).collect();
+                    v.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    v.truncate(8);
+                    v
+                },
             });
             self.perf = (0.0, 0.0, 0, 0, t_capture);
             self.busy = (0.0, 0.0);
@@ -201,7 +224,7 @@ impl Worker {
 #[wasm_bindgen]
 pub fn sim_worker_main() {
     let scope: DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
-    let worker = Rc::new(RefCell::new(Worker { scope: scope.clone(), core: SimCore::default(), net: None, last: 0.0, status: String::new(), perf: (0.0, 0.0, 0, 0, 0.0), busy: (0.0, 0.0) }));
+    let worker = Rc::new(RefCell::new(Worker { scope: scope.clone(), core: SimCore::default(), net: None, last: 0.0, status: String::new(), perf: (0.0, 0.0, 0, 0, 0.0), busy: (0.0, 0.0), slowdown: 1.0 }));
     {
         let w = worker.clone();
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {

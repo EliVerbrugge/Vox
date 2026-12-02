@@ -4,6 +4,7 @@
 //! Simulation (fixed schedule) is deterministic and driven only by [`commands::PlayerCommand`]s.
 //! Controls (frame schedule) turn input into commands and never touch simulation state.
 
+pub mod bench;
 pub mod buildings;
 pub mod commands;
 pub mod controls;

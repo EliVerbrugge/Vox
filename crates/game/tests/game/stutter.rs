@@ -115,10 +115,12 @@ impl Stats {
 #[ignore]
 fn busy_game_spikes() {
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(SystemTimer));
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now);
+    vs_core::profile::set_clock(|| START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0));
     let mut config = vs_game::maps::GameConfig::default();
     config.enemies.first_wave = 40;
     let mut app = vs_game::build_app_with(&config);
-    let send = |app: &mut vs_core::App, c| app.world.resource_mut::<CommandQueue>().push(c);
 
     // Load: mesh the map, let workers spawn.
     for _ in 0..240 {
@@ -130,19 +132,8 @@ fn busy_game_spikes() {
     }
     drain();
 
-    // Food to train 30 more workers, stone for walls.
-    vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::FOOD, 600);
-    vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 200);
-    for _ in 0..30 {
-        send(&mut app, PlayerCommand::TrainWorker);
-    }
-    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(14, 0)).unwrap().y;
-    send(&mut app, PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-60, -60), max: IVec2::new(60, 60) });
-    send(&mut app, PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-60, 20), max: IVec2::new(0, 80) });
-    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(10, -6), max: IVec2::new(20, 6), floor: ground - 3 });
-    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(-24, -6), max: IVec2::new(-12, 6), floor: ground - 2 });
-    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(-8, 12), to: IVec2::new(8, 12), height: 2, material: vs_game::materials::Material::StoneWall });
-    send(&mut app, PlayerCommand::CallWave);
+    // Thirty more workers, chopping, two pits, a wall, and the wave called.
+    vs_game::bench::busy(&mut app);
 
     let (mut ticks, mut frames) = (Stats::default(), Stats::default());
     let seconds = std::env::var("STUTTER_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(180);
@@ -162,6 +153,9 @@ fn busy_game_spikes() {
     let workers = app.world.query_filtered::<(), bevy_ecs::query::With<vs_game::workers::Worker>>().iter(&app.world).count();
     let jobs = p0::<vs_game::workers::Jobs>(&app.world).board.len();
     println!("{seconds} s simulated in {:?}; {workers} workers, {enemies} enemies alive, {jobs} jobs left", start.elapsed());
+    for (name, st) in vs_core::profile::take() {
+        println!("   {name:<28} {} times, mean {:.3} ms, max {:.3} ms", st.count, st.total_ms / st.count.max(1) as f64, st.max_ms);
+    }
     let (repairs, rebuilds) = app.world.resource::<vs_game::nav::Navigation>().enemy_field_stats();
     println!("enemy field: {repairs} repairs, {rebuilds} rebuilds");
     ticks.report("fixed tick", 30);

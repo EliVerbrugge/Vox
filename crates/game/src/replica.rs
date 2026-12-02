@@ -373,6 +373,10 @@ pub enum ToSim {
     Lobby(String),
     /// Where the camera looks: chunks near it are meshed first.
     Focus(Vec3),
+    /// Development aid: make the game busy (`bench::busy`).
+    Bench,
+    /// Development aid: act as if the CPU were this many times slower (busy-wait the rest).
+    Slowdown(f32),
 }
 
 /// Messages from the simulation to the drawing side.
@@ -401,7 +405,8 @@ pub enum FromSim {
     /// capturing frames, and KB of frame data sent per tick.
     /// `busy`: share of the last second the worker spent working (ticks, frames, meshing);
     /// `mesh_ms`: of which meshing; `ticks`: ticks run.
-    Perf { tick_ms: f32, capture_ms: f32, frame_kb: f32, busy: f32, mesh_ms: f32, ticks: u32 },
+    /// `systems`: the costliest systems over that second (name, ms a tick, worst ms).
+    Perf { tick_ms: f32, capture_ms: f32, frame_kb: f32, busy: f32, mesh_ms: f32, ticks: u32, systems: Vec<(String, f32, f32)> },
     /// Chunk meshes made for the drawing side (see [`RemoteMesh`]).
     Meshes(Vec<RemoteMesh>),
 }
@@ -514,6 +519,13 @@ impl SimCore {
             ToSim::Multiplayer(_) => return Some(FromSim::Failed("multiplayer needs a network host".into())),
             ToSim::Lobby(_) | ToSim::Rejoin(..) => {}
             ToSim::Focus(f) => self.remesher.set_focus(f),
+            ToSim::Bench => {
+                if let Some(app) = &mut self.app {
+                    crate::bench::busy(app);
+                }
+            }
+            // (The host does the waiting: see the web worker.)
+            ToSim::Slowdown(_) => {}
         }
         None
     }

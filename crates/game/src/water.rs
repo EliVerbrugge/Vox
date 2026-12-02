@@ -135,6 +135,7 @@ fn flow(
     blocks: Res<Blocks>,
     bounds: Res<WorldBounds>,
 ) {
+    let _profile = vs_core::profile::scope("flow");
     let sim = &mut *sim;
     // Cells next to anything that changed since last tick get a look.
     if sim.started {

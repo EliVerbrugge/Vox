@@ -224,6 +224,7 @@ fn cart_ai(
     dock_ids: Query<&NetId, With<Dock>>,
     mut scratch: Local<Vec<Aabb>>,
 ) {
+    let _profile = vs_core::profile::scope("cart_ai");
     let dt = time.fixed_dt;
     let plan_now = time.tick.is_multiple_of(PLAN_EVERY);
     // Goods on their way to a store (for routes: what's coming counts toward the cap).
@@ -631,6 +632,7 @@ fn boat_ai(
     mut water_seen: Local<Option<u32>>,
     routes: Query<(&crate::routes::Route, &NetId, &Owner)>,
 ) {
+    let _profile = vs_core::profile::scope("boat_ai");
     // Routes go stale when the water changes (a canal dug, a river dammed).
     if *water_seen != Some(water.revision) {
         water_paths.clear();

@@ -59,8 +59,12 @@ struct State {
     last_trades: String,
     /// The simulation worker's latest timings (ms per tick, ms capturing, KB per frame).
     sim_perf: Option<SimPerf>,
+    /// The simulation's costliest systems over its last second (name, ms a tick, worst ms).
+    sim_systems: Vec<(String, f32, f32)>,
     /// The performance overlay is showing (F3, or the graphics dialog).
     show_perf: bool,
+    /// `?slow=N`: act as if the CPU were N times slower (development aid).
+    slowdown: Option<f32>,
     /// Frames handed to the GPU that it hasn't finished.
     gpu_queued: u64,
     /// How long the GPU takes to finish a frame after it's handed over (ms, smoothed).
@@ -140,6 +144,10 @@ impl State {
         // With a simulation worker it generates the world and sends it (see `sim_frame`).
         if let Some(sim) = &mut self.sim {
             sim.send(&vs_game::replica::ToSim::Start(config.clone()));
+            // `?bench=busy`: a busy game to measure (development aid).
+            if menus::url_flag("bench").as_deref() == Some("busy") {
+                sim.send(&vs_game::replica::ToSim::Bench);
+            }
             self.config = config;
             self.await_world("Generating the world…");
             return;
@@ -888,10 +896,21 @@ async fn run() -> Result<(), String> {
         .and_then(|i| vs_game::maps::presets().into_iter().nth(i))
         .map(|p| vs_game::maps::GameConfig { map: p.map, enemies: menus::load_enemy_settings(), creative: menus::url_flag("mode").as_deref() == Some("creative"), ..Default::default() })
         .unwrap_or_default();
+    // (`?bench=busy`: the first wave is a big one.)
+    let mut config = config;
+    if menus::url_flag("bench").as_deref() == Some("busy") {
+        config.enemies.first_wave = 40;
+    }
     // The simulation runs on a worker thread unless the page can't start one (or
     // `?worker=0` asks it not to). The page's app is then a mirror for drawing, built from the
     // world the worker sends; until then, an empty stand-in.
-    let sim = if menus::url_flag("worker").as_deref() == Some("0") { None } else { sim_link::SimLink::spawn() };
+    let mut sim = if menus::url_flag("worker").as_deref() == Some("0") { None } else { sim_link::SimLink::spawn() };
+    // `?slow=N`: act as if the CPU were N times slower, and time the simulation's systems
+    // (development aid; the F3 overlay shows the costliest).
+    let slowdown = menus::url_flag("slow").and_then(|v| v.parse::<f32>().ok()).filter(|f| *f >= 1.0);
+    if let (Some(f), Some(sim)) = (slowdown, sim.as_mut()) {
+        sim.send(&vs_game::replica::ToSim::Slowdown(f));
+    }
     log::info!("simulation: {}", if sim.is_some() { "worker thread" } else { "main thread" });
     // Nothing is generated until a game starts (from the menu, or right away with a
     // `?mode=survival` shortcut): until then the app is an empty stand-in.
@@ -921,7 +940,9 @@ async fn run() -> Result<(), String> {
         last_materials: String::new(),
         last_trades: String::new(),
         sim_perf: None,
-        show_perf: load_flag(PERF_KEY),
+        sim_systems: Vec::new(),
+        show_perf: load_flag(PERF_KEY) || slowdown.is_some(),
+        slowdown,
         gpu_queued: 0,
         gpu_ms: 0.0,
         sent_focus: None,
@@ -1018,6 +1039,11 @@ fn start_frame_loop(state: Rc<RefCell<State>>) {
             if s.graphics.frame_due(t, s.last_drawn) {
                 s.last_drawn = t;
                 frame(&mut s);
+                // `?slow=N`: a slower CPU takes N times as long over the frame.
+                if let Some(f) = s.slowdown {
+                    let until = now() + (now() - t) * (f as f64 - 1.0);
+                    while now() < until {}
+                }
             }
         }
         request_frame(cb.borrow().as_ref().unwrap());
@@ -1627,6 +1653,10 @@ fn perf_text(s: &State, st: &vs_render::gpu::FrameStats) -> String {
                 p.frame_kb,
                 p.mesh_ms
             ));
+            if !s.sim_systems.is_empty() {
+                let list: Vec<String> = s.sim_systems.iter().map(|(n, avg, max)| format!("{n} {avg:.2} (≤{max:.1})")).collect();
+                lines.push(format!("Systems {}", list.join(" · ")));
+            }
             p.busy
         }
         (true, None) => {
@@ -2650,7 +2680,10 @@ fn sim_frame(s: &mut State, dt: f32) {
                 set_text("net-status", &text);
             }
             FromSim::Failed(e) => alert(&e),
-            FromSim::Perf { tick_ms, capture_ms, frame_kb, busy, mesh_ms, ticks } => s.sim_perf = Some(SimPerf { tick_ms, capture_ms, frame_kb, busy, mesh_ms, ticks }),
+            FromSim::Perf { tick_ms, capture_ms, frame_kb, busy, mesh_ms, ticks, systems } => {
+                s.sim_perf = Some(SimPerf { tick_ms, capture_ms, frame_kb, busy, mesh_ms, ticks });
+                s.sim_systems = systems;
+            }
             FromSim::Meshes(meshes) => s.app.world.resource_mut::<vs_game::world::IncomingMeshes>().0.extend(vs_game::replica::unpack_meshes(meshes)),
             FromSim::Ready => {}
         }

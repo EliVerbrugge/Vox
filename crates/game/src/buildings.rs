@@ -916,6 +916,7 @@ fn update_buildings(
     mut q: Query<(Entity, &mut Building, &NetId, Has<crate::turrets::Ruin>, &Owner)>,
     demands: Query<&crate::storage::Demand>,
 ) {
+    let _profile = vs_core::profile::scope("update_buildings");
     if !time.tick.is_multiple_of(10) {
         return;
     }

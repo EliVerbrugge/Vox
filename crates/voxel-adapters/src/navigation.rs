@@ -259,6 +259,29 @@ impl VoxelNavGraph {
         splices
     }
 
+    /// Each node of `old` (an earlier copy of this graph, same area) in this one: the node in the
+    /// same column at the same height, or `NO_NODE`. One pass however much changed between.
+    pub fn node_map_from(&self, old: &VoxelNavGraph) -> Vec<NodeId> {
+        let mut map = vec![vs_nav::NO_NODE; old.nodes.len()];
+        let cols = self.col_start.len().min(old.col_start.len()).saturating_sub(1);
+        for i in 0..cols {
+            let (o, n) = (old.column_nodes(i), self.column_nodes(i));
+            if o.len() == n.len() && old.nodes[o.start as usize..o.end as usize].iter().zip(&self.nodes[n.start as usize..n.end as usize]).all(|(a, b)| a.y == b.y) {
+                for (k, id) in o.enumerate() {
+                    map[id as usize] = n.start + k as u32;
+                }
+            } else {
+                for id in o {
+                    let y = old.nodes[id as usize].y;
+                    if let Some(m) = n.clone().find(|&m| self.nodes[m as usize].y == y) {
+                        map[id as usize] = m;
+                    }
+                }
+            }
+        }
+        map
+    }
+
     /// Every node in the columns round `column` (world x, z) and in it: the nodes whose edges
     /// may change when that column changes (a flow field repairs from these).
     pub fn nodes_around(&self, column: IVec2, out: &mut Vec<NodeId>) {
@@ -457,21 +480,20 @@ impl NavView<'_> {
         let diagonal = d.x != 0 && d.y != 0;
         let Some(ni) = g.col_index(col + d) else { return };
         let len = if diagonal { std::f32::consts::SQRT_2 } else { 1.0 };
+        // Diagonals only on the flat, and never cutting a corner: both columns beside the step
+        // stand at this height (the same for every surface over there, so worked out once).
+        let corners_clear = !diagonal || {
+            let flat = |c: IVec2| g.node_at(c + g.origin, from.y).is_some_and(|n| g.nodes[n as usize].headroom >= STAND_HEADROOM);
+            flat(col + IVec2::new(d.x, 0)) && flat(col + IVec2::new(0, d.y))
+        };
         let mut walked = false;
         for m in g.column_nodes(ni) {
             let to = g.nodes[m as usize];
             if !g.walk_edge(from, to, self.max_drop) || (self.dry && to.water && !from.water) {
                 continue;
             }
-            // Diagonals only on the flat, and never cutting a corner.
-            if diagonal {
-                if to.y != from.y {
-                    continue;
-                }
-                let flat = |c: IVec2| g.node_at(c + g.origin, from.y).is_some_and(|n| g.nodes[n as usize].headroom >= STAND_HEADROOM);
-                if !flat(col + IVec2::new(d.x, 0)) || !flat(col + IVec2::new(0, d.y)) {
-                    continue;
-                }
+            if diagonal && (to.y != from.y || !corners_clear) {
+                continue;
             }
             walked = true;
             let mut cost = len + 0.25 * (to.y - from.y).unsigned_abs() as f32;

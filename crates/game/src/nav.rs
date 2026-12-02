@@ -99,6 +99,7 @@ pub(crate) fn update_carry_fields(
     mut carry: ResMut<CarryFields>,
     stores: Query<(&crate::storage::Store, &vs_core::Position, &crate::players::Owner)>,
 ) {
+    let _profile = vs_core::profile::scope("update_carry_fields");
     let changes = std::mem::take(&mut nav.walk_changes);
     let tick = time.tick;
     let carry = &mut *carry;
@@ -203,6 +204,10 @@ pub(crate) struct LiveField {
     /// Nodes whose next step was renumbered away (live ids): repaired with the dirty columns.
     orphans: Vec<NodeId>,
     pending: Option<PendingField>,
+    /// Ticks to wait before working it out from scratch again (after one finishes); a repair
+    /// that failed meanwhile leaves `rebuild_due` set until then.
+    rest: u32,
+    rebuild_due: bool,
     /// Repairs done, and times it had to be worked out from scratch (for tests and tuning).
     pub(crate) repairs: u32,
     pub(crate) rebuilds: u32,
@@ -220,7 +225,7 @@ struct PendingField {
 
 impl LiveField {
     fn new(kind: FieldKind) -> Self {
-        Self { kind, field: FlowField::default(), ready: false, goals: Vec::new(), dirty: BTreeSet::new(), orphans: Vec::new(), pending: None, repairs: 0, rebuilds: 0 }
+        Self { kind, field: FlowField::default(), ready: false, goals: Vec::new(), dirty: BTreeSet::new(), orphans: Vec::new(), pending: None, rest: 0, rebuild_due: false, repairs: 0, rebuilds: 0 }
     }
 
     /// The field to follow, if there is one (node ids of the live graph).
@@ -252,26 +257,32 @@ impl LiveField {
     /// Bring the field up to date with `graph` and `goals` (live node ids, sorted): a slice of
     /// `work` on a field being worked out from scratch, and a repair of up to `budget`.
     fn update(&mut self, graph: &VoxelNavGraph, goals: Vec<NodeId>, work: usize, budget: usize) {
-        if let Some(p) = &mut self.pending
-            && p.job.step(&self.kind.view(&p.graph), work)
-        {
+        self.rest = self.rest.saturating_sub(1);
+        // A rebuild waiting out its rest: edits pile up for it (no repair attempts meanwhile).
+        if self.rebuild_due {
+            if self.rest == 0 {
+                self.rebuild_due = false;
+                self.start(graph, goals);
+            }
+            return;
+        }
+        let slice = vs_core::profile::scope("field: rebuild slice");
+        let finished = self.pending.as_mut().is_some_and(|p| p.job.step(&self.kind.view(&p.graph), work));
+        drop(slice);
+        if finished {
+            let _t = vs_core::profile::scope("field: rebuild finish");
             let p = self.pending.take().expect("pending");
+            self.rest = FIELD_REBUILD_REST;
             self.field = p.job.finish();
             self.goals = p.goals;
             self.ready = true;
             self.orphans.clear();
-            // Catch up with the edits made while it was being worked out.
-            for splices in &p.renumbered {
-                let mut orphans = self.field.renumber(splices);
-                self.orphans.retain_mut(|n| match vs_nav::renumbered(splices, *n) {
-                    Some(m) => {
-                        *n = m;
-                        true
-                    }
-                    None => false,
-                });
-                self.orphans.append(&mut orphans);
-                self.goals = self.goals.iter().filter_map(|&g| vs_nav::renumbered(splices, g)).collect();
+            // Catch up with the edits made while it was being worked out: in one pass from the
+            // snapshot to the graph as it is now, however many there were.
+            if !p.renumbered.is_empty() {
+                let map = graph.node_map_from(&p.graph);
+                self.orphans = self.field.remap(&map, graph.node_count());
+                self.goals = self.goals.iter().filter_map(|&g| map.get(g as usize).copied().filter(|&m| m != vs_nav::NO_NODE)).collect();
             }
             self.dirty.extend(p.dirty);
         }
@@ -285,16 +296,23 @@ impl LiveField {
             seeds.sort_unstable();
             seeds.dedup();
             self.dirty.clear();
+            let t = vs_core::profile::scope("field: repair");
             let ok = self.field.repair(&self.kind.view(graph), &seeds, &self.goals, &goals, budget);
+            drop(t);
             if ok {
                 self.goals = goals;
                 self.repairs += 1;
                 return;
             }
-            // Too much changed to repair: work it out again (the old field serves meanwhile).
-            // One already under way stays: the edits since its snapshot are applied to it.
+            // Too much changed to repair: work it out again (the old field serves meanwhile),
+            // once the last one has rested. One already under way stays: the edits since its
+            // snapshot are applied to it.
             if self.pending.is_none() {
-                self.start(graph, goals);
+                if self.rest == 0 {
+                    self.start(graph, goals);
+                } else {
+                    self.rebuild_due = true;
+                }
             }
             return;
         }
@@ -304,7 +322,11 @@ impl LiveField {
     }
 
     fn start(&mut self, graph: &VoxelNavGraph, goals: Vec<NodeId>) {
+        let _t = vs_core::profile::scope("field: rebuild start");
         self.rebuilds += 1;
+        // (The snapshot has every edit so far.)
+        self.dirty.clear();
+        self.orphans.clear();
         let snapshot = graph.clone();
         let job = FlowFieldJob::new(&self.kind.view(&snapshot), &goals);
         self.pending = Some(PendingField { graph: snapshot, job, goals, renumbered: Vec::new(), dirty: BTreeSet::new() });
@@ -327,11 +349,15 @@ impl LiveField {
 /// edits away from the keeps repair in well under that; a wall right round a keep changes the
 /// way for a whole wedge of the map, which costs more to repair than to work out again (a
 /// full field there is about 220 ms), so such changes are worked out again, a slice per tick.
-const FIELD_REPAIR_BUDGET: usize = 100_000;
-/// Flow-field work per tick (nodes expanded, roughly). A rebuild of the default 1152-block map is
-/// a few million units, so it is spread over a few seconds of ticks instead of stalling one frame. Counted
-/// in work, not time, so every peer finishes on the same tick.
-const FIELD_WORK_PER_TICK: usize = 40_000;
+const FIELD_REPAIR_BUDGET: usize = 60_000;
+/// Ticks between finishing a field from scratch and starting another (while edits keep
+/// coming the enemies follow a field up to this much older; it halves the work when they do).
+const FIELD_REBUILD_REST: u32 = (2.0 * crate::FIXED_HZ) as u32;
+/// Flow-field work per tick when worked out from scratch (nodes, roughly; counted in work, not
+/// time, so every peer finishes on the same tick). Measured in the browser: about 2 ms a tick
+/// at this rate, so a slow device keeps up; a field of the default map (1.4 million nodes)
+/// then takes about six seconds.
+const FIELD_WORK_PER_TICK: usize = 24_000;
 /// A* gives up after this many expansions (keeps worst-case cost per request bounded).
 const MAX_EXPANDED: usize = 40_000;
 
@@ -477,7 +503,7 @@ impl Navigation {
     /// `Err` says where they differ.
     pub fn check_enemy_field(&self) -> Result<usize, String> {
         let Some(f) = self.enemy.field() else { return Err("no field yet".into()) };
-        if self.enemy.pending.is_some() {
+        if self.enemy.pending.is_some() || self.enemy.rebuild_due {
             return Err("being worked out again".into());
         }
         let fresh = FlowField::compute(&FieldKind::Enemies.view(&self.dig_graph), &self.enemy_goals());
@@ -489,6 +515,27 @@ impl Navigation {
             return Err(format!("node {i} at {c}: {} → {} kept, {} → {} fresh", f.distance[i], f.next[i], fresh.distance[i], fresh.next[i]));
         }
         Ok(f.distance.len())
+    }
+
+    /// Benchmarks: work out the enemies' field from scratch, timing each phase (ms) with
+    /// `clock`, and how many slices of `work` it took.
+    pub fn time_enemy_field(&self, work: usize, clock: &dyn Fn() -> f64) -> (Vec<(&'static str, f64)>, usize) {
+        let view = FieldKind::Enemies.view(&self.dig_graph);
+        let mut job = FlowFieldJob::new(&view, &self.enemy_goals());
+        let mut phases: Vec<(&'static str, f64)> = Vec::new();
+        let mut slices = 0;
+        loop {
+            let (phase, t) = (job.phase(), clock());
+            let done = job.step(&view, work);
+            slices += 1;
+            match phases.last_mut() {
+                Some((p, ms)) if *p == phase => *ms += clock() - t,
+                _ => phases.push((phase, clock() - t)),
+            }
+            if done {
+                return (phases, slices);
+            }
+        }
     }
 
     /// The enemies' field: repairs done and times worked out from scratch.
@@ -561,6 +608,7 @@ pub(crate) fn update_navigation(
     mut nav: ResMut<Navigation>,
     mut doors: ResMut<Doors>,
 ) {
+    let _profile = vs_core::profile::scope("update_navigation");
     apply_edits(&mut world, &reg, &blocks, &mut nav, &mut doors);
     nav.step_field();
 }

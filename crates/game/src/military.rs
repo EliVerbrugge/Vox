@@ -248,6 +248,7 @@ fn soldier_ai(
     nav: Res<Navigation>,
     mut scratch: Local<Vec<Aabb>>,
 ) {
+    let _profile = vs_core::profile::scope("soldier_ai");
     let dt = time.fixed_dt;
     // Everything that could be fought, as it stands now: wave enemies and units on a team.
     let foes: Vec<Foe> = set.p1().iter().filter(|(_, _, h, ..)| !h.dead()).map(|(e, p, _, id, team, wave)| Foe { entity: e, at: p.0, id: *id, team: team.copied(), wave }).collect();

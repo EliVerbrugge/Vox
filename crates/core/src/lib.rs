@@ -7,6 +7,7 @@ pub mod app;
 pub mod dmath;
 pub mod geom;
 pub mod input;
+pub mod profile;
 pub mod time;
 
 pub use bevy_ecs;
