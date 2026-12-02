@@ -118,9 +118,10 @@ fn update_minimap(
         m.version = m.version.wrapping_add(1);
     }
     let mut markers = Vec::new();
-    for &(c, gold) in &m.live_deposits {
+    // Only gold (iron is everywhere: its markers drowned out the rest).
+    for &(c, _) in m.live_deposits.iter().filter(|(_, gold)| *gold) {
         let at = m.to_map(Vec3::new(c.x as f32 + 0.5, 0.0, c.y as f32 + 0.5));
-        markers.push(Marker { kind: if gold { MarkerKind::Gold } else { MarkerKind::Iron }, at });
+        markers.push(Marker { kind: MarkerKind::Gold, at });
     }
     for (body, w, s, e, cart) in &units {
         let kind = match (w, s, e) {

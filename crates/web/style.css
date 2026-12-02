@@ -861,6 +861,10 @@ body.in-menu #hud-banner,
 body.in-menu #right,
 body.in-menu #bottom,
 body.in-menu #hud-perf,
+body.in-menu #unit-tag,
+body.in-menu #confirm,
+body.in-menu #upgrade-toast,
+body.in-menu #offers,
 body.in-menu #building-card {
   display: none !important;
 }
