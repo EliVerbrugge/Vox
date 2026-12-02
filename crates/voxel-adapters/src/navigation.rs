@@ -35,8 +35,12 @@ pub struct VoxelNavGraph {
     y_range: (i32, i32),
     /// Solid blocks treated as open (e.g. doors for friendly units).
     passable: Vec<BlockId>,
-    /// Node ids of column `i` are `col_start[i]..col_start[i + 1]`, bottom first.
+    /// Column `i` owns the node ids `col_start[i]..col_start[i + 1]` (its slots); the first
+    /// `col_len[i]` are its surfaces, bottom first, and the rest are empty, room to grow. So an
+    /// edit that keeps a column within its slots changes no other column's ids: nothing
+    /// holding node ids (flow fields) has to be renumbered, only that column's values redone.
     col_start: Vec<u32>,
+    col_len: Vec<u32>,
     nodes: Vec<Surface>,
     node_col: Vec<u32>,
 }
@@ -65,7 +69,7 @@ impl VoxelNavGraph {
         assert!(passable.len() <= MAX_PASSABLE_SETS);
         let mut graphs: Vec<Self> = passable
             .iter()
-            .map(|p| Self { origin, size, y_range, passable: p.to_vec(), col_start: Vec::new(), nodes: Vec::new(), node_col: Vec::new() })
+            .map(|p| Self { origin, size, y_range, passable: p.to_vec(), col_start: Vec::new(), col_len: Vec::new(), nodes: Vec::new(), node_col: Vec::new() })
             .collect();
         let rows = y_range.1 + HEADROOM_CAP as i32 - y_range.0 + 1;
         if rows > 128 {
@@ -159,6 +163,8 @@ impl VoxelNavGraph {
                     g.col_start.push(g.nodes.len() as u32);
                     let before = g.nodes.len();
                     surfaces_from_bits(c.solid & !c.open[k], c.liquid, y_range, &mut g.nodes);
+                    g.col_len.push((g.nodes.len() - before) as u32);
+                    g.nodes.extend(std::iter::repeat_n(EMPTY, SPARE_SLOTS as usize));
                     g.node_col.extend(std::iter::repeat_n((first + i) as u32, g.nodes.len() - before));
                 }
             }
@@ -167,6 +173,7 @@ impl VoxelNavGraph {
         for g in &mut graphs {
             if width == 0 {
                 g.col_start.extend(std::iter::repeat_n(0, (size.x * size.y) as usize));
+                g.col_len.extend(std::iter::repeat_n(0, (size.x * size.y) as usize));
             }
             g.col_start.push(g.nodes.len() as u32);
         }
@@ -175,12 +182,15 @@ impl VoxelNavGraph {
 
     fn pack(&mut self, per_col: Vec<Vec<Surface>>) {
         self.col_start.clear();
+        self.col_len.clear();
         self.nodes.clear();
         self.node_col.clear();
         for (i, s) in per_col.into_iter().enumerate() {
             self.col_start.push(self.nodes.len() as u32);
-            self.node_col.extend(std::iter::repeat_n(i as u32, s.len()));
+            self.col_len.push(s.len() as u32);
+            self.node_col.extend(std::iter::repeat_n(i as u32, s.len() + SPARE_SLOTS as usize));
             self.nodes.extend(s);
+            self.nodes.extend(std::iter::repeat_n(EMPTY, SPARE_SLOTS as usize));
         }
         self.col_start.push(self.nodes.len() as u32);
     }
@@ -199,63 +209,53 @@ impl VoxelNavGraph {
             .collect();
         changed.sort_by_key(|(i, _)| *i);
         changed.dedup_by_key(|(i, _)| *i);
-        let splices: Vec<Splice> = changed.iter().map(|(i, s)| Splice { start: self.col_start[*i], old_len: self.col_start[i + 1] - self.col_start[*i], new_len: s.len() as u32 }).collect();
 
-        // Same number of surfaces everywhere (the usual dig or build): overwrite in place.
-        if changed.iter().all(|(i, s)| s.len() == self.column_nodes(*i).len()) {
-            for (i, s) in changed {
-                let start = self.col_start[i] as usize;
-                self.nodes[start..start + s.len()].copy_from_slice(&s);
-            }
-            return splices;
-        }
-
-        // A few columns gained or lost a level: shift the rest in place (no big allocations).
-        if changed.len() <= 8 {
-            for (i, s) in changed {
-                let r = self.column_nodes(i);
-                let (a, b) = (r.start as usize, r.end as usize);
-                let delta = s.len() as i64 - (b - a) as i64;
-                self.node_col.splice(a..b, std::iter::repeat_n(i as u32, s.len()));
-                self.nodes.splice(a..b, s);
-                if delta != 0 {
-                    for c in &mut self.col_start[i + 1..] {
-                        *c = (*c as i64 + delta) as u32;
-                    }
-                }
-            }
-            return splices;
-        }
-
-        // Many columns: copy the untouched runs of columns between the changed ones.
-        let grow: usize = changed.iter().map(|(_, s)| s.len()).sum();
-        let mut nodes = Vec::with_capacity(self.nodes.len() + grow);
-        let mut node_col = Vec::with_capacity(self.nodes.len() + grow);
-        let mut done = 0; // columns before this are in `nodes`
+        // Columns that still fit their slots are rewritten in place: no other ids move. Each is
+        // reported as its slots replaced by as many (their values redone, nothing renumbered).
+        let mut splices = Vec::with_capacity(changed.len());
+        let mut grown: Vec<(usize, Vec<Surface>)> = Vec::new();
         for (i, s) in changed {
-            let (a, b) = (self.col_start[done] as usize, self.col_start[i] as usize);
-            let shift = nodes.len() as i64 - a as i64;
-            nodes.extend_from_slice(&self.nodes[a..b]);
-            node_col.extend_from_slice(&self.node_col[a..b]);
-            for c in &mut self.col_start[done..i] {
-                *c = (*c as i64 + shift) as u32;
+            let (start, slots) = (self.col_start[i], self.col_start[i + 1] - self.col_start[i]);
+            if s.len() as u32 <= slots {
+                let at = start as usize;
+                self.nodes[at..at + s.len()].copy_from_slice(&s);
+                self.nodes[at + s.len()..at + slots as usize].fill(EMPTY);
+                self.col_len[i] = s.len() as u32;
+                splices.push(Splice { start, old_len: slots, new_len: slots });
+            } else {
+                splices.push(Splice { start, old_len: slots, new_len: s.len() as u32 + GROW_SLOTS });
+                grown.push((i, s));
             }
-            self.col_start[i] = nodes.len() as u32;
-            node_col.extend(std::iter::repeat_n(i as u32, s.len()));
-            nodes.extend(s);
-            done = i + 1;
         }
-        let cols = self.col_start.len() - 1;
-        let (a, b) = (self.col_start[done] as usize, self.nodes.len());
-        let shift = nodes.len() as i64 - a as i64;
-        nodes.extend_from_slice(&self.nodes[a..b]);
-        node_col.extend_from_slice(&self.node_col[a..b]);
-        for c in &mut self.col_start[done..cols] {
-            *c = (*c as i64 + shift) as u32;
+        if grown.is_empty() {
+            return splices;
         }
-        self.col_start[cols] = nodes.len() as u32;
+        // A column outgrew its slots (rare): lay the graph out again with more room there.
+        let extra: usize = grown.iter().map(|(i, s)| s.len() + GROW_SLOTS as usize - (self.col_start[i + 1] - self.col_start[*i]) as usize).sum();
+        let cols = self.col_len.len();
+        let mut nodes = Vec::with_capacity(self.nodes.len() + extra);
+        let mut node_col = Vec::with_capacity(self.nodes.len() + extra);
+        let mut col_start = Vec::with_capacity(cols + 1);
+        let mut g = grown.into_iter().peekable();
+        for i in 0..cols {
+            col_start.push(nodes.len() as u32);
+            if g.peek().is_some_and(|(gi, _)| *gi == i) {
+                let (_, s) = g.next().expect("peeked");
+                self.col_len[i] = s.len() as u32;
+                let slots = s.len() + GROW_SLOTS as usize;
+                nodes.extend(s);
+                nodes.extend(std::iter::repeat_n(EMPTY, GROW_SLOTS as usize));
+                node_col.extend(std::iter::repeat_n(i as u32, slots));
+            } else {
+                let (a, b) = (self.col_start[i] as usize, self.col_start[i + 1] as usize);
+                nodes.extend_from_slice(&self.nodes[a..b]);
+                node_col.extend_from_slice(&self.node_col[a..b]);
+            }
+        }
+        col_start.push(nodes.len() as u32);
         self.nodes = nodes;
         self.node_col = node_col;
+        self.col_start = col_start;
         splices
     }
 
@@ -277,11 +277,18 @@ impl VoxelNavGraph {
     }
 
     fn column_slice(&self, i: usize) -> &[Surface] {
-        &self.nodes[self.col_start[i] as usize..self.col_start[i + 1] as usize]
+        let r = self.column_nodes(i);
+        &self.nodes[r.start as usize..r.end as usize]
     }
 
+    /// The surfaces of column `i` (not its empty slots).
     fn column_nodes(&self, i: usize) -> std::ops::Range<u32> {
-        self.col_start[i]..self.col_start[i + 1]
+        self.col_start[i]..self.col_start[i] + self.col_len[i]
+    }
+
+    /// Is this id a surface (not an empty slot)?
+    pub fn is_node(&self, node: NodeId) -> bool {
+        self.nodes.get(node as usize).is_some_and(|s| s.headroom > 0)
     }
 
     /// Surfaces of the world column (x, z), bottom first.
@@ -372,6 +379,12 @@ impl VoxelNavGraph {
         }
     }
 }
+
+/// An empty node slot (room for a column to gain surfaces without moving anyone's ids).
+const EMPTY: Surface = Surface { y: i32::MIN, headroom: 0, water: false };
+/// Empty slots each column starts with, and gets when it outgrows its slots.
+const SPARE_SLOTS: u32 = 1;
+const GROW_SLOTS: u32 = 2;
 
 /// Most sets of passable blocks [`VoxelNavGraph::build_several`] takes at once.
 pub const MAX_PASSABLE_SETS: usize = 2;
@@ -495,6 +508,9 @@ impl NavGraph for NavView<'_> {
     }
 
     fn neighbors(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>) {
+        if !self.g.is_node(node) {
+            return; // an empty slot
+        }
         let col = self.g.node_column(node) - self.g.origin;
         for d in DIRS {
             self.edges_toward(node, col, d, out);
@@ -505,6 +521,9 @@ impl NavGraph for NavView<'_> {
         // Edges only join neighbouring columns: ask each node round about for its edges.
         // (Only the edges from each node round about into this column: not all of theirs.)
         let g = self.g;
+        if !g.is_node(node) {
+            return; // an empty slot
+        }
         let col = g.node_column(node) - g.origin;
         let mut buf = Vec::new();
         for d in DIRS {

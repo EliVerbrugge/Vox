@@ -110,16 +110,25 @@ fn update_columns_matches_rebuild() {
             w.set(p, if solid { stone } else { vs_voxel::BlockId::AIR });
             cols.push(IVec2::new(p.x, p.z));
         }
-        g.update_columns(&w, &reg, &cols);
+        // Every node outside the edited columns, before.
+        let before: Vec<(u32, IVec2, i32)> = (0..g.node_count() as u32).filter(|&n| g.is_node(n) && !cols.contains(&g.node_column(n))).map(|n| (n, g.node_column(n), g.surface(n).y)).collect();
+        let splices = g.update_columns(&w, &reg, &cols);
         let fresh = graph(&w, &reg);
-        assert_eq!(g.node_count(), fresh.node_count());
         for z in 0..12 {
             for x in 0..12 {
                 assert_eq!(g.surfaces(IVec2::new(x, z)), fresh.surfaces(IVec2::new(x, z)), "column ({x}, {z})");
             }
         }
-        for n in 0..g.node_count() as u32 {
-            assert_eq!(g.node_column(n), fresh.node_column(n));
+        // Every node knows its column; ids name surfaces of that column.
+        for n in (0..g.node_count() as u32).filter(|&n| g.is_node(n)) {
+            let c = g.node_column(n);
+            assert!(g.surfaces(c).contains(&g.surface(n)), "node {n} is one of column {c}'s surfaces");
+        }
+        // Columns that kept to their slots moved nobody else's ids.
+        if splices.iter().all(|s| s.old_len == s.new_len) {
+            for (n, c, y) in before {
+                assert_eq!((g.node_column(n), g.surface(n).y), (c, y), "node {n} stayed put");
+            }
         }
     }
 }
@@ -161,12 +170,12 @@ fn one_pass_build_matches_scanning_each_column() {
         let mut slow = VoxelNavGraph::build_with(&VoxelWorld::new(), &reg, origin, size, y_range, passable);
         let all: Vec<IVec2> = (0..size.y as i32).flat_map(|z| (0..size.x as i32).map(move |x| origin + IVec2::new(x, z))).collect();
         slow.update_columns(&w, &reg, &all);
-        assert_eq!(g.walkers().node_count(), slow.walkers().node_count());
+        // (Slot counts differ: the re-scanned one grew its columns. The surfaces are the same.)
         for &c in &all {
             assert_eq!(g.surfaces(c), slow.surfaces(c), "column {c}");
         }
-        for n in 0..g.walkers().node_count() as u32 {
-            assert_eq!(g.node_column(n), slow.node_column(n));
+        for n in (0..g.walkers().node_count() as u32).filter(|&n| g.is_node(n)) {
+            assert!(g.surfaces(g.node_column(n)).contains(&g.surface(n)));
         }
     }
 }
