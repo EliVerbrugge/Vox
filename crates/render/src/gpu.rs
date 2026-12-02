@@ -74,6 +74,8 @@ pub struct Renderer {
     shadow_layout: wgpu::BindGroupLayout,
     shadow_sampler: wgpu::Sampler,
     quality: Quality,
+    /// Which graphics API and adapter this renders with (e.g. "WebGPU · …", "WebGL2 · …").
+    backend_name: String,
     /// Frames submitted to the GPU, and how many it has finished (counted as it reports them).
     submitted: u64,
     gpu_done: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -97,11 +99,14 @@ fn srgb_to_linear(c: f32) -> f32 {
 }
 
 impl Renderer {
-    /// Create a renderer for `target` (on the web: a canvas element).
-    pub async fn new(target: impl Into<wgpu::SurfaceTarget<'static>>, width: u32, height: u32) -> Result<Self, String> {
+    /// Create a renderer for `target` (on the web: a canvas element). In a browser it uses
+    /// WebGPU where that works and WebGL2 where it doesn't (or always, with `webgl_only`).
+    pub async fn new(target: impl Into<wgpu::SurfaceTarget<'static>>, width: u32, height: u32, webgl_only: bool) -> Result<Self, String> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::PRIMARY;
-        let instance = wgpu::Instance::new(desc);
+        desc.backends = if webgl_only { wgpu::Backends::GL } else { wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::PRIMARY | wgpu::Backends::GL };
+        // (Asks the browser for a WebGPU adapter first: some offer WebGPU but have none to give,
+        // e.g. Linux without Vulkan. Then it's WebGL2.)
+        let instance = wgpu::util::new_instance_with_webgpu_detection(desc).await;
         let surface = instance.create_surface(target).map_err(|e| format!("create_surface: {e}"))?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -111,13 +116,16 @@ impl Renderer {
                 apply_limit_buckets: false,
             })
             .await
-            .map_err(|e| format!("No WebGPU adapter (is WebGPU enabled in this browser?): {e}"))?;
-        log::info!("GPU adapter: {:?}", adapter.get_info());
+            .map_err(|e| format!("No graphics adapter (neither WebGPU nor WebGL2 works in this browser): {e}"))?;
+        let info = adapter.get_info();
+        log::info!("GPU adapter: {info:?}");
+        let gl = info.backend == wgpu::Backend::Gl;
+        let backend_name = format!("{}{}", if gl { "WebGL2" } else if cfg!(target_arch = "wasm32") { "WebGPU" } else { info.backend.to_str() }, if info.name.is_empty() { String::new() } else { format!(" · {}", info.name) });
 
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("device"),
-                required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+                required_limits: if gl { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::downlevel_defaults() }.using_resolution(adapter.limits()),
                 ..Default::default()
             })
             .await
@@ -331,6 +339,7 @@ impl Renderer {
             shadow_layout,
             shadow_sampler,
             quality: Quality::default(),
+            backend_name,
             submitted: 0,
             gpu_done: Default::default(),
             clock: None,
@@ -358,6 +367,11 @@ impl Renderer {
             (self.shadow_view, self.shadow_bind) = create_shadow_map(&self.device, &self.shadow_layout, &self.shadow_sampler, quality.shadow_size);
             self.shadow_map_size = quality.shadow_size;
         }
+    }
+
+    /// Which graphics API and adapter this renders with.
+    pub fn backend(&self) -> &str {
+        &self.backend_name
     }
 
     /// Give the renderer a clock (ms) so it can time the GPU (see [`Renderer::take_gpu_times`]).

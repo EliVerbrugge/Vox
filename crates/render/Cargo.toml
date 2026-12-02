@@ -8,7 +8,8 @@ license.workspace = true
 [dependencies]
 vs-core.workspace = true
 bevy_ecs.workspace = true
-wgpu = { workspace = true, optional = true }
+# (`webgl`: WebGL2 for browsers without WebGPU; WebGPU is still used wherever it works.)
+wgpu = { workspace = true, optional = true, features = ["webgl"] }
 bytemuck.workspace = true
 log.workspace = true
 

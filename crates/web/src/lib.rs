@@ -874,7 +874,8 @@ async fn run() -> Result<(), String> {
     canvas.set_width(w);
     canvas.set_height(h);
 
-    let mut renderer = Renderer::new(wgpu::SurfaceTarget::Canvas(canvas.clone()), w, h).await?;
+    // `?gl=1`: WebGL2 even where WebGPU works (to try the fallback).
+    let mut renderer = Renderer::new(wgpu::SurfaceTarget::Canvas(canvas.clone()), w, h, menus::url_flag("gl").as_deref() == Some("1")).await?;
     renderer.set_quality(gfx.quality());
     renderer.set_clock(now);
     // `?mode=survival[&map=N]` jumps straight into a game; otherwise the menu shows over a
@@ -1586,14 +1587,16 @@ fn store_flag(key: &str, on: bool) {
 /// and which of them is holding the frame rate down.
 fn perf_text(s: &State, st: &vs_render::gpu::FrameStats) -> String {
     let interval = 1000.0 / s.fps.max(1.0);
+    let webgl = s.renderer.backend().starts_with("WebGL");
     let page_busy = s.frame_cpu / interval;
     let g = s.graphics;
     let mut lines = vec![
         format!("Page    {:.0} fps · {interval:.1} ms a frame · {:.1} ms cpu ({:.0}% busy)", s.fps, s.frame_cpu, page_busy * 100.0),
         format!(
-            "GPU     {:.1} ms to finish a frame · {} queued · {}×{} ({}%) · shadows {} · lights {}",
-            s.gpu_ms,
-            s.gpu_queued,
+            "GPU     {} · {} · {}×{} ({}%) · shadows {} · lights {}",
+            s.renderer.backend(),
+            // (WebGL2 reports finished frames much later than they finish: no timing there.)
+            if webgl { "frame timing not available on WebGL2".to_string() } else { format!("{:.1} ms to finish a frame · {} queued", s.gpu_ms, s.gpu_queued) },
             s.canvas.width(),
             s.canvas.height(),
             g.resolution,
@@ -1643,6 +1646,8 @@ fn perf_text(s: &State, st: &vs_render::gpu::FrameStats) -> String {
         "the simulation worker"
     } else if page_busy > 0.85 {
         "the page's cpu"
+    } else if webgl {
+        "probably the GPU (WebGL2 can't tell): try lower graphics settings"
     } else if s.gpu_ms > interval * 0.8 {
         "the GPU: try lower graphics settings"
     } else {
