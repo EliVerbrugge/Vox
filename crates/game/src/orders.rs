@@ -27,6 +27,9 @@ pub struct Order {
     pub total: u32,
     /// Standing orders stay even when they have no jobs, and can't be cancelled.
     pub permanent: bool,
+    /// Dug without going down layer by layer across the whole order (a tunnel).
+    #[serde(default)]
+    pub free_layers: bool,
 }
 
 /// A player's job panel (in `PerPlayer<Orders>`).
@@ -43,7 +46,7 @@ pub struct Orders {
 impl Default for Orders {
     fn default() -> Self {
         Self {
-            list: vec![Order { id: HARVEST_ORDER, label: "Harvest crops".into(), reserved: 0, cap: None, total: 0, permanent: true }],
+            list: vec![Order { id: HARVEST_ORDER, label: "Harvest crops".into(), reserved: 0, cap: None, total: 0, permanent: true, free_layers: false }],
             next: HARVEST_ORDER,
             workforce: 0,
         }
@@ -57,7 +60,7 @@ impl Orders {
         self.next += 1;
         let at = self.list.iter().take_while(|o| o.permanent).count();
         let id = self.next;
-        self.list.insert(at, Order { id, label: label.into(), reserved: self.new_share(), cap: None, total: jobs, permanent: false });
+        self.list.insert(at, Order { id, label: label.into(), reserved: self.new_share(), cap: None, total: jobs, permanent: false, free_layers: false });
         self.fit(Some(id));
         id
     }
@@ -127,7 +130,7 @@ impl Orders {
             return;
         }
         let at = self.list.iter().take_while(|o| o.permanent).count();
-        self.list.insert(at, Order { id, label: label.into(), reserved: self.new_share(), cap: None, total: jobs, permanent: false });
+        self.list.insert(at, Order { id, label: label.into(), reserved: self.new_share(), cap: None, total: jobs, permanent: false, free_layers: false });
         self.next = self.next.max(id);
         self.fit(Some(id));
     }

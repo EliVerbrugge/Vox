@@ -41,6 +41,8 @@ pub enum Tool {
     /// Single blocks (a 1-high wall); stack them by clicking on top.
     Block,
     Bridge,
+    /// A tunnel under water between two shores.
+    Tunnel,
     /// A shaped run of blocks: pillars, arches, battlements, windows.
     Shape(crate::materials::Shape),
     Building(BuildingKind),
@@ -48,7 +50,7 @@ pub enum Tool {
 
 impl Tool {
     /// Every tool, in menu order. The first ten have number-key shortcuts (1–9, 0).
-    pub const ALL: [Tool; 31] = [
+    pub const ALL: [Tool; 32] = [
         Tool::Select,
         Tool::Dig,
         Tool::Chop,
@@ -76,6 +78,7 @@ impl Tool {
         Tool::Building(BuildingKind::Turret(TurretKind::Naval)),
         Tool::Building(BuildingKind::TownCenter),
         Tool::Building(BuildingKind::Fortress),
+        Tool::Tunnel,
         Tool::Shape(crate::materials::Shape::Pillars),
         Tool::Shape(crate::materials::Shape::Arches),
         Tool::Shape(crate::materials::Shape::Battlements),
@@ -102,6 +105,7 @@ impl Tool {
             Tool::Door => "Doorway",
             Tool::Block => "Block",
             Tool::Bridge => "Bridge",
+            Tool::Tunnel => "Tunnel",
             Tool::Shape(s) => s.name(),
             Tool::Deconstruct => "Deconstruct",
             Tool::Building(k) => k.name(),
@@ -119,6 +123,7 @@ impl Tool {
             Tool::Door => "Click for a 2-wide doorway (R turns it, or drag a line): workers pass, enemies must break it",
             Tool::Block => "Click to place single blocks; click on top of one to stack · M: material",
             Tool::Bridge => "Drag from bank to bank: a paved stone bridge with parapets, piers and arches",
+            Tool::Tunnel => "Drag from land on one shore to land on the other: a passage dug deep under the water, with steps down at each end (the stone comes back)",
             Tool::Shape(s) => s.hint(),
             Tool::Deconstruct => "Drag over walls, buildings or turrets to take them down",
             Tool::Building(BuildingKind::Pallet) => "Click for one pallet, drag for a row, Shift+drag to fill an area · hold Ctrl to place without asking",
@@ -138,6 +143,7 @@ impl Tool {
             Tool::Door => "🚪",
             Tool::Block => "🟫",
             Tool::Bridge => "🌉",
+            Tool::Tunnel => "🚇",
             Tool::Shape(s) => s.icon(),
             Tool::Deconstruct => "🔨",
             Tool::Building(k) => k.icon(),
@@ -149,7 +155,7 @@ impl Tool {
         match self {
             Tool::Select => "Command",
             Tool::Dig | Tool::Level | Tool::Chop | Tool::Deconstruct => "Work",
-            Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge | Tool::Building(BuildingKind::Lamp) => "Construction",
+            Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge | Tool::Tunnel | Tool::Building(BuildingKind::Lamp) => "Construction",
             Tool::Shape(_) => "Shapes",
             Tool::Building(BuildingKind::Turret(_) | BuildingKind::Fortress) => "Defense",
             Tool::Building(_) => "Economy",
@@ -428,7 +434,7 @@ fn drag_columns(tool: Tool, a: IVec2, b: IVec2, fill: bool) -> Vec<IVec2> {
         (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z))).collect()
     } else if tool == Tool::Door && a == b {
         vec![a, a + IVec2::X] // refined by the planner; good enough for the drag preview
-    } else if matches!(tool, Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge | Tool::Shape(_)) {
+    } else if matches!(tool, Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge | Tool::Tunnel | Tool::Shape(_)) {
         let mut l = grid_line(a, b);
         l.truncate(MAX_AREA as usize);
         l
@@ -504,6 +510,11 @@ fn make_order(
                 (cmd, format!("Deconstruct {}? (+{n} stone)", plural(n, "block", "blocks")), true)
             }
             Tool::Wall | Tool::Block | Tool::Shape(_) => unreachable!("handled by wall_order"),
+            Tool::Tunnel => match planner.tunnel_targets(a, b) {
+                Ok(t) if !t.is_empty() => (PlayerCommand::BuildTunnel { from: a, to: b }, format!("Dig a tunnel: {} (+{} stone)?", plural(t.len(), "block", "blocks"), t.len()), true),
+                Ok(_) => return None,
+                Err(why) => (PlayerCommand::BuildTunnel { from: a, to: b }, why.to_string(), false),
+            },
             Tool::Bridge => {
                 let n = planner.bridge_targets(a, b).len();
                 if n == 0 {

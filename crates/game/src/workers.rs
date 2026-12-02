@@ -315,6 +315,8 @@ fn spawn_worker(world: &mut World, owner: PlayerId, near: Vec3) {
 pub const MAX_AREA: i32 = 1024;
 /// Bridges get a pier about this often (blocks), arches between.
 pub const BRIDGE_SPAN: i32 = 8;
+/// Solid blocks a tunnel keeps between its ceiling and the bed of the water above.
+pub const TUNNEL_ROOF: i32 = 2;
 /// How far a bridge over water arches up in the middle (blocks), so boats fit underneath.
 pub const BRIDGE_ARCH: i32 = 3;
 
@@ -603,6 +605,75 @@ impl Planner<'_> {
         out
     }
 
+    /// A tunnel along the line, deep enough under any water that it never floods: a passage three
+    /// wide and three high, at least [`TUNNEL_ROOF`] solid blocks below the lowest bed it passes
+    /// under, with steps down from the ground at each end (inside the drag). Returns the blocks to
+    /// dig, top first, or why it can't be dug.
+    pub fn tunnel_targets(&self, from: IVec2, to: IVec2) -> Result<Vec<IVec3>, &'static str> {
+        let cols: Vec<IVec2> = line(from, to).into_iter().take(MAX_AREA as usize).collect();
+        let n = cols.len() as i32;
+        if n < 2 {
+            return Err("Drag from one shore to the other");
+        }
+        let d = to - from;
+        let side = if d.x.abs() >= d.y.abs() { IVec2::Y } else { IVec2::X };
+        // Top solid block under each spot (beneath any water), across the tunnel's width.
+        let top_solid = |c: IVec2| -> Option<i32> {
+            let start = self.nav.surface_at(c)?.y.max(crate::world::WATER_LEVEL + 1);
+            (start - 60..=start).rev().find(|&y| self.reg.is_solid(self.world.get(IVec3::new(c.x, y, c.y))))
+        };
+        let mut lowest = i32::MAX;
+        for &c in &cols {
+            for across in -1..=1 {
+                lowest = lowest.min(top_solid(c + side * across).ok_or("The tunnel leaves the map")?);
+            }
+        }
+        // The passage's floor: three high, with the roof between it and the lowest bed.
+        let floor = lowest - TUNNEL_ROOF - 3 + 1;
+        let (Some(s0), Some(s1)) = (self.nav.surface_at(from), self.nav.surface_at(to)) else { return Err("Start and end on dry land") };
+        if self.nav.is_water(from) || self.nav.is_water(to) {
+            return Err("Start and end on dry land");
+        }
+        // Feet height at each column: steps down from each end, the floor in between.
+        let feet = |i: i32| floor.max(s0.y - i).max(s1.y - (n - 1 - i));
+        if (0..n).all(|i| feet(i) > floor) {
+            return Err("Too short to get under the water: drag further onto land at each end");
+        }
+        let mut out = Vec::new();
+        let mut cells = std::collections::BTreeSet::new();
+        for (i, &c) in cols.iter().enumerate() {
+            let f = feet(i as i32);
+            for across in -1..=1 {
+                let q = c + side * across;
+                for y in (f..f + 3).rev() {
+                    let p = IVec3::new(q.x, y, q.y);
+                    let b = self.world.get(p);
+                    if self.reg.is_liquid(b) {
+                        return Err("The steps would reach water: drag further onto land at each end");
+                    }
+                    if self.reg.is_solid(b) {
+                        if self.reg.get(b).hardness == 0 || self.blocks.is_player_built(b) {
+                            return Err("Something built is in the way");
+                        }
+                        if !self.jobs.reserved.contains(&p) && cells.insert((p.x, p.y, p.z)) {
+                            out.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        // Nothing dug may open onto water (sideways or from above).
+        for &p in &out {
+            for dir in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z, IVec3::Y] {
+                let q = p + dir;
+                if self.reg.is_liquid(self.world.get(q)) {
+                    return Err("The tunnel would flood here: drag further onto land at each end");
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Empty cells a wall along the line would fill.
     pub fn wall_targets(&self, from: IVec2, to: IVec2, height: i32) -> Vec<IVec3> {
         self.shaped_targets(from, to, height, crate::materials::Shape::Solid)
@@ -722,7 +793,8 @@ impl Planner<'_> {
 /// Plan with a read-only [`Planner`] (which sees the whole job board), then post the jobs it
 /// returned as a new order called `label`. `before` may drop jobs first (e.g. blueprints being
 /// replaced).
-fn plan_and_post(world: &mut World, player: PlayerId, label: &str, before: impl FnOnce(&mut JobBoard<WorkJob>), plan: impl FnOnce(&Planner) -> Vec<WorkJob>) {
+/// Plan jobs and post them as a new order labelled `label`; its id, if there were any jobs.
+fn plan_and_post(world: &mut World, player: PlayerId, label: &str, before: impl FnOnce(&mut JobBoard<WorkJob>), plan: impl FnOnce(&Planner) -> Vec<WorkJob>) -> Option<u32> {
     let group = world.resource_scope(|world, mut all_jobs: Mut<PerPlayer<Jobs>>| {
         let jobs = &mut all_jobs[player];
         before(&mut jobs.board);
@@ -746,9 +818,7 @@ fn plan_and_post(world: &mut World, player: PlayerId, label: &str, before: impl 
         jobs.rebuild_reserved(forest);
         group.map(|_| n)
     });
-    if let Some(n) = group {
-        world.resource_mut::<PerPlayer<Orders>>()[player].create(label, n);
-    }
+    group.map(|n| world.resource_mut::<PerPlayer<Orders>>()[player].create(label, n))
 }
 
 /// Command handler: remove every job of an order.
@@ -781,14 +851,16 @@ pub fn designate(world: &mut World, player: PlayerId, kind: DesignationKind, min
         DesignationKind::Chop => {
             plan_and_post(world, player, "Chop trees", |_| {}, |p| p.chop_targets(min, max).into_iter().map(WorkJob::Chop).collect());
         }
-        DesignationKind::Deconstruct => plan_and_post(
-            world,
-            player,
-            "Deconstruct",
-            // Unbuilt blueprints in the area are simply dropped.
-            |board| board.retain(|j| !matches!(j, WorkJob::Build(b, _) | WorkJob::Construct(b, _) if in_rect(IVec2::new(b.x, b.z), lo, hi))),
-            |p| p.deconstruct_targets(min, max).into_iter().map(WorkJob::Dig).collect(),
-        ),
+        DesignationKind::Deconstruct => {
+            plan_and_post(
+                world,
+                player,
+                "Deconstruct",
+                // Unbuilt blueprints in the area are simply dropped.
+                |board| board.retain(|j| !matches!(j, WorkJob::Build(b, _) | WorkJob::Construct(b, _) if in_rect(IVec2::new(b.x, b.z), lo, hi))),
+                |p| p.deconstruct_targets(min, max).into_iter().map(WorkJob::Dig).collect(),
+            );
+        }
     }
 }
 pub fn cancel(world: &mut World, player: PlayerId, min: IVec2, max: IVec2) {
@@ -833,6 +905,17 @@ pub fn cancel_blocks(world: &mut World, player: PlayerId, cells: &[IVec3]) {
 
 pub fn build_bridge(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
     plan_and_post(world, player, "Bridge", |_| {}, |p| p.bridge_targets(from, to).into_iter().map(|(t, b)| WorkJob::Build(t, b)).collect());
+}
+
+pub fn build_tunnel(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
+    let order = plan_and_post(world, player, "Tunnel", |_| {}, |p| p.tunnel_targets(from, to).unwrap_or_default().into_iter().map(WorkJob::Dig).collect());
+    // A tunnel is dug from each end inward, not layer by layer across it all: the far end can
+    // only be reached through it.
+    if let Some(id) = order
+        && let Some(o) = world.resource_mut::<PerPlayer<Orders>>()[player].list.iter_mut().find(|o| o.id == id)
+    {
+        o.free_layers = true;
+    }
 }
 
 pub fn build_door(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
@@ -1051,7 +1134,8 @@ pub(crate) fn worker_ai(
     let rev = jobs.board.revision();
     let cache = &mut dig_cache[pi];
     if cache.as_ref().is_none_or(|(r, _)| *r != rev) {
-        *cache = Some((rev, DigTops::from_board(&jobs.board)));
+        let free: std::collections::BTreeSet<u32> = ctx.priorities[player].list.iter().filter(|o| o.free_layers).map(|o| o.id).collect();
+        *cache = Some((rev, DigTops::from_board(&jobs.board, &free)));
     }
     let dig_tops = &cache.as_ref().expect("just filled").1;
     // On a big board, job searches (a scan of every job, then a path) are rationed per tick.
@@ -1578,21 +1662,26 @@ fn abandon(w: &mut Worker, jobs: &mut Jobs, tick: u64) {
 
 /// Highest designated dig block per column and per order, so excavations go down one layer at
 /// a time.
-pub(crate) struct DigTops(HashMap<IVec2, i32>, std::collections::BTreeMap<u32, i32>);
+pub(crate) struct DigTops(HashMap<IVec2, i32>, std::collections::BTreeMap<u32, i32>, std::collections::BTreeSet<u32>);
 
 impl DigTops {
-    fn from_board(board: &JobBoard<WorkJob>) -> Self {
+    /// `free`: orders dug without the layer rules (tunnels: dug from each end inward, wherever a
+    /// worker can reach; a level passage can't trap anyone).
+    fn from_board(board: &JobBoard<WorkJob>, free: &std::collections::BTreeSet<u32>) -> Self {
         let mut m: HashMap<IVec2, i32> = HashMap::new();
         let mut orders = std::collections::BTreeMap::new();
         for (_, j) in board.iter() {
             if let WorkJob::Dig(p) = j.data {
+                if free.contains(&j.group) {
+                    continue;
+                }
                 let e = m.entry(IVec2::new(p.x, p.z)).or_insert(p.y);
                 *e = (*e).max(p.y);
                 let o = orders.entry(j.group).or_insert(p.y);
                 *o = (*o).max(p.y);
             }
         }
-        Self(m, orders)
+        Self(m, orders, free.clone())
     }
 
     /// A block may be dug once its order's layers more than one above it are done and nothing
@@ -1602,6 +1691,9 @@ impl DigTops {
     /// the workers who finish early start the next layer where it's clear instead of all
     /// standing by while one finishes the last block.
     fn ready(&self, p: IVec3, group: u32) -> bool {
+        if self.2.contains(&group) {
+            return true;
+        }
         self.1.get(&group).is_none_or(|&top| p.y + 1 >= top)
             && (-1..=1).all(|dz| (-1..=1).all(|dx| self.0.get(&IVec2::new(p.x + dx, p.z + dz)).is_none_or(|&top| top <= p.y)))
     }

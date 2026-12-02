@@ -174,3 +174,50 @@ fn bridges_have_a_deck_parapets_and_piers_and_get_built() {
     let pier = (near.x.min(far.x)..=near.x.max(far.x)).any(|x| (0..=1).all(|d| block(&app, x, WATER_LEVEL - d, near.y) == blocks.wall));
     assert!(pier, "a pier stands in the river, its foundation below the waterline");
 }
+
+#[test]
+fn a_tunnel_under_the_river_gets_dug_stays_dry_and_leads_across() {
+    use vs_game::commands::{CommandQueue, PlayerCommand};
+    let mut app = vs_game::build_app();
+    for (_, w) in app.world.resource_mut::<vs_game::players::PerPlayer<vs_game::enemy::Waves>>().iter_mut() {
+        w.phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+    }
+    run(&mut app, 0.5);
+    let (river, toward) = river_bank(&app);
+    let (near, far) = {
+        let nav = app.world.resource::<Navigation>();
+        let mut far = river;
+        while (0..8).any(|k| nav.is_water(far - IVec2::new(toward * k, 0))) {
+            far.x -= toward;
+        }
+        // Well inland at both ends, so the steps down stay under dry ground.
+        (river + IVec2::new(toward * 22, 0), far - IVec2::new(toward * 22, 0))
+    };
+    let walk_across = |app: &App| {
+        let nav = app.world.resource::<Navigation>();
+        let from = nav.surface_at(near).unwrap().as_vec3() + vs_core::glam::Vec3::new(0.5, 0.0, 0.5);
+        nav.find_path_within(from, vs_game::nav::Goal::Near { column: far, radius: 1, level: None }, 400_000).is_some()
+    };
+    assert!(!walk_across(&app), "no way across on foot to start with");
+    let water_before = {
+        let w = app.world.resource::<vs_game::water::WaterSim>();
+        w.active.len()
+    };
+    let planned = {
+        let planner_jobs = p0::<vs_game::workers::Jobs>(&app.world).board.iter().count();
+        app.world.resource_mut::<CommandQueue>().push(PlayerCommand::BuildTunnel { from: near, to: far });
+        run(&mut app, 0.2);
+        p0::<vs_game::workers::Jobs>(&app.world).board.iter().count() - planner_jobs
+    };
+    assert!(planned > 100, "a passage's worth of digging ({planned} blocks)");
+    let left = |app: &App| p0::<vs_game::workers::Jobs>(&app.world).board.iter().filter(|(_, j)| matches!(j.data, vs_game::workers::WorkJob::Dig(_))).count();
+    for _ in 0..240 {
+        run(&mut app, 10.0);
+        if left(&app) == 0 {
+            break;
+        }
+    }
+    assert_eq!(left(&app), 0, "all dug");
+    assert_eq!(app.world.resource::<vs_game::water::WaterSim>().active.len(), water_before, "no water got in");
+    assert!(walk_across(&app), "now you can walk across, through the tunnel");
+}

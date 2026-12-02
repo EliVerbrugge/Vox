@@ -57,6 +57,8 @@ pub enum PlayerCommand {
         #[serde(default)]
         material: crate::materials::Material,
     },
+    /// Dig a tunnel along the line, deep under any water in between (steps down at each end).
+    BuildTunnel { from: IVec2, to: IVec2 },
     /// Blueprint a bridge along the line (deck at the higher bank's level, parapets, piers, arches).
     BuildBridge { from: IVec2, to: IVec2 },
     /// Blueprint a doorway (workers pass, enemies must break it) along the line.
@@ -194,6 +196,7 @@ pub fn apply_commands(world: &mut World) {
             PlayerCommand::BuildStairs { from, to } => crate::workers::build_stairs(world, p, from, to),
             PlayerCommand::BuildDoor { from, to } => crate::workers::build_door(world, p, from, to),
             PlayerCommand::BuildBridge { from, to } => crate::workers::build_bridge(world, p, from, to),
+            PlayerCommand::BuildTunnel { from, to } => crate::workers::build_tunnel(world, p, from, to),
             PlayerCommand::PlaceBuilding { kind, column } => crate::buildings::place(world, p, kind, column),
             PlayerCommand::DestroyBuilding { id } if owns(world, id) => crate::buildings::destroy(world, id),
             PlayerCommand::MoveBuilding { id, column } if owns(world, id) => crate::buildings::relocate(world, id, column),

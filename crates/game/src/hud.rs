@@ -603,6 +603,7 @@ fn update_hud(
             let (detail, available) = match t {
                 Tool::Select => ("Select and move workers".to_string(), true),
                 Tool::Dig => ("Stone, iron and gold".into(), true),
+                Tool::Tunnel => ("Free · yields stone".into(), true),
                 Tool::Level => ("Dig and fill to one height · earth is free".into(), true),
                 Tool::Chop => ("Wood".into(), true),
                 Tool::Deconstruct => ("Refunds stone".into(), true),
