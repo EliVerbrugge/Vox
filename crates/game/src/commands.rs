@@ -5,7 +5,7 @@
 //! replays exactly, and lockstep multiplayer only needs to exchange commands.
 
 use bevy_ecs::prelude::*;
-use vs_core::glam::IVec2;
+use vs_core::glam::{IVec2, IVec3};
 use vs_core::{App, NetId, Plugin};
 
 use crate::SimSet;
@@ -92,6 +92,10 @@ pub enum PlayerCommand {
     CallWave,
     /// Send every worker into the keep to shelter (true), or back out to work (false).
     SetRecall(bool),
+    /// Put a dynamite charge in this empty cell (against something solid).
+    PlaceCharge { at: IVec3 },
+    /// Light every charge you've placed.
+    Detonate,
     /// Give goods to another player, at once.
     Gift { to: crate::players::PlayerId, resource: vs_economy::ResourceId, amount: u32 },
     /// Offer another player `give` for `want` (the goods given are held back until it's settled).
@@ -214,6 +218,8 @@ pub fn apply_commands(world: &mut World) {
             PlayerCommand::RecruitSoldier => crate::military::recruit(world, p),
             PlayerCommand::CallWave => world.resource_mut::<PerPlayer<crate::enemy::Waves>>()[p].start_now(),
             PlayerCommand::SetRecall(on) => world.resource_mut::<PerPlayer<crate::workers::WorkerOrders>>()[p].recall = on,
+            PlayerCommand::PlaceCharge { at } => crate::dynamite::place(world, p, at),
+            PlayerCommand::Detonate => crate::dynamite::detonate(world, p),
             PlayerCommand::Gift { to, resource, amount } => crate::exchange::gift(world, p, to, resource, amount),
             PlayerCommand::OfferTrade { to, give, want } => crate::exchange::offer(world, p, to, give, want),
             PlayerCommand::AcceptTrade { offer } => crate::exchange::accept(world, p, offer),

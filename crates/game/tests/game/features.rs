@@ -1115,3 +1115,55 @@ fn a_second_job_beside_a_busy_worker_waits_for_them_instead_of_pulling_in_a_far_
     let furthest = moved.iter().zip(&start).map(|(now, then)| (now - then).abs()).fold(0.0f32, f32::max);
     assert!(furthest < 6.0, "nobody else set off across the map for the second block (one moved {furthest:.1} blocks)");
 }
+
+#[test]
+fn dynamite_blows_a_crater_hurts_the_keep_beside_it_and_waits_to_be_set_off() {
+    use vs_game::dynamite::{Charge, FUSE_SECS};
+    use vs_game::resources::{IRON, WOOD};
+    let mut app = vs_game::build_app();
+    for (_, w) in app.world.resource_mut::<vs_game::players::PerPlayer<vs_game::enemy::Waves>>().iter_mut() {
+        w.phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+    }
+    run(&mut app, 0.5);
+    let charges = |app: &mut App| app.world.query::<&Charge>().iter(&app.world).count();
+    // Nothing to pay with: no charge.
+    let spot = IVec2::new(14, 6);
+    let ground = app.world.resource::<Navigation>().surface_at(spot).unwrap();
+    let iron = p0::<vs_game::resources::Stockpile>(&app.world).0.get(IRON);
+    if iron < 2 {
+        send(&mut app, PlayerCommand::PlaceCharge { at: ground });
+        run(&mut app, 0.1);
+        assert_eq!(charges(&mut app), 0, "can't afford it");
+    }
+    vs_game::storage::add_to_keep(&mut app.world, IRON, 20);
+    vs_game::storage::add_to_keep(&mut app.world, WOOD, 40);
+    let wood = p0::<vs_game::resources::Stockpile>(&app.world).0.get(WOOD);
+    // Not in mid-air, but on the ground.
+    send(&mut app, PlayerCommand::PlaceCharge { at: ground + IVec3::Y * 4 });
+    send(&mut app, PlayerCommand::PlaceCharge { at: ground });
+    run(&mut app, 0.1);
+    assert_eq!(charges(&mut app), 1, "one charge, on the ground");
+    assert_eq!(p0::<vs_game::resources::Stockpile>(&app.world).0.get(WOOD), wood - 4, "paid for");
+    // It saves and loads, still waiting.
+    let json = vs_game::save::to_json(&mut app.world);
+    let mut loaded = vs_game::save::load_json(&json).expect("loads");
+    assert_eq!(charges(&mut loaded), 1, "the charge was saved");
+    run(&mut app, 5.0);
+    assert_eq!(charges(&mut app), 1, "nothing happens until it's set off");
+    // A charge against the keep's wall too.
+    let k = p0::<vs_game::keep::Keep>(&app.world).clone();
+    let by_keep = IVec3::new(k.base.x + k.half + 1, k.base.y + 1, k.base.z);
+    send(&mut app, PlayerCommand::PlaceCharge { at: by_keep });
+    run(&mut app, 0.1);
+    assert_eq!(charges(&mut app), 2);
+    send(&mut app, PlayerCommand::Detonate);
+    run(&mut app, FUSE_SECS + 0.5);
+    assert_eq!(charges(&mut app), 0, "both went off");
+    let nav = app.world.resource::<Navigation>();
+    let after = nav.surface_at(spot).unwrap();
+    assert!(after.y <= ground.y - 2, "a crater: ground at {} now {}", ground.y, after.y);
+    let k2 = p0::<vs_game::keep::Keep>(&app.world).clone();
+    assert!(k2.hp < k.hp, "the keep was hurt ({} -> {})", k.hp, k2.hp);
+    let keep_block = app.world.resource::<vs_game::world::Blocks>().keep;
+    assert_eq!(app.world.resource::<vs_voxel::VoxelWorld>().get(IVec3::new(k.base.x + k.half, k.base.y + 1, k.base.z)), keep_block, "but its walls stand");
+}

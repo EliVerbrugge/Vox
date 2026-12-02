@@ -241,6 +241,9 @@ pub struct SaveGame {
     workers: Vec<SavedUnit>,
     soldiers: Vec<SavedUnit>,
     enemies: Vec<SavedUnit>,
+    /// Dynamite charges placed (0.10.0).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    charges: Vec<SavedCharge>,
     buildings: Vec<SavedBuilding>,
     /// Goods in the keep's cellar, per resource in `resources::ALL` order.
     keep_store: Vec<u32>,
@@ -374,6 +377,17 @@ struct SavedJob {
     site: F3,
 }
 
+/// A placed dynamite charge.
+#[derive(Serialize, Deserialize)]
+struct SavedCharge {
+    id: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    owner: u8,
+    at: P3,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fuse: Option<f32>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct SavedUnit {
     id: u32,
@@ -492,6 +506,7 @@ pub fn save(world: &mut World) -> SaveGame {
         workers: Vec::new(),
         soldiers: Vec::new(),
         enemies: Vec::new(),
+        charges: Vec::new(),
         buildings: Vec::new(),
         keep_store: first.keep_store,
         demands: Vec::new(),
@@ -523,6 +538,12 @@ pub fn save(world: &mut World) -> SaveGame {
     save.soldiers = q.iter(world).map(|(id, body, h, s, o)| SavedUnit { guard: s.guard.map(f3), ..unit(id, body, h, o) }).collect();
     // (An enemy's `owner` is whose wave it came in.)
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Enemy, Option<&crate::enemy::WaveOf>)>();
+    {
+        let mut cq = world.query::<(&NetId, &crate::dynamite::Charge, &crate::players::Owner)>();
+        let mut charges: Vec<SavedCharge> = cq.iter(world).map(|(id, c, o)| SavedCharge { id: id.0, owner: o.0.0, at: c.at.to_array(), fuse: c.fuse }).collect();
+        charges.sort_by_key(|c| c.id);
+        save.charges = charges;
+    }
     save.enemies = q.iter(world).map(|(id, body, h, e, w)| SavedUnit { archer: e.ranged, brute: e.big, owner: w.map_or(0, |w| w.0.0), ..unit(id, body, h, None) }).collect();
     let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>, Has<crate::turrets::Ruin>, Option<&crate::forge::Forge>, Option<&Owner>, Option<&crate::routes::Route>)>();
     save.buildings = q
@@ -766,6 +787,9 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
                 s.guard = Some(v3(post));
             }
         }
+    }
+    for c in &save.charges {
+        crate::dynamite::spawn_charge(world, PlayerId(c.owner), NetId(c.id), crate::dynamite::Charge { at: IVec3::from_array(c.at), fuse: c.fuse });
     }
     for u in &save.enemies {
         world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), Health { hp: u.hp, max: u.max_hp }, (u.archer, u.brute), PlayerId(u.owner)));

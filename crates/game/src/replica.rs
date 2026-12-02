@@ -134,6 +134,7 @@ entity_records! {
         owner: crate::players::Owner,
         fortress_gun: crate::turrets::FortressGun,
         route: crate::routes::Route,
+        charge: crate::dynamite::Charge,
     }
     markers {
         hostile: vs_combat::Hostile,

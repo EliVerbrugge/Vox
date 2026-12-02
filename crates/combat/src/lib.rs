@@ -204,6 +204,7 @@ fn turret_fire(mut commands: Commands, time: Res<Time>, mut turrets: Query<(&mut
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn move_projectiles(
     mut commands: Commands,
     time: Res<Time>,

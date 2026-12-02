@@ -1266,6 +1266,11 @@ fn frame(s: &mut State) {
                 }
             }
         }
+        if let Some(b) = element("detonate") {
+            let (placed, lit) = hud.charges;
+            let _ = b.style().set_property("display", if placed > 0 { "flex" } else { "none" });
+            set_text("detonate-label", &if lit > 0 { format!("💥 {lit} lit") } else { format!("💥 Detonate {placed}") });
+        }
         set_text("recall-label", if hud.recalled { "Send workers out" } else { "Recall workers" });
         if let Some(b) = element("call-wave") {
             let _ = b.style().set_property("display", if hud.creative { "none" } else { "" });

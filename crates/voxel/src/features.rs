@@ -93,9 +93,7 @@ fn kind_at(terrain: &TerrainGen, x: i32, z: i32, height: i32, seed: u32) -> Tree
     let patch = crate::terrain::fbm(x as f32 / 55.0 + 31.0, z as f32 / 55.0 - 17.0, seed ^ 0xb1c4, 2);
     let stray = hash2(x, z, seed ^ 0x51);
     let high = height > terrain.water_level + 16;
-    let base = if high && patch > -0.35 {
-        TreeKind::Pine
-    } else if patch < -0.28 {
+    let base = if (high && patch > -0.35) || patch < -0.28 {
         TreeKind::Pine
     } else if patch < 0.08 {
         TreeKind::Oak

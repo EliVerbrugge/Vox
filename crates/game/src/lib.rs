@@ -10,6 +10,7 @@ pub mod controls;
 pub mod daylight;
 pub mod determinism;
 pub mod draw;
+pub mod dynamite;
 pub mod effects;
 pub mod enemy;
 pub mod exchange;
@@ -113,6 +114,7 @@ pub(crate) fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut be
         .add_plugin(storage::StoragePlugin)
         .add_plugin(trade::TradePlugin)
         .add_plugin(exchange::ExchangePlugin)
+        .add_plugin(dynamite::DynamitePlugin)
         .add_plugin(transport::TransportPlugin)
         .add_plugin(workers::WorkersPlugin)
         .add_plugin(forge::ForgePlugin)

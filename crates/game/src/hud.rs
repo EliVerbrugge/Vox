@@ -46,6 +46,8 @@ pub struct HudState {
     pub tag: Option<TagView>,
     /// Trade offers the local player made or was made, oldest first.
     pub offers: Vec<OfferView>,
+    /// The local player's dynamite charges: placed, and how many of them are lit.
+    pub charges: (u32, u32),
     /// Work orders in priority order, for the job panel.
     pub orders: Vec<OrderView>,
     /// Workers no job has (they help wherever there's work).
@@ -121,6 +123,8 @@ pub const UI_TRADE: u8 = 240;
 pub const UI_UPGRADE: u8 = 250;
 /// Material picker swatches: `UI_MATERIAL + index` in [`crate::materials::Material::ALL`].
 pub const UI_MATERIAL: u8 = 220;
+/// The Detonate button.
+pub const UI_DETONATE: u8 = 217;
 
 /// One player in the players panel.
 #[derive(Debug, Clone, PartialEq)]
@@ -268,6 +272,7 @@ struct HudExtra<'w, 's> {
     keeps: Res<'w, crate::players::PerPlayer<Keep>>,
     all_waves: Res<'w, crate::players::PerPlayer<Waves>>,
     offers: Res<'w, crate::exchange::Offers>,
+    charges: Query<'w, 's, (&'static crate::dynamite::Charge, &'static Owner)>,
 }
 
 /// "Blue player (you)": a player's name, with "(you)" for the local one.
@@ -397,6 +402,8 @@ fn update_hud(
             });
         }
     }
+    let mine_charges = extra.charges.iter().filter(|(_, o)| o.0 == me);
+    h.charges = mine_charges.fold((0, 0), |(n, lit), (c, _)| (n + 1, lit + u32::from(c.fuse.is_some())));
     let goods = |(r, n): (vs_economy::ResourceId, u32)| format!("{n} {}", crate::resources::name(r).to_lowercase());
     h.offers = extra
         .offers
@@ -604,6 +611,7 @@ fn update_hud(
                 Tool::Select => ("Select and move workers".to_string(), true),
                 Tool::Dig => ("Stone, iron and gold".into(), true),
                 Tool::Tunnel => ("Free · yields stone".into(), true),
+                Tool::Dynamite => (format!("{} per charge", cost_text(&crate::dynamite::charge_cost())), stock.0.can_afford(&crate::dynamite::charge_cost())),
                 Tool::Level => ("Dig and fill to one height · earth is free".into(), true),
                 Tool::Chop => ("Wood".into(), true),
                 Tool::Deconstruct => ("Refunds stone".into(), true),

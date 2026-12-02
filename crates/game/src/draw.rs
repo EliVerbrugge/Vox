@@ -32,7 +32,7 @@ impl Plugin for DrawPlugin {
         let mesh = rq.alloc_mesh();
         rq.upload(mesh, MeshData::cube([255, 255, 255, 255]));
         app.world.insert_resource(UnitMesh(mesh));
-        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_selection, draw_pallets, draw_slabs, draw_vehicles, draw_blueprints).in_set(FrameSet::Draw));
+        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_selection, draw_pallets, draw_slabs, draw_vehicles, draw_blueprints, draw_charges).in_set(FrameSet::Draw));
     }
 }
 
@@ -270,7 +270,7 @@ fn draw_cursor(
         Tool::Level => [0.75, 0.55, 1.0, 1.0],
         Tool::Chop => [0.5, 1.0, 0.4, 1.0],
         Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge | Tool::Shape(_) => [0.55, 0.75, 1.0, 1.0],
-        Tool::Tunnel => [1.0, 0.6, 0.2, 1.0],
+        Tool::Tunnel | Tool::Dynamite => [1.0, 0.6, 0.2, 1.0],
         Tool::Deconstruct => [1.0, 0.3, 0.3, 1.0],
         Tool::Building(crate::buildings::BuildingKind::Turret(k)) => k.color(),
         Tool::Building(_) => [1.0, 0.86, 0.55, 1.0],
@@ -454,6 +454,25 @@ fn draw_selection(
     }
     if let (Some(t), Some(p)) = (turret, pos) {
         ground_ring(&mut rq, m, &nav, p.0 - Vec3::Y * 2.5, t.stats.range, [0.55, 0.85, 1.0, 1.0]);
+    }
+}
+
+/// Dynamite charges: a bundle of red sticks with a fuse; a lit one sparks.
+fn draw_charges(mesh: Res<UnitMesh>, time: Res<vs_core::FrameTime>, mut rq: ResMut<RenderQueue>, charges: Query<&crate::dynamite::Charge>) {
+    let m = mesh.0;
+    for c in &charges {
+        let base = c.at.as_vec3() + Vec3::new(0.5, 0.0, 0.5);
+        for (dx, dz) in [(-0.13, -0.08), (0.13, -0.08), (0.0, 0.13)] {
+            cube(&mut rq, m, base + Vec3::new(dx, 0.3, dz), Vec3::new(0.2, 0.6, 0.2), Quat::IDENTITY, [0.85, 0.12, 0.1, 1.0]);
+        }
+        cube(&mut rq, m, base + Vec3::new(0.0, 0.3, 0.0), Vec3::new(0.46, 0.08, 0.46), Quat::IDENTITY, [0.25, 0.2, 0.15, 1.0]);
+        cube(&mut rq, m, base + Vec3::new(0.0, 0.72, 0.0), Vec3::new(0.05, 0.25, 0.05), Quat::IDENTITY, [0.9, 0.85, 0.7, 1.0]);
+        if let Some(fuse) = c.fuse {
+            // A spark that flickers faster as the fuse runs down.
+            let flick = vs_core::dmath::sin(time.elapsed as f32 * (10.0 + 20.0 * (1.0 - fuse / crate::dynamite::FUSE_SECS))) * 0.5 + 0.5;
+            let s = 0.12 + 0.1 * flick;
+            cube(&mut rq, m, base + Vec3::new(0.0, 0.9, 0.0), Vec3::splat(s), Quat::IDENTITY, [1.0, 0.85, 0.3, 1.0]);
+        }
     }
 }
 

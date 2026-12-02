@@ -43,6 +43,8 @@ pub enum Tool {
     Bridge,
     /// A tunnel under water between two shores.
     Tunnel,
+    /// Place dynamite charges (and set them off with X).
+    Dynamite,
     /// A shaped run of blocks: pillars, arches, battlements, windows.
     Shape(crate::materials::Shape),
     Building(BuildingKind),
@@ -50,7 +52,7 @@ pub enum Tool {
 
 impl Tool {
     /// Every tool, in menu order. The first ten have number-key shortcuts (1–9, 0).
-    pub const ALL: [Tool; 32] = [
+    pub const ALL: [Tool; 33] = [
         Tool::Select,
         Tool::Dig,
         Tool::Chop,
@@ -79,6 +81,7 @@ impl Tool {
         Tool::Building(BuildingKind::TownCenter),
         Tool::Building(BuildingKind::Fortress),
         Tool::Tunnel,
+        Tool::Dynamite,
         Tool::Shape(crate::materials::Shape::Pillars),
         Tool::Shape(crate::materials::Shape::Arches),
         Tool::Shape(crate::materials::Shape::Battlements),
@@ -106,6 +109,7 @@ impl Tool {
             Tool::Block => "Block",
             Tool::Bridge => "Bridge",
             Tool::Tunnel => "Tunnel",
+            Tool::Dynamite => "Dynamite",
             Tool::Shape(s) => s.name(),
             Tool::Deconstruct => "Deconstruct",
             Tool::Building(k) => k.name(),
@@ -124,6 +128,7 @@ impl Tool {
             Tool::Block => "Click to place single blocks; click on top of one to stack · M: material",
             Tool::Bridge => "Drag from bank to bank: a paved stone bridge with parapets, piers and arches",
             Tool::Tunnel => "Drag from land on one shore to land on the other: a passage dug deep under the water, with steps down at each end (the stone comes back)",
+            Tool::Dynamite => "Click against the ground or a wall to place a charge · X sets them all off (everyone close by gets hurt, yours too)",
             Tool::Shape(s) => s.hint(),
             Tool::Deconstruct => "Drag over walls, buildings or turrets to take them down",
             Tool::Building(BuildingKind::Pallet) => "Click for one pallet, drag for a row, Shift+drag to fill an area · hold Ctrl to place without asking",
@@ -144,6 +149,7 @@ impl Tool {
             Tool::Block => "🟫",
             Tool::Bridge => "🌉",
             Tool::Tunnel => "🚇",
+            Tool::Dynamite => "🧨",
             Tool::Shape(s) => s.icon(),
             Tool::Deconstruct => "🔨",
             Tool::Building(k) => k.icon(),
@@ -154,7 +160,7 @@ impl Tool {
     pub fn group(self) -> &'static str {
         match self {
             Tool::Select => "Command",
-            Tool::Dig | Tool::Level | Tool::Chop | Tool::Deconstruct => "Work",
+            Tool::Dig | Tool::Level | Tool::Chop | Tool::Deconstruct | Tool::Dynamite => "Work",
             Tool::Wall | Tool::Stairs | Tool::Door | Tool::Block | Tool::Bridge | Tool::Tunnel | Tool::Building(BuildingKind::Lamp) => "Construction",
             Tool::Shape(_) => "Shapes",
             Tool::Building(BuildingKind::Turret(_) | BuildingKind::Fortress) => "Defense",
@@ -332,7 +338,7 @@ impl Plugin for ControlsPlugin {
             inspected: None,
             inspected_screen: None,
         });
-        app.frame.add_systems((camera_control, pick, tool_input, inspect_click, place_bubble).chain().in_set(FrameSet::Controls));
+        app.frame.add_systems((camera_control, pick, tool_input, dynamite_input, inspect_click, place_bubble).chain().in_set(FrameSet::Controls));
     }
 }
 
@@ -510,6 +516,7 @@ fn make_order(
                 (cmd, format!("Deconstruct {}? (+{n} stone)", plural(n, "block", "blocks")), true)
             }
             Tool::Wall | Tool::Block | Tool::Shape(_) => unreachable!("handled by wall_order"),
+            Tool::Dynamite => return None,
             Tool::Tunnel => match planner.tunnel_targets(a, b) {
                 Ok(t) if !t.is_empty() => (PlayerCommand::BuildTunnel { from: a, to: b }, format!("Dig a tunnel: {} (+{} stone)?", plural(t.len(), "block", "blocks"), t.len()), true),
                 Ok(_) => return None,
@@ -1120,6 +1127,24 @@ pub fn tool_input(
             let units = c.selection.iter().filter_map(|e| workers.get(*e).ok().map(|(.., id)| *id)).collect();
             queue.push(PlayerCommand::MoveUnits { units, to: col });
         }
+    }
+}
+
+/// Dynamite: a click with the tool puts a charge in the cell in front of the face clicked; X
+/// (or the Detonate button) sets off all of the player's charges.
+fn dynamite_input(input: Res<Input>, controls: Res<Controls>, menu: Res<Menu>, mut queue: ResMut<CommandQueue>) {
+    if menu.open {
+        return;
+    }
+    if controls.tool == Tool::Dynamite
+        && input.button_pressed(MouseButton::Left)
+        && !input.over_ui
+        && let Some(h) = controls.hover
+    {
+        queue.push(PlayerCommand::PlaceCharge { at: h.voxel + h.normal });
+    }
+    if input.key_pressed(Key::Char('X')) || input.key_pressed(Key::Ui(crate::hud::UI_DETONATE)) {
+        queue.push(PlayerCommand::Detonate);
     }
 }
 
