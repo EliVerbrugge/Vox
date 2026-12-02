@@ -273,16 +273,17 @@ impl LiveField {
             let _t = vs_core::profile::scope("field: rebuild finish");
             let p = self.pending.take().expect("pending");
             self.rest = FIELD_REBUILD_REST;
-            self.field = p.job.finish();
-            self.goals = p.goals;
             self.ready = true;
             self.orphans.clear();
             // Catch up with the edits made while it was being worked out: in one pass from the
             // snapshot to the graph as it is now, however many there were.
-            if !p.renumbered.is_empty() {
+            if p.renumbered.is_empty() {
+                self.field = p.job.finish();
+                self.goals = p.goals;
+            } else {
                 let map = graph.node_map_from(&p.graph);
-                self.orphans = self.field.remap(&map, graph.node_count());
-                self.goals = self.goals.iter().filter_map(|&g| map.get(g as usize).copied().filter(|&m| m != vs_nav::NO_NODE)).collect();
+                (self.field, self.orphans) = p.job.finish_remapped(&map, graph.node_count());
+                self.goals = p.goals.iter().filter_map(|&g| map.get(g as usize).copied().filter(|&m| m != vs_nav::NO_NODE)).collect();
             }
             self.dirty.extend(p.dirty);
         }
@@ -630,9 +631,14 @@ fn apply_edits(world: &mut VoxelWorld, reg: &BlockRegistry, blocks: &crate::worl
     }
     let columns: BTreeSet<(i32, i32)> = edits.iter().map(|e| (e.x, e.z)).collect();
     let columns: Vec<IVec2> = columns.into_iter().map(|(x, z)| IVec2::new(x, z)).collect();
+    let t = vs_core::profile::scope("edits: walking graph");
     let walk = nav.graph.update_columns(world, reg, &columns);
+    drop(t);
     if !nav.mirror {
+        let t = vs_core::profile::scope("edits: enemy graph");
         let dig = nav.dig_graph.update_columns(world, reg, &columns);
+        drop(t);
+        let _t = vs_core::profile::scope("edits: enemy field renumber");
         nav.enemy.edited(&dig, &columns);
         // (The carriers' fields catch up in `update_carry_fields`.)
         nav.walk_changes.push((walk, columns));

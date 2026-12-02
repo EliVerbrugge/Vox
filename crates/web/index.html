@@ -4,7 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <title>Voxel Siege</title>
-    <link data-trunk rel="rust" href="Cargo.toml" data-wasm-opt="0" />
+    <!-- Release builds go through wasm-opt -O3 (Binaryen) with the features the build uses (SIMD
+         and Rust's defaults); `?mode=hashcheck` confirms the simulation still matches native. -->
+    <link data-trunk rel="rust" href="Cargo.toml" data-wasm-opt="3" data-wasm-opt-params="--enable-simd --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue" />
     <link data-trunk rel="css" href="style.css" />
   </head>
   <body>

@@ -140,47 +140,40 @@ impl FlowField {
         }
         distance.extend_from_slice(&self.distance[done..]);
         next.extend_from_slice(&self.next[done..]);
-        for (i, n) in next.iter_mut().enumerate() {
-            if *n != NO_NODE {
-                match renumbered(splices, *n) {
-                    Some(m) => *n = m,
-                    None => {
-                        *n = NO_NODE;
-                        orphans.push(i as NodeId);
-                    }
-                }
-            }
+        // Next steps, in old ids, to new ones. A next step is nearly always a neighbour, between
+        // the same two splices as the node itself, so shifted the same: try that first (the
+        // binary search over every splice only when it isn't).
+        // `gaps[k]`: old ids from splices[k-1]'s end to splices[k]'s start, and their shift.
+        let mut gaps: Vec<(u32, u32, i64)> = Vec::with_capacity(splices.len() + 1);
+        let (mut from, mut shift) = (0u32, 0i64);
+        for sp in splices {
+            gaps.push((from, sp.start, shift));
+            shift += sp.new_len as i64 - sp.old_len as i64;
+            from = sp.start + sp.old_len;
         }
-        self.distance = distance;
-        self.next = next;
-        orphans
-    }
-
-    /// Follow a graph whose nodes were renumbered any number of times at once: `map` gives each
-    /// old node's new id ([`NO_NODE`]: gone), and the graph now has `len` nodes. Like
-    /// [`FlowField::renumber`], it returns the nodes left without a value or a next step.
-    pub fn remap(&mut self, map: &[NodeId], len: usize) -> Vec<NodeId> {
-        let (mut distance, mut next) = (vec![f32::INFINITY; len], vec![NO_NODE; len]);
-        let mut filled = vec![false; len];
-        let mut orphans = Vec::new();
-        for (old, &new) in map.iter().enumerate() {
-            if new == NO_NODE || old >= self.distance.len() {
+        gaps.push((from, u32::MAX, shift));
+        let mut k = 0;
+        for (i, n) in next.iter_mut().enumerate() {
+            if *n == NO_NODE {
                 continue;
             }
-            let (d, n) = (self.distance[old], self.next[old]);
-            distance[new as usize] = d;
-            filled[new as usize] = true;
-            if n != NO_NODE {
-                match map.get(n as usize).copied().filter(|&m| m != NO_NODE) {
-                    Some(m) => next[new as usize] = m,
+            // The gap (in new ids) this node is in: walk forward, nodes come in order.
+            while k + 1 < gaps.len() && (i as i64) >= gaps[k + 1].0 as i64 + gaps[k + 1].2 {
+                k += 1;
+            }
+            let (lo, hi, sh) = gaps[k];
+            *n = if (lo..hi).contains(n) {
+                (*n as i64 + sh) as NodeId
+            } else {
+                match renumbered(splices, *n) {
+                    Some(m) => m,
                     None => {
-                        distance[new as usize] = f32::INFINITY;
-                        orphans.push(new);
+                        orphans.push(i as NodeId);
+                        NO_NODE
                     }
                 }
-            }
+            };
         }
-        orphans.extend((0..len).filter(|&i| !filled[i]).map(|i| i as NodeId));
         self.distance = distance;
         self.next = next;
         orphans
@@ -392,6 +385,30 @@ impl FlowFieldJob {
     /// Which phase it's in (for measuring): "search" or "done".
     pub fn phase(&self) -> &'static str {
         if self.done { "done" } else { "search" }
+    }
+
+    /// The finished field, for a graph whose nodes were renumbered since (`map`: each node's new
+    /// id, or [`NO_NODE`]; the graph now has `len` nodes), in one pass. Also the nodes that lost
+    /// their next step (repair them, with the nodes round whatever changed: nodes new since have
+    /// no value yet).
+    pub fn finish_remapped(self, map: &[NodeId], len: usize) -> (FlowField, Vec<NodeId>) {
+        debug_assert!(self.done);
+        let (mut distance, mut next) = (vec![f32::INFINITY; len], vec![NO_NODE; len]);
+        let mut orphans = Vec::new();
+        for (old, &(d, n)) in self.best.iter().enumerate() {
+            let Some(&new) = map.get(old) else { break };
+            if new == NO_NODE {
+                continue;
+            }
+            if n == NO_NODE {
+                distance[new as usize] = d;
+            } else if let Some(m) = map.get(n as usize).copied().filter(|&m| m != NO_NODE) {
+                (distance[new as usize], next[new as usize]) = (d, m);
+            } else {
+                orphans.push(new);
+            }
+        }
+        (FlowField { distance, next }, orphans)
     }
 
     /// The finished field. Call after [`step`](Self::step) returned true.
