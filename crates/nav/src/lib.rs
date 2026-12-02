@@ -48,6 +48,23 @@ pub struct Splice {
     pub new_len: u32,
 }
 
+/// Move each run (old start, old end, shift) of `v` by its shift, in place. The runs are in
+/// order and keep it, so those moving left go first (left to right), then those moving right
+/// (right to left): nothing is overwritten before it has moved. `v` must already be long
+/// enough for where they end up.
+fn shift_runs<T: Copy>(v: &mut [T], runs: &[(usize, usize, i64)]) {
+    for &(a, b, sh) in runs.iter().filter(|r| r.2 < 0) {
+        if a < b {
+            v.copy_within(a..b, (a as i64 + sh) as usize);
+        }
+    }
+    for &(a, b, sh) in runs.iter().rev().filter(|r| r.2 > 0) {
+        if a < b {
+            v.copy_within(a..b, (a as i64 + sh) as usize);
+        }
+    }
+}
+
 /// Where node `id` (before `splices`: sorted, not overlapping) is after them; `None` if it
 /// was replaced.
 pub fn renumbered(splices: &[Splice], id: NodeId) -> Option<NodeId> {
@@ -124,22 +141,39 @@ impl FlowField {
             }
             return orphans;
         }
+        // Moved inside the arrays as they are (no new allocation): the untouched runs between
+        // splices keep their order, so those moving left go first (left to right), then those
+        // moving right (right to left): nothing is overwritten before it's moved.
+        let old_len = self.distance.len();
         let grow: i64 = splices.iter().map(|s| s.new_len as i64 - s.old_len as i64).sum();
-        let len = (self.distance.len() as i64 + grow) as usize;
-        let (mut distance, mut next) = (Vec::with_capacity(len), Vec::with_capacity(len));
-        let mut done = 0usize;
-        for s in splices {
-            distance.extend_from_slice(&self.distance[done..s.start as usize]);
-            next.extend_from_slice(&self.next[done..s.start as usize]);
-            for _ in 0..s.new_len {
-                orphans.push(distance.len() as NodeId);
-                distance.push(f32::INFINITY);
-                next.push(NO_NODE);
-            }
-            done = (s.start + s.old_len) as usize;
+        let new_len = (old_len as i64 + grow) as usize;
+        // Runs: (old start, old end, shift); then the splices' new places (new start, length).
+        let mut runs: Vec<(usize, usize, i64)> = Vec::with_capacity(splices.len() + 1);
+        let mut fresh: Vec<(usize, usize)> = Vec::with_capacity(splices.len());
+        let (mut from, mut shift) = (0usize, 0i64);
+        for sp in splices {
+            runs.push((from, sp.start as usize, shift));
+            fresh.push(((sp.start as i64 + shift) as usize, sp.new_len as usize));
+            shift += sp.new_len as i64 - sp.old_len as i64;
+            from = (sp.start + sp.old_len) as usize;
         }
-        distance.extend_from_slice(&self.distance[done..]);
-        next.extend_from_slice(&self.next[done..]);
+        runs.push((from, old_len, shift));
+        if new_len > old_len {
+            self.distance.resize(new_len, f32::INFINITY);
+            self.next.resize(new_len, NO_NODE);
+        }
+        shift_runs(&mut self.distance, &runs);
+        shift_runs(&mut self.next, &runs);
+        self.distance.truncate(new_len);
+        self.next.truncate(new_len);
+        for &(at, n) in &fresh {
+            for i in at..at + n {
+                self.distance[i] = f32::INFINITY;
+                self.next[i] = NO_NODE;
+                orphans.push(i as NodeId);
+            }
+        }
+        let next = &mut self.next;
         // Next steps, in old ids, to new ones. A next step is nearly always a neighbour, between
         // the same two splices as the node itself, so shifted the same: try that first (the
         // binary search over every splice only when it isn't).
@@ -174,8 +208,6 @@ impl FlowField {
                 }
             };
         }
-        self.distance = distance;
-        self.next = next;
         orphans
     }
 
@@ -379,6 +411,11 @@ impl FlowFieldJob {
                 }
             }
         }
+        self.done
+    }
+
+    /// The search is over: [`finish`](Self::finish) it.
+    pub fn is_done(&self) -> bool {
         self.done
     }
 
@@ -688,6 +725,73 @@ mod tests {
         g.open[5] = !g.open[5];
         assert!(!field.repair(&g, &[5, 6, 4, 29, 30, 28], &goals, &goals, 3));
         assert_eq!((field.distance, field.next), (before.distance, before.next), "undone");
+    }
+
+    /// Random mixes of splices (growing, shrinking, the same size) on a field: renumbering in
+    /// place gives what copying into new arrays would.
+    #[test]
+    fn renumbering_in_place_matches_copying() {
+        let mut rng = 0x1234_5678_9abc_def1u64;
+        let mut rand = move |n: u32| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng % n.max(1) as u64) as u32
+        };
+        for _ in 0..300 {
+            let len = 5 + rand(60);
+            let distance: Vec<f32> = (0..len).map(|i| i as f32).collect();
+            let next: Vec<NodeId> = (0..len).map(|_| if rand(5) == 0 { NO_NODE } else { rand(len) }).collect();
+            // Non-overlapping splices, sorted.
+            let mut splices = Vec::new();
+            let mut at = 0;
+            while at < len {
+                at += rand(6);
+                if at >= len {
+                    break;
+                }
+                let old_len = rand(3).min(len - at);
+                splices.push(Splice { start: at, old_len, new_len: rand(4) });
+                at += old_len + 1;
+            }
+            if splices.iter().all(|s| s.old_len == s.new_len) {
+                continue;
+            }
+            // Reference: copy into new arrays.
+            let (mut rd, mut rn) = (Vec::new(), Vec::new());
+            let mut done = 0;
+            for s in &splices {
+                for i in done..s.start as usize {
+                    rd.push(distance[i]);
+                    rn.push(next[i]);
+                }
+                for _ in 0..s.new_len {
+                    rd.push(f32::INFINITY);
+                    rn.push(NO_NODE);
+                }
+                done = (s.start + s.old_len) as usize;
+            }
+            for i in done..len as usize {
+                rd.push(distance[i]);
+                rn.push(next[i]);
+            }
+            for n in rn.iter_mut() {
+                if *n != NO_NODE {
+                    *n = renumbered(&splices, *n).unwrap_or(NO_NODE);
+                }
+            }
+            let mut f = FlowField { distance: distance.clone(), next: next.clone() };
+            let mut orphans = f.renumber(&splices);
+            assert_eq!(f.distance.len(), rd.len());
+            for (i, (&got, &want)) in f.distance.iter().zip(&rd).enumerate() {
+                assert!(got == want || (got.is_infinite() && want.is_infinite()), "distance {i} of {splices:?}");
+            }
+            assert_eq!(f.next, rn, "next steps after {splices:?}");
+            // Reported: every new node, and every node whose next step went.
+            orphans.sort_unstable();
+            let expected_fresh: usize = splices.iter().map(|s| s.new_len as usize).sum();
+            assert!(orphans.len() >= expected_fresh, "the new nodes are reported");
+        }
     }
 
     #[test]
