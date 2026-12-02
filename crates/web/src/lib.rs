@@ -1495,6 +1495,37 @@ fn place_banner() {
     }
 }
 
+/// Which panels are folded away on small screens (by panel id; "chat" for the chat).
+const FOLDED_KEY: &str = "voxel-siege.folded";
+
+fn load_folded() -> std::collections::BTreeMap<String, bool> {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(FOLDED_KEY).ok().flatten())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn store_folded(folded: &std::collections::BTreeMap<String, bool>) {
+    if let (Some(s), Ok(raw)) = (web_sys::window().and_then(|w| w.local_storage().ok().flatten()), serde_json::to_string(folded)) {
+        let _ = s.set_item(FOLDED_KEY, &raw);
+    }
+}
+
+/// Open or fold the chat (`None`: the other way round), remembering it; opening clears the
+/// unread count.
+fn set_chat_open(open: Option<bool>) {
+    let Some(body) = doc().and_then(|d| d.body()) else { return };
+    let open = open.unwrap_or_else(|| body.class_list().contains("chat-closed"));
+    let _ = body.class_list().toggle_with_force("chat-closed", !open);
+    if open {
+        set_text("chat-unread", "");
+    }
+    let mut folded = load_folded();
+    folded.insert("chat".into(), !open);
+    store_folded(&folded);
+}
+
 /// Chat lines kept in the log; older ones are dropped.
 const CHAT_LINES: u32 = 60;
 /// A line fades out of view this long after it arrived (it shows again while chatting).
@@ -1517,6 +1548,13 @@ fn add_chat(from: &str, player: Option<u8>, text: &str) {
         }
     }
     log.set_scroll_top(log.scroll_height());
+    // Folded away: count it on the chat button.
+    if doc().and_then(|d| d.body()).is_some_and(|b| b.class_list().contains("chat-closed"))
+        && let Some(badge) = element("chat-unread")
+    {
+        let n = badge.text_content().and_then(|t| t.parse::<u32>().ok()).unwrap_or(0);
+        badge.set_text_content(Some(&(n + 1).to_string()));
+    }
     let fade = Closure::once_into_js(move || {
         let _ = line.class_list().add_1("old");
     });
@@ -1725,6 +1763,7 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             });
             if chat && let Some(input) = element("chat-input") {
                 e.prevent_default();
+                set_chat_open(Some(true));
                 let _ = input.focus();
                 return;
             }
@@ -1900,6 +1939,35 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             let msg = vs_net_protocol::ClientMsg::LobbySettings { map: pick("room-map"), difficulty: pick("room-difficulty"), creative: checked("room-creative"), pick_starts: checked("room-pick") };
             with_state(&s, |st| st.send_lobby(msg));
         })?;
+    }
+
+    // Small screens: panels fold away (remembered); chat starts folded.
+    {
+        let folded = load_folded();
+        if let Ok(list) = document.query_selector_all(".panel-toggle[data-panel]") {
+            for i in 0..list.length() {
+                let Some(b) = list.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else { continue };
+                let Some(id) = b.get_attribute("data-panel") else { continue };
+                if folded.get(&id).copied().unwrap_or(false) {
+                    let _ = b.class_list().add_1("collapsed");
+                }
+                let button = b.clone();
+                listen(b.as_ref(), "click", move |_: MouseEvent| {
+                    let now = button.class_list().toggle("collapsed").unwrap_or(false);
+                    let mut folded = load_folded();
+                    folded.insert(id.clone(), now);
+                    store_folded(&folded);
+                })?;
+            }
+        }
+        if let Some(body) = document.body() {
+            if folded.get("chat").copied().unwrap_or(true) {
+                let _ = body.class_list().add_1("chat-closed");
+            }
+            if let Some(t) = document.get_element_by_id("chat-toggle") {
+                listen(t.as_ref(), "click", move |_: MouseEvent| set_chat_open(None))?;
+            }
+        }
     }
 
     // Chat: Enter sends the line, Esc leaves the box.

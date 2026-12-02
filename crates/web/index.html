@@ -22,6 +22,7 @@
 
     <div id="net-status"></div>
     <div id="chat">
+      <button id="chat-toggle" class="panel-toggle">💬 Chat <span id="chat-unread"></span></button>
       <div id="chat-log"></div>
       <input id="chat-input" type="text" maxlength="240" autocomplete="off" placeholder="Say something… (Enter)" />
     </div>
@@ -72,9 +73,12 @@
       </div>
     </div>
     <div id="right">
+      <button class="panel-toggle mp-only" data-panel="players">Players</button>
       <div id="players" class="panel"></div>
       <div id="offers"></div>
+      <button class="panel-toggle" data-panel="resources">Resources</button>
       <div id="resources" class="panel"></div>
+      <button class="panel-toggle" data-panel="jobs">Jobs</button>
       <div id="jobs" class="panel"></div>
     </div>
     <div id="hud-perf"></div>

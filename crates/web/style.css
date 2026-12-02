@@ -1801,3 +1801,67 @@ body.mp .sp-only { display: none !important; }
   display: inline-flex;
   align-items: center;
 }
+
+/* ---- Small screens: panels fold away ---------------------------------------------------- */
+
+.panel-toggle {
+  display: none;
+}
+
+@media (max-width: 820px), (max-height: 520px) {
+  .panel-toggle {
+    display: block;
+    width: 100%;
+    padding: 4px 8px;
+    border: 1px solid var(--panel-border);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--muted);
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    pointer-events: auto;
+    cursor: pointer;
+  }
+
+  .panel-toggle::after {
+    content: " ▴";
+    float: right;
+  }
+
+  .panel-toggle.collapsed::after {
+    content: " ▾";
+  }
+
+  body:not(.mp) .panel-toggle.mp-only {
+    display: none !important;
+  }
+
+  #right .collapsed + .panel,
+  #right .panel.collapsed {
+    display: none !important;
+  }
+
+  /* Chat starts folded to a button; new lines show as a count on it. */
+  #chat-toggle {
+    width: auto;
+    margin-bottom: 4px;
+  }
+
+  body.chat-closed #chat-log,
+  body.chat-closed #chat-input {
+    display: none;
+  }
+
+  #chat-unread:empty {
+    display: none;
+  }
+
+  #chat-unread {
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #000;
+    font-weight: 700;
+  }
+}
