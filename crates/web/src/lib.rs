@@ -1184,11 +1184,12 @@ fn frame(s: &mut State) {
             .map(|p| {
                 let [r, g, b] = p.color;
                 format!(
-                    r#"<div class="pl{}{}{}"><span class="dot" style="background:rgb({r},{g},{b})"></span><span class="pname">{}</span><span class="pstat" title="Workers">⚒ {}</span><span class="pstat" title="Soldiers">⚔ {}</span><span class="pstat" title="Wave">🌊 {}</span><div class="pkeep" title="Keep health"><i style="width:{:.0}%"></i></div></div>"#,
+                    r#"<div class="pl{}{}{}"><span class="dot" style="background:rgb({r},{g},{b})"></span><span class="pname">{}</span>{}<span class="pstat" title="Workers">⚒ {}</span><span class="pstat" title="Soldiers">⚔ {}</span><span class="pstat" title="Wave">🌊 {}</span><div class="pkeep" title="Keep health"><i style="width:{:.0}%"></i></div></div>"#,
                     if p.you { " you" } else { "" },
                     if p.fallen { " fallen" } else { "" },
                     if p.away { " away" } else { "" },
                     escape(&if p.you { format!("{} (you)", p.name) } else if p.away { format!("{} (disconnected)", p.name) } else { p.name.clone() }),
+                    p.team.map_or(String::new(), |t| format!(r#"<span class="pteam" title="Allies">Team {t}</span>"#)),
                     p.workers,
                     p.soldiers,
                     p.wave,
@@ -1690,6 +1691,17 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             });
         })?;
         listen(target, "contextmenu", |e: web_sys::Event| e.prevent_default())?;
+    }
+
+    // Lobby: picking a team.
+    if let Some(members) = document.get_element_by_id("room-members") {
+        let s = state.clone();
+        listen(members.as_ref(), "change", move |e: web_sys::Event| {
+            let Some(select) = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok()) else { return };
+            if let Ok(team) = select.value().parse::<u8>() {
+                with_state(&s, |st| st.send_lobby(vs_net_protocol::ClientMsg::SetTeam(team)));
+            }
+        })?;
     }
 
     // Chat: Enter sends the line, Esc leaves the box.

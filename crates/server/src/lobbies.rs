@@ -123,6 +123,10 @@ impl Lobbies {
                     Err(why) => Self::notice(conn, why),
                 }
             }
+            ClientMsg::SetTeam(team) => match self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) {
+                Some(room) => room.set_team(conn, team).unwrap_or_else(|why| Self::notice(conn, why)),
+                None => Self::notice(conn, "you are not in a lobby"),
+            },
             ClientMsg::Chat(text) => match self.in_room.get(&conn).and_then(|c| self.rooms.get(c)) {
                 Some(room) => room.chat(conn, &text),
                 None => Self::notice(conn, "join a lobby to chat"),

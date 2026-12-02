@@ -108,7 +108,18 @@ pub fn match_won(config: &crate::maps::GameConfig, keeps: &PerPlayer<Keep>, wave
     match config.mode {
         MatchMode::Survival => None,
         // (A match of one can't have a last keep standing.)
-        MatchMode::LastKeepStanding => (keeps.len() > 1 && standing.len() <= 1).then_some(standing),
+        // Allies win together: once every keep still standing is on one side, that side wins
+        // (with its members whose keeps fell).
+        MatchMode::LastKeepStanding => {
+            let team = |p: crate::players::PlayerId| crate::military::team_of(config, p);
+            let mut sides: Vec<_> = standing.iter().map(|p| team(*p)).collect();
+            sides.sort();
+            sides.dedup();
+            (keeps.len() > 1 && sides.len() <= 1).then(|| match sides.first() {
+                Some(&side) => keeps.iter().map(|(p, _)| p).filter(|p| team(*p) == side).collect(),
+                None => Vec::new(),
+            })
+        }
         MatchMode::Coop { waves: n } => {
             let beaten = |p: &crate::players::PlayerId| waves.get(*p).is_some_and(|w| w.wave >= n && w.cleared());
             (n > 0 && !standing.is_empty() && standing.iter().all(beaten)).then_some(standing)

@@ -38,6 +38,7 @@ features = [
     "PointerEvent",
     "MediaQueryList",
     "DomRect",
+    "HtmlSelectElement",
     "NodeList",
     "DomTokenList",
     "Storage",

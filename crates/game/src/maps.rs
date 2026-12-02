@@ -31,6 +31,10 @@ pub struct GameConfig {
     /// How a match with several players is won.
     #[serde(default)]
     pub mode: MatchMode,
+    /// Alliances in a last-keep-standing match: each player's team (1 and up), by player number;
+    /// 0 (or missing) plays alone. Allies don't fight each other and win together.
+    #[serde(default)]
+    pub teams: Vec<u8>,
 }
 
 /// How a match is won.
@@ -463,6 +467,8 @@ pub struct ConfigWire {
     pub creative: bool,
     #[serde(default)]
     pub mode: MatchMode,
+    #[serde(default)]
+    pub teams: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -477,7 +483,7 @@ impl From<&GameConfig> for ConfigWire {
             MapChoice::RiverValley => MapWire::RiverValley,
             MapChoice::Painted(m) => MapWire::Painted(m.to_digits()),
         };
-        Self { map, enemies: c.enemies, world: c.world, players: c.players, creative: c.creative, mode: c.mode }
+        Self { map, enemies: c.enemies, world: c.world, players: c.players, creative: c.creative, mode: c.mode, teams: c.teams.clone() }
     }
 }
 
@@ -488,6 +494,6 @@ impl ConfigWire {
             MapWire::RiverValley => MapChoice::RiverValley,
             MapWire::Painted(d) => MapChoice::Painted(painted_from_digits(d).ok_or("damaged painted map")?),
         };
-        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized(), players: self.players.min(8), creative: self.creative, mode: self.mode })
+        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized(), players: self.players.min(8), creative: self.creative, mode: self.mode, teams: self.teams.iter().take(8).map(|t| (*t).min(8)).collect() })
     }
 }

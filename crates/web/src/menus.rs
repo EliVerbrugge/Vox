@@ -436,7 +436,19 @@ pub fn render_lobby(doc: &Document, ui: &vs_net_protocol::LobbyUi) {
         .enumerate()
         .map(|(i, name)| {
             let tags = format!("{}{}", if i == 0 { " 👑 host" } else { "" }, if i == lobby.you as usize { " (you)" } else { "" });
-            format!(r#"<div class="lobby-row"><div class="lobby-info"><b>{}</b><span>{}</span></div></div>"#, escape(name), escape(tags.trim()))
+            // Last keep standing: who's allied with whom (each picks their own team).
+            let team = lobby.teams.get(i).copied().unwrap_or(0);
+            let side = if lobby.mode != vs_game::maps::MatchMode::LastKeepStanding {
+                String::new()
+            } else if i == lobby.you as usize {
+                let options: String = (0..=vs_net_protocol::MAX_TEAMS)
+                    .map(|t| format!(r#"<option value="{t}"{}>{}</option>"#, if t == team { " selected" } else { "" }, if t == 0 { "Alone".to_string() } else { format!("Team {t}") }))
+                    .collect();
+                format!(r#"<select id="mp-team" title="Allies don't fight each other and win together">{options}</select>"#)
+            } else {
+                format!(r#"<span class="lobby-team">{}</span>"#, if team == 0 { "Alone".to_string() } else { format!("Team {team}") })
+            };
+            format!(r#"<div class="lobby-row"><div class="lobby-info"><b>{}</b><span>{}</span></div>{side}</div>"#, escape(name), escape(tags.trim()))
         })
         .collect();
     if let Some(list) = el(doc, "room-members") {

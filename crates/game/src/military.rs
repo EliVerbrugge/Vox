@@ -155,11 +155,16 @@ pub(crate) fn spawn_soldier(world: &mut World, owner: PlayerId, id: vs_core::Net
     ));
 }
 
-/// Which side a player is on: in a last-keep-standing match everyone is their own; otherwise
-/// (co-op, survival) everyone is on one side, so nobody fights anybody but the waves.
+/// Which side a player is on: in a last-keep-standing match their alliance (see
+/// `GameConfig::teams`), or their own if they play alone; otherwise (co-op, survival) everyone is
+/// on one side, so nobody fights anybody but the waves.
 pub fn team_of(config: &crate::maps::GameConfig, player: PlayerId) -> vs_combat::Team {
     match config.mode {
-        crate::maps::MatchMode::LastKeepStanding => vs_combat::Team(player.0),
+        crate::maps::MatchMode::LastKeepStanding => match config.teams.get(player.index()).copied().filter(|t| *t > 0) {
+            // (Alliances count from 100, clear of the player numbers.)
+            Some(t) => vs_combat::Team(100 + t),
+            None => vs_combat::Team(player.0),
+        },
         _ => vs_combat::Team(0),
     }
 }
@@ -210,6 +215,7 @@ fn soldier_ai(
     blocks: Res<Blocks>,
     mut keeps: ResMut<PerPlayer<Keep>>,
     mut damage: ResMut<crate::enemy::BlockDamage>,
+    config: Res<crate::maps::GameConfig>,
     mut set: ParamSet<(
         Query<(Entity, &mut Soldier, &mut CharacterBody, &mut Position, &mut Health, &vs_core::NetId, Option<&vs_combat::Team>), Without<Enemy>>,
         Query<(Entity, &Position, &Health, &vs_core::NetId, Option<&vs_combat::Team>, Has<Enemy>), Or<(With<Enemy>, With<vs_combat::Team>)>>,
@@ -225,8 +231,7 @@ fn soldier_ai(
     let mut pillar_blocks: Vec<(vs_core::NetId, Option<vs_combat::Team>, vs_core::glam::IVec3)> =
         pillars.iter().flat_map(|(m, id, team)| m.blocks.map(|b| (*id, team.copied(), b))).filter(|(.., b)| world.get(*b) != vs_voxel::BlockId::AIR).collect();
     pillar_blocks.sort_by_key(|(id, _, b)| (*id, b.y));
-    let keep_teams: Vec<(PlayerId, vs_combat::Team, bool)> = keeps.iter().map(|(p, k)| (p, vs_combat::Team(p.0), k.destroyed())).collect();
-    // (A keep's side is its player's in a versus match; elsewhere every side is one.)
+    let keep_teams: Vec<(PlayerId, vs_combat::Team, bool)> = keeps.iter().map(|(p, k)| (p, team_of(&config, p), k.destroyed())).collect();
     let versus = keeps.len() > 1;
     let mut hits: Vec<(vs_core::NetId, vs_core::NetId, Entity, f32)> = Vec::new();
     let mut keep_hits: Vec<(PlayerId, f32)> = Vec::new();

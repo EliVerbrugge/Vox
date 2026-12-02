@@ -1643,3 +1643,8 @@ body.mp #chat {
   outline: none;
   border-color: var(--accent);
 }
+
+/* Lobby: teams in a last-keep-standing match. */
+.lobby-team { font-size: 12px; opacity: 0.8; }
+#mp-team { padding: 4px 6px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.3); color: inherit; font: inherit; }
+#players .pteam { font-size: 11px; padding: 0 5px; border-radius: 4px; background: #ffffff22; color: var(--muted); }

@@ -132,6 +132,8 @@ pub struct PlayerView {
     pub fallen: bool,
     /// Dropped out of the match (they can come back).
     pub away: bool,
+    /// Their alliance in a last-keep-standing match (`None`: alone).
+    pub team: Option<u8>,
     pub workers: u32,
     pub soldiers: u32,
     /// The wave they are on.
@@ -370,6 +372,7 @@ fn update_hud(
                 keep: (k.hp / k.max_hp.max(1.0)).clamp(0.0, 1.0),
                 fallen: k.destroyed() || extra.all_waves.get(p).is_some_and(|w| w.phase == WavePhase::GameOver),
                 away: !extra.presence.here(p),
+                team: (extra.config.mode == crate::maps::MatchMode::LastKeepStanding).then(|| extra.config.teams.get(p.index()).copied().unwrap_or(0)).filter(|t| *t > 0),
                 workers: all_workers.iter().filter(|(_, o)| owned(*o)).count() as u32,
                 soldiers: all_soldiers.iter().filter(|o| owned(*o)).count() as u32,
                 wave: extra.all_waves.get(p).map_or(0, |w| w.wave),

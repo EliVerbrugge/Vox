@@ -24,12 +24,14 @@ use vs_game::commands::{CommandQueue, PlayerCommand};
 use vs_game::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
 /// Clients report a state hash this often (ticks).
 pub const HASH_EVERY: u64 = 30;
+/// Most teams to choose from in a lobby.
+pub const MAX_TEAMS: u8 = 4;
 /// Most players in one match (the world is built for up to this many keeps).
 pub const MAX_PLAYERS: u8 = 8;
 /// Longest chat message the server passes on (characters).
@@ -65,6 +67,8 @@ pub enum ClientMsg {
     LeaveLobby,
     /// The host starts the match with everyone who is in the lobby.
     StartGame,
+    /// In the lobby: play on this team (1 and up) in a last-keep-standing match, or alone (0).
+    SetTeam(u8),
     /// Commands the player issued; the server puts them in its next turn.
     Commands(Vec<PlayerCommand>),
     /// The simulation's state hash after `tick`.
@@ -104,6 +108,9 @@ pub struct LobbyView {
     pub players: Vec<String>,
     /// Your place in `players`.
     pub you: u8,
+    /// Each player's team (0: alone), as in `players`.
+    #[serde(default)]
+    pub teams: Vec<u8>,
     /// The match can start with this many players.
     pub min_to_start: u8,
 }

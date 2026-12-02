@@ -33,6 +33,8 @@ struct Member {
     token: String,
     /// Back, but waiting for the snapshot that catches them up: they can't supply one.
     catching_up: bool,
+    /// Their team in a last-keep-standing match (0: alone).
+    team: u8,
 }
 
 /// How many times a match mends a desync from a snapshot before it stops trying (a desync that
@@ -90,7 +92,7 @@ impl Room {
             private,
             max_players: max_players.clamp(min_players(mode), MAX_PLAYERS),
             config,
-            members: vec![Member { conn: host.0, name: host_name, present: true, token: String::new(), catching_up: false }],
+            members: vec![Member { conn: host.0, name: host_name, present: true, token: String::new(), catching_up: false, team: 0 }],
             started: false,
             turn: 0,
             pending: Vec::new(),
@@ -138,6 +140,7 @@ impl Room {
             max_players: self.max_players,
             players: self.members.iter().map(|m| m.name.clone()).collect(),
             you: you as u8,
+            teams: self.members.iter().map(|m| m.team).collect(),
             min_to_start: min_players(self.config.mode),
         }
     }
@@ -155,7 +158,7 @@ impl Room {
         if self.members.len() >= self.max_players as usize {
             return Err("that lobby is full".into());
         }
-        self.members.push(Member { conn, name: clean_name(name, "Player"), present: true, token: String::new(), catching_up: false });
+        self.members.push(Member { conn, name: clean_name(name, "Player"), present: true, token: String::new(), catching_up: false, team: 0 });
         Ok(self.announce())
     }
 
@@ -180,6 +183,16 @@ impl Room {
             self.members.retain(|m| m.conn != conn);
             if self.members.is_empty() { Vec::new() } else { self.announce() }
         }
+    }
+
+    /// A player picks their team before the start (everyone hears).
+    pub fn set_team(&mut self, conn: ConnId, team: u8) -> Result<Vec<Out>, String> {
+        if self.started {
+            return Err("teams are picked before the start".into());
+        }
+        let Some(m) = self.members.iter_mut().find(|m| m.conn == conn) else { return Err("you are not in this lobby".into()) };
+        m.team = team.min(vs_net_protocol::MAX_TEAMS);
+        Ok(self.announce())
     }
 
     /// Someone said something: everyone here hears it, with their name (and number, in a match).
@@ -207,6 +220,15 @@ impl Room {
         if players < need {
             return Err(format!("{} needs at least {need} players", self.config.mode.label()));
         }
+        // A versus match needs two sides: not everyone on one team.
+        if self.config.mode == MatchMode::LastKeepStanding {
+            let mut sides: Vec<i32> = self.members.iter().enumerate().map(|(i, m)| if m.team > 0 { 100 + m.team as i32 } else { i as i32 }).collect();
+            sides.sort();
+            sides.dedup();
+            if sides.len() < 2 {
+                return Err("everyone is on the same team: someone has to be on another side".into());
+            }
+        }
         self.started = true;
         // A keep each: the map (unless the server was given one) grows with the players.
         let mut config = self.config.clone();
@@ -214,6 +236,7 @@ impl Room {
         if config.world == vs_game::maps::WorldSettings::default() {
             config.world = vs_game::maps::WorldSettings::for_players(players);
         }
+        config.teams = if config.mode == MatchMode::LastKeepStanding { self.members.iter().map(|m| m.team).collect() } else { Vec::new() };
         let names: Vec<String> = self.members.iter().map(|m| m.name.clone()).collect();
         for m in &mut self.members {
             m.token = token();
@@ -547,6 +570,22 @@ mod tests {
         room.start(1, &mut tokens()).unwrap();
         let out = room.chat(2, &"x".repeat(1000));
         assert!(matches!(out.as_slice(), [Out { msg: ServerMsg::Chat { player: Some(1), text, .. }, .. }] if text.chars().count() == vs_net_protocol::MAX_CHAT));
+    }
+
+    #[test]
+    fn teams_are_picked_in_the_lobby_and_a_versus_match_needs_two_sides() {
+        let mut room = room(3, MatchMode::LastKeepStanding);
+        room.join(2, "Bea").unwrap();
+        room.join(3, "Cy").unwrap();
+        for conn in [1, 2, 3] {
+            room.set_team(conn, 1).unwrap();
+        }
+        assert!(room.start(1, &mut tokens()).unwrap_err().contains("same team"));
+        let out = room.set_team(3, 9).unwrap();
+        assert!(out.iter().any(|o| matches!(&o.msg, ServerMsg::Lobby(v) if v.teams == vec![1, 1, vs_net_protocol::MAX_TEAMS])), "everyone sees the teams (capped)");
+        let seats = seats(&room.start(1, &mut tokens()).unwrap());
+        assert_eq!(seats[0].2.teams, vec![1, 1, vs_net_protocol::MAX_TEAMS], "the match gets the teams");
+        assert!(room.set_team(1, 2).is_err(), "not after the start");
     }
 
     #[test]

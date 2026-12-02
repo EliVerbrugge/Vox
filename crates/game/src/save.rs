@@ -213,6 +213,9 @@ pub struct SaveGame {
     /// How the match is won (0.7.0).
     #[serde(default)]
     mode: crate::maps::MatchMode,
+    /// Alliances (0.10.0; older matches had none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    teams: Vec<u8>,
     keep_level: u8,
     #[serde(default)]
     keep_upgrading: Option<f32>,
@@ -459,6 +462,7 @@ pub fn save(world: &mut World) -> SaveGame {
         enemy_settings: enemies,
         creative: world.resource::<GameConfig>().creative,
         mode: world.resource::<GameConfig>().mode,
+        teams: world.resource::<GameConfig>().teams.clone(),
         world: world.resource::<GameConfig>().world,
         keep_level: first.keep_level,
         keep_upgrading: first.keep_upgrading,
@@ -668,7 +672,7 @@ pub fn config_of(save: &SaveGame) -> Result<GameConfig, String> {
         SavedMap::Painted(d) => MapChoice::Painted(crate::maps::painted_from_digits(d).ok_or("damaged map in save file")?),
     };
     let players = (1 + save.other_players.len()).min(crate::players::MAX_PLAYERS) as u8;
-    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized(), world: save.world.sanitized(), players, creative: save.creative, mode: save.mode })
+    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized(), world: save.world.sanitized(), players, creative: save.creative, mode: save.mode, teams: save.teams.clone() })
 }
 
 /// Read a save file's JSON, upgrading it from older versions of the game.

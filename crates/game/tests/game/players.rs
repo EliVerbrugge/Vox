@@ -221,7 +221,12 @@ fn when_a_keep_falls_its_attackers_go_for_the_next_nearest() {
 /// Player 1 recruits soldiers and marches them to player 0's keep. In a last-keep-standing match
 /// they fight player 0's workers and batter the keep; in co-op they leave it alone.
 fn raid(mode: vs_game::maps::MatchMode) -> (App, f32) {
-    let mut app = vs_game::build_app_with(&GameConfig { players: 2, world: WorldSettings::for_players(2), creative: true, mode, ..Default::default() });
+    raid_with(mode, Vec::new())
+}
+
+fn raid_with(mode: vs_game::maps::MatchMode, teams: Vec<u8>) -> (App, f32) {
+    let players = teams.len().max(2) as u8;
+    let mut app = vs_game::build_app_with(&GameConfig { players, world: WorldSettings::for_players(players), creative: true, mode, teams, ..Default::default() });
     run(&mut app, 0.5);
     for r in [vs_game::resources::IRON, vs_game::resources::FOOD] {
         vs_game::storage::add_to_keep_of(&mut app.world, PlayerId(1), r, 400);
@@ -264,4 +269,27 @@ fn in_a_versus_match_soldiers_attack_a_rival_keep() {
 fn in_co_op_soldiers_leave_an_ally_alone() {
     let (app, hp) = raid(vs_game::maps::MatchMode::Coop { waves: 10 });
     assert_eq!(hp, keeps(&app)[0].max_hp, "an ally's keep is untouched");
+}
+
+#[test]
+fn allies_leave_each_others_keeps_alone() {
+    // (A third player, alone, so the allies still have someone to beat.)
+    let (app, hp) = raid_with(vs_game::maps::MatchMode::LastKeepStanding, vec![1, 1, 0]);
+    assert_eq!(hp, keeps(&app)[0].max_hp, "an ally's keep is untouched");
+}
+
+#[test]
+fn an_alliance_wins_together_once_the_other_side_has_fallen() {
+    use vs_game::maps::MatchMode;
+    let config = GameConfig { players: 3, mode: MatchMode::LastKeepStanding, teams: vec![1, 0, 1], ..Default::default() };
+    let app = vs_game::build_app_with(&GameConfig { world: WorldSettings::for_players(3), creative: true, ..config.clone() });
+    let mut keeps = app.world.resource::<PerPlayer<Keep>>().clone();
+    let waves = app.world.resource::<PerPlayer<vs_game::enemy::Waves>>().clone();
+    assert_eq!(vs_game::stats::match_won(&config, &keeps, &waves), None, "two sides still standing");
+    // Player 0 falls: their ally (player 2) still stands against player 1.
+    keeps[PlayerId(0)].hp = 0.0;
+    assert_eq!(vs_game::stats::match_won(&config, &keeps, &waves), None);
+    // Player 1 falls: team 1 wins, including player 0 whose keep fell.
+    keeps[PlayerId(1)].hp = 0.0;
+    assert_eq!(vs_game::stats::match_won(&config, &keeps, &waves), Some(vec![PlayerId(0), PlayerId(2)]));
 }
