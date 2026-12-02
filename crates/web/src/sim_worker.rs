@@ -163,14 +163,25 @@ impl Worker {
             if let Some(m) = session.lock.outgoing_commands(app) {
                 session.send(&m);
             }
-            // Catch up quickly when behind (e.g. after a stall).
-            let max = if session.lock.backlog() > 4 { 30 } else { 3 };
-            let turns = session.lock.run(app, max);
-            ran = turns > 0;
-            // (Counted for the performance line, as `run_ticks` would.)
-            self.core.ticks_run += (turns as u32 * session.lock.turn_ticks()) as u64;
-            for h in session.lock.outgoing_hashes() {
-                session.send(&h);
+            if session.server_run {
+                // The server runs the game: bring this copy up to date with its frames (the
+                // usual capture then passes the changes on to the page, and meshing follows).
+                while let Some(f) = session.frames.pop_front() {
+                    if let Err(e) = vs_game::replica::Mirror::apply(&mut app.world, &f) {
+                        log::warn!("{e}");
+                    }
+                    ran = true;
+                }
+            } else {
+                // Catch up quickly when behind (e.g. after a stall).
+                let max = if session.lock.backlog() > 4 { 30 } else { 3 };
+                let turns = session.lock.run(app, max);
+                ran = turns > 0;
+                // (Counted for the performance line, as `run_ticks` would.)
+                self.core.ticks_run += (turns as u32 * session.lock.turn_ticks()) as u64;
+                for h in session.lock.outgoing_hashes() {
+                    session.send(&h);
+                }
             }
         }
         let status = if session.started {

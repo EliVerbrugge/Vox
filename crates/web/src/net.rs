@@ -37,6 +37,11 @@ pub struct NetSession {
     pub desynced: bool,
     /// Who is connected, by player number (the last the server said).
     pub presence: Vec<bool>,
+    /// The server simulates this match: apply its [`frames`](Self::frames) instead of running
+    /// turns.
+    pub server_run: bool,
+    /// Server-run frames that arrived, oldest first, waiting to be applied to the game.
+    pub frames: VecDeque<vs_game::replica::Frame>,
 }
 
 /// What the game driver (the worker, or the page without one) has to do after a server message.
@@ -97,6 +102,8 @@ impl NetSession {
             last_turn_at: 0.0,
             desynced: false,
             presence: Vec::new(),
+            server_run: false,
+            frames: VecDeque::new(),
         })
     }
 
@@ -106,6 +113,9 @@ impl NetSession {
             0 => String::new(),
             ms => format!(" · ping {ms} ms"),
         };
+        if self.server_run {
+            return format!("{} · run by the server · {} frames waiting{ping}", self.status, self.frames.len());
+        }
         format!("{} · turn {} · {} behind{ping} · orders {} turns ahead", self.status, self.lock.next_turn(), self.lock.backlog(), self.lock.delay())
     }
 
@@ -122,8 +132,11 @@ impl NetSession {
     pub fn handle(&mut self, msg: ServerMsg, app: Option<&mut vs_core::App>) -> Vec<NetEvent> {
         let mut events = Vec::new();
         match msg {
-            ServerMsg::Start { config, players, player, turn_ticks, names, token } => match config.to_config() {
+            ServerMsg::Start { config, players, player, turn_ticks, names, token, server_run } => match config.to_config() {
                 Ok(c) => {
+                    // (Server-run: the same world, built here, then only mirrored.)
+                    self.server_run = server_run;
+                    self.frames.clear();
                     // This client plays as the player the server numbered it.
                     self.player = player;
                     let mut app = vs_game::build_app_as(&c, vs_game::players::PlayerId(player));
@@ -139,6 +152,11 @@ impl NetSession {
                 Err(e) => self.status = format!("Can't start: {e}"),
             },
             ServerMsg::Turn { n, cmds } => self.lock.push_turn(n, cmds),
+            ServerMsg::Frame(bytes) if self.server_run && self.started => match vs_game::replica::Frame::decode(&bytes) {
+                Ok(f) => self.frames.push_back(f),
+                Err(e) => log::warn!("{e}"),
+            },
+            ServerMsg::Frame(_) => {}
             ServerMsg::Ping { seq, delay, rtt_ms } => {
                 let pong = self.lock.ping(seq, delay, rtt_ms);
                 self.send(&pong);
@@ -149,8 +167,11 @@ impl NetSession {
                     self.send(&snapshot);
                 }
             }
-            ServerMsg::Resync { turn, player, turn_ticks, names, snapshot, turns } => match vs_net_protocol::resync_app(&snapshot, player, names) {
+            ServerMsg::Resync { turn, player, turn_ticks, names, snapshot, turns, server_run } => match vs_net_protocol::resync_app(&snapshot, player, names) {
                 Ok(mut app) => {
+                    // Frames before this were for the game being replaced (a full one follows).
+                    self.server_run = server_run;
+                    self.frames.clear();
                     app.world.insert_resource(vs_game::players::PlayerPresence(self.presence.clone()));
                     let players = vs_game::players::count(&app.world);
                     let mode = app.world.resource::<vs_game::maps::GameConfig>().mode.label();
@@ -241,8 +262,12 @@ fn open_socket(
     let ws = WebSocket::new(url).map_err(|e| format!("can't open {url}: {e:?}"))?;
     {
         let inbox = inbox.clone();
+        // Server-run matches send their frames as binary messages.
+        ws.set_binary_type(web_sys::BinaryType::Arraybuffer);
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
-            if let Some(text) = e.data().as_string() {
+            if let Ok(buf) = e.data().dyn_into::<js_sys::ArrayBuffer>() {
+                inbox.borrow_mut().push_back(ServerMsg::Frame(js_sys::Uint8Array::new(&buf).to_vec()));
+            } else if let Some(text) = e.data().as_string() {
                 match decode::<ServerMsg>(&text) {
                     Ok(m) => inbox.borrow_mut().push_back(m),
                     Err(err) => log::warn!("{err}"),

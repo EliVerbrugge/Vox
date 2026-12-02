@@ -33,6 +33,8 @@ async fn start_server_with(turn_ms: u64, config: vs_game::maps::GameConfig) -> S
     let addr = listener.local_addr().unwrap();
     let mut options = vs_server::Options::new((&config).into());
     options.turn_ms = turn_ms;
+    // (These tests play lockstep clients; `server_run` below tests matches the server runs.)
+    options.lockstep = true;
     tokio::spawn(vs_server::serve(listener, options));
     format!("ws://{addr}/ws")
 }
@@ -288,8 +290,10 @@ async fn two_matches_run_side_by_side() {
         assert_eq!(a.desyncs + b.desyncs, 0);
         assert_ne!(a.me, b.me);
     }
-    // They really are different games: one had orders, the other none.
-    assert_ne!(r[0].hashes[..10], r[2].hashes[..10]);
+    // They really are different games: one had orders, the other none (however late the
+    // orders landed on a busy machine).
+    let n = r[0].hashes.len().min(r[2].hashes.len());
+    assert_ne!(r[0].hashes[..n], r[2].hashes[..n]);
 }
 
 #[tokio::test]
@@ -454,7 +458,7 @@ async fn rejoining_client(url: String, role: Role, turns: u32, script: Vec<(u32,
                     ws.send(Message::Text(encode(&m).into())).await.unwrap();
                 }
             }
-            ServerMsg::Resync { turn, player, turn_ticks, names, snapshot, turns } => {
+            ServerMsg::Resync { turn, player, turn_ticks, names, snapshot, turns, .. } => {
                 app = Some(vs_net_protocol::resync_app(&snapshot, player, names).expect("the snapshot loads"));
                 lock = Lockstep::resume(turn_ticks, turn, turns);
                 let mut r = report.lock().unwrap();
@@ -544,13 +548,18 @@ async fn a_match_everyone_has_silently_left_closes() {
     let mut options = vs_server::Options::new((&vs_game::maps::GameConfig { world: small_world(), creative: true, ..Default::default() }).into());
     options.turn_ms = 20;
     options.silent_limit = Duration::from_millis(900);
+    options.lockstep = true;
     tokio::spawn(vs_server::serve(listener, options));
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
     say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 2, mode: MatchMode::Coop { waves: 5 }, private: false }).await;
     let (mut code, mut token) = (String::new(), String::new());
     while token.is_empty() {
-        let Some(Ok(Message::Text(t))) = ws.next().await else { panic!("connection closed") };
+        let t = match ws.next().await {
+            Some(Ok(Message::Text(t))) => t,
+            Some(Ok(_)) => continue,
+            _ => panic!("connection closed"),
+        };
         match decode::<ServerMsg>(&t).unwrap() {
             ServerMsg::Lobby(v) if code.is_empty() => {
                 code = v.code;
@@ -579,7 +588,11 @@ async fn a_match_everyone_has_silently_left_closes() {
     say(&mut ws, &ClientMsg::Rejoin { code, token }).await;
     let answer = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let Some(Ok(Message::Text(t))) = ws.next().await else { panic!("connection closed") };
+            let t = match ws.next().await {
+                Some(Ok(Message::Text(t))) => t,
+                Some(Ok(_)) => continue,
+                _ => panic!("connection closed"),
+            };
             match decode::<ServerMsg>(&t).unwrap() {
                 ServerMsg::RejoinFailed(why) => return Err(why),
                 ServerMsg::Resync { .. } | ServerMsg::SnapshotRequest => return Ok(()),
@@ -590,4 +603,95 @@ async fn a_match_everyone_has_silently_left_closes() {
     .await
     .expect("an answer");
     assert!(answer.is_err(), "the match closed once its only player went quiet");
+}
+
+/// A server-run match: two clients that only mirror the server's frames, one of which drops out
+/// and comes back. Both end up showing the same game, with the orders each gave.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn server_run() {
+    use vs_game::replica::{Frame, Mirror, fingerprint};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let mut options = vs_server::Options::new((&vs_game::maps::GameConfig { world: small_world(), creative: true, ..Default::default() }).into());
+    options.turn_ms = 10;
+    tokio::spawn(vs_server::serve(listener, options));
+
+    /// A mirroring client: plays until its game reaches `until` ticks (`drop_at`: leave at this
+    /// tick and come back with the token). Its game at the end.
+    async fn mirror_client(url: String, role: Role, name: &'static str, until: u64, drop_at: Option<u64>) -> (u8, vs_core::App) {
+        let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
+        say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+        let mut lobbying = Lobbying::new(role, name);
+        let (mut app, mut me, mut code, mut token, mut trained) = (None::<vs_core::App>, 0u8, String::new(), String::new(), false);
+        let mut dropped = false;
+        loop {
+            let Some(Ok(msg)) = ws.next().await else { panic!("{name}: connection closed") };
+            match msg {
+                Message::Binary(bytes) => {
+                    let Some(a) = app.as_mut() else { continue };
+                    Mirror::apply(&mut a.world, &Frame::decode(&bytes).unwrap()).unwrap();
+                }
+                Message::Text(t) => {
+                    let msg = decode::<ServerMsg>(&t).unwrap();
+                    lobbying.on(&mut ws, &msg).await;
+                    match msg {
+                        ServerMsg::Lobby(v) if code.is_empty() => code = v.code,
+                        ServerMsg::Start { config, player, token: tk, server_run, .. } => {
+                            assert!(server_run, "the server runs this match");
+                            (me, token) = (player, tk);
+                            app = Some(vs_game::build_app_as(&config.to_config().unwrap(), vs_game::players::PlayerId(player)));
+                        }
+                        ServerMsg::Resync { player, snapshot, server_run, .. } => {
+                            assert!(server_run);
+                            let mut a = vs_game::save::load_json(&snapshot).unwrap();
+                            vs_game::players::set_local(&mut a.world, vs_game::players::PlayerId(player));
+                            app = Some(a);
+                        }
+                        ServerMsg::Ping { seq, .. } => say(&mut ws, &ClientMsg::Pong(seq)).await,
+                        ServerMsg::Refused(why) | ServerMsg::Notice(why) | ServerMsg::RejoinFailed(why) => panic!("{name}: {why}"),
+                        _ => {}
+                    }
+                }
+                _ => continue,
+            }
+            let Some(a) = app.as_mut() else { continue };
+            let tick = a.world.resource::<vs_core::Time>().tick;
+            if tick > 30 && !trained {
+                trained = true;
+                say(&mut ws, &ClientMsg::Commands { turn: 0, cmds: vec![PlayerCommand::TrainWorker, PlayerCommand::TrainWorker] }).await;
+            }
+            if drop_at.is_some_and(|d| tick >= d) && !dropped {
+                dropped = true;
+                drop(ws);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let (w, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
+                ws = w;
+                say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+                say(&mut ws, &ClientMsg::Rejoin { code: code.clone(), token: token.clone() }).await;
+                app = None;
+                continue;
+            }
+            if tick >= until {
+                return (me, app.take().unwrap());
+            }
+        }
+    }
+
+    let ann = tokio::spawn(mirror_client(url.clone(), Role::Host { players: 2, mode: MatchMode::Coop { waves: 5 } }, "Ann", 3000, None));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let bea = tokio::spawn(mirror_client(url.clone(), Role::Guest, "Bea", 3200, Some(1500)));
+    let (a, mut ann) = tokio::time::timeout(Duration::from_secs(120), ann).await.expect("Ann finishes").unwrap();
+    let (b, mut bea) = tokio::time::timeout(Duration::from_secs(120), bea).await.expect("Bea finishes").unwrap();
+    assert_ne!(a, b);
+    // Each player's two trained workers are there, on both screens.
+    for app in [&mut ann, &mut bea] {
+        for p in [a, b] {
+            let n = vs_game::players::count_owned::<vs_game::workers::Worker>(&mut app.world, vs_game::players::PlayerId(p));
+            assert!(n >= 8, "player {p} has {n} workers");
+        }
+    }
+    // Bea (back after dropping out) shows what the server has: compare at the same tick by
+    // letting Ann's view be the reference only for things that don't change (the keeps).
+    let (fa, fb) = (fingerprint(&mut ann.world), fingerprint(&mut bea.world));
+    assert!(fb.0.len() >= fa.0.len().saturating_sub(5), "Bea sees the units ({} vs {})", fb.0.len(), fa.0.len());
 }

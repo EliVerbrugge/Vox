@@ -24,7 +24,7 @@ use vs_game::commands::{CommandQueue, PlayerCommand};
 use vs_game::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 9;
+pub const PROTOCOL: u32 = 10;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -195,12 +195,20 @@ pub enum ServerMsg {
     Left,
     /// Build this game as player `player`; turns follow. `token` gets this player back into the
     /// match if they drop out (keep it with the lobby code).
-    Start { config: ConfigWire, players: u8, player: PlayerId, turn_ticks: u32, names: Vec<String>, token: String },
+    /// `server_run`: the server simulates the match and sends [`ServerMsg::Frame`]s; the client
+    /// builds the world from `config` and only mirrors it (else: lockstep turns).
+    Start { config: ConfigWire, players: u8, player: PlayerId, turn_ticks: u32, names: Vec<String>, token: String, #[serde(default)] server_run: bool },
     /// Send a [`ClientMsg::Snapshot`] of the game as it is now (someone is catching up).
     SnapshotRequest,
     /// Throw the game away and continue from this snapshot (a save) as player `player`: run
     /// `turns` (starting with turn `turn`), then the turns that follow as usual.
-    Resync { turn: u32, player: PlayerId, turn_ticks: u32, names: Vec<String>, snapshot: String, turns: Turns },
+    /// In a server-run match `turns` is empty and a [`ServerMsg::Frame`] listing everything
+    /// follows; frames before this message are for the game being thrown away.
+    Resync { turn: u32, player: PlayerId, turn_ticks: u32, names: Vec<String>, snapshot: String, turns: Turns, #[serde(default)] server_run: bool },
+    /// A server-run match's frame (`vs_game::replica::Frame`, encoded): what changed. Sent as a
+    /// binary message, not JSON.
+    #[serde(skip)]
+    Frame(Vec<u8>),
     /// Who is connected, by player number.
     Presence(Vec<bool>),
     /// Someone in the lobby or match said something. `player`: their number once the match runs.

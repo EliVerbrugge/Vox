@@ -54,22 +54,32 @@ pub struct Options {
     /// A connection silent this long (no message, not even a pong to the server's pings) is
     /// dropped, and a match nobody is left in closes.
     pub silent_limit: Duration,
+    /// Clients simulate matches in lockstep (the old way) instead of the server.
+    pub lockstep: bool,
 }
 
 impl Options {
     pub fn new(config: ConfigWire) -> Self {
-        Self { turn_ms: vs_net_protocol::TURN_MS, config, static_dir: None, max_lobbies: 32, max_connections: 512, silent_limit: SILENT_LIMIT }
+        Self { turn_ms: vs_net_protocol::TURN_MS, config, static_dir: None, max_lobbies: 32, max_connections: 512, silent_limit: SILENT_LIMIT, lockstep: false }
     }
 }
 
 enum Event {
     /// A client said a valid hello. `reply` gets its connection number, or why not.
-    Connect { out: mpsc::UnboundedSender<String>, reply: oneshot::Sender<Result<ConnId, String>> },
+    Connect { out: mpsc::UnboundedSender<Wire>, reply: oneshot::Sender<Result<ConnId, String>> },
     Msg(ConnId, ClientMsg),
     Leave(ConnId),
+    /// Output from a server-run match's thread: (lobby code, output).
+    Sim(String, sim::SimOut),
 }
 
-type Clients = BTreeMap<ConnId, mpsc::UnboundedSender<String>>;
+/// A message to a client: JSON, or a server-run match's frame as binary.
+enum Wire {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+type Clients = BTreeMap<ConnId, mpsc::UnboundedSender<Wire>>;
 
 /// Serve until the listener fails.
 pub async fn serve(listener: tokio::net::TcpListener, opts: Options) -> std::io::Result<()> {
@@ -77,6 +87,11 @@ pub async fn serve(listener: tokio::net::TcpListener, opts: Options) -> std::io:
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
     let mut lobbies = Lobbies::new(opts.config, opts.max_lobbies, seed);
     lobbies.turn_ms = opts.turn_ms;
+    lobbies.server_run = !opts.lockstep;
+    let frames = tx.clone();
+    lobbies.sim_sink = Some(std::sync::Arc::new(move |code: &str, out| {
+        let _ = frames.send(Event::Sim(code.to_string(), out));
+    }));
     tokio::spawn(hub(rx, lobbies, opts.turn_ms, opts.max_connections));
     let silent = opts.silent_limit;
     let mut app = Router::new().route("/ws", get(ws_handler)).with_state((tx, silent));
@@ -97,10 +112,13 @@ pub async fn serve(listener: tokio::net::TcpListener, opts: Options) -> std::io:
 
 fn send(clients: &Clients, out: Vec<Out>) {
     for Out { to, msg } in out {
-        let text = encode(&msg);
+        let wire = |m: &ServerMsg| match m {
+            ServerMsg::Frame(bytes) => Wire::Binary(bytes.clone()),
+            other => Wire::Text(encode(other)),
+        };
         for conn in to {
             if let Some(c) = clients.get(&conn) {
-                let _ = c.send(text.clone());
+                let _ = c.send(wire(&msg));
             }
         }
     }
@@ -162,6 +180,7 @@ async fn hub(mut events: mpsc::UnboundedReceiver<Event>, mut lobbies: Lobbies, t
                         }
                     }
                     Event::Msg(conn, msg) => send(&clients, lobbies.handle(conn, msg)),
+                    Event::Sim(code, out) => send(&clients, lobbies.sim_out(&code, out)),
                     Event::Leave(conn) => {
                         clients.remove(&conn);
                         chat_rate.remove(&conn);
@@ -192,7 +211,7 @@ async fn connection(socket: WebSocket, events: mpsc::UnboundedSender<Event>, sil
         let _ = sink.send(Message::Text(refuse(why).into())).await;
         return;
     }
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Wire>();
     let (reply_tx, reply_rx) = oneshot::channel();
     if events.send(Event::Connect { out: out_tx, reply: reply_tx }).is_err() {
         return;
@@ -213,9 +232,13 @@ async fn connection(socket: WebSocket, events: mpsc::UnboundedSender<Event>, sil
         let mut ping = tokio::time::interval(PING_EVERY.min(silent / 3));
         loop {
             tokio::select! {
-                text = out_rx.recv() => {
-                    let Some(text) = text else { break };
-                    if sink.send(Message::Text(text.into())).await.is_err() {
+                wire = out_rx.recv() => {
+                    let Some(wire) = wire else { break };
+                    let msg = match wire {
+                        Wire::Text(text) => Message::Text(text.into()),
+                        Wire::Binary(bytes) => Message::Binary(bytes.into()),
+                    };
+                    if sink.send(msg).await.is_err() {
                         break;
                     }
                 }

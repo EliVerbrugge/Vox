@@ -90,6 +90,12 @@ pub struct Room {
     pick_starts: bool,
     /// Picking now: the match's config, turns of the clock left, each player's pick.
     picking: Option<(ConfigWire, u32, Vec<Option<[i32; 2]>>)>,
+    /// The server simulates the match (else the clients do, in lockstep).
+    pub server_run: bool,
+    /// Where a server-run match's thread sends its frames.
+    pub sim_sink: Option<crate::sim::SimSink>,
+    /// The running server-run match.
+    sim: Option<crate::sim::SimHandle>,
 }
 
 pub type TurnLog = vs_net_protocol::Turns;
@@ -118,6 +124,9 @@ impl Room {
             started: false,
             turn: 0,
             scheduled: BTreeMap::new(),
+            server_run: false,
+            sim_sink: None,
+            sim: None,
             turn_ms: vs_net_protocol::TURN_MS,
             delay: vs_net_protocol::DEFAULT_DELAY,
             ping_seq: 0,
@@ -267,6 +276,7 @@ impl Room {
             m.catching_up = false;
         }
         self.started = false;
+        self.sim = None;
         self.turn = 0;
         self.scheduled.clear();
         self.hashes.clear();
@@ -392,13 +402,23 @@ impl Room {
     /// The match begins with this config: everyone gets their number and token.
     fn begin(&mut self, config: ConfigWire) -> Vec<Out> {
         self.started = true;
+        if self.server_run {
+            match (config.to_config(), self.sim_sink.clone()) {
+                (Ok(c), Some(sink)) => self.sim = Some(crate::sim::SimHandle::spawn(self.code.clone(), c, TURN_TICKS, sink)),
+                (Err(e), _) => log::error!("{}: can't build the match: {e}", self.code),
+                (_, None) => log::error!("{}: no way to deliver frames (no sim sink)", self.code),
+            }
+            // (Orders run on the next turn: no delay to schedule them ahead.)
+            self.delay = 0;
+        }
+        let server_run = self.server_run;
         let players = self.members.len() as u8;
         let names: Vec<String> = self.members.iter().map(|m| m.name.clone()).collect();
         let mut out: Vec<Out> = self
             .members
             .iter()
             .enumerate()
-            .map(|(i, m)| Out::one(m.conn, ServerMsg::Start { config: config.clone(), players, player: i as PlayerId, turn_ticks: TURN_TICKS, names: names.clone(), token: m.token.clone() }))
+            .map(|(i, m)| Out::one(m.conn, ServerMsg::Start { config: config.clone(), players, player: i as PlayerId, turn_ticks: TURN_TICKS, names: names.clone(), token: m.token.clone(), server_run }))
             .collect();
         out.extend(self.presence());
         out
@@ -424,6 +444,11 @@ impl Room {
         m.present = true;
         m.catching_up = true;
         log::info!("{} rejoined {} as player {i}", m.name, self.code);
+        if let Some(sim) = &self.sim {
+            // The server has the game: a save and a full frame from it (see `sim_out`).
+            sim.join(conn);
+            return Ok(self.presence());
+        }
         let mut out = self.request_snapshot(None);
         if out.is_empty() && self.snapshot_from.is_none() {
             // Nobody to catch them up from.
@@ -474,7 +499,7 @@ impl Room {
             m.catching_up = false;
             out.push(Out::one(
                 m.conn,
-                ServerMsg::Resync { turn, player: i as PlayerId, turn_ticks: TURN_TICKS, names: names.clone(), snapshot: data.clone(), turns: self.log.clone() },
+                ServerMsg::Resync { turn, player: i as PlayerId, turn_ticks: TURN_TICKS, names: names.clone(), snapshot: data.clone(), turns: self.log.clone(), server_run: false },
             ));
         }
         log::info!("{}: everyone continues from a snapshot at turn {turn}", self.code);
@@ -510,7 +535,7 @@ impl Room {
                 let conn = self.members[from as usize].conn;
                 self.snapshot(conn, turn, data)
             }
-            ClientMsg::Hash { tick, hash } if tick > self.agreed => {
+            ClientMsg::Hash { tick, hash } if tick > self.agreed && self.sim.is_none() => {
                 let reports = self.hashes.entry(tick).or_default();
                 if !reports.iter().any(|(p, _)| *p == from) {
                     reports.push((from, hash));
@@ -581,6 +606,23 @@ impl Room {
         out
     }
 
+    /// Output from the server-run match's thread: a frame for everyone here, or what someone
+    /// joining needs.
+    pub fn sim_out(&mut self, out: crate::sim::SimOut) -> Vec<Out> {
+        match out {
+            crate::sim::SimOut::Frame(bytes) => vec![Out { to: self.conns(), msg: ServerMsg::Frame(bytes) }],
+            crate::sim::SimOut::Joined { conn, save, full } => {
+                let Some(i) = self.members.iter().position(|m| m.conn == conn && m.present) else { return Vec::new() };
+                self.members[i].catching_up = false;
+                let names: Vec<String> = self.members.iter().map(|m| m.name.clone()).collect();
+                vec![
+                    Out::one(conn, ServerMsg::Resync { turn: self.turn, player: i as PlayerId, turn_ticks: TURN_TICKS, names, snapshot: save, turns: Vec::new(), server_run: true }),
+                    Out::one(conn, ServerMsg::Frame(full)),
+                ]
+            }
+        }
+    }
+
     /// The clock ticked: the next turn for everyone (once the match has started).
     pub fn next_turn(&mut self) -> Option<Out> {
         if !self.started {
@@ -588,6 +630,12 @@ impl Room {
         }
         let later = self.scheduled.split_off(&(self.turn + 1));
         let cmds: Vec<_> = std::mem::replace(&mut self.scheduled, later).into_values().flatten().collect();
+        if let Some(sim) = &self.sim {
+            // The server runs it: the frame goes out when the match's thread has it.
+            sim.turn(cmds);
+            self.turn += 1;
+            return None;
+        }
         self.log.push((self.turn, cmds.clone()));
         if self.log.len() > self.log_cap {
             let extra = self.log.len() - self.log_cap;

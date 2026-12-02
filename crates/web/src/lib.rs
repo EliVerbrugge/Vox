@@ -2566,6 +2566,17 @@ fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
     if let Some(m) = session.lock.outgoing_commands(&mut s.app) {
         session.send(&m);
     }
+    if session.server_run {
+        // The server runs the game: show its frames.
+        while let Some(f) = session.frames.pop_front() {
+            if let Err(e) = vs_game::replica::Mirror::apply(&mut s.app.world, &f) {
+                log::warn!("{e}");
+            }
+            session.last_turn_at = now();
+        }
+        set_text("net-status", &session.status_line());
+        return;
+    }
     if session.lock.run(&mut s.app, max_turns) > 0 {
         session.last_turn_at = now();
     }

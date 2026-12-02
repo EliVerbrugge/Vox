@@ -13,6 +13,66 @@ use vs_game::commands::{CommandQueue, PlayerCommand};
 use vs_game::players::PlayerId as Player;
 use vs_game::replica::{Frame, Replicator};
 
+/// What a match's thread sends back: a turn's frame for everyone, or what someone joining
+/// needs (a save and a full frame).
+#[derive(Debug)]
+pub enum SimOut {
+    Frame(Vec<u8>),
+    Joined { conn: crate::room::ConnId, save: String, full: Vec<u8> },
+}
+
+/// Where a match's thread delivers its output: (lobby code, output).
+pub type SimSink = std::sync::Arc<dyn Fn(&str, SimOut) + Send + Sync>;
+
+enum SimIn {
+    Turn(Vec<(u8, PlayerCommand)>),
+    Join(crate::room::ConnId),
+}
+
+/// A match simulated on a thread of its own (a slow match never holds up the server's clock or
+/// the other matches). Dropping the handle ends the thread.
+pub struct SimHandle {
+    tx: std::sync::mpsc::Sender<SimIn>,
+}
+
+impl SimHandle {
+    pub fn spawn(code: String, config: vs_game::maps::GameConfig, turn_ticks: u32, sink: SimSink) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let name = format!("match {code}");
+        let spawned = std::thread::Builder::new().name(name).spawn(move || {
+            // (Generating the world takes a moment: turns queue up meanwhile, as they do on
+            // the clients, which are generating it too.)
+            let mut sim = MatchSim::new(&config, turn_ticks);
+            while let Ok(msg) = rx.recv() {
+                match msg {
+                    SimIn::Turn(cmds) => {
+                        let frame = sim.turn(cmds);
+                        sink(&code, SimOut::Frame(frame.encode()));
+                    }
+                    SimIn::Join(conn) => {
+                        let (save, full) = sim.join();
+                        sink(&code, SimOut::Joined { conn, save, full: full.encode() });
+                    }
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            log::error!("couldn't start a match thread: {e}");
+        }
+        Self { tx }
+    }
+
+    /// Run a turn with these orders.
+    pub fn turn(&self, cmds: Vec<(u8, PlayerCommand)>) {
+        let _ = self.tx.send(SimIn::Turn(cmds));
+    }
+
+    /// Someone is joining on this connection: the save and full frame they need.
+    pub fn join(&self, conn: crate::room::ConnId) {
+        let _ = self.tx.send(SimIn::Join(conn));
+    }
+}
+
 pub struct MatchSim {
     app: App,
     replicator: Replicator,

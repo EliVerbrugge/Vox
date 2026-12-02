@@ -22,11 +22,14 @@ pub struct Lobbies {
     rng: u64,
     /// Milliseconds a turn takes (the server's clock).
     pub turn_ms: u64,
+    /// Matches are simulated here (else by the clients in lockstep), their frames going here.
+    pub server_run: bool,
+    pub sim_sink: Option<crate::sim::SimSink>,
 }
 
 impl Lobbies {
     pub fn new(base: ConfigWire, max_lobbies: usize, seed: u64) -> Self {
-        Self { rooms: BTreeMap::new(), in_room: BTreeMap::new(), base, max_lobbies, rng: seed | 1, turn_ms: vs_net_protocol::TURN_MS }
+        Self { rooms: BTreeMap::new(), in_room: BTreeMap::new(), base, max_lobbies, rng: seed | 1, turn_ms: vs_net_protocol::TURN_MS, server_run: false, sim_sink: None }
     }
 
     pub fn len(&self) -> usize {
@@ -93,6 +96,8 @@ impl Lobbies {
                 let code = self.new_code();
                 let mut room = Room::new(code.clone(), (conn, &player), &name, max_players, mode, private, &self.base);
                 room.turn_ms = self.turn_ms;
+                room.server_run = self.server_run;
+                room.sim_sink = self.sim_sink.clone();
                 let out = room.announce();
                 log::info!("lobby {code} opened ({} open)", self.rooms.len() + 1);
                 self.rooms.insert(code.clone(), room);
@@ -189,6 +194,11 @@ impl Lobbies {
     }
 
     /// The turn clock ticked: the next turn of every running match.
+    /// Output from a server-run match's thread.
+    pub fn sim_out(&mut self, code: &str, out: crate::sim::SimOut) -> Vec<Out> {
+        self.rooms.get_mut(code).map(|r| r.sim_out(out)).unwrap_or_default()
+    }
+
     pub fn tick(&mut self) -> Vec<Out> {
         self.rooms
             .values_mut()

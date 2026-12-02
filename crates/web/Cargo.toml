@@ -44,6 +44,7 @@ features = [
     "Storage",
     "Location",
     "UrlSearchParams",
+    "BinaryType",
     "HtmlInputElement",
     "CanvasRenderingContext2d",
     "console",
