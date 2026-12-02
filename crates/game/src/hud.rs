@@ -16,6 +16,10 @@ use crate::workers::{Jobs, Worker, train_cost};
 /// depend on any UI technology.
 #[derive(Resource, Default)]
 pub struct HudState {
+    /// Units each train or recruit press asks for (0: as many as there's room for).
+    pub batch: u32,
+    /// Units there's still room for (counting those being trained).
+    pub room: u32,
     pub status: String,
     /// The status in brief for small screens: wave, enemies and the time of day.
     pub status_short: String,
@@ -118,6 +122,8 @@ pub const UI_ROUTE_GOOD: u8 = 193;
 /// Town center card: train a worker, recruit a soldier there.
 pub const UI_CENTER_TRAIN: u8 = 202;
 pub const UI_CENTER_RECRUIT: u8 = 203;
+/// How many units each train/recruit press asks for: cycles through [`crate::controls::BATCHES`].
+pub const UI_TRAIN_BATCH: u8 = 204;
 pub const UI_TRADE: u8 = 240;
 /// Workshop buttons: `UI_UPGRADE + index` in [`crate::workshop::Upgrade::ALL`].
 pub const UI_UPGRADE: u8 = 250;
@@ -545,7 +551,7 @@ fn update_hud(
                 k if b.complete && crate::routes::can_route(k) => {
                     let mut v = Vec::new();
                     if k == crate::buildings::BuildingKind::TownCenter {
-                        v.extend(center_buttons(&stock, pop.has_room()));
+                        v.extend(center_buttons(&stock, pop.has_room(), controls.batch));
                     }
                     let route = extra.routes.iter().find(|(_, n)| *n == id).map(|(r, _)| r);
                     let dest = route.and_then(|r| buildings.iter().find(|(_, n, ..)| **n == r.to)).map(|(d, ..)| d.kind.name());
@@ -626,23 +632,35 @@ fn update_hud(
         })
         .collect();
     let (tc, rc) = (train_cost(), crate::military::recruit_cost());
+    h.batch = controls.batch;
+    h.room = pop.cap.saturating_sub(pop.units + pop.queued);
+    let times = batch_text(controls.batch);
     h.tools.push(ToolView {
         index: UI_TRAIN_WORKER,
         hotkey: None,
         icon: "👷",
-        name: "Train worker",
+        name: if controls.batch > 1 { "Train workers" } else { "Train worker" },
         group: "Units",
-        detail: if pop.has_room() { format!("{} · T", cost_text(&tc)) } else { "No room: build houses".to_string() },
+        detail: if pop.has_room() { format!("{}{times} each · T", cost_text(&tc)) } else { "No room: build houses".to_string() },
         available: stock.0.can_afford(&tc) && pop.has_room(),
     });
     h.tools.push(ToolView {
         index: UI_RECRUIT_SOLDIER,
         hotkey: None,
         icon: "🗡️",
-        name: "Recruit soldier",
+        name: if controls.batch > 1 { "Recruit soldiers" } else { "Recruit soldier" },
         group: "Units",
-        detail: if pop.has_room() { format!("{} · Y", cost_text(&rc)) } else { "No room: build houses".to_string() },
+        detail: if pop.has_room() { format!("{}{times} each · Y", cost_text(&rc)) } else { "No room: build houses".to_string() },
         available: stock.0.can_afford(&rc) && pop.has_room(),
+    });
+    h.tools.push(ToolView {
+        index: UI_TRAIN_BATCH,
+        hotkey: None,
+        icon: "🔢",
+        name: "Train at a time",
+        group: "Units",
+        detail: format!("Each press trains or recruits {} (as many as there's room and goods for) · click to change", batch_name(controls.batch)),
+        available: true,
     });
     h.pending = controls.pending.as_ref().map(|o| PendingView {
         text: o.summary.clone(),
@@ -719,14 +737,30 @@ fn smith_buttons(assigned: u8) -> Vec<CardButton> {
     ]
 }
 
-/// A town center's buttons: train a worker, recruit a soldier.
-fn center_buttons(stock: &Stockpile, room: bool) -> Vec<CardButton> {
+/// A town center's buttons: train a worker, recruit a soldier (`batch` at a time), and how many.
+fn center_buttons(stock: &Stockpile, room: bool, batch: u32) -> Vec<CardButton> {
     let (tc, rc) = (train_cost(), crate::military::recruit_cost());
     let why = if room { "" } else { " · no room: build houses" };
+    let times = batch_text(batch);
     vec![
-        CardButton { code: UI_CENTER_TRAIN, label: format!("👷 Train worker ({})", cost_text(&tc)), title: format!("A worker steps out of the doorway{why}"), style: "half", available: room && stock.0.can_afford(&tc) },
-        CardButton { code: UI_CENTER_RECRUIT, label: format!("🗡️ Recruit soldier ({})", cost_text(&rc)), title: format!("A soldier steps out of the doorway{why}"), style: "half", available: room && stock.0.can_afford(&rc) },
+        CardButton { code: UI_CENTER_TRAIN, label: format!("👷 Train {}{times} ({})", if batch == 1 { "worker" } else { "workers" }, cost_text(&tc)), title: format!("Workers step out of the doorway{why}"), style: "half", available: room && stock.0.can_afford(&tc) },
+        CardButton { code: UI_CENTER_RECRUIT, label: format!("🗡️ Recruit {}{times} ({})", if batch == 1 { "soldier" } else { "soldiers" }, cost_text(&rc)), title: format!("Soldiers step out of the doorway{why}"), style: "half", available: room && stock.0.can_afford(&rc) },
+        CardButton { code: UI_TRAIN_BATCH, label: format!("🔢 {} at a time", batch_name(batch)), title: "How many each press trains or recruits (as many as there's room and goods for)".into(), style: "wide", available: true },
     ]
+}
+
+/// " ×5" after a train button's label (nothing for one at a time).
+fn batch_text(batch: u32) -> String {
+    match batch {
+        1 => String::new(),
+        0 => " ×max".into(),
+        n => format!(" ×{n}"),
+    }
+}
+
+/// How many a batch is, in words ("1", "5", "as many as fit").
+pub fn batch_name(batch: u32) -> String {
+    if batch == 0 { "as many as fit".into() } else { batch.to_string() }
 }
 
 /// A store's route buttons: start one, or where it goes (change, stop) and a cap per good.

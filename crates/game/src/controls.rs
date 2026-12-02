@@ -243,9 +243,14 @@ pub struct WallOrder {
 
 pub const MAX_WALL_HEIGHT: i32 = 8;
 
+/// How many units a train or recruit press can ask for (0: as many as there's room for).
+pub const BATCHES: [u32; 4] = [1, 5, 10, 0];
+
 /// UI state (not simulation state).
 #[derive(Resource, Debug)]
 pub struct Controls {
+    /// Units each train or recruit press asks for (one of [`BATCHES`]).
+    pub batch: u32,
     pub tool: Tool,
     /// Doorway direction the player picked with R (`None`: along the wall it's put in).
     pub door_axis: Option<IVec2>,
@@ -317,6 +322,7 @@ impl Plugin for ControlsPlugin {
         let focus = app.world.resource::<crate::players::PerPlayer<Keep>>()[local].center();
         app.world.insert_resource(RtsCamera { focus, yaw: 0.6, pitch: 0.95, distance: 48.0 });
         app.world.insert_resource(Controls {
+            batch: 1,
             tool: Tool::Select,
             selection: Vec::new(),
             hover: None,
@@ -756,7 +762,7 @@ pub fn tool_input(
     orders: crate::players::Mine<crate::workers::WorkerOrders>,
     owners: Query<(&Building, &crate::players::Owner)>,
     local: Res<crate::players::LocalPlayer>,
-    routes: Query<(&crate::routes::Route, &NetId)>,
+    (routes, hud): (Query<(&crate::routes::Route, &NetId)>, Res<crate::hud::HudState>),
 ) {
     let c = &mut *controls;
     if menu.open {
@@ -764,6 +770,13 @@ pub fn tool_input(
         c.select_rect = None;
         return;
     }
+    // Train/recruit batch: cycled by its button; each press asks for this many.
+    if input.key_pressed(Key::Ui(crate::hud::UI_TRAIN_BATCH)) {
+        let at = BATCHES.iter().position(|&b| b == c.batch).unwrap_or(0);
+        c.batch = BATCHES[(at + 1) % BATCHES.len()];
+    }
+    // As many as the batch, and no more than there's room for (the rest would be refused).
+    let batch = if c.batch == 0 { hud.room } else { c.batch.min(hud.room) }.max(1);
     // (Naval turrets go near one of this player's docks.)
     let docks: Vec<IVec2> = owners.iter().filter(|(b, o)| o.0 == local.0 && b.kind == BuildingKind::Dock && b.complete).map(|(b, _)| buildings::footprint_centre(b)).collect();
     let planner = Planner { docks: &docks, ..pp.planner() };
@@ -861,10 +874,14 @@ pub fn tool_input(
             }
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_CENTER_TRAIN)) {
-            queue.push(PlayerCommand::TrainAt { building: id });
+            for _ in 0..batch {
+                queue.push(PlayerCommand::TrainAt { building: id });
+            }
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_CENTER_RECRUIT)) {
-            queue.push(PlayerCommand::RecruitAt { building: id });
+            for _ in 0..batch {
+                queue.push(PlayerCommand::RecruitAt { building: id });
+            }
         }
         if b.kind == BuildingKind::Workshop {
             for (i, &upgrade) in crate::workshop::Upgrade::ALL.iter().enumerate() {
@@ -931,10 +948,14 @@ pub fn tool_input(
         }
     }
     if input.key_pressed(Key::Char('T')) || input.key_pressed(Key::Ui(crate::hud::UI_TRAIN_WORKER)) {
-        queue.push(PlayerCommand::TrainWorker);
+        for _ in 0..batch {
+            queue.push(PlayerCommand::TrainWorker);
+        }
     }
     if input.key_pressed(Key::Char('Y')) || input.key_pressed(Key::Ui(crate::hud::UI_RECRUIT_SOLDIER)) {
-        queue.push(PlayerCommand::RecruitSoldier);
+        for _ in 0..batch {
+            queue.push(PlayerCommand::RecruitSoldier);
+        }
     }
     if input.key_pressed(Key::Char('R')) {
         if c.tool == Tool::Door {

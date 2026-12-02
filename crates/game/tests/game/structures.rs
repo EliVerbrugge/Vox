@@ -149,3 +149,22 @@ fn carts_ferry_the_chosen_goods_up_to_their_cap() {
     run(&mut app, 0.5);
     assert!(app.world.query::<&vs_game::routes::Route>().iter(&app.world).next().is_none());
 }
+
+#[test]
+fn a_train_press_trains_as_many_as_the_batch() {
+    use vs_core::input::{Input, Key};
+    let mut app = rich_app(0, false);
+    let me = vs_game::players::PlayerId(0);
+    let before = vs_game::population::of(&mut app.world, me);
+    // ×1 → ×5, then one press of "Train worker".
+    app.world.resource_mut::<Input>().tap_key(Key::Ui(vs_game::hud::UI_TRAIN_BATCH));
+    run_with_frames(&mut app, 0.1);
+    assert_eq!(app.world.resource::<vs_game::hud::HudState>().batch, 5);
+    app.world.resource_mut::<Input>().tap_key(Key::Ui(vs_game::hud::UI_TRAIN_WORKER));
+    run_with_frames(&mut app, 0.2);
+    let after = vs_game::population::of(&mut app.world, me);
+    // Five, or as many as there's room for.
+    let room = before.cap - before.units - before.queued;
+    assert_eq!(after.units + after.queued, before.units + before.queued + room.min(5), "{before:?} → {after:?}");
+    assert!(room >= 2, "the test needs room for more than one ({before:?})");
+}

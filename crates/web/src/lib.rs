@@ -1430,6 +1430,8 @@ fn frame(s: &mut State) {
             set_text("detonate-label", &if lit > 0 { format!("💥 {lit} lit") } else { format!("💥 Detonate {placed}") });
         }
         set_text("recall-label", if hud.recalled { "Send workers out" } else { "Recall workers" });
+        set_text("train-batch", &if hud.batch == 0 { "×max".to_string() } else { format!("×{}", hud.batch) });
+        set_text("train-label", if hud.batch == 1 { "Train worker" } else { "Train workers" });
         if let Some(b) = element("call-wave") {
             let _ = b.style().set_property("display", if hud.creative { "none" } else { "" });
         }
