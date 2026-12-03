@@ -51,6 +51,26 @@ impl Drop for Scope {
     }
 }
 
+/// Add a measurement made elsewhere (e.g. on a helper thread, whose own scopes this thread
+/// doesn't see) under `name`.
+pub fn record(name: &'static str, ms: f64) {
+    if CLOCK.get().is_none() {
+        return;
+    }
+    STATS.with(|s| {
+        let mut s = s.borrow_mut();
+        let st = s.entry(name).or_default();
+        st.total_ms += ms;
+        st.max_ms = st.max_ms.max(ms);
+        st.count += 1;
+    });
+}
+
+/// The clock's time now (ms), if measuring is on.
+pub fn now() -> Option<f64> {
+    CLOCK.get().map(|c| c())
+}
+
 /// Everything measured since the last call (and start again).
 pub fn take() -> Vec<(&'static str, Stat)> {
     STATS.with(|s| std::mem::take(&mut *s.borrow_mut()).into_iter().collect())

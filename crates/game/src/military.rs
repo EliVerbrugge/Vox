@@ -324,6 +324,7 @@ fn soldier_ai(
     let versus = keeps.len() > 1;
     // Players' buildings in NetId order: whose side, where, and their blocks still standing
     // (turrets are fought by their pillars, above).
+    let structures_scope = vs_core::profile::scope("soldiers: rival structures");
     let mut structures: Vec<(vs_core::NetId, vs_combat::Team, Vec3, Vec<vs_core::glam::IVec3>)> = if versus {
         buildings
             .iter()
@@ -335,6 +336,7 @@ fn soldier_ai(
         Vec::new()
     };
     structures.sort_by_key(|(id, ..)| *id);
+    drop(structures_scope);
     let mut hits: Vec<(vs_core::NetId, vs_core::NetId, Entity, f32)> = Vec::new();
     let mut keep_hits: Vec<(PlayerId, f32)> = Vec::new();
     let mut digs: Vec<vs_core::glam::IVec3> = Vec::new();
@@ -582,6 +584,7 @@ fn soldier_ai(
     // The marches' legs (see `Navigation::find_paths`).
     if !legs.is_empty() {
         let requests: Vec<crate::nav::PathRequest> = legs.iter().map(|l| l.1).collect();
+        let _p = vs_core::profile::scope("soldiers: march legs");
         let mut found: std::collections::BTreeMap<vs_core::NetId, Vec<Vec3>> =
             legs.iter().zip(nav.find_paths(&requests)).map(|((id, _, straight), p)| (*id, p.unwrap_or_else(|| vec![*straight]))).collect();
         for (.., mut s, _, _, _, id, _) in set.p0().iter_mut() {

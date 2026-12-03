@@ -5,7 +5,8 @@
 //! The load, per player: more workers (50 by default) chopping, digging two pits and building a
 //! wall by their keep; 12 soldiers who, after a minute, march on the next player's keep; and
 //! the waves called early. Options: `--players N` (4), `--workers N` (50 each), `--minutes M`
-//! (4), `--threads N` (path search threads; the server's default if not given).
+//! (4), `--threads N` (path search threads; the server's default if not given), `--creative`
+//! (no enemy waves).
 
 use std::time::Instant;
 
@@ -52,7 +53,9 @@ fn main() {
     START.get_or_init(Instant::now);
     vs_core::profile::set_clock(|| START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0));
 
-    let config = GameConfig { players, world: WorldSettings::for_players(players), mode: MatchMode::LastKeepStanding, ..Default::default() };
+    // (`--creative`: no enemy waves.)
+    let creative = std::env::args().any(|a| a == "--creative");
+    let config = GameConfig { players, world: WorldSettings::for_players(players), mode: MatchMode::LastKeepStanding, creative, ..Default::default() };
     let t = Instant::now();
     let mut sim = MatchSim::new(&config, vs_net_protocol::TURN_TICKS);
     println!("{players} players, {workers} more workers each, path searches on {threads} threads; {} blocks across: world built in {:.1} s", config.world.half_chunks * 64, t.elapsed().as_secs_f64());
@@ -116,12 +119,8 @@ fn main() {
             e.1 = e.1.max(st.max_ms);
             e.2 += st.count;
         }
-        if turn > 0 && turn % (turns / 8).max(1) == 0 {
-            let world = sim.world();
-            let workers = world.query_filtered::<(), bevy_ecs::query::With<vs_game::workers::Worker>>().iter(world).count();
-            let soldiers = world.query_filtered::<(), bevy_ecs::query::With<vs_game::military::Soldier>>().iter(world).count();
-            let enemies = world.query_filtered::<(), bevy_ecs::query::With<vs_game::enemy::Enemy>>().iter(world).count();
-            println!("  {:>4.0} s of game: {workers} workers, {soldiers} soldiers, {enemies} enemies", turn as f64 * vs_net_protocol::TURN_MS as f64 / 1000.0);
+        if turn > 0 && turn % (turns / 4).max(1) == 0 {
+            println!("  {}", sim.census());
         }
     }
     let game_secs = turns as f64 * vs_net_protocol::TURN_MS as f64 / 1000.0;

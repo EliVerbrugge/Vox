@@ -375,6 +375,9 @@ pub fn path_threads() -> usize {
     PATH_THREADS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// A batched search's result and how long it took (ms, if measuring).
+type Searched = (Option<Vec<Vec3>>, Option<f64>);
+
 /// One path search in a batch: from a body's feet to a goal, with a search budget (nodes).
 #[derive(Debug, Clone, Copy)]
 pub struct PathRequest {
@@ -418,6 +421,7 @@ impl Navigation {
     /// trips across the map (trade carts).
     pub fn find_path_within(&self, from: Vec3, goal: Goal, max_expanded: usize) -> Option<Vec<Vec3>> {
         let _profile = vs_core::profile::scope("path search");
+        let started = vs_core::profile::now();
         let g = &self.graph;
         // (From where the body rests: its edge may be on a ledge with its middle over a drop.)
         let start = g.node_under_body(from, 0.3)?;
@@ -461,7 +465,13 @@ impl Navigation {
             let d = ((g.node_column(n) - target).abs() - IVec2::splat(radius)).max(IVec2::ZERO).as_vec2();
             d.max_element() + (std::f32::consts::SQRT_2 - 1.0) * d.min_element()
         };
-        let nodes = astar(&view, start, &is_goal, &heuristic, max_expanded)?;
+        let Some(nodes) = astar(&view, start, &is_goal, &heuristic, max_expanded) else {
+            // (Counted, with how long it took: a search that fails uses its whole budget.)
+            if let (Some(t), Some(now)) = (started, vs_core::profile::now()) {
+                vs_core::profile::record("path search: failed", now - t);
+            }
+            return None;
+        };
         Some(nodes.into_iter().skip(1).map(|n| view.position(n)).collect())
     }
 
@@ -472,11 +482,17 @@ impl Navigation {
         let _profile = vs_core::profile::scope("path batch");
         let threads = path_threads().min(requests.len());
         let one = |r: &PathRequest| self.find_path_within(r.from, r.goal, r.budget);
+        // (Searches on helper threads are timed there and recorded here, with the failures.)
+        let timed = |r: &PathRequest| {
+            let t = vs_core::profile::now();
+            let p = self.find_path_within(r.from, r.goal, r.budget);
+            (p, t.and_then(|t| vs_core::profile::now().map(|n| n - t)))
+        };
         #[cfg(not(target_arch = "wasm32"))]
         if threads > 1 {
             // Each thread takes the next request not yet taken (searches vary a lot in cost).
             let next = std::sync::atomic::AtomicUsize::new(0);
-            let mut done: Vec<(usize, Option<Vec<Vec3>>)> = std::thread::scope(|s| {
+            let mut done: Vec<(usize, Searched)> = std::thread::scope(|s| {
                 let workers: Vec<_> = (0..threads)
                     .map(|_| {
                         s.spawn(|| {
@@ -484,7 +500,7 @@ impl Navigation {
                             loop {
                                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 let Some(r) = requests.get(i) else { break };
-                                out.push((i, one(r)));
+                                out.push((i, timed(r)));
                             }
                             out
                         })
@@ -493,9 +509,17 @@ impl Navigation {
                 workers.into_iter().flat_map(|w| w.join().expect("a path search panicked")).collect()
             });
             done.sort_by_key(|(i, _)| *i);
-            return done.into_iter().map(|(_, p)| p).collect();
+            for (_, (p, ms)) in &done {
+                if let Some(ms) = ms {
+                    vs_core::profile::record("path search", *ms);
+                    if p.is_none() {
+                        vs_core::profile::record("path search: failed", *ms);
+                    }
+                }
+            }
+            return done.into_iter().map(|(_, (p, _))| p).collect();
         }
-        let _ = threads;
+        let _ = (threads, timed);
         requests.iter().map(one).collect()
     }
 

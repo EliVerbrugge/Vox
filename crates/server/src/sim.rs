@@ -13,6 +13,16 @@ use vs_game::commands::{CommandQueue, PlayerCommand};
 use vs_game::players::PlayerId as Player;
 use vs_game::replica::{Frame, Replicator};
 
+/// The orders in a turn, counted by kind ("MoveUnits x3, BuildWall"), for the slow-turn log.
+fn orders_summary(cmds: &[(u8, PlayerCommand)]) -> String {
+    let mut kinds: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    for (_, c) in cmds {
+        let name: String = format!("{c:?}").chars().take_while(|c| c.is_alphanumeric()).collect();
+        *kinds.entry(name).or_default() += 1;
+    }
+    kinds.into_iter().map(|(k, n)| if n > 1 { format!("{k} x{n}") } else { k }).collect::<Vec<_>>().join(", ")
+}
+
 /// What a match's thread sends back: a turn's frame for everyone, or what someone joining
 /// needs (a save and a full frame).
 #[derive(Debug)]
@@ -32,20 +42,52 @@ enum SimIn {
 /// Turns between a match's load reports in the log (a minute's worth).
 const REPORT_EVERY: u32 = (60_000 / vs_net_protocol::TURN_MS) as u32;
 
-/// A match's load, logged every minute (`vs_core::profile` scopes are per thread, so each
-/// match's thread measures its own): how long its turns took against the turn clock, and the
-/// parts that took longest. To dig further, see `scripts/profile-server.sh`.
+/// A turn slower than this (half the turn clock) is logged at once, with what it was made of.
+const SLOW_TURN_MS: f64 = vs_net_protocol::TURN_MS as f64 / 2.0;
+/// At most this many slow turns are logged a minute (the minute's report counts them all).
+const SLOW_TURNS_LOGGED: u32 = 6;
+
+/// A match's load (`vs_core::profile` scopes are per thread, so each match's thread measures
+/// its own; path searches on helper threads are recorded into it). Logged: every turn slower
+/// than [`SLOW_TURN_MS`] at once (what took the time, the orders that came in, a census), and
+/// once a minute a summary (turn times against the clock, the parts that took longest, path
+/// searches, frame sizes, a census). To dig further, see `scripts/profile-server.sh`.
 #[derive(Default)]
 struct Load {
     turns: Vec<f64>,
+    frames_kb: Vec<f64>,
+    parts: std::collections::BTreeMap<&'static str, vs_core::profile::Stat>,
+    slow: u32,
+    slow_logged: u32,
 }
 
 impl Load {
-    fn turn(&mut self, ms: f64) {
+    /// A turn took `ms` (its frame `kb`), with these orders. Returns a line to log if it was slow.
+    fn turn(&mut self, ms: f64, kb: f64, orders: &str, census: impl FnOnce() -> String) -> Option<String> {
         self.turns.push(ms);
+        self.frames_kb.push(kb);
+        let this = vs_core::profile::take();
+        for (name, st) in &this {
+            let e = self.parts.entry(name).or_default();
+            e.total_ms += st.total_ms;
+            e.max_ms = e.max_ms.max(st.max_ms);
+            e.count += st.count;
+        }
+        if ms < SLOW_TURN_MS {
+            return None;
+        }
+        self.slow += 1;
+        if self.slow_logged >= SLOW_TURNS_LOGGED {
+            return None;
+        }
+        self.slow_logged += 1;
+        let mut this = this;
+        this.sort_by(|a, b| b.1.total_ms.total_cmp(&a.1.total_ms));
+        let top: Vec<String> = this.iter().take(6).map(|(name, s)| format!("{name} {:.1} ms ({}x)", s.total_ms, s.count)).collect();
+        Some(format!("slow turn: {ms:.1} ms (clock {} ms): {}; orders: {}; {}", vs_net_protocol::TURN_MS, top.join(", "), if orders.is_empty() { "none" } else { orders }, census()))
     }
 
-    fn report(&mut self) -> Option<String> {
+    fn report(&mut self, census: impl FnOnce() -> String) -> Option<String> {
         if self.turns.len() < REPORT_EVERY as usize {
             return None;
         }
@@ -53,16 +95,34 @@ impl Load {
         t.sort_by(|a, b| a.total_cmp(b));
         let total: f64 = t.iter().sum();
         let busy = total / (t.len() as f64 * vs_net_protocol::TURN_MS as f64) * 100.0;
-        let mut parts = vs_core::profile::take();
+        let mut parts: Vec<(&'static str, vs_core::profile::Stat)> = std::mem::take(&mut self.parts).into_iter().collect();
         parts.sort_by(|a, b| b.1.total_ms.total_cmp(&a.1.total_ms));
-        let top: Vec<String> = parts.iter().take(5).map(|(name, s)| format!("{name} {:.0}% (worst {:.1} ms)", s.total_ms / total.max(1e-9) * 100.0, s.max_ms)).collect();
+        let top: Vec<String> = parts
+            .iter()
+            .filter(|(name, _)| !name.starts_with("path search"))
+            .take(8)
+            .map(|(name, s)| format!("{name} {:.0}% (worst {:.1} ms)", s.total_ms / total.max(1e-9) * 100.0, s.max_ms))
+            .collect();
+        let stat = |n: &str| parts.iter().find(|(name, _)| *name == n).map(|(_, s)| *s).unwrap_or_default();
+        let (searches, failed) = (stat("path search"), stat("path search: failed"));
+        let kb = std::mem::take(&mut self.frames_kb);
+        let kb_max = kb.iter().copied().fold(0.0, f64::max);
+        let (slow, _) = (std::mem::take(&mut self.slow), std::mem::take(&mut self.slow_logged));
         Some(format!(
-            "turns mean {:.1} ms, p99 {:.1}, worst {:.1} (the clock allows {} ms; {busy:.0}% of a core); {}",
+            "minute: turns mean {:.1} ms, p99 {:.1}, worst {:.1} (clock {} ms; {busy:.0}% of a core; {slow} slow); top: {}; path searches {} ({:.2} ms each, worst {:.1}), {} failed ({:.1} ms of it); frames {:.1} KB, biggest {:.0} KB; {}",
             total / t.len() as f64,
             t[(t.len() * 99 / 100).min(t.len() - 1)],
             t[t.len() - 1],
             vs_net_protocol::TURN_MS,
-            top.join(", ")
+            top.join(", "),
+            searches.count,
+            searches.total_ms / searches.count.max(1) as f64,
+            searches.max_ms,
+            failed.count,
+            failed.total_ms,
+            kb.iter().sum::<f64>() / kb.len().max(1) as f64,
+            kb_max,
+            census()
         ))
     }
 }
@@ -85,13 +145,18 @@ impl SimHandle {
             while let Ok(msg) = rx.recv() {
                 match msg {
                     SimIn::Turn(cmds) => {
+                        let orders = orders_summary(&cmds);
                         let t = std::time::Instant::now();
                         let frame = sim.turn(cmds);
-                        load.turn(t.elapsed().as_secs_f64() * 1000.0);
-                        if let Some(report) = load.report() {
+                        let bytes = frame.encode();
+                        let ms = t.elapsed().as_secs_f64() * 1000.0;
+                        if let Some(line) = load.turn(ms, bytes.len() as f64 / 1024.0, &orders, || sim.census()) {
+                            log::warn!("match {code}: {line}");
+                        }
+                        if let Some(report) = load.report(|| sim.census()) {
                             log::info!("match {code}: {report}");
                         }
-                        sink(&code, SimOut::Frame(frame.encode()));
+                        sink(&code, SimOut::Frame(bytes));
                     }
                     SimIn::Join(conn) => {
                         let (save, full) = sim.join();
@@ -174,6 +239,36 @@ impl MatchSim {
         (vs_game::save::to_json(&mut self.app.world), Replicator::full_frame(&mut self.app.world))
     }
 
+    /// Who has what (for the load logs): per player their workers (idle ones), soldiers and
+    /// jobs waiting; the enemies; and the enemy field's repairs and rebuilds so far.
+    pub fn census(&mut self) -> String {
+        use vs_game::players::Owner;
+        let world = &mut self.app.world;
+        let mut per = vec![(0u32, 0u32, 0u32); self.players.max(1)];
+        let mut q = world.query::<(&vs_game::workers::Worker, &Owner)>();
+        for (w, o) in q.iter(world) {
+            if let Some(p) = per.get_mut(o.0.index()) {
+                p.0 += 1;
+                p.1 += u32::from(w.task == vs_game::workers::Task::Idle);
+            }
+        }
+        let mut q = world.query::<(&vs_game::military::Soldier, &Owner)>();
+        for (_, o) in q.iter(world) {
+            if let Some(p) = per.get_mut(o.0.index()) {
+                p.2 += 1;
+            }
+        }
+        let enemies = world.query_filtered::<(), bevy_ecs::query::With<vs_game::enemy::Enemy>>().iter(world).count();
+        let jobs = world.resource::<vs_game::players::PerPlayer<vs_game::workers::Jobs>>();
+        let players: Vec<String> = per
+            .iter()
+            .enumerate()
+            .map(|(i, (w, idle, s))| format!("p{i} {w} workers ({idle} idle), {s} soldiers, {} jobs", jobs.0.get(i).map_or(0, |j| j.board.len())))
+            .collect();
+        let (repairs, rebuilds) = world.resource::<vs_game::nav::Navigation>().enemy_field_stats();
+        format!("tick {}: {}; {enemies} enemies; enemy field {repairs} repairs, {rebuilds} rebuilds", self.tick(), players.join("; "))
+    }
+
     pub fn tick(&self) -> u64 {
         self.app.world.resource::<vs_core::Time>().tick
     }
@@ -189,16 +284,21 @@ mod tests {
     use vs_game::replica::{Mirror, fingerprint};
 
     #[test]
-    fn a_match_reports_its_load_once_a_minute() {
+    fn a_match_logs_slow_turns_at_once_and_its_load_once_a_minute() {
         let mut load = Load::default();
+        let census = || "census".to_string();
         for i in 0..REPORT_EVERY - 1 {
-            load.turn(if i == 7 { 40.0 } else { 2.0 });
-            assert!(load.report().is_none(), "not before a minute's turns");
+            let slow = load.turn(if i == 7 { 40.0 } else { 2.0 }, 3.0, "MoveUnits x2", census);
+            assert_eq!(slow.is_some(), i == 7, "only the slow turn is logged at once: {slow:?}");
+            if let Some(line) = slow {
+                assert!(line.contains("40.0 ms") && line.contains("MoveUnits x2") && line.contains("census"), "{line}");
+            }
+            assert!(load.report(census).is_none(), "not before a minute's turns");
         }
-        load.turn(2.0);
-        let r = load.report().expect("a minute's worth");
-        assert!(r.contains("worst 40.0") && r.contains("mean 2.0"), "{r}");
-        assert!(load.report().is_none(), "and then another minute");
+        let _ = load.turn(2.0, 3.0, "", census);
+        let r = load.report(census).expect("a minute's worth");
+        assert!(r.contains("worst 40.0") && r.contains("mean 2.0") && r.contains("1 slow") && r.contains("census"), "{r}");
+        assert!(load.report(census).is_none(), "and then another minute");
     }
 
     fn config() -> vs_game::maps::GameConfig {

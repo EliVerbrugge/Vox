@@ -370,6 +370,11 @@ pub const MAX_LEVEL_FILL: i32 = 12;
 /// Ticks an idle worker who found no job waits before looking again (scanning every job each
 /// tick is costly with big orders).
 const SEARCH_BACKOFF_TICKS: u64 = 15;
+/// Idle workers look for work on every third tick (see `worker_ai`).
+const SEARCH_EVERY_TICKS: u64 = 3;
+/// After finding nothing to do, a worker waits this long (and up to as long again, by its id)
+/// before looking again.
+const IDLE_BACKOFF_TICKS: u64 = 8;
 /// ...only with more jobs than this on the board (below it, scanning is cheap).
 const BACKOFF_ABOVE_JOBS: usize = 2000;
 /// Job searches allowed per tick across all workers on a big board.
@@ -1304,6 +1309,7 @@ pub(crate) fn worker_ai(
             }
         }
     }
+    let scans = vs_core::profile::scope("workers: per-tick scans");
     // Workers currently on each order, for the per-order caps.
     let mut busy: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
     // (The same pass: blocks to build per order and material, and goods on their way to
@@ -1349,11 +1355,13 @@ pub(crate) fn worker_ai(
     let cache = &mut dig_cache[pi];
     if cache.as_ref().is_none_or(|(r, _)| *r != rev) {
         let free: std::collections::BTreeSet<u32> = ctx.priorities[player].list.iter().filter(|o| o.free_layers).map(|o| o.id).collect();
+        let _p = vs_core::profile::scope("workers: dig layers");
         *cache = Some((rev, DigTops::from_board(&jobs.board, &free)));
     }
     let dig_tops = &cache.as_ref().expect("just filled").1;
     // On a big board, job searches (a scan of every job, then a path) are rationed per tick.
-    let mut searches_left = SEARCHES_PER_TICK;
+    // (Every few ticks, a few for each path thread: they're searched side by side.)
+    let mut searches_left = SEARCHES_PER_TICK * SEARCH_EVERY_TICKS as u32 * crate::nav::path_threads() as u32;
     let keep_goal = Goal::Near { column: orders.keep_column, radius: orders.keep_radius, level: None };
     // Path searches for jobs taken and deliveries started this tick, done together after the
     // workers' turns (see `Navigation::find_paths`): who, the search, what it's for.
@@ -1375,6 +1383,7 @@ pub(crate) fn worker_ai(
         best.1
     };
 
+    drop(scans);
     for (mut w, mut body, mut position, mut health, net_id, owner) in &mut workers {
         if owner.0 != player {
             continue;
@@ -1464,7 +1473,10 @@ pub(crate) fn worker_ai(
         }
         let climbing = crate::ladders::climb(&world, &reg, &mut body, w.path.first().copied());
         let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
-        let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
+        let res = {
+            let _p = vs_core::profile::scope("workers: physics");
+            move_and_slide(&mut body, dt, &geo, &mut scratch)
+        };
         if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO && !climbing {
             // (Out of the water a worker hauls itself up a bank two blocks high.)
             body.velocity.y = if swimming { CLIMB_OUT_SPEED } else { JUMP_SPEED };
@@ -1507,6 +1519,7 @@ pub(crate) fn worker_ai(
         let job_alive = |id: JobId, jobs: &Jobs| jobs.board.get(id).is_some_and(|j| j.claimed_by == Some(agent));
         match w.task {
             Task::Idle => {
+                let _p = vs_core::profile::scope("workers: idle (job search)");
                 // Standing where a block is about to be built? Step aside first, or nobody can
                 // ever place it.
                 let feet = pos.floor().as_ivec3();
@@ -1527,7 +1540,7 @@ pub(crate) fn worker_ai(
                     }
                     // Boxed in (dropped into a gap in a deck, the block to fill it over its head):
                     // with no way home either, it digs itself a step out, as from any hollow.
-                    if tick.is_multiple_of(30) && nav.find_path(pos, keep_goal).is_none() {
+                    if tick.is_multiple_of(30) && nav.find_path_within(pos, keep_goal, MOVE_SEARCH * 4).is_none() {
                         dig_step_out(&mut world, &reg, &blocks, &nav, pos, ctx.keeps[player].center());
                     }
                     // Boxed in (a gap left in a deck or floor, the block to fill it over its head):
@@ -1561,7 +1574,9 @@ pub(crate) fn worker_ai(
                 w.idle_ticks = w.idle_ticks.saturating_add(1);
                 let patient = w.idle_ticks < PATIENCE_TICKS;
                 let big_board = jobs.board.len() > BACKOFF_ABOVE_JOBS;
-                let searched = carrying.is_none() && tick >= w.next_search && (!big_board || searches_left > 0);
+                // (Idle workers look for work together every few ticks: their path searches then
+                // come in bigger batches, spread over the path threads.)
+                let searched = carrying.is_none() && tick.is_multiple_of(SEARCH_EVERY_TICKS) && tick >= w.next_search && (!big_board || searches_left > 0);
                 if searched && big_board {
                     searches_left -= 1;
                 }
@@ -1684,8 +1699,10 @@ pub(crate) fn worker_ai(
                     jobs.board.release(id, 0);
                     Some(id)
                 });
-                if job.is_none() && searched && big_board {
-                    w.next_search = tick + SEARCH_BACKOFF_TICKS;
+                // Found nothing: look again in a little while (on a big board, longer), staggered so
+                // the idle don't all look at once.
+                if job.is_none() && searched {
+                    w.next_search = tick + if big_board { SEARCH_BACKOFF_TICKS } else { IDLE_BACKOFF_TICKS + agent % IDLE_BACKOFF_TICKS };
                 }
                 if let Some(id) = job {
                     let data = jobs.board.get(id).unwrap().data;
@@ -2053,8 +2070,18 @@ pub(crate) fn worker_ai(
     // The batched path searches: paths to the jobs taken, or the jobs given back.
     if !searches.is_empty() {
         let requests: Vec<crate::nav::PathRequest> = searches.iter().map(|s| s.1).collect();
+        let paths = {
+            let _p = vs_core::profile::scope("workers: path batch");
+            for (.., then) in &searches {
+                let _count = vs_core::profile::scope(match then {
+                    Then::Claim(_) => "workers: searches for a job",
+                    Then::Deliver => "workers: searches to deliver",
+                });
+            }
+            nav.find_paths(&requests)
+        };
         let mut found: std::collections::BTreeMap<NetId, (Option<Vec<Vec3>>, Then, Vec3)> =
-            searches.iter().zip(nav.find_paths(&requests)).map(|((id, r, then), p)| (*id, (p, *then, r.from))).collect();
+            searches.iter().zip(paths).map(|((id, r, then), p)| (*id, (p, *then, r.from))).collect();
         for (mut w, .., net_id, owner) in &mut workers {
             if owner.0 != player {
                 continue;
@@ -2594,10 +2621,12 @@ fn dig_step_out(world: &mut VoxelWorld, reg: &BlockRegistry, blocks: &Blocks, na
             continue; // already walkable that way
         }
         let cells = [IVec3::new(c.x, feet.y + 1, c.y), IVec3::new(c.x, feet.y + 2, c.y)];
+        // (Never opening onto water: a step out of a tunnel under a river must not flood it.)
         let diggable = |p: IVec3| {
             let b = world.get(p);
             let def = reg.get(b);
-            !def.solid || (def.hardness > 0 && !blocks.is_player_built(b))
+            let wet = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z, IVec3::Y].iter().any(|&d| reg.is_liquid(world.get(p + d)));
+            (!def.solid || (def.hardness > 0 && !blocks.is_player_built(b))) && !wet
         };
         if cells.iter().all(|&p| diggable(p)) {
             for p in cells {

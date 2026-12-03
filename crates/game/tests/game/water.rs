@@ -238,6 +238,8 @@ fn a_tunnel_under_the_river_gets_dug_stays_dry_and_leads_across() {
         }
     }
     assert_eq!(left(&app), 0, "all dug");
+    // (The water settles: cells next to the last blocks dug are looked at a moment longer.)
+    run(&mut app, 5.0);
     assert_eq!(app.world.resource::<vs_game::water::WaterSim>().active.len(), water_before, "no water got in");
     assert!(walk_across(&app), "now you can walk across, through the tunnel");
 }
