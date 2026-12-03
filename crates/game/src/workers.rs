@@ -1066,31 +1066,40 @@ pub fn order_move(world: &mut World, player: PlayerId, units: &[NetId], to: IVec
             // Aim for the clicked surface's level (e.g. the top of a wall).
             let level = nav.surface_at(to).map(|s| s.y);
             let spot = |c: IVec2, fallback_y: f32| Vec3::new(c.x as f32 + 0.5, nav.surface_at(c).map_or(fallback_y, |s| s.y as f32), c.y as f32 + 0.5);
-            // The first unit's path, shared by those near it: (where it starts, the path, found).
-            let mut shared: Option<(Vec3, Vec<Vec3>, bool)> = None;
-            for (i, id) in units.iter().enumerate() {
-                let Some(&e) = by_id.get(id) else { continue };
+            // Who's ordered, where each stands, and where each goes.
+            let ordered: Vec<(usize, Entity, Vec3, IVec2, bool)> = units
+                .iter()
+                .enumerate()
+                .filter_map(|(i, id)| {
+                    let e = *by_id.get(id)?;
+                    let ent = world.get_entity(e).ok()?;
+                    let pos = ent.get::<CharacterBody>()?.position;
+                    Some((i, e, pos, to + OFFSETS[i % OFFSETS.len()] * (1 + i as i32 / 9), ent.contains::<Soldier>()))
+                })
+                .collect();
+            // The first unit's path is shared by those near it; the rest search their own. All
+            // the searches at once (see `Navigation::find_paths`).
+            let leader = ordered.first().map(|o| o.2);
+            let searches: Vec<usize> = (0..ordered.len()).filter(|&k| k == 0 || leader.is_some_and(|l| l.distance(ordered[k].2) > SHARE_RADIUS)).collect();
+            let requests: Vec<crate::nav::PathRequest> = searches
+                .iter()
+                .map(|&k| {
+                    let (_, _, pos, target, soldier) = ordered[k];
+                    crate::nav::PathRequest { from: pos, goal: Goal::Near { column: target, radius: 1, level }, budget: if soldier { MOVE_SEARCH } else { MAX_EXPANDED_MOVE } }
+                })
+                .collect();
+            let mut found_paths: std::collections::BTreeMap<usize, Option<Vec<Vec3>>> = searches.into_iter().zip(nav.find_paths(&requests)).collect();
+            let shared: Option<(Vec<Vec3>, bool)> = found_paths.get(&0).map(|p| (p.clone().unwrap_or_default(), p.is_some()));
+            for (k, &(_, e, pos, target, _)) in ordered.iter().enumerate() {
                 let Some(mut ent) = world.get_entity_mut(e).ok() else { continue };
-                let Some(pos) = ent.get::<CharacterBody>().map(|b| b.position) else { continue };
-                let target = to + OFFSETS[i % OFFSETS.len()] * (1 + i as i32 / 9);
-                let soldier = ent.contains::<Soldier>();
-                let (path, found) = match &shared {
-                    Some((from, path, found)) if from.distance(pos) <= SHARE_RADIUS => {
+                let (path, found) = match found_paths.remove(&k) {
+                    Some(p) => (p.clone().unwrap_or_default(), p.is_some()),
+                    None => {
                         // Follow the leader's path, then on to this unit's own spot.
-                        let mut p = path.clone();
-                        if *found {
+                        let (path, found) = shared.clone().unwrap_or_default();
+                        let mut p = path;
+                        if found {
                             p.push(spot(target, pos.y));
-                        }
-                        (p, *found)
-                    }
-                    _ => {
-                        let budget = if soldier { MOVE_SEARCH } else { MAX_EXPANDED_MOVE };
-                        let (p, found) = match nav.find_path_within(pos, Goal::Near { column: target, radius: 1, level }, budget) {
-                            Some(p) => (p, true),
-                            None => (Vec::new(), false),
-                        };
-                        if shared.is_none() {
-                            shared = Some((pos, p.clone(), found));
                         }
                         (p, found)
                     }
@@ -1298,6 +1307,9 @@ pub(crate) fn worker_ai(
     // On a big board, job searches (a scan of every job, then a path) are rationed per tick.
     let mut searches_left = SEARCHES_PER_TICK;
     let keep_goal = Goal::Near { column: orders.keep_column, radius: orders.keep_radius, level: None };
+    // Path searches for jobs taken and deliveries started this tick, done together after the
+    // workers' turns (see `Navigation::find_paths`): who, the search, what it's for.
+    let mut searches: Vec<(NetId, crate::nav::PathRequest, Then)> = Vec::new();
     // Shelter: the keep, or the nearest town center if that's closer.
     let shelter_goal = |at: Vec3| {
         let k = orders.keep_column.as_vec2();
@@ -1593,8 +1605,12 @@ pub(crate) fn worker_ai(
                     let fetch = matches!(data, WorkJob::Build(..) | WorkJob::Supply(..) | WorkJob::Bring(..)) && carrying.is_none();
                     w.waiting = 0.0;
                     let task = if fetch { Task::Fetch(id) } else { Task::Work(id) };
-                    match task_goal(task, carrying, jobs, &forest, &stores, &sites, &blocks, player, pos).and_then(|g| nav.find_path(pos, g)) {
-                        Some(path) => {
+                    // (The path is searched with everyone else's after this loop, see below: the job is
+                    // theirs meanwhile, and given back if there turns out to be no way there.)
+                    match task_goal(task, carrying, jobs, &forest, &stores, &sites, &blocks, player, pos) {
+                        Some(goal) => {
+                            searches.push((*net_id, crate::nav::PathRequest::new(pos, goal), Then::Claim(id)));
+                            let path = Vec::new();
                             jobs.board.claim(id, agent);
                             let group = jobs.board.get(id).map_or(0, |j| j.group);
                             if w.last_order != group {
@@ -1628,10 +1644,13 @@ pub(crate) fn worker_ai(
                         }
                     }
                 } else if carrying.is_some() {
-                    let path = carry_route(&ctx.carry, &nav, &stores, player, carrying, pos)
-                        .or_else(|| task_goal(Task::Deliver, carrying, jobs, &forest, &stores, &sites, &blocks, player, pos).and_then(|g| nav.find_path(pos, g)))
-                        .unwrap_or_default();
-                    start(w, Task::Deliver, path);
+                    let path = carry_route(&ctx.carry, &nav, &stores, player, carrying, pos);
+                    if path.is_none()
+                        && let Some(goal) = task_goal(Task::Deliver, carrying, jobs, &forest, &stores, &sites, &blocks, player, pos)
+                    {
+                        searches.push((*net_id, crate::nav::PathRequest::new(pos, goal), Then::Deliver));
+                    }
+                    start(w, Task::Deliver, path.unwrap_or_default());
                 }
             }
             Task::Move => {
@@ -1912,6 +1931,39 @@ pub(crate) fn worker_ai(
             }
         }
     }
+    // The batched path searches: paths to the jobs taken, or the jobs given back.
+    if !searches.is_empty() {
+        let requests: Vec<crate::nav::PathRequest> = searches.iter().map(|s| s.1).collect();
+        let mut found: std::collections::BTreeMap<NetId, (Option<Vec<Vec3>>, Then, Vec3)> =
+            searches.iter().zip(nav.find_paths(&requests)).map(|((id, r, then), p)| (*id, (p, *then, r.from))).collect();
+        for (mut w, .., net_id, owner) in &mut workers {
+            if owner.0 != player {
+                continue;
+            }
+            let Some((path, then, pos)) = found.remove(net_id) else { continue };
+            match (then, path) {
+                (Then::Claim(_) | Then::Deliver, Some(path)) => w.path = path,
+                (Then::Deliver, None) => {}
+                (Then::Claim(id), None) => {
+                    jobs.board.release(id, tick + RETRY_TICKS);
+                    w.task = Task::Idle;
+                    // A failed path search is costly too: on a big board, wait a little.
+                    if jobs.board.len() > BACKOFF_ABOVE_JOBS {
+                        w.next_search = tick + SEARCH_BACKOFF_TICKS;
+                    }
+                    // Can't get anywhere? Perhaps stuck in a hollow it dropped into (walkers
+                    // drop further than they climb): with no way home either, dig a step out.
+                    w.dead_ends += 1;
+                    if w.dead_ends >= 3 {
+                        w.dead_ends = 0;
+                        if nav.find_path(pos, keep_goal).is_none() {
+                            dig_step_out(&mut world, &reg, &blocks, &nav, pos, ctx.keeps[player].center());
+                        }
+                    }
+                }
+            }
+        }
+    }
     }
     // Goods handed to builders (see `WorkJob::Bring`).
     for (to, r, n) in handoffs {
@@ -2138,6 +2190,15 @@ fn task_goal(
         },
         Task::Work(id) => work_goal(&jobs.board.get(id)?.data, forest, sites, blocks),
     }
+}
+
+/// What a worker's batched path search was for (see `worker_ai`).
+#[derive(Debug, Clone, Copy)]
+enum Then {
+    /// Walking to a job it has taken (given back if there's no way).
+    Claim(JobId),
+    /// Carrying its load to storage.
+    Deliver,
 }
 
 /// Where a worker stands to do a job.

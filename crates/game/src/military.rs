@@ -340,6 +340,9 @@ fn soldier_ai(
     let mut digs: Vec<vs_core::glam::IVec3> = Vec::new();
     // Where every soldier stands, in id order (they keep a little room between them).
     let crowd: std::collections::BTreeMap<u64, Vec3> = set.p0().iter().map(|(.., b, _, _, id, _)| (id.0 as u64, b.position)).collect();
+    // Marches' next legs to search, all at once after the soldiers have moved: (who, the
+    // search, straight there if it finds nothing).
+    let mut legs: Vec<(vs_core::NetId, crate::nav::PathRequest, Vec3)> = Vec::new();
     for (me, mut s, mut body, mut position, mut health, my_id, my_team) in set.p0().iter_mut() {
         let my_team = my_team.copied();
         let archer = s.archer;
@@ -484,10 +487,10 @@ fn soldier_ai(
                         let c = vs_core::glam::IVec2::new(step.x.floor() as i32, step.y.floor() as i32);
                         let last = off.length() <= LEG && s.detours == 0;
                         let goal = if last { to } else { c };
-                        s.path = nav.find_path_within(here, crate::nav::Goal::Near { column: goal, radius: if last { 1 } else { 4 }, level: None }, LEG_SEARCH).unwrap_or_else(|| {
-                            let y = nav.surface_at(goal).map_or(here.y, |p| p.y as f32);
-                            vec![Vec3::new(goal.x as f32 + 0.5, y, goal.y as f32 + 0.5)]
-                        });
+                        // (Searched with everyone else's legs after this loop: see below.)
+                        let y = nav.surface_at(goal).map_or(here.y, |p| p.y as f32);
+                        let straight = Vec3::new(goal.x as f32 + 0.5, y, goal.y as f32 + 0.5);
+                        legs.push((*my_id, crate::nav::PathRequest { from: here, goal: crate::nav::Goal::Near { column: goal, radius: if last { 1 } else { 4 }, level: None }, budget: LEG_SEARCH }, straight));
                     }
                 }
                 let laddered = crate::ladders::on_ladder(&world, &reg, &body);
@@ -574,6 +577,17 @@ fn soldier_ai(
             s.detours = 0;
         }
         position.0 = body.aabb().center();
+    }
+    // The marches' legs (see `Navigation::find_paths`).
+    if !legs.is_empty() {
+        let requests: Vec<crate::nav::PathRequest> = legs.iter().map(|l| l.1).collect();
+        let mut found: std::collections::BTreeMap<vs_core::NetId, Vec<Vec3>> =
+            legs.iter().zip(nav.find_paths(&requests)).map(|((id, _, straight), p)| (*id, p.unwrap_or_else(|| vec![*straight]))).collect();
+        for (.., mut s, _, _, _, id, _) in set.p0().iter_mut() {
+            if let Some(path) = found.remove(id) {
+                s.path = path;
+            }
+        }
     }
     // Blows land after everyone has chosen, in a fixed order (target, then attacker) so every
     // machine subtracts them the same way.

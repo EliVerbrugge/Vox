@@ -362,6 +362,34 @@ const FIELD_WORK_PER_TICK: usize = 24_000;
 /// A* gives up after this many expansions (keeps worst-case cost per request bounded).
 const MAX_EXPANDED: usize = 40_000;
 
+/// Threads that work through a batch of path searches ([`Navigation::find_paths`]): 1 (the
+/// default, and always in the browser) searches them one after another. The server sets more.
+static PATH_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+
+/// Search batches of paths on this many threads (the results don't depend on it).
+pub fn set_path_threads(n: usize) {
+    PATH_THREADS.store(n.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn path_threads() -> usize {
+    PATH_THREADS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// One path search in a batch: from a body's feet to a goal, with a search budget (nodes).
+#[derive(Debug, Clone, Copy)]
+pub struct PathRequest {
+    pub from: Vec3,
+    pub goal: Goal,
+    pub budget: usize,
+}
+
+impl PathRequest {
+    /// With the usual budget ([`Navigation::find_path`]'s).
+    pub fn new(from: Vec3, goal: Goal) -> Self {
+        Self { from, goal, budget: MAX_EXPANDED }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Goal {
     /// Stand where a worker can reach block `block`: a neighbouring column (or its own column if
@@ -389,6 +417,7 @@ impl Navigation {
     /// [`Navigation::find_path`] with its own search budget (`max_expanded` nodes), for long
     /// trips across the map (trade carts).
     pub fn find_path_within(&self, from: Vec3, goal: Goal, max_expanded: usize) -> Option<Vec<Vec3>> {
+        let _profile = vs_core::profile::scope("path search");
         let g = &self.graph;
         let start = g.node_under(from)?;
         let (target, radius) = match goal {
@@ -429,6 +458,40 @@ impl Navigation {
         };
         let nodes = astar(&view, start, &is_goal, &heuristic, max_expanded)?;
         Some(nodes.into_iter().skip(1).map(|n| view.position(n)).collect())
+    }
+
+    /// Several path searches at once ([`Navigation::find_path_within`] each), on
+    /// [`path_threads`] threads: each search reads only the graph, and the results come back in
+    /// the requests' order, so they're the same however many threads there are.
+    pub fn find_paths(&self, requests: &[PathRequest]) -> Vec<Option<Vec<Vec3>>> {
+        let _profile = vs_core::profile::scope("path batch");
+        let threads = path_threads().min(requests.len());
+        let one = |r: &PathRequest| self.find_path_within(r.from, r.goal, r.budget);
+        #[cfg(not(target_arch = "wasm32"))]
+        if threads > 1 {
+            // Each thread takes the next request not yet taken (searches vary a lot in cost).
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let mut done: Vec<(usize, Option<Vec<Vec3>>)> = std::thread::scope(|s| {
+                let workers: Vec<_> = (0..threads)
+                    .map(|_| {
+                        s.spawn(|| {
+                            let mut out = Vec::new();
+                            loop {
+                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(r) = requests.get(i) else { break };
+                                out.push((i, one(r)));
+                            }
+                            out
+                        })
+                    })
+                    .collect();
+                workers.into_iter().flat_map(|w| w.join().expect("a path search panicked")).collect()
+            });
+            done.sort_by_key(|(i, _)| *i);
+            return done.into_iter().map(|(_, p)| p).collect();
+        }
+        let _ = threads;
+        requests.iter().map(one).collect()
     }
 
     /// Standing height of the topmost surface under world (x, z).

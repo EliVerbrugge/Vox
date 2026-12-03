@@ -29,6 +29,44 @@ enum SimIn {
     Join(crate::room::ConnId),
 }
 
+/// Turns between a match's load reports in the log (a minute's worth).
+const REPORT_EVERY: u32 = (60_000 / vs_net_protocol::TURN_MS) as u32;
+
+/// A match's load, logged every minute (`vs_core::profile` scopes are per thread, so each
+/// match's thread measures its own): how long its turns took against the turn clock, and the
+/// parts that took longest. To dig further, see `scripts/profile-server.sh`.
+#[derive(Default)]
+struct Load {
+    turns: Vec<f64>,
+}
+
+impl Load {
+    fn turn(&mut self, ms: f64) {
+        self.turns.push(ms);
+    }
+
+    fn report(&mut self) -> Option<String> {
+        if self.turns.len() < REPORT_EVERY as usize {
+            return None;
+        }
+        let mut t = std::mem::take(&mut self.turns);
+        t.sort_by(|a, b| a.total_cmp(b));
+        let total: f64 = t.iter().sum();
+        let busy = total / (t.len() as f64 * vs_net_protocol::TURN_MS as f64) * 100.0;
+        let mut parts = vs_core::profile::take();
+        parts.sort_by(|a, b| b.1.total_ms.total_cmp(&a.1.total_ms));
+        let top: Vec<String> = parts.iter().take(5).map(|(name, s)| format!("{name} {:.0}% (worst {:.1} ms)", s.total_ms / total.max(1e-9) * 100.0, s.max_ms)).collect();
+        Some(format!(
+            "turns mean {:.1} ms, p99 {:.1}, worst {:.1} (the clock allows {} ms; {busy:.0}% of a core); {}",
+            total / t.len() as f64,
+            t[(t.len() * 99 / 100).min(t.len() - 1)],
+            t[t.len() - 1],
+            vs_net_protocol::TURN_MS,
+            top.join(", ")
+        ))
+    }
+}
+
 /// A match simulated on a thread of its own (a slow match never holds up the server's clock or
 /// the other matches). Dropping the handle ends the thread.
 pub struct SimHandle {
@@ -43,10 +81,16 @@ impl SimHandle {
             // (Generating the world takes a moment: turns queue up meanwhile, as they do on
             // the clients, which are generating it too.)
             let mut sim = MatchSim::new(&config, turn_ticks);
+            let mut load = Load::default();
             while let Ok(msg) = rx.recv() {
                 match msg {
                     SimIn::Turn(cmds) => {
+                        let t = std::time::Instant::now();
                         let frame = sim.turn(cmds);
+                        load.turn(t.elapsed().as_secs_f64() * 1000.0);
+                        if let Some(report) = load.report() {
+                            log::info!("match {code}: {report}");
+                        }
                         sink(&code, SimOut::Frame(frame.encode()));
                     }
                     SimIn::Join(conn) => {
@@ -105,6 +149,25 @@ impl MatchSim {
         self.replicator.capture(&mut self.app.world)
     }
 
+    /// [`MatchSim::turn`], adding each tick's time (ms) to `ticks` (profiling).
+    pub fn turn_timed(&mut self, cmds: Vec<(u8, PlayerCommand)>, ticks: &mut impl Extend<f64>) -> Frame {
+        {
+            let mut queue = self.app.world.resource_mut::<CommandQueue>();
+            for (p, c) in cmds {
+                if (p as usize) < self.players {
+                    queue.push_as(Player(p), c);
+                }
+            }
+        }
+        for _ in 0..self.turn_ticks {
+            let t = std::time::Instant::now();
+            self.app.run_tick();
+            ticks.extend([t.elapsed().as_secs_f64() * 1000.0]);
+        }
+        let _scope = vs_core::profile::scope("frame capture");
+        self.replicator.capture(&mut self.app.world)
+    }
+
     /// For someone joining now: a save of the game and a frame listing everything, then the
     /// frames of the turns after this one.
     pub fn join(&mut self) -> (String, Frame) {
@@ -124,6 +187,19 @@ impl MatchSim {
 mod tests {
     use super::*;
     use vs_game::replica::{Mirror, fingerprint};
+
+    #[test]
+    fn a_match_reports_its_load_once_a_minute() {
+        let mut load = Load::default();
+        for i in 0..REPORT_EVERY - 1 {
+            load.turn(if i == 7 { 40.0 } else { 2.0 });
+            assert!(load.report().is_none(), "not before a minute's turns");
+        }
+        load.turn(2.0);
+        let r = load.report().expect("a minute's worth");
+        assert!(r.contains("worst 40.0") && r.contains("mean 2.0"), "{r}");
+        assert!(load.report().is_none(), "and then another minute");
+    }
 
     fn config() -> vs_game::maps::GameConfig {
         vs_game::maps::GameConfig {
