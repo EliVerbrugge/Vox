@@ -46,20 +46,20 @@ fn doorways_let_workers_through() {
     let mut app = vs_game::build_app();
     vs_game::storage::add_to_keep(&mut app.world, STONE, 60);
     run(&mut app, 0.5);
-    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -4), to: IVec2::new(6, -1), height: 3, material: vs_game::materials::Material::StoneWall });
-    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, 1), to: IVec2::new(6, 4), height: 3, material: vs_game::materials::Material::StoneWall });
-    send(&mut app, PlayerCommand::BuildDoor { from: IVec2::new(6, 0), to: IVec2::new(6, 0) });
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(8, -4), to: IVec2::new(8, -1), height: 3, material: vs_game::materials::Material::StoneWall });
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(8, 1), to: IVec2::new(8, 4), height: 3, material: vs_game::materials::Material::StoneWall });
+    send(&mut app, PlayerCommand::BuildDoor { from: IVec2::new(8, 0), to: IVec2::new(8, 0) });
     run(&mut app, 120.0);
 
     let door = app.world.resource::<Blocks>().door;
     let nav = app.world.resource::<Navigation>();
-    let ground = nav.surface_at(IVec2::new(4, 0)).unwrap().y;
+    let ground = nav.surface_at(IVec2::new(7, 0)).unwrap().y;
     let world = app.world.resource::<VoxelWorld>();
-    assert_eq!(world.get(IVec3::new(6, ground, 0)), door, "door built");
-    assert_eq!(world.get(IVec3::new(6, ground + 1, 0)), door);
+    assert_eq!(world.get(IVec3::new(8, ground, 0)), door, "door built");
+    assert_eq!(world.get(IVec3::new(8, ground + 1, 0)), door);
 
-    let from = Vec3::new(4.5, ground as f32, 0.5);
-    let path = nav.find_path(from, Goal::Near { column: IVec2::new(8, 0), radius: 0, level: None }).expect("path through the door");
+    let from = Vec3::new(6.5, ground as f32, 0.5);
+    let path = nav.find_path(from, Goal::Near { column: IVec2::new(10, 0), radius: 0, level: None }).expect("path through the door");
     assert!(path.len() <= 6, "straight through, not around the wall: {} steps", path.len());
 }
 
@@ -480,7 +480,7 @@ fn sniper_towers_reach_far_but_fire_slowly() {
     vs_game::storage::add_to_keep(&mut app.world, STONE, 40);
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::IRON, 10);
     run(&mut app, 0.5);
-    let sniper = place_powered_turret(&mut app, TurretKind::Sniper, [IVec2::new(5, 5), IVec2::new(-5, 5), IVec2::new(5, -5), IVec2::new(-5, -5)]).expect("placed");
+    let sniper = place_powered_turret(&mut app, TurretKind::Sniper, [IVec2::new(8, 8), IVec2::new(-8, 8), IVec2::new(8, -8), IVec2::new(-8, -8)]).expect("placed");
     run(&mut app, 60.0);
     assert!(complete(&mut app, sniper), "sniper tower built");
     let mut q = app.world.query::<&Building>();
@@ -809,11 +809,11 @@ fn wooden_walls_cost_wood_and_are_built_from_the_chosen_planks() {
     run(&mut app, 0.5);
     let have = |app: &App, r| p0::<Stockpile>(&app.world).0.get(r);
     let (stone, wood) = (have(&app, STONE), have(&app, WOOD));
-    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -3), to: IVec2::new(6, 3), height: 2, material: Material::DarkPlanks });
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(8, -3), to: IVec2::new(8, 3), height: 2, material: Material::DarkPlanks });
     let planks = app.world.resource::<Blocks>().dark_planks;
     let placed = |app: &App| {
         let world = app.world.resource::<VoxelWorld>();
-        (-3..=3).flat_map(|z| (0..80).map(move |y| IVec3::new(6, y, z))).filter(|p| world.get(*p) == planks).count() as u32
+        (-3..=3).flat_map(|z| (0..80).map(move |y| IVec3::new(8, y, z))).filter(|p| world.get(*p) == planks).count() as u32
     };
     for _ in 0..30 {
         run(&mut app, 2.0);

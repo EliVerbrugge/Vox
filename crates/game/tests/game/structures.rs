@@ -317,3 +317,48 @@ fn workers_bring_a_far_builder_its_goods() {
     assert_eq!(rungs(&app), 14, "all fourteen rungs");
     assert!(brought && taken, "goods were brought to the builder (asked {brought}, taken {taken})");
 }
+
+/// A farm's order cancelled partway (or before it's begun): the blueprint goes, and its spot
+/// takes another building.
+#[test]
+fn a_cancelled_farm_frees_its_spot() {
+    let mut app = rich_app(vs_game::keep::LOGISTICS_LEVEL, false);
+    let keep = p0::<vs_game::keep::Keep>(&app.world).base;
+    let spots: Vec<IVec2> = (10..40).map(|d| IVec2::new(keep.x + d, keep.z + 6)).collect();
+    let farm = place_somewhere(&mut app, BuildingKind::Farm, spots).expect("a farm");
+    let at = buildings(&mut app, BuildingKind::Farm).into_iter().find(|(n, _)| *n == farm).unwrap().1.origin;
+    run(&mut app, 6.0);
+    let order = p0::<vs_game::orders::Orders>(&app.world).list.iter().find(|o| o.label.contains("Farm") || o.label.contains("materials")).map(|o| o.id);
+    send(&mut app, PlayerCommand::CancelOrder { order: order.expect("the farm's order") });
+    run(&mut app, 2.0);
+    assert!(buildings(&mut app, BuildingKind::Farm).is_empty(), "the blueprint is gone");
+    // What was built of it is cleared away.
+    run(&mut app, 60.0);
+    let column = IVec2::new(at.x + 1, at.z + 1);
+    if let Err(why) = vs_game::workers::with_planner(&mut app.world, vs_game::players::PlayerId(0), |p| vs_game::buildings::plan(BuildingKind::Farm, column, p, &[]).map(|_| ())) {
+        panic!("can't place it again: {why}");
+    }
+    let again = place_somewhere(&mut app, BuildingKind::Farm, [column]);
+    assert!(again.is_some(), "and another goes in its place");
+}
+
+/// Deconstruct over buildings: a blueprint is cancelled; the keep in the area is left alone.
+/// And nothing is built close round a keep.
+#[test]
+fn deconstruct_cancels_blueprints_and_leaves_the_keep_and_its_surroundings_stay_clear() {
+    use vs_game::commands::DesignationKind;
+    let mut app = rich_app(vs_game::keep::LOGISTICS_LEVEL, false);
+    let keep = p0::<vs_game::keep::Keep>(&app.world).clone();
+    let c = IVec2::new(keep.base.x, keep.base.z);
+    // Too close: 2 blocks out from the keep's wall.
+    assert!(place_somewhere(&mut app, BuildingKind::House, [c + IVec2::new(keep.half + 3, 0)]).is_none(), "not within 4 blocks of the keep");
+    let spots: Vec<IVec2> = (8..30).map(|d| c + IVec2::new(d, 0)).collect();
+    let house = place_somewhere(&mut app, BuildingKind::House, spots).expect("a house further out");
+    let at = buildings(&mut app, BuildingKind::House).into_iter().find(|(n, _)| *n == house).unwrap().1.origin;
+    send(&mut app, PlayerCommand::Designate { kind: DesignationKind::Deconstruct, min: c - IVec2::splat(keep.half + 1), max: IVec2::new(at.x + 5, at.z + 5) });
+    run(&mut app, 2.0);
+    assert!(buildings(&mut app, BuildingKind::House).is_empty(), "the blueprint is cancelled");
+    let jobs = p0::<vs_game::workers::Jobs>(&app.world);
+    let in_keep = jobs.board.iter().filter(|(_, j)| matches!(j.data, vs_game::workers::WorkJob::Dig(p) if keep.distance_xz(p.as_vec3() + Vec3::splat(0.5)) < 0.5)).count();
+    assert_eq!(in_keep, 0, "nothing of the keep gets taken down");
+}

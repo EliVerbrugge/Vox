@@ -176,7 +176,7 @@ fn script() -> Vec<(u32, PlayerCommand)> {
         (20, PlayerCommand::BuildWall { from: IVec2::new(-6, -4), to: IVec2::new(-6, 4), height: 3, material: vs_game::materials::Material::StoneWall }),
         (60, PlayerCommand::TrainWorker),
         (100, PlayerCommand::CallWave),
-        (300, PlayerCommand::PlaceBuilding { kind: vs_game::buildings::BuildingKind::Pallet, column: IVec2::new(6, 6) }),
+        (300, PlayerCommand::PlaceBuilding { kind: vs_game::buildings::BuildingKind::Pallet, column: IVec2::new(8, 8) }),
     ]
 }
 
@@ -344,7 +344,7 @@ async fn bot(url: String, role: Role, turns: u32, report: Arc<Mutex<BotReport>>)
             ordered = true;
             let k = app.world.resource::<PerPlayer<vs_game::keep::Keep>>()[PlayerId(me)].base;
             let mut q = app.world.resource_mut::<CommandQueue>();
-            for d in [IVec2::new(5, 0), IVec2::new(-5, 0)] {
+            for d in [IVec2::new(7, 0), IVec2::new(-7, 0)] {
                 let kind = vs_game::buildings::BuildingKind::Turret(vs_game::turrets::TurretKind::Bolt);
                 q.push(PlayerCommand::PlaceBuilding { kind, column: IVec2::new(k.x, k.z) + d });
             }

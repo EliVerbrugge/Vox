@@ -749,7 +749,7 @@ pub fn config_of(save: &SaveGame) -> Result<GameConfig, String> {
         SavedMap::Painted(d) => MapChoice::Painted(crate::maps::painted_from_digits(d).ok_or("damaged map in save file")?),
     };
     let players = (1 + save.other_players.len()).min(crate::players::MAX_PLAYERS) as u8;
-    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized(), world: save.world.sanitized(), players, creative: save.creative, mode: save.mode, teams: save.teams.clone(), starts: save.starts.clone(), start_seed: save.start_seed })
+    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized(), world: save.world.sanitized(), players, creative: save.creative, mode: save.mode, teams: save.teams.clone(), starts: save.starts.clone(), start_seed: save.start_seed, start: Default::default() })
 }
 
 /// Read a save file's JSON, upgrading it from older versions of the game.

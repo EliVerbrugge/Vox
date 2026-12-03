@@ -147,9 +147,13 @@ pub fn plan(world: &VoxelWorld, reg: &BlockRegistry, cell: IVec3, toward: IVec2)
 /// [`plan`], refused if workers from `keep` couldn't walk to its foot (e.g. it would stand on a
 /// ledge too high to step onto): they'd put up the rungs they can reach from the ground and no
 /// more, since the rest are put up standing on the ladder.
-pub fn plan_for(nav: &crate::nav::Navigation, keep: &crate::keep::Keep, world: &VoxelWorld, reg: &BlockRegistry, cell: IVec3, toward: IVec2) -> Result<Vec<IVec3>, &'static str> {
+pub fn plan_for(nav: &crate::nav::Navigation, keep: &crate::keep::Keep, keeps: &[crate::keep::Keep], world: &VoxelWorld, reg: &BlockRegistry, cell: IVec3, toward: IVec2) -> Result<Vec<IVec3>, &'static str> {
     let cells = plan(world, reg, cell, toward)?;
     let foot = cells[0];
+    // (Nothing gets built close round a keep: not up its walls either.)
+    if nav_keeps_near(keeps, foot) {
+        return Err("Too close to a keep: keep 4 blocks clear round it");
+    }
     // (Already standing on a ladder: the old one's way up is the way.)
     if reg.is_climbable(world.get(foot - IVec3::Y)) {
         return Ok(cells);
@@ -161,6 +165,10 @@ pub fn plan_for(nav: &crate::nav::Navigation, keep: &crate::keep::Keep, world: &
         return Err("Workers can't get to the foot of it (a ledge too high to step onto?): put it where they can walk up to");
     }
     Ok(cells)
+}
+
+fn nav_keeps_near(keeps: &[crate::keep::Keep], p: IVec3) -> bool {
+    keeps.iter().any(|k| k.distance_xz(p.as_vec3() + Vec3::splat(0.5)) < crate::workers::KEEP_CLEARANCE)
 }
 
 /// For a click on the top of a block (the ground): the face to put a ladder on, beside the

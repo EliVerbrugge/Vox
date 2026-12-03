@@ -64,10 +64,11 @@ pub struct ResourcesPlugin;
 
 impl Plugin for ResourcesPlugin {
     fn build(&self, app: &mut App) {
+        let times = app.world.get_resource::<crate::maps::GameConfig>().map_or(1, |c| c.start.goods_times.max(1) as u32);
         let mut stock = Stock::default();
-        stock.add(STONE, 30);
-        stock.add(WOOD, 40);
-        stock.add(FOOD, 40);
+        stock.add(STONE, 30 * times);
+        stock.add(WOOD, 40 * times);
+        stock.add(FOOD, 40 * times);
         let n = crate::players::count(&app.world);
         app.world.insert_resource(crate::players::PerPlayer((0..n).map(|_| Stockpile(stock.clone(), Produced::default())).collect()));
     }

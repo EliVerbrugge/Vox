@@ -597,7 +597,7 @@ fn make_order(
             Tool::Ladder => {
                 let (at, toward) = hover.and_then(|h| ladder_face(h, planner.world, planner.reg)).unwrap_or((IVec3::new(b.x, start_y + 1, b.y), IVec2::ZERO));
                 let cmd = PlayerCommand::BuildLadder { at, toward };
-                match crate::ladders::plan_for(planner.nav, planner.keep, planner.world, planner.reg, at, toward) {
+                match crate::ladders::plan_for(planner.nav, planner.keep, planner.keeps, planner.world, planner.reg, at, toward) {
                     Ok(cells) => {
                         let n = cells.len();
                         (cmd, format!("Build a ladder: {} for {n} wood?", plural(n, "rung", "rungs")), true)
@@ -786,6 +786,7 @@ pub struct PlannerParams<'w> {
     nav: Res<'w, Navigation>,
     forest: Res<'w, Forest>,
     keep: crate::players::Mine<'w, Keep>,
+    keeps: Res<'w, crate::players::PerPlayer<Keep>>,
     jobs: crate::players::Mine<'w, Jobs>,
 }
 
@@ -798,6 +799,7 @@ impl PlannerParams<'_> {
             nav: &self.nav,
             forest: &self.forest,
             keep: &self.keep,
+            keeps: &self.keeps.0,
             jobs: &self.jobs,
             docks: &[],
         }

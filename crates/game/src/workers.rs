@@ -137,6 +137,7 @@ pub fn with_planner<R>(world: &mut World, player: PlayerId, f: impl FnOnce(&Plan
             nav: world.resource::<Navigation>(),
             forest: world.resource::<Forest>(),
             keep: &world.resource::<PerPlayer<Keep>>()[player],
+            keeps: &world.resource::<PerPlayer<Keep>>().0,
             jobs,
             docks: &docks,
         })
@@ -268,7 +269,6 @@ const MAX_DECLINES: usize = 3;
 const PATIENCE_TICKS: u32 = 150;
 pub const WORKER_HP: f32 = 10.0;
 pub const WORKER_HALF: Vec3 = Vec3::new(0.3, 0.6, 0.3);
-const START_WORKERS: usize = 6;
 /// Seconds without damage before a worker starts healing, and the rates (hp per second).
 const HEAL_DELAY: f32 = 6.0;
 const HEAL_RATE: f32 = 0.5;
@@ -293,11 +293,21 @@ impl Plugin for WorkersPlugin {
         let orders = keeps.0.iter().map(|keep| WorkerOrders { recall: false, keep_column: IVec2::new(keep.base.x, keep.base.z), keep_radius: keep.half + 1 }).collect();
         app.world.insert_resource(PerPlayer::<WorkerOrders>(orders));
         app.world.init_resource::<PhysicsConfig>();
+        // What each player starts with (the lobby's choice in a match).
+        let start = app.world.get_resource::<crate::maps::GameConfig>().map(|c| c.start).unwrap_or_default();
         for (player, keep) in keeps.iter() {
-            for i in 0..START_WORKERS {
-                let a = i as f32 / START_WORKERS as f32 * std::f32::consts::TAU;
+            let n = start.workers.max(1) as usize;
+            for i in 0..n {
+                let a = i as f32 / n as f32 * std::f32::consts::TAU;
                 let p = keep.spawn_point(a);
                 spawn_worker(&mut app.world, player, p);
+            }
+            for i in 0..start.soldiers as usize {
+                let a = (i as f32 + 0.5) / start.soldiers as f32 * std::f32::consts::TAU;
+                let near = keep.spawn_point(a);
+                let ground = app.world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
+                let id = app.world.resource_mut::<NetIds>().allocate();
+                crate::military::spawn_soldier(&mut app.world, player, id, Vec3::new(near.x, ground + 0.05, near.z), crate::military::SOLDIER_HP);
             }
         }
         app.fixed.add_systems(worker_ai.in_set(SimSet::Act));
@@ -389,12 +399,29 @@ pub struct Planner<'a> {
     pub nav: &'a Navigation,
     pub forest: &'a Forest,
     pub keep: &'a Keep,
+    /// Every player's keep (nothing may be built close round any of them).
+    pub keeps: &'a [Keep],
     pub jobs: &'a Jobs,
     /// Centres of the player's finished docks (naval turrets go near one).
     pub docks: &'a [IVec2],
 }
 
+/// Nothing may be built within this many blocks of any keep (its approach stays open).
+pub const KEEP_CLEARANCE: f32 = 4.0;
+
 impl Planner<'_> {
+    /// Is column `c` too close to a keep to build on (see [`KEEP_CLEARANCE`])? Or in one.
+    pub fn near_keep(&self, c: IVec2) -> bool {
+        let p = Vec3::new(c.x as f32 + 0.5, 0.0, c.y as f32 + 0.5);
+        self.keeps.iter().any(|k| k.distance_xz(p) < KEEP_CLEARANCE)
+    }
+
+    /// Is column `c` part of a keep?
+    pub fn in_keep(&self, c: IVec2) -> bool {
+        let p = Vec3::new(c.x as f32 + 0.5, 0.0, c.y as f32 + 0.5);
+        self.keeps.iter().any(|k| k.distance_xz(p) < 0.5)
+    }
+
     /// Excavate the rectangle down to `floor`: every diggable block at or above that height
     /// goes, so the whole area ends up level (lower parts of the area are dug too).
     ///
@@ -552,7 +579,7 @@ impl Planner<'_> {
         let (paving, stone) = (self.blocks.stone_bricks, self.blocks.wall);
         let mut seen = std::collections::BTreeSet::new();
         let mut put = |p: IVec3, blk: BlockId| {
-            if free(p) && seen.insert((p.x, p.y, p.z)) {
+            if free(p) && !self.near_keep(IVec2::new(p.x, p.z)) && seen.insert((p.x, p.y, p.z)) {
                 out.push((p, blk));
             }
         };
@@ -730,8 +757,7 @@ impl Planner<'_> {
         let height = height.clamp(1, 8);
         for (i, c) in line(from, to).into_iter().take(MAX_AREA as usize).enumerate() {
             let Some(surface) = self.nav.surface_at(c) else { continue };
-            let center = surface.as_vec3() + Vec3::splat(0.5);
-            if self.keep.distance_xz(center) < 0.5 || self.nav.is_water(c) {
+            if self.near_keep(c) || self.nav.is_water(c) {
                 continue;
             }
             for k in 0..height {
@@ -758,7 +784,7 @@ impl Planner<'_> {
         let mut out = Vec::new();
         for c in self.door_columns(from, to) {
             let Some(surface) = self.nav.surface_at(c) else { continue };
-            if self.keep.distance_xz(surface.as_vec3() + Vec3::splat(0.5)) < 0.5 || self.nav.is_water(c) {
+            if self.near_keep(c) || self.nav.is_water(c) {
                 continue;
             }
             for (k, b) in [(0, self.blocks.door), (1, self.blocks.door), (2, self.blocks.wall)] {
@@ -788,8 +814,7 @@ impl Planner<'_> {
         let top = end.y.max(planned).max(start.y + 1);
         for (i, c) in line(from, to).into_iter().take(MAX_AREA as usize).enumerate() {
             let Some(surface) = self.nav.surface_at(c) else { continue };
-            let center = surface.as_vec3() + Vec3::splat(0.5);
-            if self.keep.distance_xz(center) < 0.5 || self.nav.is_water(c) {
+            if self.near_keep(c) || self.nav.is_water(c) {
                 continue;
             }
             let want = (start.y + i as i32 + 1).min(top);
@@ -810,6 +835,10 @@ impl Planner<'_> {
         let mut out = Vec::new();
         for z in lo.y..=hi.y {
             for x in lo.x..=hi.x {
+                // (Never a keep: its walls are built blocks too.)
+                if self.in_keep(IVec2::new(x, z)) {
+                    continue;
+                }
                 let Some(top) = self.nav.surface_at(IVec2::new(x, z)) else { continue };
                 // Built blocks sit on the terrain, so they're within a few blocks of the top.
                 for y in (top.y - 12..top.y).rev() {
@@ -851,6 +880,7 @@ fn plan_and_post(world: &mut World, player: PlayerId, label: &str, before: impl 
             nav: world.resource::<Navigation>(),
             forest,
             keep: &world.resource::<PerPlayer<Keep>>()[player],
+            keeps: &world.resource::<PerPlayer<Keep>>().0,
             jobs,
             docks: &[],
         });
@@ -929,11 +959,25 @@ pub fn designate(world: &mut World, player: PlayerId, kind: DesignationKind, min
             plan_and_post(world, player, "Chop trees", |_| {}, |p| p.chop_targets(min, max).into_iter().map(WorkJob::Chop).collect());
         }
         DesignationKind::Deconstruct => {
+            // The player's buildings in the area: blueprints cancelled (what was paid for and
+            // not built comes back), finished ones taken down. Never a keep (it isn't one).
+            let mut q = world.query::<(&crate::buildings::Building, &NetId, &crate::players::Owner)>();
+            let ours: Vec<NetId> = q
+                .iter(world)
+                .filter(|(b, _, o)| o.0 == player && {
+                    let (a, z) = b.footprint();
+                    a.x <= hi.x && z.x >= lo.x && a.y <= hi.y && z.y >= lo.y
+                })
+                .map(|(_, id, _)| *id)
+                .collect();
+            for id in ours {
+                crate::buildings::destroy(world, id);
+            }
             plan_and_post(
                 world,
                 player,
                 "Deconstruct",
-                // Unbuilt blueprints in the area are simply dropped.
+                // Unbuilt blocks of other orders (walls, stairs) in the area are simply dropped.
                 |board| board.retain(|j| !matches!(j, WorkJob::Build(b, _) | WorkJob::Construct(b, _) if in_rect(IVec2::new(b.x, b.z), lo, hi))),
                 |p| p.deconstruct_targets(min, max).into_iter().map(WorkJob::Dig).collect(),
             );
@@ -1012,7 +1056,7 @@ pub fn build_tunnel(world: &mut World, player: PlayerId, from: IVec2, to: IVec2)
 pub fn build_ladder(world: &mut World, player: PlayerId, at: IVec3, toward: IVec2) {
     plan_and_post(world, player, "Ladder", |_| {}, |p| {
         let block = crate::ladders::block_for(p.blocks, toward);
-        crate::ladders::plan_for(p.nav, p.keep, p.world, p.reg, at, toward).map(|cells| cells.into_iter().map(|c| WorkJob::Build(c, block)).collect()).unwrap_or_default()
+        crate::ladders::plan_for(p.nav, p.keep, p.keeps, p.world, p.reg, at, toward).map(|cells| cells.into_iter().map(|c| WorkJob::Build(c, block)).collect()).unwrap_or_default()
     });
 }
 
@@ -2173,7 +2217,9 @@ fn worth_sending(board: &vs_jobs::JobBoard<WorkJob>, id: JobId, from: Vec3, idle
 fn work_time(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry) -> f32 {
     match *job {
         WorkJob::Dig(p) => 0.3 + 0.3 * reg.get(world.get(p)).hardness as f32,
-        WorkJob::Chop(_) | WorkJob::Harvest(_) => 3.0,
+        // (Felling a tree: a third longer than harvesting a farm.)
+        WorkJob::Chop(_) => 4.0,
+        WorkJob::Harvest(_) => 3.0,
         WorkJob::Build(..) | WorkJob::Construct(..) => 1.0,
         WorkJob::Supply(..) | WorkJob::Bring(..) => 0.3,
         WorkJob::Smith(_) => crate::forge::FORGE_SECS,
@@ -2511,7 +2557,7 @@ mod tests {
     use super::*;
     use vs_jobs::JobBoard;
 
-    /// Three-second chop jobs at the given x positions (all in one order), the first `held` of
+    /// Four-second chop jobs at the given x positions (all in one order), the first `held` of
     /// them already claimed by a worker each.
     fn board(xs: &[f32], held: usize) -> (JobBoard<WorkJob>, Vec<JobId>) {
         let mut b = JobBoard::default();
@@ -2528,10 +2574,10 @@ mod tests {
 
     #[test]
     fn nobody_is_sent_across_the_map_for_a_job_a_busy_neighbour_reaches_in_a_moment() {
-        // One worker chopping at x=0 (3 s), a second tree six blocks on. A worker 30 blocks away
-        // would need over 7 s to get there: the first is done long before.
+        // One worker chopping at x=0 (4 s), a second tree six blocks on. A worker 40 blocks away
+        // would need over 8 s to get there: the first is done long before.
         let (b, ids) = board(&[0.0, 6.0], 1);
-        assert!(!worth(&b, ids[1], 30.0, &[]), "far away: leave it to the worker beside it");
+        assert!(!worth(&b, ids[1], 40.0, &[]), "far away: leave it to the worker beside it");
         // Standing right there, helping is quicker than waiting.
         assert!(worth(&b, ids[1], 6.0, &[]), "beside the job: take it");
     }

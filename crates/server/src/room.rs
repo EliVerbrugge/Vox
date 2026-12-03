@@ -88,6 +88,10 @@ pub struct Room {
     creative: bool,
     /// Players pick their starts before the match (else the sites are dealt at random).
     pick_starts: bool,
+    /// The host's own map (name, digits) instead of a preset.
+    custom_map: Option<(String, String)>,
+    /// What everyone starts with.
+    start: vs_game::maps::StartSettings,
     /// Picking now: the match's config, turns of the clock left, each player's pick.
     picking: Option<(ConfigWire, u32, Vec<Option<[i32; 2]>>)>,
     /// The server simulates the match (else the clients do, in lockstep).
@@ -143,6 +147,8 @@ impl Room {
             difficulty: None,
             creative: base.creative,
             pick_starts: false,
+            custom_map: None,
+            start: Default::default(),
             picking: None,
         }
     }
@@ -184,6 +190,8 @@ impl Room {
             difficulty: self.difficulty,
             creative: self.creative,
             pick_starts: self.pick_starts,
+            custom_map: self.custom_map.as_ref().map(|(name, _)| name.clone()),
+            start: self.start,
             picking: self.picking.as_ref().map(|(config, ticks, picks)| vs_net_protocol::Picking {
                 config: config.clone(),
                 seconds_left: (*ticks as u64 * vs_net_protocol::TURN_MS).div_ceil(1000) as u32,
@@ -258,6 +266,25 @@ impl Room {
         self.difficulty = Some(difficulty.min(vs_game::maps::EnemySettings::presets().len().saturating_sub(1) as u8));
         self.creative = creative;
         self.pick_starts = pick_starts;
+        Ok(self.announce())
+    }
+
+    /// The host's own map (or none: the preset) and what everyone starts with. (Announced with
+    /// the rest of the settings.)
+    pub fn more_settings(&mut self, conn: ConnId, custom_map: Option<(String, String)>, start: vs_game::maps::StartSettings) -> Result<Vec<Out>, String> {
+        if self.members.first().map(|m| m.conn) != Some(conn) || self.started {
+            return Err("only the host picks the map".into());
+        }
+        self.custom_map = match custom_map {
+            Some((name, digits)) => {
+                if digits.len() > 20_000 || vs_game::maps::painted_from_digits(&digits).is_none() {
+                    return Err("that map couldn't be read".into());
+                }
+                Some((clean_name(&name, "Custom map"), digits))
+            }
+            None => None,
+        };
+        self.start = start.sanitized();
         Ok(self.announce())
     }
 
@@ -347,6 +374,10 @@ impl Room {
         if let Some((_, e)) = self.difficulty.and_then(|d| vs_game::maps::EnemySettings::presets().get(d as usize).copied()) {
             config.enemies = e;
         }
+        if let Some((_, digits)) = &self.custom_map {
+            config.map = vs_game::maps::MapWire::Painted(digits.clone());
+        }
+        config.start = self.start;
         config.creative = self.creative;
         if config.world == vs_game::maps::WorldSettings::default() {
             config.world = vs_game::maps::WorldSettings::for_players(players);
@@ -379,16 +410,14 @@ impl Room {
         if (left as u64 * vs_net_protocol::TURN_MS) % 1000 < vs_net_protocol::TURN_MS { self.announce() } else { Vec::new() }
     }
 
-    /// A player picks where they start (while picking). Once everyone has, the match begins.
+    /// A player picks where they start (while picking); the match begins when the time's up.
     pub fn pick(&mut self, conn: ConnId, at: [i32; 2]) -> Result<Vec<Out>, String> {
         let Some(i) = self.members.iter().position(|m| m.conn == conn) else { return Err("you are not in this lobby".into()) };
         let Some((_, _, picks)) = self.picking.as_mut() else { return Err("nobody is picking starts now".into()) };
         if let Some(p) = picks.get_mut(i) {
             *p = Some(at);
         }
-        if picks.iter().all(Option::is_some) {
-            return Ok(self.end_picking());
-        }
+        // (Everyone gets the full time: picks can change until it's up.)
         Ok(self.announce())
     }
 
@@ -913,9 +942,18 @@ mod tests {
         let out = room.start(1, &mut tokens()).unwrap();
         assert!(out.iter().all(|o| matches!(&o.msg, ServerMsg::Lobby(v) if v.picking.as_ref().is_some_and(|p| p.seconds_left == vs_net_protocol::PICK_SECS))), "picking, not started: {out:?}");
         room.pick(2, [100, -50]).unwrap();
-        // Cy leaves; the host picks; that's everyone, so the match begins.
+        // Cy leaves; the host picks (and changes their mind): everyone has, but the match only
+        // begins when the time is up.
         room.leave(3);
-        let starts = seats(&room.pick(1, [-200, 30]).unwrap());
+        assert!(seats(&room.pick(1, [-10, 10]).unwrap()).is_empty(), "everyone gets the full time");
+        assert!(seats(&room.pick(1, [-200, 30]).unwrap()).is_empty());
+        let mut starts = Vec::new();
+        for _ in 0..2000 {
+            starts = seats(&room.clock());
+            if !starts.is_empty() {
+                break;
+            }
+        }
         assert_eq!(starts.len(), 2);
         assert_eq!(starts[0].2.starts, vec![Some([-200, 30]), Some([100, -50])]);
         assert_eq!(starts[0].2.players, 2);
@@ -933,6 +971,21 @@ mod tests {
             }
         }
         assert_eq!(begun[0].2.starts, vec![None, Some([5, 5])], "time ran out");
+    }
+
+    #[test]
+    fn the_host_s_own_map_and_starting_units_and_goods_reach_the_match() {
+        let mut room = room(2, MatchMode::LastKeepStanding);
+        room.join(2, "Bea").unwrap();
+        let digits = vs_game::maps::blank_map().to_digits();
+        let start = vs_game::maps::StartSettings { workers: 10, soldiers: 4, goods_times: 5 };
+        assert!(room.more_settings(2, Some(("Mine".into(), digits.clone())), start).is_err(), "only the host");
+        assert!(room.more_settings(1, Some(("Bad".into(), "xyz".into())), start).is_err(), "a map that can't be read");
+        let out = room.more_settings(1, Some(("Mine".into(), digits.clone())), start).unwrap();
+        assert!(out.iter().any(|o| matches!(&o.msg, ServerMsg::Lobby(v) if v.custom_map.as_deref() == Some("Mine") && v.start == start)), "everyone sees it");
+        let seats = seats(&room.start(1, &mut tokens()).unwrap());
+        assert_eq!(seats[0].2.map, vs_game::maps::MapWire::Painted(digits));
+        assert_eq!(seats[0].2.start, start);
     }
 
     #[test]

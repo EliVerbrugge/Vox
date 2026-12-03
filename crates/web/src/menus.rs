@@ -392,7 +392,7 @@ pub fn read_lobby_form(doc: &Document) -> LobbyForm {
 }
 
 /// Fill the lobby screens from what the server last said.
-pub fn render_lobby(doc: &Document, ui: &vs_net_protocol::LobbyUi) {
+pub fn render_lobby(doc: &Document, ui: &vs_net_protocol::LobbyUi, saved: &[(String, String)]) {
     // The player's name from last time, until they type their own.
     if let Some(input) = doc.get_element_by_id("mp-name").and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
         && input.value().is_empty()
@@ -459,20 +459,38 @@ pub fn render_lobby(doc: &Document, ui: &vs_net_protocol::LobbyUi) {
     let maps = vs_game::maps::presets();
     let levels = vs_game::maps::EnemySettings::presets();
     let (map, level) = (lobby.map.unwrap_or(0) as usize, lobby.difficulty.unwrap_or(1) as usize);
+    let start = lobby.start;
+    let goods_name = vs_game::maps::StartSettings::GOODS.iter().find(|(t, _)| *t == start.goods_times).map_or("Normal goods", |(_, n)| n);
     let settings = if host {
-        let map_options: String = maps.iter().enumerate().map(|(i, p)| format!(r#"<option value="{i}"{}>{}</option>"#, if i == map { " selected" } else { "" }, escape(p.name))).collect();
+        // Presets, then the host's own maps (the one in use: by name).
+        let custom = lobby.custom_map.as_deref();
+        let mut map_options: String =
+            maps.iter().enumerate().map(|(i, p)| format!(r#"<option value="p{i}"{}>{}</option>"#, if custom.is_none() && i == map { " selected" } else { "" }, escape(p.name))).collect();
+        for (i, (name, _)) in saved.iter().enumerate() {
+            map_options.push_str(&format!(r#"<option value="c{i}"{}>✏️ {}</option>"#, if custom == Some(name.as_str()) { " selected" } else { "" }, escape(name)));
+        }
         let level_options: String = levels.iter().enumerate().map(|(i, (name, _))| format!(r#"<option value="{i}"{}>{}</option>"#, if i == level { " selected" } else { "" }, escape(name))).collect();
+        let pick = |id: &str, title: &str, options: Vec<(u8, String)>, now: u8| {
+            let opts: String = options.into_iter().map(|(v, label)| format!(r#"<option value="{v}"{}>{}</option>"#, if v == now { " selected" } else { "" }, escape(&label))).collect();
+            format!(r#"<select id="{id}" title="{title}">{opts}</select>"#)
+        };
+        let workers = pick("room-workers", "Workers each player starts with", vs_game::maps::StartSettings::WORKERS.iter().map(|&n| (n, format!("{n} workers"))).collect(), start.workers);
+        let soldiers = pick("room-soldiers", "Soldiers each player starts with", vs_game::maps::StartSettings::SOLDIERS.iter().map(|&n| (n, if n == 0 { "No soldiers".into() } else { format!("{n} soldiers") })).collect(), start.soldiers);
+        let goods = pick("room-goods", "Goods each player starts with", vs_game::maps::StartSettings::GOODS.iter().map(|&(t, n)| (t, n.to_string())).collect(), start.goods_times);
         format!(
-            r#"<select id="room-map" title="Map">{map_options}</select><select id="room-difficulty" title="How tough the waves are">{level_options}</select><label class="check"><input type="checkbox" id="room-creative"{}> No enemies</label><label class="check" title="Before the match, everyone has 60 seconds to pick where they start (otherwise starts are dealt at random)"><input type="checkbox" id="room-pick"{}> Pick starts</label>"#,
+            r#"<select id="room-map" title="Map (✏️: your own, from the map editor)">{map_options}</select><select id="room-difficulty" title="How tough the waves are">{level_options}</select>{workers}{soldiers}{goods}<label class="check"><input type="checkbox" id="room-creative"{}> No enemies</label><label class="check" title="Before the match, everyone has 60 seconds to pick where they start (otherwise starts are dealt at random)"><input type="checkbox" id="room-pick"{}> Pick starts</label>"#,
             if lobby.creative { " checked" } else { "" },
             if lobby.pick_starts { " checked" } else { "" }
         )
     } else {
         format!(
-            r#"<span class="hint">{} · {}{}</span>"#,
-            escape(maps.get(map).map_or("", |p| p.name)),
+            r#"<span class="hint">{} · {}{} · {} workers{} · {}</span>"#,
+            escape(lobby.custom_map.as_deref().unwrap_or(maps.get(map).map_or("", |p| p.name))),
             escape(levels.get(level).map_or("", |l| l.0)),
-            if lobby.creative { " · no enemies" } else { "" }
+            if lobby.creative { " · no enemies" } else { "" },
+            start.workers,
+            if start.soldiers > 0 { format!(", {} soldiers", start.soldiers) } else { String::new() },
+            escape(&goods_name.to_lowercase())
         ) + if lobby.pick_starts { r#"<span class="hint"> · pick your start</span>"# } else { r#"<span class="hint"> · random starts</span>"# }
     };
     if let Some(el) = el(doc, "room-settings")

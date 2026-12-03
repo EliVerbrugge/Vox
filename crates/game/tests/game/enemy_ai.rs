@@ -140,7 +140,7 @@ fn sniper_towers_outrange_archers() {
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 40);
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::IRON, 10);
     run(&mut app, 0.5);
-    let sniper = place_powered_turret(&mut app, TurretKind::Sniper, [IVec2::new(5, 5), IVec2::new(-5, 5), IVec2::new(5, -5), IVec2::new(-5, -5)]).expect("placed");
+    let sniper = place_powered_turret(&mut app, TurretKind::Sniper, [IVec2::new(8, 8), IVec2::new(-8, 8), IVec2::new(8, -8), IVec2::new(-8, -8)]).expect("placed");
     run(&mut app, 60.0);
     assert!(complete(&mut app, sniper), "sniper tower built");
     let mut q = app.world.query::<&Building>();

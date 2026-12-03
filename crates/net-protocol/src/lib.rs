@@ -24,7 +24,7 @@ use vs_game::commands::{CommandQueue, PlayerCommand};
 use vs_game::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 13;
+pub const PROTOCOL: u32 = 14;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -69,9 +69,19 @@ pub enum ClientMsg {
     StartGame,
     /// In the lobby: play on this team (1 and up) in a last-keep-standing match, or alone (0).
     SetTeam(u8),
-    /// The host picks the map (`vs_game::maps::presets` index), difficulty
-    /// (`EnemySettings::presets` index) and whether enemies come at all.
-    LobbySettings { map: u8, difficulty: u8, creative: bool, pick_starts: bool },
+    /// The host picks the map (`vs_game::maps::presets` index, or a map of their own: name and
+    /// `BiomeMap::to_digits`), difficulty (`EnemySettings::presets` index), whether enemies
+    /// come at all, and what everyone starts with.
+    LobbySettings {
+        map: u8,
+        difficulty: u8,
+        creative: bool,
+        pick_starts: bool,
+        #[serde(default)]
+        custom_map: Option<(String, String)>,
+        #[serde(default)]
+        start: vs_game::maps::StartSettings,
+    },
     /// The host ends the match and brings everyone still here back to the lobby (a rematch).
     EndMatch,
     /// While players pick their starts: this spot (x, z) is mine.
@@ -135,6 +145,12 @@ pub struct LobbyView {
     /// Players are picking their starts right now.
     #[serde(default)]
     pub picking: Option<Picking>,
+    /// The host's own map instead of a preset: its name.
+    #[serde(default)]
+    pub custom_map: Option<String>,
+    /// What everyone starts with.
+    #[serde(default)]
+    pub start: vs_game::maps::StartSettings,
     /// The match can start with this many players.
     pub min_to_start: u8,
 }

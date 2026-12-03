@@ -42,6 +42,35 @@ pub struct GameConfig {
     /// Deals the start sites out to players in a shuffled order (0: in player order).
     #[serde(default)]
     pub start_seed: u32,
+    /// What each player starts with (a multiplayer lobby's choice; single player: the usual).
+    #[serde(default)]
+    pub start: StartSettings,
+}
+
+/// What each player starts the game with: workers, soldiers, and the starting goods so many
+/// times over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StartSettings {
+    pub workers: u8,
+    pub soldiers: u8,
+    pub goods_times: u8,
+}
+
+impl Default for StartSettings {
+    fn default() -> Self {
+        Self { workers: 6, soldiers: 0, goods_times: 1 }
+    }
+}
+
+impl StartSettings {
+    /// The lobby's choices.
+    pub const WORKERS: [u8; 6] = [3, 6, 10, 15, 20, 30];
+    pub const SOLDIERS: [u8; 5] = [0, 2, 4, 8, 12];
+    pub const GOODS: [(u8, &'static str); 4] = [(1, "Normal goods"), (2, "Double goods"), (5, "Five times the goods"), (20, "Plenty of goods")];
+
+    pub fn sanitized(self) -> Self {
+        Self { workers: self.workers.clamp(1, 30), soldiers: self.soldiers.min(20), goods_times: self.goods_times.clamp(1, 20) }
+    }
 }
 
 /// How a match is won.
@@ -492,6 +521,8 @@ pub struct ConfigWire {
     pub starts: Vec<Option<[i32; 2]>>,
     #[serde(default)]
     pub start_seed: u32,
+    #[serde(default)]
+    pub start: StartSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -506,7 +537,7 @@ impl From<&GameConfig> for ConfigWire {
             MapChoice::RiverValley => MapWire::RiverValley,
             MapChoice::Painted(m) => MapWire::Painted(m.to_digits()),
         };
-        Self { map, enemies: c.enemies, world: c.world, players: c.players, creative: c.creative, mode: c.mode, teams: c.teams.clone(), starts: c.starts.clone(), start_seed: c.start_seed }
+        Self { map, enemies: c.enemies, world: c.world, players: c.players, creative: c.creative, mode: c.mode, teams: c.teams.clone(), starts: c.starts.clone(), start_seed: c.start_seed, start: c.start }
     }
 }
 
@@ -517,6 +548,6 @@ impl ConfigWire {
             MapWire::RiverValley => MapChoice::RiverValley,
             MapWire::Painted(d) => MapChoice::Painted(painted_from_digits(d).ok_or("damaged painted map")?),
         };
-        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized(), players: self.players.min(8), creative: self.creative, mode: self.mode, teams: self.teams.iter().take(8).map(|t| (*t).min(8)).collect(), starts: self.starts.iter().take(8).copied().collect(), start_seed: self.start_seed })
+        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized(), players: self.players.min(8), creative: self.creative, mode: self.mode, teams: self.teams.iter().take(8).map(|t| (*t).min(8)).collect(), starts: self.starts.iter().take(8).copied().collect(), start_seed: self.start_seed, start: self.start.sanitized() })
     }
 }

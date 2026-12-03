@@ -572,3 +572,17 @@ fn archers_shoot_from_range_and_stay_archers_in_a_save() {
     let loaded: Vec<f32> = q.iter(&back.world).filter(|(s, _)| s.archer).map(|(_, h)| h.max).collect();
     assert_eq!(loaded, vec![vs_game::military::ARCHER_HP; 3]);
 }
+
+/// A lobby's start settings: so many workers and soldiers each, and the goods so many times over.
+#[test]
+fn every_player_starts_with_the_lobby_s_units_and_goods() {
+    let start = vs_game::maps::StartSettings { workers: 10, soldiers: 4, goods_times: 5 };
+    let mut app = vs_game::build_app_with(&GameConfig { players: 2, world: WorldSettings::for_players(2), start, ..Default::default() });
+    run(&mut app, 0.5);
+    for p in 0..2u8 {
+        let mut q = app.world.query::<(&Owner, bevy_ecs::query::Has<vs_game::workers::Worker>, bevy_ecs::query::Has<vs_game::military::Soldier>)>();
+        let (w, s) = q.iter(&app.world).filter(|(o, ..)| o.0 == PlayerId(p)).fold((0, 0), |(w, s), (_, iw, is)| (w + iw as u32, s + is as u32));
+        assert_eq!((w, s), (10, 4), "player {p}'s units");
+        assert_eq!(app.world.resource::<PerPlayer<Stockpile>>()[PlayerId(p)].0.get(WOOD), 200, "five times the 40 wood");
+    }
+}

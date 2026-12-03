@@ -115,7 +115,7 @@ fn enemies_smash_turrets_in_their_way() {
     let mut app = vs_game::build_app_with(&GameConfig { enemies, ..Default::default() });
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 50);
     run(&mut app, 0.5);
-    for column in [IVec2::new(4, 4), IVec2::new(-4, 4), IVec2::new(4, -4), IVec2::new(-4, -4), IVec2::new(5, 2), IVec2::new(-6, 8)] {
+    for column in [IVec2::new(7, 0), IVec2::new(-7, 0), IVec2::new(0, 7), IVec2::new(0, -7), IVec2::new(7, 7), IVec2::new(-7, -7)] {
         app.world.resource_mut::<CommandQueue>().push(PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(TurretKind::Bolt), column });
         run(&mut app, 0.2);
         let mut q = app.world.query::<&Building>();

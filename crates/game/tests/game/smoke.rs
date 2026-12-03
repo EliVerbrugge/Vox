@@ -27,13 +27,13 @@ fn workers_gather_and_build() {
     let wood1 = stock(&app, WOOD);
     assert!(wood1 > wood0, "workers should deliver wood: {wood0} -> {wood1}");
 
-    // A short wall next to the keep, built from stockpiled stone.
-    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(6, -3), to: IVec2::new(6, 3), height: 2, material: vs_game::materials::Material::StoneWall });
+    // A short wall near the keep (clear of it), built from stockpiled stone.
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(8, -3), to: IVec2::new(8, 3), height: 2, material: vs_game::materials::Material::StoneWall });
     run(&mut app, 60.0);
     let wall = app.world.resource::<Blocks>().wall;
     let world = app.world.resource::<VoxelWorld>();
     let built = (-3..=3)
-        .flat_map(|z| (0..80).map(move |y| vs_core::glam::IVec3::new(6, y, z)))
+        .flat_map(|z| (0..80).map(move |y| vs_core::glam::IVec3::new(8, y, z)))
         .filter(|&p| world.get(p) == wall)
         .count();
     assert!(built >= 7, "wall blocks built: {built}");
@@ -41,11 +41,11 @@ fn workers_gather_and_build() {
 
     // Take it down again: blocks disappear and the stone comes back.
     let stone_before = stock(&app, STONE);
-    send(&mut app, PlayerCommand::Designate { kind: DesignationKind::Deconstruct, min: IVec2::new(6, -3), max: IVec2::new(6, 3) });
+    send(&mut app, PlayerCommand::Designate { kind: DesignationKind::Deconstruct, min: IVec2::new(8, -3), max: IVec2::new(8, 3) });
     run(&mut app, 60.0);
     let world = app.world.resource::<VoxelWorld>();
     let left = (-3..=3)
-        .flat_map(|z| (0..80).map(move |y| vs_core::glam::IVec3::new(6, y, z)))
+        .flat_map(|z| (0..80).map(move |y| vs_core::glam::IVec3::new(8, y, z)))
         .filter(|&p| world.get(p) == wall)
         .count();
     assert_eq!(left, 0, "wall fully deconstructed");

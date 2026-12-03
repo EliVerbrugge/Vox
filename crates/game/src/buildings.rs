@@ -512,8 +512,8 @@ pub fn plan(kind: BuildingKind, column: IVec2, p: &Planner, taken: &[(IVec2, IVe
             if p.nav.is_water(c) {
                 return Err("Can't build on water");
             }
-            if p.keep.distance_xz(s.as_vec3() + Vec3::splat(0.5)) < 1.0 {
-                return Err("Too close to the keep");
+            if p.near_keep(c) {
+                return Err("Too close to a keep: keep 4 blocks clear round it");
             }
             if taken.iter().any(|(a, b)| c.cmpge(*a).all() && c.cmple(*b).all()) {
                 return Err("Another building is in the way");
@@ -842,6 +842,15 @@ pub fn destroy(world: &mut World, id: NetId) {
     }
     let cells: Vec<IVec3> = b.blocks.iter().map(|(p, _)| *p).collect();
     crate::workers::cancel_blocks(world, owner, &cells);
+    // Still waiting for its materials: the delivery goes too (what was brought comes back),
+    // and with it the blueprint.
+    if !b.complete && !b.supplied {
+        let mut q = world.query::<(&crate::storage::Demand, &NetId)>();
+        let waiting: Vec<NetId> = q.iter(world).filter(|(d, _)| d.action == crate::storage::DemandAction::Building(id.0)).map(|(_, n)| *n).collect();
+        for d in waiting {
+            crate::storage::cancel_demand(world, d);
+        }
+    }
     let ruined = world.get::<crate::turrets::Ruin>(e).is_some();
     if ruined {
         world.despawn(e);
@@ -909,6 +918,7 @@ fn update_buildings(
     mut commands: Commands,
     time: Res<Time>,
     world: Res<VoxelWorld>,
+    registry: Res<vs_voxel::BlockRegistry>,
     jobs: Res<PerPlayer<Jobs>>,
     mut stats: ResMut<PerPlayer<crate::stats::GameStats>>,
     mut ids: ResMut<vs_core::NetIds>,
@@ -984,13 +994,28 @@ fn update_buildings(
         let cells: BTreeSet<(i32, i32, i32)> = b.blocks.iter().map(|(p, _)| (p.x, p.y, p.z)).collect();
         let pending = jobs[owner].board.contains_where(|j| matches!(j, WorkJob::Construct(p, _) if cells.contains(&(p.x, p.y, p.z))));
         if !pending {
-            // The unbuilt share of its materials goes back into storage nearby.
-            let missing = (b.blocks.len() - placed) as u32;
+            // The unbuilt share of its materials goes back into storage nearby; what was built
+            // is taken down (its materials come back as it's dug out), so the spot is free again.
+            // (Beds and boards that aren't solid can't be dug: they're lifted at once, refunded
+            // with the unbuilt share.)
+            let built: Vec<(IVec3, BlockId)> = b.blocks.iter().filter(|(p, blk)| world.get(*p) == *blk && blocks.is_player_built(*blk)).copied().collect();
+            let (solid, loose): (Vec<_>, Vec<_>) = built.into_iter().partition(|(_, blk)| registry.is_solid(*blk));
+            let missing = (b.blocks.len() - placed + loose.len()) as u32;
             let refund: Vec<(ResourceId, u32)> = b.kind.cost().0.iter().map(|&(r, n)| (r, n * missing / b.blocks.len() as u32)).collect();
             let at = b.center();
+            let label = format!("Clear {}", b.kind.name());
             commands.queue(move |world: &mut World| {
                 for (r, n) in refund {
                     crate::storage::deposit_near(world, owner, at, r, n);
+                }
+                {
+                    let mut vw = world.resource_mut::<VoxelWorld>();
+                    for (p, _) in &loose {
+                        vw.set(*p, BlockId::AIR);
+                    }
+                }
+                if !solid.is_empty() {
+                    crate::workers::dig_blocks(world, owner, &label, solid.into_iter().map(|(p, _)| p).collect());
                 }
             });
             commands.entity(e).despawn();

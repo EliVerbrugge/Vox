@@ -50,7 +50,7 @@ fn pallets_take_one_resource_and_stack_up() {
 fn gathered_wood_overflows_onto_pallets() {
     let mut app = vs_game::build_app();
     run(&mut app, 0.5);
-    for column in [IVec2::new(5, 5), IVec2::new(6, 5), IVec2::new(7, 5)] {
+    for column in [IVec2::new(8, 8), IVec2::new(9, 8), IVec2::new(10, 8)] {
         send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Pallet, column });
     }
     run(&mut app, 0.5);
