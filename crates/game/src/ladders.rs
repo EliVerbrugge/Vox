@@ -86,10 +86,19 @@ pub fn climb(world: &VoxelWorld, reg: &BlockRegistry, body: &mut CharacterBody, 
     false
 }
 
-/// Whether a waypoint at `wp` counts as reached from `here` for a unit on a ladder: also its
-/// height (else it would leave the ladder mid-climb for the next one).
-pub fn reached(on_ladder: bool, here: Vec3, wp: Vec3) -> bool {
-    !on_ladder || (wp.y - here.y).abs() < 0.3
+/// Whether a waypoint at `wp` (horizontally close by already) counts as reached from `here`:
+/// also its height. On a ladder closely (else it would leave the ladder mid-climb for the next
+/// one). On foot, not from well above it: standing on ground right over a waypoint below it
+/// (the steps down into a tunnel, the passage under the ground walked on) isn't being there,
+/// or the unit goes on along the surface over the rest of the path. (`anywhere`: any height
+/// will do, e.g. swimming over the riverbed the waypoint is on, or the waypoint is no longer a
+/// place to stand at all, built over since the path was planned.)
+pub fn reached(on_ladder: bool, anywhere: bool, here: Vec3, wp: Vec3) -> bool {
+    if on_ladder {
+        (wp.y - here.y).abs() < 0.3
+    } else {
+        anywhere || here.y - wp.y < 1.6
+    }
 }
 
 /// The ladder for a click on a block's face: `cell` is the free cell in front of the face and

@@ -241,3 +241,19 @@ fn a_tunnel_under_the_river_gets_dug_stays_dry_and_leads_across() {
     assert_eq!(app.world.resource::<vs_game::water::WaterSim>().active.len(), water_before, "no water got in");
     assert!(walk_across(&app), "now you can walk across, through the tunnel");
 }
+
+/// A waypoint counts as reached only near its height: standing on the ground right over the
+/// steps down into a tunnel (or the passage under it) isn't being there. (Workers did that,
+/// walked on along the surface over the passage, and ended up on the riverbank above its end.)
+#[test]
+fn a_waypoint_under_the_ground_walked_on_is_not_reached_from_above_it() {
+    use vs_core::glam::Vec3;
+    use vs_game::ladders::reached;
+    let wp = Vec3::new(172.5, 16.0, 70.5);
+    assert!(!reached(false, false, Vec3::new(172.5, 24.0, 70.5), wp), "eight blocks over it");
+    assert!(!reached(false, false, Vec3::new(172.5, 18.0, 70.5), wp), "two over it");
+    assert!(reached(false, false, Vec3::new(172.5, 17.0, 70.5), wp), "dropping the last step into it");
+    assert!(reached(false, false, Vec3::new(172.5, 16.0, 70.5), wp));
+    assert!(reached(false, true, Vec3::new(172.5, 19.0, 70.5), wp), "swimming over its spot on the bed");
+    assert!(!reached(true, false, Vec3::new(172.5, 16.5, 70.5), wp), "on a ladder: right at its height");
+}

@@ -1367,9 +1367,10 @@ pub(crate) fn worker_ai(
         let here = body.position;
         let mut wish = Vec2::ZERO;
         let laddered = crate::ladders::on_ladder(&world, &reg, &body);
+        let afloat = crate::water::swimming(&world, &reg, &body);
         while let Some(&wp) = w.path.first() {
             let d = Vec2::new(wp.x - here.x, wp.z - here.z);
-            if (d.length() < 0.3 || (w.path.len() > 1 && d.length() < 0.6)) && crate::ladders::reached(laddered, here, wp) {
+            if (d.length() < 0.3 || (w.path.len() > 1 && d.length() < 0.6)) && crate::ladders::reached(laddered, afloat || reg.is_liquid(world.get(wp.floor().as_ivec3())) || nav.graph.node_at(vs_core::glam::IVec2::new(wp.x.floor() as i32, wp.z.floor() as i32), wp.y.round() as i32).is_none(), here, wp) {
                 w.path.remove(0);
                 continue;
             }
@@ -1446,13 +1447,32 @@ pub(crate) fn worker_ai(
                 let (lo, hi) = ((pos - WORKER_HALF).floor().as_ivec3(), (pos + WORKER_HALF).floor().as_ivec3());
                 let in_the_way = (lo.x..=hi.x).any(|x| (lo.z..=hi.z).any(|z| (0..=1).any(|dy| jobs.is_reserved(IVec3::new(x, feet.y + dy, z)))));
                 if in_the_way {
+                    // (Measured from the ground it stands on, not its feet: mid-jump they're higher.)
+                    let ground = nav.graph.node_under(pos).map_or(feet.y, |n| nav.graph.surface(n).y);
                     let spot = [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y, IVec2::ONE, IVec2::NEG_ONE, IVec2::new(1, -1), IVec2::new(-1, 1)]
                         .into_iter()
                         .map(|d| IVec2::new(feet.x, feet.z) + d)
                         .filter_map(|c| nav.surface_at(c))
-                        .find(|s| (s.y - feet.y).abs() <= 1 && !jobs.is_reserved(*s) && !jobs.is_reserved(*s + IVec3::Y));
+                        .find(|s| (s.y - ground).abs() <= 1 && !jobs.is_reserved(*s) && !jobs.is_reserved(*s + IVec3::Y));
                     if let Some(s) = spot {
                         start(w, Task::Move, vec![s.as_vec3() + Vec3::new(0.5, 0.0, 0.5)]);
+                        continue;
+                    }
+                    // Boxed in (dropped into a gap in a deck, the block to fill it over its head):
+                    // with no way home either, it digs itself a step out, as from any hollow.
+                    if tick.is_multiple_of(30) && nav.find_path(pos, keep_goal).is_none() {
+                        dig_step_out(&mut world, &reg, &blocks, &nav, pos, ctx.keeps[player].center());
+                    }
+                    // Boxed in (a gap left in a deck or floor, the block to fill it over its head):
+                    // it climbs out onto a ledge two up, beyond a jump.
+                    let ledge = [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y]
+                        .into_iter()
+                        .map(|d| IVec2::new(feet.x, feet.z) + d)
+                        .filter_map(|c| nav.surface_at(c))
+                        .find(|s| s.y - ground == 2 && !jobs.is_reserved(*s) && !jobs.is_reserved(*s + IVec3::Y));
+                    if let Some(s) = ledge {
+                        body.position = s.as_vec3() + Vec3::new(0.5, 0.01, 0.5);
+                        body.velocity = Vec3::ZERO;
                         continue;
                     }
                 }

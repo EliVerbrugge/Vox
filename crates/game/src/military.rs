@@ -494,9 +494,10 @@ fn soldier_ai(
                     }
                 }
                 let laddered = crate::ladders::on_ladder(&world, &reg, &body);
+                let afloat = crate::water::swimming(&world, &reg, &body);
                 while let Some(&wp) = s.path.first() {
                     let d = Vec2::new(wp.x - here.x, wp.z - here.z);
-                    if (d.length() < 0.3 || (s.path.len() > 1 && d.length() < 0.6)) && crate::ladders::reached(laddered, here, wp) {
+                    if (d.length() < 0.3 || (s.path.len() > 1 && d.length() < 0.6)) && crate::ladders::reached(laddered, afloat || reg.is_liquid(world.get(wp.floor().as_ivec3())) || nav.graph.node_at(vs_core::glam::IVec2::new(wp.x.floor() as i32, wp.z.floor() as i32), wp.y.round() as i32).is_none(), here, wp) {
                         s.path.remove(0);
                         continue;
                     }
