@@ -32,7 +32,7 @@ impl Plugin for DrawPlugin {
         let mesh = rq.alloc_mesh();
         rq.upload(mesh, MeshData::cube([255, 255, 255, 255]));
         app.world.insert_resource(UnitMesh(mesh));
-        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_ladders, draw_selection, draw_pallets, draw_slabs, draw_vehicles, draw_blueprints, draw_charges).in_set(FrameSet::Draw));
+        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_ladders, draw_keep_colours, draw_selection, draw_pallets, draw_slabs, draw_vehicles, draw_blueprints, draw_charges).in_set(FrameSet::Draw));
     }
 }
 
@@ -405,6 +405,32 @@ fn draw_buildings(
     for (t, p) in &turrets {
         if !t.enabled {
             cube(&mut rq, m, p.0 + Vec3::Y * 0.9, Vec3::splat(0.25), Quat::IDENTITY, [1.0, 0.15, 0.1, 1.0]);
+        }
+    }
+}
+
+/// Every keep in its player's colour: a flag on a pole above the roof, and a banner down the
+/// middle of each wall (darker trim at the bottom).
+fn draw_keep_colours(mesh: Res<UnitMesh>, keeps: Res<crate::players::PerPlayer<crate::keep::Keep>>, nav: Res<Navigation>, frame: Res<vs_core::FrameTime>, mut rq: ResMut<RenderQueue>) {
+    let m = mesh.0;
+    let t = frame.elapsed as f32;
+    for (p, k) in keeps.iter().filter(|(_, k)| !k.destroyed()) {
+        let [r, g, b] = crate::players::color(p);
+        let (cloth, trim) = ([r, g, b, 1.0], [r * 0.6, g * 0.6, b * 0.6, 1.0]);
+        let c = k.base.as_vec3() + Vec3::new(0.5, 0.0, 0.5);
+        let roof = nav.surface_at(IVec2::new(k.base.x, k.base.z)).map_or(k.base.y + k.height, |s| s.y) as f32;
+        // The flag: a pole, and a cloth that flutters a little.
+        cube(&mut rq, m, Vec3::new(c.x, roof + 1.6, c.z), Vec3::new(0.12, 3.2, 0.12), Quat::IDENTITY, [0.45, 0.32, 0.2, 1.0]);
+        let wave = (t * 3.0 + p.0 as f32).sin() * 0.12;
+        cube(&mut rq, m, Vec3::new(c.x + 0.65, roof + 2.75, c.z), Vec3::new(1.2, 0.75, 0.06), Quat::from_rotation_y(wave), cloth);
+        // A banner down the middle of each wall, hanging from just under the battlements.
+        let face = k.half as f32 + 0.53;
+        let top = roof - 0.6;
+        for (d, across) in [(Vec3::X, Vec3::Z), (Vec3::NEG_X, Vec3::Z), (Vec3::Z, Vec3::X), (Vec3::NEG_Z, Vec3::X)] {
+            let at = Vec3::new(c.x, 0.0, c.z) + d * face;
+            let size = across * 1.0 + d.abs() * 0.06;
+            cube(&mut rq, m, at + Vec3::Y * (top - 1.2), size + Vec3::Y * 2.4, Quat::IDENTITY, cloth);
+            cube(&mut rq, m, at + d * 0.01 + Vec3::Y * (top - 2.55), size + Vec3::Y * 0.3, Quat::IDENTITY, trim);
         }
     }
 }

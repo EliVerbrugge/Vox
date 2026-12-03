@@ -171,6 +171,8 @@ impl Tool {
             Tool::Wall | Tool::Stairs | Tool::Ladder | Tool::Door | Tool::Block | Tool::Bridge | Tool::Tunnel | Tool::Building(BuildingKind::Lamp) => "Construction",
             Tool::Shape(_) => "Shapes",
             Tool::Building(BuildingKind::Turret(_) | BuildingKind::Fortress) => "Defense",
+            // (Houses make room for more workers and soldiers.)
+            Tool::Building(BuildingKind::House) => "Units",
             Tool::Building(_) => "Economy",
         }
     }
