@@ -519,7 +519,7 @@ fn soldier_ai(
 
         // Standing still: don't stand on top of another soldier.
         if wish == Vec2::ZERO {
-            let push = crate::workers::personal_space(my_id.0 as u64, body.position, &crowd);
+            let push = crate::workers::safe_push(&nav, body.position, crate::workers::personal_space(my_id.0 as u64, body.position, &crowd));
             if push.length() > 0.02 {
                 wish = push.normalize() * SPEED * 0.35;
             }

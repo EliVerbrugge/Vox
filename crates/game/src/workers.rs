@@ -251,10 +251,14 @@ const WAIT_IN_ALL: f32 = 90.0;
 const HANDOFF_REACH: f32 = 3.0;
 const SPEED: f32 = 4.2;
 const JUMP_SPEED: f32 = 8.5;
+/// Hauling out of the water up a bank two blocks high (as soldiers do).
+const CLIMB_OUT_SPEED: f32 = 12.0;
 const REACH_XZ: f32 = 2.4;
 const REACH_OVER_XZ: f32 = 2.9;
 const REACH_OVER_Y: f32 = 5.4;
-const REACH_Y: f32 = 3.4;
+/// (Body centre to block: the reach goals let a builder's feet be up to three blocks above a
+/// block (a pier's foot from a deck), and it may stand a block higher on a step's edge.)
+const REACH_Y: f32 = 4.4;
 /// A worker takes over a claimed dig block if it is at least this much closer than the claimer.
 const TAKEOVER_MARGIN: f32 = 6.0;
 /// Jobs this close to a job, in the same order, make up the work a worker there is part of.
@@ -1412,11 +1416,29 @@ pub(crate) fn worker_ai(
         let mut wish = Vec2::ZERO;
         let laddered = crate::ladders::on_ladder(&world, &reg, &body);
         let afloat = crate::water::swimming(&world, &reg, &body);
+        // Right over a waypoint but well above it (on the ground over a tunnel): not there, and
+        // going nowhere: counts as stuck, so it plans again from where it really is.
+        let mut hovering = false;
         while let Some(&wp) = w.path.first() {
             let d = Vec2::new(wp.x - here.x, wp.z - here.z);
-            if (d.length() < 0.3 || (w.path.len() > 1 && d.length() < 0.6)) && crate::ladders::reached(laddered, afloat || reg.is_liquid(world.get(wp.floor().as_ivec3())) || nav.graph.node_at(vs_core::glam::IVec2::new(wp.x.floor() as i32, wp.z.floor() as i32), wp.y.round() as i32).is_none(), here, wp) {
-                w.path.remove(0);
-                continue;
+            if d.length() < 0.3 || (w.path.len() > 1 && d.length() < 0.6) {
+                if crate::ladders::reached(laddered, afloat || reg.is_liquid(world.get(wp.floor().as_ivec3())) || nav.graph.node_at(vs_core::glam::IVec2::new(wp.x.floor() as i32, wp.z.floor() as i32), wp.y.round() as i32).is_none(), here, wp) {
+                    w.path.remove(0);
+                    continue;
+                }
+                if d.length() < 0.3 && !laddered {
+                    // Open air down to it (an edge of the body still on the ledge beside): step
+                    // to the middle of the column and drop. Solid between (on the ground over a
+                    // tunnel): going nowhere.
+                    let column = IVec3::new(wp.x.floor() as i32, 0, wp.z.floor() as i32);
+                    let open = (wp.y.round() as i32..here.y.floor() as i32).all(|y| !reg.is_solid(world.get(IVec3::new(column.x, y, column.z))));
+                    if open {
+                        wish = (d * 6.0).clamp_length_max(SPEED);
+                    } else {
+                        hovering = true;
+                    }
+                    break;
+                }
             }
             wish = d.normalize_or_zero() * SPEED;
             break;
@@ -1424,7 +1446,7 @@ pub(crate) fn worker_ai(
         // Arrived somewhere (a move order) or waiting for work: don't stand on top of another
         // worker. (Not while working: a builder must stay where it can reach its block.)
         if wish == Vec2::ZERO && !w.sheltered && matches!(w.task, Task::Idle | Task::Move) {
-            let push = personal_space(net_id.0 as u64, here, &positions);
+            let push = safe_push(&nav, here, personal_space(net_id.0 as u64, here, &positions));
             if push.length() > 0.02 {
                 wish = push.normalize() * SPEED * 0.35;
             }
@@ -1444,11 +1466,12 @@ pub(crate) fn worker_ai(
         let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
         let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
         if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO && !climbing {
-            body.velocity.y = JUMP_SPEED;
+            // (Out of the water a worker hauls itself up a bank two blocks high.)
+            body.velocity.y = if swimming { CLIMB_OUT_SPEED } else { JUMP_SPEED };
         }
         let moved = Vec2::new(body.position.x - here.x, body.position.z - here.z).length();
         // (Climbing counts as getting somewhere.)
-        w.stuck = if wish != Vec2::ZERO && moved < SPEED * dt * 0.25 && !climbing { w.stuck + dt } else { 0.0 };
+        w.stuck = if hovering || (wish != Vec2::ZERO && moved < SPEED * dt * 0.25 && !climbing) { w.stuck + dt } else { 0.0 };
         position.0 = body.aabb().center();
         let pos = body.position;
 
@@ -2086,6 +2109,21 @@ pub(crate) const PERSONAL_SPACE: f32 = 0.7;
 /// A unit standing still at `here` (`me`) among `crowd` (unit id, feet; in id order, so the
 /// sum comes out the same everywhere): the way to step to stop standing on top of anyone, or
 /// zero. Units on the very same spot part by id.
+/// A personal-space push (see [`personal_space`]) only where it's safe: onto ground level with
+/// the unit's, never off a ledge or into the water (a narrow deck being built over a river).
+pub(crate) fn safe_push(nav: &Navigation, here: Vec3, push: Vec2) -> Vec2 {
+    if push == Vec2::ZERO {
+        return push;
+    }
+    let probe = here + Vec3::new(push.x, 0.0, push.y).normalize() * 0.7;
+    let (from, to) = (nav.graph.node_under(here), IVec2::new(probe.x.floor() as i32, probe.z.floor() as i32));
+    let ok = from.is_some_and(|n| {
+        let s = nav.graph.surface(n);
+        nav.graph.node_at(to, s.y).is_some_and(|m| !nav.graph.surface(m).water) && !s.rung
+    });
+    if ok { push } else { Vec2::ZERO }
+}
+
 pub(crate) fn personal_space<'a>(me: u64, here: Vec3, crowd: impl IntoIterator<Item = (&'a u64, &'a Vec3)>) -> Vec2 {
     let mut push = Vec2::ZERO;
     for (&other, &p) in crowd {

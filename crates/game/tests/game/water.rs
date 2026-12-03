@@ -257,3 +257,86 @@ fn a_waypoint_under_the_ground_walked_on_is_not_reached_from_above_it() {
     assert!(reached(false, true, Vec3::new(172.5, 19.0, 70.5), wp), "swimming over its spot on the bed");
     assert!(!reached(true, false, Vec3::new(172.5, 16.5, 70.5), wp), "on a ladder: right at its height");
 }
+
+/// A sweep of crossings on the default map, reporting how workers get on with each: tunnels
+/// under the river and through dry land, bridges over the river and over dry ground, at several
+/// places. Prints a line each (built?, how long, anyone in the river, a way across, workers
+/// standing idle a minute with work they could reach) and fails if any isn't built, leaves no way
+/// across, or has workers in the river. `cargo test --release -p vs-game --test game -- --ignored water::crossing_sweep --nocapture`
+#[test]
+#[ignore]
+fn crossing_sweep() {
+    use vs_game::commands::{CommandQueue, PlayerCommand};
+    let mut problems = Vec::new();
+    let only = std::env::var("SWEEP_ONLY").ok();
+    for row in [-60, -25, 0, 30, 70] {
+        for kind in ["tunnel under water", "bridge over water", "tunnel on land", "bridge on land"] {
+            if only.as_ref().is_some_and(|o| *o != format!("{kind} {row}")) {
+                continue;
+            }
+            let mut app = vs_game::build_app();
+            for (_, w) in app.world.resource_mut::<vs_game::players::PerPlayer<vs_game::enemy::Waves>>().iter_mut() {
+                w.phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+            }
+            for r in [vs_game::resources::STONE, vs_game::resources::WOOD] {
+                vs_game::storage::add_to_keep(&mut app.world, r, 600);
+            }
+            for i in 0..10 {
+                let k = p0::<Keep>(&app.world).center();
+                vs_game::workers::spawn_worker(&mut app.world, vs_game::players::PlayerId(0), k + vs_core::glam::Vec3::new(4.0 + i as f32, 0.0, 6.0));
+            }
+            run(&mut app, 0.5);
+            let keep = p0::<Keep>(&app.world).base;
+            // The river crossing this row (east or west of the keep), its near and far banks.
+            let (from, to) = {
+                let nav = app.world.resource::<Navigation>();
+                let z = keep.z + row;
+                let Some((wx, dir)) = (1..400).flat_map(|d| [(keep.x + d, 1), (keep.x - d, -1)]).find(|&(x, _)| nav.is_water(IVec2::new(x, z))) else { continue };
+                let mut far = wx;
+                while (0..6).any(|k| nav.is_water(IVec2::new(far + dir * k, z))) {
+                    far += dir;
+                }
+                match kind {
+                    "tunnel under water" => (IVec2::new(wx - dir * 20, z), IVec2::new(far + dir * 20, z)),
+                    "bridge over water" => (IVec2::new(wx - dir * 2, z), IVec2::new(far + dir, z)),
+                    // On the keep's side, clear of the water and the keep.
+                    "tunnel on land" => (IVec2::new(keep.x - dir * 12, z + 5), IVec2::new(keep.x - dir * 52, z + 5)),
+                    _ => (IVec2::new(keep.x - dir * 12, z + 5), IVec2::new(keep.x - dir * 30, z + 5)),
+                }
+            };
+            let jobs_before = p0::<vs_game::workers::Jobs>(&app.world).board.len();
+            let cmd = if kind.starts_with("tunnel") { PlayerCommand::BuildTunnel { from, to } } else { PlayerCommand::BuildBridge { from, to } };
+            app.world.resource_mut::<CommandQueue>().push(cmd);
+            run(&mut app, 0.2);
+            let planned = p0::<vs_game::workers::Jobs>(&app.world).board.len().saturating_sub(jobs_before);
+            if planned == 0 {
+                println!("{kind:<20} row {row:>4}: refused (nothing planned)");
+                continue;
+            }
+            let (mut secs, mut swam, mut stalled) = (0, 0usize, 0usize);
+            let left = |app: &App| p0::<vs_game::workers::Jobs>(&app.world).board.len();
+            while left(&app) > 0 && secs < 1500 {
+                run(&mut app, 5.0);
+                secs += 5;
+                // Anyone in the river (above its bed), and anyone idle with a job they could do.
+                let mut q = app.world.query_filtered::<&vs_physics::CharacterBody, bevy_ecs::query::With<vs_game::workers::Worker>>();
+                swam = swam.max(q.iter(&app.world).filter(|b| vs_game::water::swimming(app.world.resource(), app.world.resource(), b)).count());
+                let now: Vec<_> = vs_game::workers::stalled_workers(&mut app.world, (60.0 * vs_game::FIXED_HZ) as u32).into_iter().filter(|s| !s.reachable.is_empty()).collect();
+                stalled = stalled.max(now.len());
+            }
+            let across = {
+                let nav = app.world.resource::<Navigation>();
+                let start = nav.surface_at(from).map(|s| s.as_vec3() + vs_core::glam::Vec3::new(0.5, 0.0, 0.5));
+                start.is_some_and(|s| nav.find_path_within(s, vs_game::nav::Goal::Near { column: to, radius: 1, level: None }, 400_000).is_some())
+            };
+            let line = format!("{kind:<20} row {row:>4}: {planned} blocks, {} left after {secs} s; most swimming {swam}, most idle with work {stalled}; way across {across}", left(&app));
+            println!("{line}");
+            // (Workers waiting their turn at a tunnel's one face show as idle with work: they're
+            // patient a while before walking a long way to a block a nearer one will soon get to.)
+            if left(&app) > 0 || swam > 2 || !across {
+                problems.push(line);
+            }
+        }
+    }
+    assert!(problems.is_empty(), "problems:\n{}", problems.join("\n"));
+}

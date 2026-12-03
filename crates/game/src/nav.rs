@@ -419,7 +419,8 @@ impl Navigation {
     pub fn find_path_within(&self, from: Vec3, goal: Goal, max_expanded: usize) -> Option<Vec<Vec3>> {
         let _profile = vs_core::profile::scope("path search");
         let g = &self.graph;
-        let start = g.node_under(from)?;
+        // (From where the body rests: its edge may be on a ledge with its middle over a drop.)
+        let start = g.node_under_body(from, 0.3)?;
         let (target, radius) = match goal {
             Goal::Reach { block, .. } => (IVec2::new(block.x, block.z), 1),
             Goal::ReachOver { block } | Goal::Rung { block } => (IVec2::new(block.x, block.z), 2),
@@ -438,14 +439,18 @@ impl Navigation {
                     // (e.g. the top of a windmill) or 2 below (digging down beside you).
                     // Not while swimming: workers work from dry footing.
                     let dy = g.surface(n).y - block.y;
-                    d <= 1 && !(beside && d == 0) && (-3..=2).contains(&dy) && !g.surface(n).water
+                    // (Building beside you, you reach a block further down: a pier's foot at the
+                    // waterline from the deck above it.)
+                    let down = if beside { 3 } else { 2 };
+                    d <= 1 && !(beside && d == 0) && (-3..=down).contains(&dy) && !g.surface(n).water
                 }
                 Goal::Rung { block } if d == 0 => (-2..=-1).contains(&(g.surface(n).y - block.y)),
                 Goal::ReachOver { block } | Goal::Rung { block } => {
                     let off = c - target;
                     let dy = g.surface(n).y - block.y;
-                    // Up to five blocks above the feet (builders bring ladders: a windmill's top).
-                    d >= 1 && off.length_squared() <= 5 && (-5..=2).contains(&dy) && !g.surface(n).water
+                    // Up to five blocks above the feet (builders bring ladders: a windmill's top),
+                    // three below (a pier's foot at the waterline, from the deck above).
+                    d >= 1 && off.length_squared() <= 5 && (-5..=3).contains(&dy) && !g.surface(n).water
                 }
                 Goal::Near { radius, level, .. } => d <= radius && level.is_none_or(|y| (g.surface(n).y - y).abs() <= 1),
             }

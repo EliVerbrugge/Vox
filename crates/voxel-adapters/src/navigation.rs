@@ -347,6 +347,26 @@ impl VoxelNavGraph {
         r.clone().rev().find(|&n| self.nodes[n as usize].y <= fy).or_else(|| r.clone().next())
     }
 
+    /// Like [`VoxelNavGraph::node_under`], for a body `half` wide: the surface it's actually
+    /// resting on, which may be under its edge rather than its middle (the middle out over a
+    /// drop, the edge on the ledge beside it). The highest at or below its feet of the columns
+    /// it covers (ties: its middle's).
+    pub fn node_under_body(&self, feet: Vec3, half: f32) -> Option<NodeId> {
+        let fy = (feet.y + 0.5).floor() as i32;
+        let middle = self.node_under(feet);
+        let mut best = middle.filter(|&n| self.nodes[n as usize].y <= fy);
+        for (dx, dz) in [(-half, -half), (half, -half), (-half, half), (half, half)] {
+            let c = IVec2::new((feet.x + dx).floor() as i32, (feet.z + dz).floor() as i32) - self.origin;
+            let Some(i) = self.col_index(c) else { continue };
+            if let Some(n) = self.column_nodes(i).rev().find(|&n| self.nodes[n as usize].y <= fy)
+                && best.is_none_or(|b| self.nodes[n as usize].y > self.nodes[b as usize].y)
+            {
+                best = Some(n);
+            }
+        }
+        best.or(middle)
+    }
+
     /// Topmost surface of a world column (ground, not a ladder's rungs).
     pub fn top(&self, column: IVec2) -> Option<NodeId> {
         let i = self.col_index(column - self.origin)?;
@@ -386,6 +406,8 @@ impl VoxelNavGraph {
         match dy {
             0 => true,
             1 => from.headroom >= JUMP_HEADROOM,
+            // Out of the water up a bank two high: swimmers haul themselves up.
+            2 => from.water && !to.water && from.headroom >= JUMP_HEADROOM,
             d if d < 0 => -d <= max_drop && to.headroom as i32 >= -d + STAND_HEADROOM as i32,
             _ => false,
         }

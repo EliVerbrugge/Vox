@@ -439,7 +439,8 @@ fn enemy_ai(
         let geo = VoxelGeometry { world: &world, registry: &registry, passable: &[] };
         let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
         if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO && !climbing {
-            body.velocity.y = JUMP_SPEED;
+            // (Out of the water up a bank two blocks high, as the walking graph allows.)
+            body.velocity.y = if swimming { 12.0 } else { JUMP_SPEED };
         }
         let progress = Vec2::new(body.position.x - before.x, body.position.z - before.z).length();
         let expected = wish.length() * dt;
