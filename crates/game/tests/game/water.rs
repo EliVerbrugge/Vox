@@ -342,3 +342,43 @@ fn crossing_sweep() {
     }
     assert!(problems.is_empty(), "problems:\n{}", problems.join("\n"));
 }
+
+/// Failed path searches when an order is out of reach (a dig across the river, nobody able to
+/// get there): each costs a whole search budget, so they should be few.
+/// `cargo test --release -p vs-game --test game -- --ignored water::unreachable_order_searches --nocapture`
+#[test]
+#[ignore]
+fn unreachable_order_searches() {
+    use vs_game::commands::{CommandQueue, PlayerCommand};
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now);
+    vs_core::profile::set_clock(|| START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0));
+    let mut app = vs_game::build_app();
+    for (_, w) in app.world.resource_mut::<vs_game::players::PerPlayer<vs_game::enemy::Waves>>().iter_mut() {
+        w.phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+    }
+    run(&mut app, 0.5);
+    let (river, toward) = river_bank(&app);
+    let far = {
+        let nav = app.world.resource::<Navigation>();
+        let mut far = river;
+        while (0..8).any(|k| nav.is_water(far - IVec2::new(toward * k, 0))) {
+            far.x -= toward;
+        }
+        far - IVec2::new(toward * 10, 0)
+    };
+    let floor = app.world.resource::<Navigation>().surface_at(far).unwrap().y - 1;
+    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::DigArea { min: far - IVec2::splat(10), max: far + IVec2::splat(10), floor });
+    run(&mut app, 0.5);
+    let _ = vs_core::profile::take();
+    let mut worst = 0.0f64;
+    for _ in 0..(30 * 180) {
+        let t = std::time::Instant::now();
+        app.run_tick();
+        worst = worst.max(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let stats = vs_core::profile::take();
+    let get = |n: &str| stats.iter().find(|(name, _)| *name == n).map(|(_, s)| *s).unwrap_or_default();
+    let (all, failed) = (get("path search"), get("path search: failed"));
+    println!("3 minutes, {} jobs out of reach: {} path searches, {} failed ({:.0} ms); worst tick {worst:.1} ms", p0::<vs_game::workers::Jobs>(&app.world).board.len(), all.count, failed.count, failed.total_ms);
+}

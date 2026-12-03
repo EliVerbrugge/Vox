@@ -165,6 +165,17 @@ impl<T> JobBoard<T> {
         }
     }
 
+    /// Offer again now the jobs waiting out a back-off (see [`JobBoard::missed`]) that `pred`
+    /// picks: e.g. a way to them may have opened.
+    pub fn retry_now_where(&mut self, now: u64, mut pred: impl FnMut(&Job<T>) -> bool) {
+        for j in self.jobs.values_mut() {
+            if j.claimed_by.is_none() && j.retry_at > now && pred(j) {
+                j.retry_at = now;
+                j.misses = 0;
+            }
+        }
+    }
+
     /// Release every job held by `agent` (e.g. it died).
     pub fn release_all(&mut self, agent: AgentId) {
         for j in self.jobs.values_mut() {

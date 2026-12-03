@@ -370,6 +370,10 @@ pub const MAX_LEVEL_FILL: i32 = 12;
 /// Ticks an idle worker who found no job waits before looking again (scanning every job each
 /// tick is costly with big orders).
 const SEARCH_BACKOFF_TICKS: u64 = 15;
+/// A worker with goods and no way to any store looks again after this long.
+const DELIVER_RETRY_TICKS: u64 = 60;
+/// A job nobody can get to: its order's jobs this close (blocks) wait too.
+const UNREACHABLE_NEAR: f32 = 6.0;
 /// Idle workers look for work on every third tick (see `worker_ai`).
 const SEARCH_EVERY_TICKS: u64 = 3;
 /// After finding nothing to do, a worker waits this long (and up to as long again, by its id)
@@ -1316,9 +1320,15 @@ pub(crate) fn worker_ai(
     // builders, by builder: so no worker scans the board for them.)
     let mut to_build: std::collections::BTreeMap<(u32, ResourceId), u32> = std::collections::BTreeMap::new();
     let mut brings: std::collections::BTreeMap<NetId, (JobId, u32, ResourceId, bool)> = std::collections::BTreeMap::new();
+    // Orders with jobs waiting out a back-off (nobody could get to them): when one of their
+    // blocks is dug or built, those close by are offered again (a way may have opened).
+    let mut waiting: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
     for (id, j) in jobs.board.iter() {
         if j.claimed_by.is_some() {
             *busy.entry(j.group).or_default() += 1;
+        }
+        if j.retry_at > tick {
+            waiting.insert(j.group);
         }
         match j.data {
             WorkJob::Build(_, b) => *to_build.entry((j.group, blocks.build_cost(b).0)).or_default() += 1,
@@ -1843,6 +1853,11 @@ pub(crate) fn worker_ai(
                                     stock.record_gathered(r, n);
                                 }
                             }
+                            let group = jobs.board.get(id).map_or(0, |j| j.group);
+                            if waiting.contains(&group) {
+                                let at = p.as_vec3() + Vec3::splat(0.5);
+                                jobs.board.retry_now_where(tick, |j| j.group == group && j.site.distance_squared(at) <= UNREACHABLE_NEAR * UNREACHABLE_NEAR);
+                            }
                             jobs.board.complete(id);
                             jobs.reserved.remove(&p);
                             w.task = Task::Idle;
@@ -2039,7 +2054,7 @@ pub(crate) fn worker_ai(
                 if left < n {
                     w.carrying = (left > 0).then_some((r, left));
                     w.task = Task::Idle;
-                } else if w.path.is_empty() {
+                } else if w.path.is_empty() && tick >= w.next_search {
                     let goal = task_goal(Task::Deliver, w.carrying, jobs, &forest, &stores, &sites, &blocks, player, pos);
                     if goal.is_none() {
                         // No room for it anywhere: drop it (it's lost) and get back to work.
@@ -2050,6 +2065,8 @@ pub(crate) fn worker_ai(
                     }
                     w.path = carry_route(&ctx.carry, &nav, &stores, player, w.carrying, pos).or_else(|| goal.and_then(|g| nav.find_path(pos, g))).unwrap_or_default();
                     if w.path.is_empty() {
+                        // (A failed search costs its whole budget: not again for a while.)
+                        w.next_search = tick + DELIVER_RETRY_TICKS;
                         w.stuck += 0.5; // nowhere to go; the stuck logic will eventually reset us
                         // No way to any store: perhaps stuck down a hole. With no way home
                         // either, dig a step out (as when no job can be reached).
@@ -2091,6 +2108,21 @@ pub(crate) fn worker_ai(
                 (Then::Claim(_) | Then::Deliver, Some(path)) => w.path = path,
                 (Then::Deliver, None) => {}
                 (Then::Claim(id), None) => {
+                    // The order's other jobs close by are almost surely out of reach too (across
+                    // the same river, on the same island): they wait as well, rather than each
+                    // costing a failed search of its own.
+                    if let Some(j) = jobs.board.get(id) {
+                        let (site, group) = (j.site, j.group);
+                        let near: Vec<JobId> = jobs
+                            .board
+                            .iter()
+                            .filter(|(o, k)| *o != id && k.group == group && k.claimed_by.is_none() && k.site.distance_squared(site) <= UNREACHABLE_NEAR * UNREACHABLE_NEAR)
+                            .map(|(o, _)| o)
+                            .collect();
+                        for o in near {
+                            jobs.board.missed(o, tick, RETRY_TICKS);
+                        }
+                    }
                     jobs.board.missed(id, tick, RETRY_TICKS);
                     w.task = Task::Idle;
                     // A failed path search is costly too: on a big board, wait a little.
