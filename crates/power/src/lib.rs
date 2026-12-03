@@ -1,8 +1,9 @@
 //! Power networks.
 //!
-//! Every entity with a [`PowerNode`] and a [`Position`] takes part. Two nodes are connected when
-//! either one's `radius` reaches the other; connected nodes form a network that pools its
-//! production. Consumers in a network are switched on one by one (in a deterministic order) while
+//! Every entity with a [`PowerNode`] and a [`Position`] takes part. Two nodes on the same grid
+//! (e.g. one player's buildings) are connected when either one's `radius` reaches the other;
+//! connected nodes form a network that pools its production. Nodes on different grids never
+//! connect, however close. Consumers in a network are switched on one by one (in a deterministic order) while
 //! supply lasts. The result is written to each node's [`Powered`] component and summarised in
 //! [`PowerStats`].
 //!
@@ -20,19 +21,54 @@ pub struct PowerNode {
     pub consume: f32,
     /// Connection reach, in world units.
     pub radius: f32,
+    /// Which grid it's on: it only connects to nodes on the same one.
+    #[serde(default)]
+    pub grid: u32,
 }
 
 /// Written by the solver: whether this consumer gets its full demand. Producers are always on.
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Powered(pub bool);
 
-#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PowerStats {
+/// Supply and demand on one grid (or all of them).
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct GridStats {
     pub supply: f32,
     pub demand: f32,
-    /// Demand that couldn't be met (summed over all networks).
+    /// Demand that couldn't be met (summed over the grid's networks).
     pub unmet: f32,
     pub networks: u32,
+}
+
+impl GridStats {
+    fn add(&mut self, o: &GridStats) {
+        self.supply += o.supply;
+        self.demand += o.demand;
+        self.unmet += o.unmet;
+        self.networks += o.networks;
+    }
+}
+
+/// Every grid's supply and demand.
+#[derive(Resource, Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PowerStats {
+    pub grids: std::collections::BTreeMap<u32, GridStats>,
+}
+
+impl PowerStats {
+    /// One grid's (nothing on it: all zero).
+    pub fn of(&self, grid: u32) -> GridStats {
+        self.grids.get(&grid).copied().unwrap_or_default()
+    }
+
+    /// All grids together.
+    pub fn total(&self) -> GridStats {
+        let mut t = GridStats::default();
+        for g in self.grids.values() {
+            t.add(g);
+        }
+        t
+    }
 }
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -62,7 +98,7 @@ pub fn solve(nodes: &[(vs_core::glam::Vec3, PowerNode)]) -> (Vec<bool>, PowerSta
     for i in 0..n {
         for j in i + 1..n {
             let reach = nodes[i].1.radius.max(nodes[j].1.radius);
-            if nodes[i].0.distance_squared(nodes[j].0) <= reach * reach {
+            if nodes[i].1.grid == nodes[j].1.grid && nodes[i].0.distance_squared(nodes[j].0) <= reach * reach {
                 let (a, b) = (find(&mut parent, i), find(&mut parent, j));
                 if a != b {
                     parent[a.max(b)] = a.min(b);
@@ -80,10 +116,11 @@ pub fn solve(nodes: &[(vs_core::glam::Vec3, PowerNode)]) -> (Vec<bool>, PowerSta
     let mut stats = PowerStats::default();
     let mut on = vec![false; n];
     for (i, (_, node)) in nodes.iter().enumerate() {
-        stats.supply += node.produce;
-        stats.demand += node.consume;
+        let grid = stats.grids.entry(node.grid).or_default();
+        grid.supply += node.produce;
+        grid.demand += node.consume;
         if roots[i] == i {
-            stats.networks += 1;
+            grid.networks += 1;
         }
         if node.consume <= 0.0 {
             on[i] = true;
@@ -95,7 +132,7 @@ pub fn solve(nodes: &[(vs_core::glam::Vec3, PowerNode)]) -> (Vec<bool>, PowerSta
             *pool -= node.consume;
             on[i] = true;
         } else {
-            stats.unmet += node.consume;
+            grid.unmet += node.consume;
         }
     }
     (on, stats)
@@ -122,10 +159,10 @@ mod tests {
     use vs_core::glam::Vec3;
 
     fn producer(x: f32) -> (Vec3, PowerNode) {
-        (Vec3::new(x, 0.0, 0.0), PowerNode { produce: 5.0, consume: 0.0, radius: 10.0 })
+        (Vec3::new(x, 0.0, 0.0), PowerNode { produce: 5.0, consume: 0.0, radius: 10.0, grid: 0 })
     }
     fn consumer(x: f32, need: f32) -> (Vec3, PowerNode) {
-        (Vec3::new(x, 0.0, 0.0), PowerNode { produce: 0.0, consume: need, radius: 0.0 })
+        (Vec3::new(x, 0.0, 0.0), PowerNode { produce: 0.0, consume: need, radius: 0.0, grid: 0 })
     }
 
     #[test]
@@ -133,8 +170,18 @@ mod tests {
         let nodes = [producer(0.0), consumer(5.0, 3.0), consumer(8.0, 3.0), consumer(50.0, 1.0)];
         let (on, stats) = solve(&nodes);
         assert_eq!(on, vec![true, true, false, false], "second consumer exceeds supply; far one is disconnected");
-        assert_eq!(stats.networks, 2);
-        assert_eq!(stats.unmet, 4.0);
+        assert_eq!(stats.total().networks, 2);
+        assert_eq!(stats.total().unmet, 4.0);
+    }
+
+    #[test]
+    fn grids_never_share() {
+        // Another grid's windmill right beside a consumer: no power from it.
+        let theirs = (Vec3::new(4.0, 0.0, 0.0), PowerNode { grid: 1, ..producer(0.0).1 });
+        let nodes = [theirs, consumer(5.0, 3.0)];
+        let (on, stats) = solve(&nodes);
+        assert_eq!(on, vec![true, false]);
+        assert_eq!((stats.of(0).unmet, stats.of(1).supply, stats.of(1).unmet), (3.0, 5.0, 0.0));
     }
 
     #[test]
@@ -142,6 +189,6 @@ mod tests {
         let nodes = [producer(0.0), producer(9.0), consumer(17.0, 8.0)];
         let (on, stats) = solve(&nodes);
         assert!(on[2], "two chained windmills (10 supply) run an 8-unit consumer at the far end");
-        assert_eq!(stats.networks, 1);
+        assert_eq!(stats.total().networks, 1);
     }
 }

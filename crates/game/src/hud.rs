@@ -345,8 +345,9 @@ fn update_hud(
     h.resources.push(ResourceView {
         icon: "⚡",
         name: "Power (supply / demand)",
-        value: format!("{:.0}/{:.0}", extra.power.supply, extra.power.demand),
-        warn: extra.power.unmet > 0.0,
+        // (Each player's own grid.)
+        value: format!("{:.0}/{:.0}", extra.power.of(me.0 as u32).supply, extra.power.of(me.0 as u32).demand),
+        warn: extra.power.of(me.0 as u32).unmet > 0.0,
     });
     let pop = crate::population::count(
         workers.len() + soldiers,

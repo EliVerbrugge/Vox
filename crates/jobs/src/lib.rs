@@ -23,6 +23,9 @@ pub struct Job<T> {
     pub retry_at: u64,
     /// Which batch of work it belongs to (e.g. one player order); used for priorities.
     pub group: u32,
+    /// Times in a row an agent couldn't get to it (see [`JobBoard::missed`]).
+    #[serde(default)]
+    pub misses: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -49,7 +52,7 @@ impl<T> JobBoard<T> {
     pub fn post_in(&mut self, group: u32, data: T, site: Vec3) -> JobId {
         self.next += 1;
         let id = JobId(self.next);
-        self.jobs.insert(id, Job { data, site, claimed_by: None, retry_at: 0, group });
+        self.jobs.insert(id, Job { data, site, claimed_by: None, retry_at: 0, group, misses: 0 });
         self.revision += 1;
         id
     }
@@ -139,6 +142,17 @@ impl<T> JobBoard<T> {
         if let Some(j) = self.jobs.get_mut(&id) {
             j.claimed_by = None;
             j.retry_at = retry_at;
+        }
+    }
+
+    /// Give back a job its agent found no way to: not offered again for `wait` ticks after
+    /// `now`, twice that the next time it's missed, and so on (up to 32 times as long), so one
+    /// nobody can get to yet (across a river, until a tunnel is through) stops costing searches.
+    pub fn missed(&mut self, id: JobId, now: u64, wait: u64) {
+        if let Some(j) = self.jobs.get_mut(&id) {
+            j.claimed_by = None;
+            j.retry_at = now + (wait << j.misses.min(5));
+            j.misses = j.misses.saturating_add(1);
         }
     }
 

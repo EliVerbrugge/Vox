@@ -1040,11 +1040,11 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building, owner: 
         // Trading and upgrades happen through commands (see `trade.rs`, `workshop.rs`).
         BuildingKind::TradingPost | BuildingKind::Workshop => {}
         BuildingKind::Lamp => {
-            ent.insert((PowerNode { produce: 0.0, consume: LAMP_POWER, radius: 0.0 }, Powered(false)));
+            ent.insert((PowerNode { produce: 0.0, consume: LAMP_POWER, radius: 0.0, grid: owner.0 as u32 }, Powered(false)));
         }
         BuildingKind::Windmill => {
             let (produce, radius) = if b.upgraded { (WINDMILL_UPGRADED_POWER, WINDMILL_UPGRADED_RANGE) } else { (WINDMILL_POWER, WINDMILL_RANGE) };
-            ent.insert((Windmill, PowerNode { produce, consume: 0.0, radius }));
+            ent.insert((Windmill, PowerNode { produce, consume: 0.0, radius, grid: owner.0 as u32 }));
         }
         BuildingKind::Turret(kind) => {
             let base = b.origin;
@@ -1054,7 +1054,7 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building, owner: 
             turret.enabled = need <= 0.0;
             ent.insert((turret, TurretMount { kind, blocks: [base, base + IVec3::Y] }, Position(head)));
             if need > 0.0 {
-                ent.insert((PowerNode { produce: 0.0, consume: need, radius: 0.0 }, Powered(false)));
+                ent.insert((PowerNode { produce: 0.0, consume: need, radius: 0.0, grid: owner.0 as u32 }, Powered(false)));
             }
         }
     }

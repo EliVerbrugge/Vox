@@ -1534,7 +1534,7 @@ pub(crate) fn worker_ai(
                         let near = |j: &vs_jobs::Job<WorkJob>| {
                             matches!(j.data, WorkJob::Dig(p) if blocks.dig_yield(world.get(p)).is_none_or(|(y, _)| y == r)
                                 && p.as_vec3().distance(pos) < 12.0
-                                && dig_tops.ready(p, j.group))
+                                && dig_tops.ready_in(&world, &reg, p, j.group))
                         };
                         // Rank by place in the panel; orders at their max are skipped, jobs outside
                         // any order come last.
@@ -1606,7 +1606,7 @@ pub(crate) fn worker_ai(
                         .board
                         .iter()
                         .filter_map(|(id, j)| match j.data {
-                            WorkJob::Dig(p) if j.claimed_by.is_some_and(|a| a != agent) && dig_tops.ready(p, j.group) => {
+                            WorkJob::Dig(p) if j.claimed_by.is_some_and(|a| a != agent) && dig_tops.ready_in(&world, &reg, p, j.group) => {
                                 let mine = p.as_vec3().distance(pos);
                                 let theirs = j.claimed_by.and_then(|a| positions.get(&a)).map_or(0.0, |q| p.as_vec3().distance(*q));
                                 (mine + TAKEOVER_MARGIN < theirs).then_some((id, mine))
@@ -1647,7 +1647,7 @@ pub(crate) fn worker_ai(
                             w.dead_ends = 0;
                         }
                         None => {
-                            jobs.board.release(id, tick + RETRY_TICKS);
+                            jobs.board.missed(id, tick, RETRY_TICKS);
                             // A failed path search is costly too: on a big board, wait a little.
                             if big_board {
                                 w.next_search = tick + SEARCH_BACKOFF_TICKS;
@@ -1965,7 +1965,7 @@ pub(crate) fn worker_ai(
                 (Then::Claim(_) | Then::Deliver, Some(path)) => w.path = path,
                 (Then::Deliver, None) => {}
                 (Then::Claim(id), None) => {
-                    jobs.board.release(id, tick + RETRY_TICKS);
+                    jobs.board.missed(id, tick, RETRY_TICKS);
                     w.task = Task::Idle;
                     // A failed path search is costly too: on a big board, wait a little.
                     if jobs.board.len() > BACKOFF_ABOVE_JOBS {
@@ -2073,6 +2073,18 @@ impl DigTops {
     /// neighbours), so workers never end up at the bottom of a shaft they can't climb out of, and
     /// the workers who finish early start the next layer where it's clear instead of all
     /// standing by while one finishes the last block.
+    /// Can block `p` of order `group` be dug now? In order, top layer first; in an order whose
+    /// layers are free (a tunnel), any block, once it's beside open space (dug out, or the
+    /// ground's surface; below too: a ceiling is dug from underneath): one deep in solid rock
+    /// can't be got at yet, and every worker's search for a way to it would fail at the full
+    /// search budget.
+    fn ready_in(&self, world: &VoxelWorld, reg: &BlockRegistry, p: IVec3, group: u32) -> bool {
+        if self.2.contains(&group) {
+            return [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z, IVec3::Y, IVec3::NEG_Y].iter().any(|&d| !reg.is_solid(world.get(p + d)));
+        }
+        self.ready(p, group)
+    }
+
     fn ready(&self, p: IVec3, group: u32) -> bool {
         if self.2.contains(&group) {
             return true;
@@ -2098,7 +2110,7 @@ fn build_held(world: &VoxelWorld, reg: &BlockRegistry, blocks: &Blocks, p: IVec3
 
 fn job_ready(job: &WorkJob, group: u32, world: &VoxelWorld, reg: &BlockRegistry, stock: &Stockpile, stored: &vs_economy::Stock, dig_tops: &DigTops, blocks: &Blocks) -> bool {
     match *job {
-        WorkJob::Dig(p) => dig_tops.ready(p, group),
+        WorkJob::Dig(p) => dig_tops.ready_in(world, reg, p, group),
         WorkJob::Chop(_) | WorkJob::Harvest(_) | WorkJob::Smith(_) => true,
         WorkJob::Construct(p, _) => supported(world, reg, p),
         WorkJob::Build(p, b) => {
