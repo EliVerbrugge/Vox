@@ -529,7 +529,7 @@ fn archer_shoots(
 
 /// Nothing solid between `from` and `to` (ignoring the last stretch, so a target block itself
 /// doesn't count as being in the way).
-fn line_clear(world: &VoxelWorld, registry: &BlockRegistry, from: Vec3, to: Vec3) -> bool {
+pub(crate) fn line_clear(world: &VoxelWorld, registry: &BlockRegistry, from: Vec3, to: Vec3) -> bool {
     let d = to - from;
     let len = d.length();
     if len < 1e-3 {

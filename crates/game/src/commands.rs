@@ -128,6 +128,8 @@ pub enum PlayerCommand {
     /// A wooden ladder in the cell `at`, fixed to the block lying `toward` it (straight
     /// across), from the floor up that face (see `ladders::plan`).
     BuildLadder { at: IVec3, toward: IVec2 },
+    /// Recruit an archer at the keep, or at this town center of the player's.
+    RecruitArcher { at: Option<NetId> },
 }
 
 /// Commands waiting for the next tick, each with the player who issued it.
@@ -203,6 +205,7 @@ pub fn apply_commands(world: &mut World) {
             PlayerCommand::BuildShaped { from, to, height, material, shape } => crate::workers::build_shaped(world, p, from, to, height, material, shape),
             PlayerCommand::BuildStairs { from, to } => crate::workers::build_stairs(world, p, from, to),
             PlayerCommand::BuildLadder { at, toward } => crate::workers::build_ladder(world, p, at, toward),
+            PlayerCommand::RecruitArcher { at } if at.is_none_or(|b| owns(world, b)) => crate::military::recruit_archer(world, p, at),
             PlayerCommand::BuildDoor { from, to } => crate::workers::build_door(world, p, from, to),
             PlayerCommand::BuildBridge { from, to } => crate::workers::build_bridge(world, p, from, to),
             PlayerCommand::BuildTunnel { from, to } => crate::workers::build_tunnel(world, p, from, to),

@@ -116,17 +116,35 @@ fn draw_units(
     for (e, s, body, h, owner) in &soldiers {
         let c = body.aabb().center();
         let hurt = (h.hp / h.max).clamp(0.0, 1.0);
-        let tint = [0.30 + 0.5 * (1.0 - hurt), 0.42 * hurt + 0.1, 0.85 * hurt + 0.1, 1.0];
+        // (Archers in green with a leather cap; swordsmen in blue with a steel helmet.)
+        let tint = if s.archer {
+            [0.25 + 0.5 * (1.0 - hurt), 0.55 * hurt + 0.1, 0.25 * hurt + 0.08, 1.0]
+        } else {
+            [0.30 + 0.5 * (1.0 - hurt), 0.42 * hurt + 0.1, 0.85 * hurt + 0.1, 1.0]
+        };
         cube(&mut rq, m, c, body.half_extents * 2.0, Quat::IDENTITY, tint);
         let helmet = c + Vec3::Y * (body.half_extents.y + 0.12);
-        cube(&mut rq, m, helmet, Vec3::new(0.62, 0.25, 0.62), Quat::IDENTITY, [0.75, 0.78, 0.85, 1.0]);
+        let cap = if s.archer { [0.5, 0.33, 0.18, 1.0] } else { [0.75, 0.78, 0.85, 1.0] };
+        cube(&mut rq, m, helmet, Vec3::new(0.62, 0.25, 0.62), Quat::IDENTITY, cap);
         // (A plume on the helmet in the player's colour.)
         if multiplayer {
             let [r, g, b] = crate::players::color(owner.map_or(crate::players::PlayerId(0), |o| o.0));
             cube(&mut rq, m, helmet + Vec3::Y * 0.22, Vec3::new(0.2, 0.22, 0.5), Quat::IDENTITY, [r, g, b, 1.0]);
         }
-        let blade_len = if s.engaged { 1.1 } else { 0.8 };
-        cube(&mut rq, m, c + Vec3::new(0.45, 0.1, 0.0), Vec3::new(0.08, blade_len, 0.08), Quat::IDENTITY, [0.9, 0.9, 0.95, 1.0]);
+        if s.archer {
+            // A bow: a tall curve of wood (three pieces) with its string.
+            let wood = [0.55, 0.36, 0.18, 1.0];
+            let bow = c + Vec3::new(0.48, 0.15, 0.0);
+            cube(&mut rq, m, bow, Vec3::new(0.08, 0.7, 0.08), Quat::IDENTITY, wood);
+            cube(&mut rq, m, bow + Vec3::new(-0.08, 0.4, 0.0), Vec3::new(0.08, 0.25, 0.08), Quat::IDENTITY, wood);
+            cube(&mut rq, m, bow + Vec3::new(-0.08, -0.4, 0.0), Vec3::new(0.08, 0.25, 0.08), Quat::IDENTITY, wood);
+            cube(&mut rq, m, bow + Vec3::new(-0.16, 0.0, 0.0), Vec3::new(0.02, 1.0, 0.02), Quat::IDENTITY, [0.9, 0.88, 0.8, 1.0]);
+            // A quiver on its back.
+            cube(&mut rq, m, c + Vec3::new(-0.2, 0.25, 0.38), Vec3::new(0.22, 0.5, 0.16), Quat::IDENTITY, [0.45, 0.28, 0.14, 1.0]);
+        } else {
+            let blade_len = if s.engaged { 1.1 } else { 0.8 };
+            cube(&mut rq, m, c + Vec3::new(0.45, 0.1, 0.0), Vec3::new(0.08, blade_len, 0.08), Quat::IDENTITY, [0.9, 0.9, 0.95, 1.0]);
+        }
         if controls.selection.contains(&e) {
             let ring = c - Vec3::Y * (body.half_extents.y - 0.03);
             cube(&mut rq, m, ring, Vec3::new(1.2, 0.06, 1.2), Quat::IDENTITY, [0.4, 1.0, 0.4, 1.0]);

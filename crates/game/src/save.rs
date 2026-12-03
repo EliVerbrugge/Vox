@@ -75,7 +75,13 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 /// Upgrades, oldest first: each one turns any older file into the format of its version.
 /// Never edit or remove an entry once released; add a new one instead.
 pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
-    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0)];
+    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0), ((0, 14, 0), migrate_to_0_14_0)];
+
+/// 0.14.0: archers (soldiers with `archer` set; older builds would load them as swordsmen).
+/// Older games had none: nothing to change.
+fn migrate_to_0_14_0(_save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    Ok(())
+}
 
 /// 0.13.0: worlds up to 64 chunks across (bigger matches get bigger maps; older builds would
 /// clamp the size and make a different world). Older games' sizes are within the old limit:
@@ -439,7 +445,7 @@ struct SavedUnit {
     /// Soldiers: the spot they defend.
     #[serde(default)]
     guard: Option<F3>,
-    /// Enemies: an archer (ranged).
+    /// Enemies and soldiers: an archer (ranged; soldiers from 0.14.0).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     archer: bool,
     /// Enemies: a brute (0.10.0; older games had none).
@@ -575,7 +581,7 @@ pub fn save(world: &mut World) -> SaveGame {
         save.workers.push(SavedUnit { carrying: w.carrying.map(|(r, n)| (r.0, n)), sheltered: w.sheltered, ..unit(id, body, h, o) });
     }
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Soldier, Option<&Owner>)>();
-    save.soldiers = q.iter(world).map(|(id, body, h, s, o)| SavedUnit { guard: s.guard.map(f3), ..unit(id, body, h, o) }).collect();
+    save.soldiers = q.iter(world).map(|(id, body, h, s, o)| SavedUnit { guard: s.guard.map(f3), archer: s.archer, ..unit(id, body, h, o) }).collect();
     // (An enemy's `owner` is whose wave it came in.)
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Enemy, Option<&crate::enemy::WaveOf>)>();
     {
@@ -822,7 +828,7 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
         world.spawn((w, NetId(u.id), Owner(PlayerId(u.owner)), Friendly, Selectable, CharacterBody::new(pos, WORKER_HALF), Position(pos), health));
     }
     for u in &save.soldiers {
-        crate::military::spawn_soldier(world, PlayerId(u.owner), NetId(u.id), v3(u.pos), u.hp);
+        crate::military::spawn_unit(world, PlayerId(u.owner), NetId(u.id), v3(u.pos), u.hp, u.archer);
         if let Some(post) = u.guard {
             let mut q = world.query::<(&NetId, &mut Soldier)>();
             if let Some((_, mut s)) = q.iter_mut(world).find(|(id, _)| id.0 == u.id) {

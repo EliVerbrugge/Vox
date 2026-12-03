@@ -525,3 +525,50 @@ fn soldiers_break_through_a_rival_wall_to_its_keep() {
     let hp = keeps(&app)[0].hp;
     assert!(hp < k0.max_hp, "through the wall and at the keep: {hp} / {}", k0.max_hp);
 }
+
+/// Archers: recruited with wood and food, they shoot a rival's keep from range (without
+/// walking up to its wall), and a save keeps them archers.
+#[test]
+fn archers_shoot_from_range_and_stay_archers_in_a_save() {
+    let mut app = vs_game::build_app_with(&GameConfig { players: 2, world: WorldSettings::for_players(2), creative: true, mode: vs_game::maps::MatchMode::LastKeepStanding, ..Default::default() });
+    run(&mut app, 0.5);
+    for r in [WOOD, vs_game::resources::FOOD] {
+        vs_game::storage::add_to_keep_of(&mut app.world, PlayerId(1), r, 400);
+    }
+    for _ in 0..3 {
+        send_as(&mut app, 1, PlayerCommand::RecruitArcher { at: None });
+    }
+    run(&mut app, 5.0);
+    let archers = |app: &mut App| {
+        let mut q = app.world.query::<(&NetId, &vs_game::military::Soldier, &mut vs_physics::CharacterBody, &Owner)>();
+        q.iter_mut(&mut app.world).filter(|(_, s, _, o)| o.0 == PlayerId(1) && s.archer).map(|(n, ..)| *n).collect::<Vec<_>>()
+    };
+    let ids = archers(&mut app);
+    assert_eq!(ids.len(), 3, "three archers recruited");
+    let k0 = keeps(&app)[0].clone();
+    // Ten blocks out from the keep's wall, ordered to stay there.
+    let spot = IVec2::new(k0.base.x + k0.half + 10, k0.base.z);
+    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(spot).unwrap().as_vec3() + vs_core::glam::Vec3::new(0.5, 0.05, 0.5);
+    {
+        let mut q = app.world.query::<(&vs_game::military::Soldier, &mut vs_physics::CharacterBody, &Owner)>();
+        for (s, mut b, o) in q.iter_mut(&mut app.world) {
+            if o.0 == PlayerId(1) && s.archer {
+                b.position = ground;
+            }
+        }
+    }
+    run(&mut app, 20.0);
+    let hp = keeps(&app)[0].hp;
+    assert!(hp < k0.max_hp, "arrows hit the keep: {hp} / {}", k0.max_hp);
+    let mut q = app.world.query::<(&vs_game::military::Soldier, &vs_physics::CharacterBody)>();
+    for (s, b) in q.iter(&app.world).filter(|(s, _)| s.archer) {
+        let d = k0.distance_xz(b.position);
+        assert!(d > 3.0, "shooting from range, not at the wall ({d:.1} blocks; engaged {})", s.engaged);
+    }
+    // Saved and loaded: still archers, with an archer's health.
+    let json = vs_game::save::to_json(&mut app.world);
+    let mut back = vs_game::save::load_json(&json).expect("loads");
+    let mut q = back.world.query::<(&vs_game::military::Soldier, &vs_combat::Health)>();
+    let loaded: Vec<f32> = q.iter(&back.world).filter(|(s, _)| s.archer).map(|(_, h)| h.max).collect();
+    assert_eq!(loaded, vec![vs_game::military::ARCHER_HP; 3]);
+}

@@ -938,6 +938,11 @@ pub fn tool_input(
                 queue.push(PlayerCommand::RecruitAt { building: id });
             }
         }
+        if input.key_pressed(Key::Ui(crate::hud::UI_CENTER_ARCHER)) {
+            for _ in 0..batch {
+                queue.push(PlayerCommand::RecruitArcher { at: Some(id) });
+            }
+        }
         if b.kind == BuildingKind::Workshop {
             for (i, &upgrade) in crate::workshop::Upgrade::ALL.iter().enumerate() {
                 if input.key_pressed(Key::Ui(crate::hud::UI_UPGRADE + i as u8)) {
@@ -1010,6 +1015,11 @@ pub fn tool_input(
     if input.key_pressed(Key::Char('Y')) || input.key_pressed(Key::Ui(crate::hud::UI_RECRUIT_SOLDIER)) {
         for _ in 0..batch {
             queue.push(PlayerCommand::RecruitSoldier);
+        }
+    }
+    if input.key_pressed(Key::Char('U')) || input.key_pressed(Key::Ui(crate::hud::UI_RECRUIT_ARCHER)) {
+        for _ in 0..batch {
+            queue.push(PlayerCommand::RecruitArcher { at: None });
         }
     }
     if input.key_pressed(Key::Char('R')) {

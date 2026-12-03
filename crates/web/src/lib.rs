@@ -845,7 +845,7 @@ impl State {
             Some(radial::Action::Pick(i)) => {
                 self.app.world.resource_mut::<Input>().tap_key(Key::Ui(i));
                 // Training and recruiting keep the menu open for more (until a click elsewhere).
-                if i != vs_game::hud::UI_TRAIN_WORKER && i != vs_game::hud::UI_RECRUIT_SOLDIER {
+                if ![vs_game::hud::UI_TRAIN_WORKER, vs_game::hud::UI_RECRUIT_SOLDIER, vs_game::hud::UI_RECRUIT_ARCHER].contains(&i) {
                     self.close_radial();
                 }
             }

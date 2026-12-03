@@ -98,6 +98,7 @@ pub struct OrderView {
 /// `Key::Ui` codes for menu actions that aren't tools (tools use their index).
 pub const UI_TRAIN_WORKER: u8 = 200;
 pub const UI_RECRUIT_SOLDIER: u8 = 201;
+pub const UI_RECRUIT_ARCHER: u8 = 204;
 /// Selected-building card buttons.
 pub const UI_BUILDING_MOVE: u8 = 210;
 pub const UI_BUILDING_DESTROY: u8 = 211;
@@ -122,6 +123,7 @@ pub const UI_ROUTE_GOOD: u8 = 193;
 /// Town center card: train a worker, recruit a soldier there.
 pub const UI_CENTER_TRAIN: u8 = 202;
 pub const UI_CENTER_RECRUIT: u8 = 203;
+pub const UI_CENTER_ARCHER: u8 = 205;
 pub const UI_TRADE: u8 = 240;
 /// Workshop buttons: `UI_UPGRADE + index` in [`crate::workshop::Upgrade::ALL`].
 pub const UI_UPGRADE: u8 = 250;
@@ -652,6 +654,16 @@ fn update_hud(
         detail: if pop.has_room() { format!("{} · Y · Shift: 5", cost_text(&rc)) } else { "No room: build houses".to_string() },
         available: stock.0.can_afford(&rc) && pop.has_room(),
     });
+    let ac = crate::military::archer_cost();
+    h.tools.push(ToolView {
+        index: UI_RECRUIT_ARCHER,
+        hotkey: None,
+        icon: "🏹",
+        name: "Recruit archer",
+        group: "Units",
+        detail: if pop.has_room() { format!("{} · U · Shift: 5 · shoots from range, frail up close", cost_text(&ac)) } else { "No room: build houses".to_string() },
+        available: stock.0.can_afford(&ac) && pop.has_room(),
+    });
     h.pending = controls.pending.as_ref().map(|o| PendingView {
         text: o.summary.clone(),
         allowed: o.allowed,
@@ -734,6 +746,13 @@ fn center_buttons(stock: &Stockpile, room: bool) -> Vec<CardButton> {
     vec![
         CardButton { code: UI_CENTER_TRAIN, label: format!("👷 Train worker ({})", cost_text(&tc)), title: format!("A worker steps out of the doorway{why}"), style: "half", available: room && stock.0.can_afford(&tc) },
         CardButton { code: UI_CENTER_RECRUIT, label: format!("🗡️ Recruit soldier ({})", cost_text(&rc)), title: format!("A soldier steps out of the doorway{why}"), style: "half", available: room && stock.0.can_afford(&rc) },
+        CardButton {
+            code: UI_CENTER_ARCHER,
+            label: format!("🏹 Recruit archer ({})", cost_text(&crate::military::archer_cost())),
+            title: format!("An archer steps out of the doorway{why}"),
+            style: "half",
+            available: room && stock.0.can_afford(&crate::military::archer_cost()),
+        },
     ]
 }
 

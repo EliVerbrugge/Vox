@@ -16,7 +16,7 @@ use crate::enemy::Enemy;
 use crate::keep::Keep;
 use crate::players::{Owner, PerPlayer, PlayerId};
 use crate::nav::Navigation;
-use crate::resources::{FOOD, IRON};
+use crate::resources::{FOOD, IRON, WOOD};
 use crate::stats::GameStats;
 use crate::world::Blocks;
 
@@ -40,6 +40,10 @@ pub struct Soldier {
     last_hp: f32,
     /// Enemy being fought, if any (for presentation).
     pub engaged: bool,
+    /// An archer: shoots from range (and is drawn with a bow) rather than closing in with a
+    /// sword. Archers leave walls and buildings to the swordsmen.
+    #[serde(default)]
+    pub archer: bool,
     /// Defending this spot: fight anything within [`DEFEND_RADIUS`] of it, then return.
     pub guard: Option<Vec3>,
     /// Marching somewhere too far to plan in one go: the destination column. Each time the path
@@ -108,6 +112,19 @@ pub fn recruit_cost() -> Cost {
     Cost::of(&[(IRON, 3), (FOOD, 15)])
 }
 
+/// An archer: a bow is wood, not iron.
+pub fn archer_cost() -> Cost {
+    Cost::of(&[(WOOD, 8), (FOOD, 15)])
+}
+
+pub const ARCHER_HP: f32 = 15.0;
+/// How far an archer shoots (blocks), and needs a clear line to its target.
+pub const ARCHER_RANGE: f32 = 13.0;
+const ARROW_DAMAGE: f32 = 2.0;
+const ARCHER_INTERVAL: f32 = 1.1;
+/// An arrow does this much of a sword blow's damage to a keep.
+const ARROW_KEEP_FACTOR: f32 = 0.4;
+
 pub struct MilitaryPlugin;
 
 impl Plugin for MilitaryPlugin {
@@ -148,6 +165,37 @@ pub fn spawn_recruit_at(world: &mut World, player: PlayerId, center: vs_core::Ne
     world.resource_mut::<PerPlayer<GameStats>>()[player].soldiers_recruited += 1;
 }
 
+/// Command handler: recruit an archer at the keep, or at the town center `at`.
+pub fn recruit_archer(world: &mut World, player: PlayerId, at: Option<vs_core::NetId>) {
+    if !crate::population::of(world, player).has_room() {
+        return;
+    }
+    let site = match at {
+        Some(center) => crate::buildings::town_center_site(world, center),
+        None => Some(crate::storage::keep_site(world, player)),
+    };
+    let Some((site, radius)) = site else { return };
+    crate::storage::request(world, player, &archer_cost(), site, radius, crate::storage::DemandAction::RecruitArcher(at.map_or(0, |c| c.0)));
+}
+
+/// An archer's goods have arrived: it steps out of the keep (`center` 0) or that town center.
+pub fn spawn_archer(world: &mut World, player: PlayerId, center: u32) {
+    let pos = match (center != 0).then(|| crate::buildings::town_center_door(world, vs_core::NetId(center))).flatten() {
+        Some(near) => near,
+        None => {
+            let keep = world.resource::<PerPlayer<Keep>>()[player].clone();
+            let a = (world.resource::<Time>().tick % 360) as f32 * 0.53 + 1.0;
+            keep.spawn_point(a)
+        }
+    };
+    let ground = world.resource::<Navigation>().ground(pos.x, pos.z).unwrap_or(pos.y as i32) as f32;
+    let pos = Vec3::new(pos.x, ground + 0.05, pos.z);
+    let id = world.resource_mut::<vs_core::NetIds>().allocate();
+    spawn_unit(world, player, id, pos, ARCHER_HP, true);
+    world.resource_mut::<Effects>().poof(pos + Vec3::Y * 0.8, [0.75, 0.9, 0.7, 1.0]);
+    world.resource_mut::<PerPlayer<GameStats>>()[player].soldiers_recruited += 1;
+}
+
 /// A recruit's goods have arrived: the soldier steps out of the keep.
 pub fn spawn_recruit(world: &mut World, player: PlayerId) {
     let keep = world.resource::<PerPlayer<Keep>>()[player].clone();
@@ -164,10 +212,16 @@ pub fn spawn_recruit(world: &mut World, player: PlayerId) {
 
 /// A soldier standing at `pos` (recruited, or restored from a save game).
 pub(crate) fn spawn_soldier(world: &mut World, owner: PlayerId, id: vs_core::NetId, pos: Vec3, hp: f32) {
-    let mut health = Health::new(SOLDIER_HP);
-    health.hp = hp.min(SOLDIER_HP);
+    spawn_unit(world, owner, id, pos, hp, false);
+}
+
+/// A swordsman or (`archer`) an archer standing at `pos`.
+pub(crate) fn spawn_unit(world: &mut World, owner: PlayerId, id: vs_core::NetId, pos: Vec3, hp: f32, archer: bool) {
+    let max = if archer { ARCHER_HP } else { SOLDIER_HP };
+    let mut health = Health::new(max);
+    health.hp = hp.min(max);
     world.spawn((
-        Soldier { last_hp: health.hp, ..Default::default() },
+        Soldier { last_hp: health.hp, archer, ..Default::default() },
         id,
         Owner(owner),
         Friendly,
@@ -255,6 +309,7 @@ fn soldier_ai(
     pillars: Query<(&crate::turrets::TurretMount, &vs_core::NetId, Option<&vs_combat::Team>)>,
     buildings: Query<(&crate::buildings::Building, &vs_core::NetId, &Owner)>,
     nav: Res<Navigation>,
+    mut fx: ResMut<Effects>,
     mut scratch: Local<Vec<Aabb>>,
 ) {
     let _profile = vs_core::profile::scope("soldier_ai");
@@ -287,6 +342,7 @@ fn soldier_ai(
     let crowd: std::collections::BTreeMap<u64, Vec3> = set.p0().iter().map(|(.., b, _, _, id, _)| (id.0 as u64, b.position)).collect();
     for (me, mut s, mut body, mut position, mut health, my_id, my_team) in set.p0().iter_mut() {
         let my_team = my_team.copied();
+        let archer = s.archer;
         s.calm = if health.hp < s.last_hp { 0.0 } else { s.calm + dt };
         if s.calm > HEAL_DELAY {
             health.hp = (health.hp + HEAL_RATE * dt).min(health.max);
@@ -320,7 +376,8 @@ fn soldier_ai(
             .iter()
             .filter(|(_, team, fallen)| !fallen && rival(Some(*team)))
             .map(|(p, ..)| (*p, keeps[*p].distance_xz(center), keeps[*p].center()))
-            .filter(|(_, d, at)| *d < AGGRO_RANGE && near(*at) || *d < KEEP_REACH)
+            // (Archers: whenever it's in bowshot.)
+            .filter(|(_, d, at)| *d < AGGRO_RANGE && near(*at) || *d < KEEP_REACH || archer && *d < ARCHER_RANGE - 2.0)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(p, d, at)| (d, Aim::Keep(p, at)));
         // A rival's building: its nearest block within reach of the ground it stands on (low
@@ -342,14 +399,41 @@ fn soldier_ai(
             (Some(k), Some(b)) => Some(if b.0 < k.0 { b.1 } else { k.1 }),
             (k, b) => k.or(b).map(|x| x.1),
         };
-        let aim = unit.or_else(pillar).or(structure);
+        // (Archers leave pillars, walls and buildings to the swordsmen: arrows don't break blocks.)
+        let aim = if s.archer { unit.or(structure.filter(|a| matches!(a, Aim::Keep(..)))) } else { unit.or_else(pillar).or(structure) };
 
         let here = body.position;
         let mut wish = Vec2::ZERO;
         s.engaged = aim.is_some();
         let ready = s.attack_cooldown <= 0.0;
         let mut struck = false;
+        // An archer shoots from where it stands at anything in range it can see.
+        let eye = center + Vec3::Y * 0.5;
+        let in_sight = |at: Vec3| at.distance(eye) < ARCHER_RANGE && crate::enemy::line_clear(&world, &reg, eye, at);
         match aim {
+            Some(Aim::Unit(target, at)) if s.archer => {
+                if in_sight(at) {
+                    if ready {
+                        let id = foes.iter().find(|f| f.entity == target).map_or(vs_core::NetId(u32::MAX), |f| f.id);
+                        hits.push((id, *my_id, target, ARROW_DAMAGE));
+                        fx.arrow(eye, at);
+                        struck = true;
+                    }
+                } else {
+                    wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * SPEED;
+                }
+            }
+            Some(Aim::Keep(p, at)) if s.archer => {
+                if keeps[p].distance_xz(center) < ARCHER_RANGE - 2.0 {
+                    if ready {
+                        keep_hits.push((p, KEEP_DAMAGE * ARROW_KEEP_FACTOR));
+                        fx.arrow(eye, at + Vec3::Y * 2.0);
+                        struck = true;
+                    }
+                } else {
+                    wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * SPEED;
+                }
+            }
             Some(Aim::Unit(target, at)) => {
                 if at.distance(center) < MELEE_RANGE {
                     if ready {
@@ -426,7 +510,7 @@ fn soldier_ai(
             }
         }
         if struck {
-            s.attack_cooldown = ATTACK_INTERVAL;
+            s.attack_cooldown = if s.archer { ARCHER_INTERVAL } else { ATTACK_INTERVAL };
         }
 
         // Standing still: don't stand on top of another soldier.
@@ -460,7 +544,7 @@ fn soldier_ai(
         // Held up on the way (to a march's end, or a foe behind it) by a wall a player built
         // nearer a rival's keep than its own side's: break through it (the block ahead, or the
         // one above it to climb over).
-        if versus && s.stuck > BREACH_AFTER && s.attack_cooldown <= 0.0 {
+        if versus && !s.archer && s.stuck > BREACH_AFTER && s.attack_cooldown <= 0.0 {
             let dir = wish.normalize_or_zero();
             let feet = body.position.floor().as_ivec3();
             let ahead = (body.position + Vec3::new(dir.x, 0.0, dir.y) * (body.half_extents.x + 0.45)).floor().as_ivec3();

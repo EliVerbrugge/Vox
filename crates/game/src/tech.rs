@@ -44,6 +44,7 @@ pub fn tiers() -> Vec<Tier> {
                 for (icon, name, cost, what) in [
                     ("👷", "Workers", crate::workers::train_cost(), "Trained at the keep; gather, haul, dig and build"),
                     ("🗡️", "Soldiers", crate::military::recruit_cost(), "Recruited at the keep; fight, or defend a spot"),
+                    ("🏹", "Archers", crate::military::archer_cost(), "Recruited at the keep; shoot from range, frail up close"),
                 ] {
                     unlocks.push(Unlock { icon, name: name.to_string(), detail: format!("{} · {what}", cost_text(&cost)), group: "Units" });
                 }

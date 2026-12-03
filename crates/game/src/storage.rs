@@ -143,6 +143,8 @@ pub enum DemandAction {
     RecruitAt(u32),
     /// The dynamite charge with this id can be armed.
     ArmCharge(u32),
+    /// An archer, at the keep (0) or the town center with this id.
+    RecruitArcher(u32),
 }
 
 impl DemandAction {
@@ -161,6 +163,7 @@ impl DemandAction {
             DemandAction::TrainAt(_) => "Train worker",
             DemandAction::RecruitAt(_) => "Recruit soldier",
             DemandAction::ArmCharge(_) => "Dynamite",
+            DemandAction::RecruitArcher(_) => "Recruit archer",
         }
     }
 }
@@ -271,7 +274,7 @@ pub fn request_in(world: &mut World, player: PlayerId, cost: &Cost, site: IVec3,
     }
     let mut needs = Stock::default();
     needs.add_cost(cost);
-    let at_keep = matches!(action, DemandAction::TrainWorker | DemandAction::RecruitSoldier | DemandAction::UpgradeKeep);
+    let at_keep = matches!(action, DemandAction::TrainWorker | DemandAction::RecruitSoldier | DemandAction::UpgradeKeep | DemandAction::RecruitArcher(0));
     if at_keep {
         // Goods already in the keep don't need carrying.
         let mut q = world.query_filtered::<(&mut Store, &Owner), With<crate::keep::KeepBuilding>>();
@@ -366,6 +369,7 @@ fn fulfil_demands(world: &mut World) {
             DemandAction::UpgradeBuilding(id) => crate::buildings::upgrade_supplied(world, NetId(id), d.group),
             DemandAction::TrainAt(id) => crate::workers::spawn_trained_at(world, p, NetId(id)),
             DemandAction::RecruitAt(id) => crate::military::spawn_recruit_at(world, p, NetId(id)),
+            DemandAction::RecruitArcher(center) => crate::military::spawn_archer(world, p, center),
         }
     }
 }
