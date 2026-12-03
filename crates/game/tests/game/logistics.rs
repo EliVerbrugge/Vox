@@ -139,3 +139,59 @@ fn rows_of_pallets_are_one_order() {
     let mut q = app.world.query::<&Building>();
     assert!(q.iter(&app.world).all(|b| b.complete));
 }
+
+/// A queue of workers to train, the food out on a pallet: it's carried to the keep for the one
+/// highest in the panel first (the newest goes on top), a recruit at a time, not a share each.
+#[test]
+fn food_for_a_queue_of_recruits_fills_the_top_one_first() {
+    let mut app = vs_game::build_app();
+    hold_off_waves_here(&mut app);
+    run(&mut app, 0.5);
+    send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Pallet, column: IVec2::new(14, 0) });
+    for _ in 0..60 {
+        run(&mut app, 1.0);
+        if pallets(&mut app).len() == 1 {
+            break;
+        }
+    }
+    assert_eq!(pallets(&mut app).len(), 1, "pallet built");
+    // All the food onto the pallet, none left in the keep.
+    {
+        let mut q = app.world.query::<(&mut Store, Option<&KeepBuilding>)>();
+        let mut food = 0;
+        for (mut s, keep) in q.iter_mut(&mut app.world) {
+            if keep.is_some() {
+                food += s.items.get(FOOD);
+                s.take(FOOD, u32::MAX);
+            }
+        }
+        for (mut s, keep) in q.iter_mut(&mut app.world) {
+            if keep.is_none() {
+                s.put(FOOD, food + 40);
+            }
+        }
+    }
+    for _ in 0..3 {
+        send(&mut app, PlayerCommand::TrainWorker);
+    }
+    run(&mut app, 0.5);
+    let partly = |app: &mut App| {
+        let mut q = app.world.query::<&vs_game::storage::Demand>();
+        q.iter(&app.world).filter(|d| d.needs.get(FOOD) > 0 && d.needs.get(FOOD) < d.total.get(FOOD)).count()
+    };
+    let workers0 = count::<vs_game::workers::Worker>(&mut app);
+    for _ in 0..120 {
+        run(&mut app, 0.5);
+        assert!(partly(&mut app) <= 1, "one recruit filled at a time");
+        if count::<vs_game::workers::Worker>(&mut app) == workers0 + 3 {
+            return;
+        }
+    }
+    panic!("all three trained");
+}
+
+fn hold_off_waves_here(app: &mut App) {
+    for (_, w) in app.world.resource_mut::<vs_game::players::PerPlayer<vs_game::enemy::Waves>>().iter_mut() {
+        w.phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
+    }
+}

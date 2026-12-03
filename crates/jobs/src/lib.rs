@@ -156,6 +156,15 @@ impl<T> JobBoard<T> {
         }
     }
 
+    /// Change what a job is for and which group it's in (whoever holds it keeps it).
+    pub fn reassign(&mut self, id: JobId, data: T, group: u32) {
+        if let Some(j) = self.jobs.get_mut(&id) {
+            j.data = data;
+            j.group = group;
+            self.revision += 1;
+        }
+    }
+
     /// Release every job held by `agent` (e.g. it died).
     pub fn release_all(&mut self, agent: AgentId) {
         for j in self.jobs.values_mut() {

@@ -1936,6 +1936,38 @@ pub(crate) fn worker_ai(
                             let carried = w.carrying.filter(|c| c.0 == r).map_or(0, |c| c.1);
                             let group = jobs.board.get(id).map_or(0, |j| j.group);
                             jobs.board.complete(id);
+                            // The goods go to whichever demand at this site that still needs them is
+                            // highest in the panel (a queue of recruits at the keep is filled from the
+                            // top, one at a time, not a share each); one of its deliveries still to
+                            // come is handed to the demand this trip was for, so each still gets all
+                            // it needs.
+                            let list = &ctx.priorities[player].list;
+                            let rank = |g: u32| list.iter().position(|o| o.id == g).unwrap_or(usize::MAX);
+                            let here = ctx.demands.iter().find(|(_, i)| **i == demand).map(|(d, _)| (d.site, d.radius, d.group));
+                            let first = here.and_then(|(site, radius, _)| {
+                                ctx.demands
+                                    .iter()
+                                    .filter(|(d, _)| d.site == site && d.radius == radius && d.needs.get(r) > 0)
+                                    .min_by_key(|(d, i)| (rank(d.group), i.0))
+                                    .map(|(d, i)| (*i, d.group))
+                            });
+                            let swap = first.and_then(|(top, _)| {
+                                jobs.board.iter().find(|(_, j)| matches!(j.data, WorkJob::Supply(d, jr, _) if d == top && jr == r)).map(|(i, j)| (i, j.data))
+                            });
+                            if let (Some((top, top_group)), Some((.., own_group)), Some(swap)) = (first, here, swap)
+                                && top != demand
+                                && top_group != 0
+                            {
+                                let (sid, WorkJob::Supply(_, _, m)) = swap else { unreachable!() };
+                                jobs.board.reassign(sid, WorkJob::Supply(demand, r, m), own_group);
+                                if let Some((mut d, _)) = ctx.demands.iter_mut().find(|(_, i)| **i == top) {
+                                    let given = d.needs.take(r, carried);
+                                    let left = carried - given;
+                                    w.carrying = (left > 0).then_some((r, left));
+                                }
+                                w.task = Task::Idle;
+                                continue;
+                            }
                             if let Some((mut d, _)) = ctx.demands.iter_mut().find(|(_, i)| **i == demand) {
                                 let given = d.needs.take(r, carried);
                                 let left = carried - given;
