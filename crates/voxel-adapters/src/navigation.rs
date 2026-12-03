@@ -4,6 +4,10 @@
 //! cells above. A column can hold several (ground, wall top, bridge, stairs), so units can walk
 //! on walls and under overhangs. Edges connect surfaces in neighbouring columns when a unit can
 //! step up one block (needs headroom to jump) or drop down safely.
+//!
+//! Ladders: every climbable cell that isn't on solid ground is a node too (a *rung*), joined to
+//! the rungs above and below it in its column, and to ledges next door at its height or one up
+//! (stepping off, or on). Rungs aren't ground: [`VoxelNavGraph::top`] skips them.
 
 use vs_core::glam::{IVec2, IVec3, UVec2, Vec3};
 use vs_nav::{NavGraph, NodeId, Splice};
@@ -16,15 +20,16 @@ pub struct Surface {
     /// Free cells above `y`, including `y` itself (capped).
     pub headroom: u8,
     pub water: bool,
-    /// Climbable cells (a ladder) going up from `y`: a unit can climb from here onto a surface
-    /// next door up to this much higher.
-    pub climb: u8,
+    /// The cell at `y` is climbable (a ladder): from here a unit can climb to the rung above.
+    pub ladder: bool,
+    /// On a ladder, not standing on anything (see the module docs).
+    pub rung: bool,
 }
 
 /// Extra cost per block of wall that must be dug through.
 pub const DIG_COST_PER_BLOCK: f32 = 12.0;
-/// Extra cost per block climbed up or down a ladder.
-pub const CLIMB_COST: f32 = 0.5;
+/// Cost per block climbed up or down a ladder (walking a block costs 1).
+pub const CLIMB_COST: f32 = 1.5;
 /// Cost multiplier for wading through water.
 pub const WATER_COST: f32 = 4.0;
 /// Units need this many free cells to stand.
@@ -342,11 +347,10 @@ impl VoxelNavGraph {
         r.clone().rev().find(|&n| self.nodes[n as usize].y <= fy).or_else(|| r.clone().next())
     }
 
-    /// Topmost surface of a world column.
+    /// Topmost surface of a world column (ground, not a ladder's rungs).
     pub fn top(&self, column: IVec2) -> Option<NodeId> {
         let i = self.col_index(column - self.origin)?;
-        let r = self.column_nodes(i);
-        (!r.is_empty()).then(|| r.end - 1)
+        self.column_nodes(i).rev().find(|&n| !self.nodes[n as usize].rung)
     }
 
     /// Standing height of the topmost surface (what you see from above).
@@ -389,7 +393,7 @@ impl VoxelNavGraph {
 }
 
 /// An empty node slot (room for a column to gain surfaces without moving anyone's ids).
-const EMPTY: Surface = Surface { y: i32::MIN, headroom: 0, water: false, climb: 0 };
+const EMPTY: Surface = Surface { y: i32::MIN, headroom: 0, water: false, ladder: false, rung: false };
 /// Empty slots each column starts with, and gets when it outgrows its slots.
 const SPARE_SLOTS: u32 = 1;
 const GROW_SLOTS: u32 = 2;
@@ -411,15 +415,18 @@ struct ColumnBits {
 fn surfaces_from_bits(solid: u128, liquid: u128, climb: u128, (min_y, max_y): (i32, i32), out: &mut Vec<Surface>) {
     let top = (max_y - min_y) as u32; // surfaces stand in cells 1..=top
     let range = if top >= 127 { u128::MAX << 1 } else { ((1u128 << (top + 1)) - 1) & !1 };
-    // Free cells with solid ground just below, bottom first.
-    let mut tops = (solid << 1) & !solid & range;
-    while tops != 0 {
-        let i = tops.trailing_zeros();
-        tops &= tops - 1;
+    // Free cells with solid ground just below, and rungs (climbable, nothing solid below),
+    // bottom first.
+    let ground = (solid << 1) & !solid & range;
+    let rungs = climb & !solid & !(solid << 1) & range;
+    let mut cells = ground | rungs;
+    while cells != 0 {
+        let i = cells.trailing_zeros();
+        cells &= cells - 1;
         let free = (solid >> i).trailing_zeros().min(HEADROOM_CAP as u32) as u8;
         if free >= STAND_HEADROOM {
-            let climb = (climb >> i).trailing_ones().min(HEADROOM_CAP as u32) as u8;
-            out.push(Surface { y: min_y + i as i32, headroom: free, water: liquid & (1u128 << i) != 0, climb });
+            let bit = 1u128 << i;
+            out.push(Surface { y: min_y + i as i32, headroom: free, water: liquid & bit != 0, ladder: climb & bit != 0, rung: ground & bit == 0 });
         }
     }
 }
@@ -436,8 +443,10 @@ fn scan_column(
     world.column(x, z, min_y, max_y + HEADROOM_CAP as i32, scratch);
     let solid = |i: usize| scratch.get(i).is_some_and(|&b| reg.is_solid(b) && !passable.contains(&b));
     let mut out = Vec::new();
+    let climbable = |i: usize| scratch.get(i).is_some_and(|&b| reg.is_climbable(b));
     for i in 1..=(max_y - min_y) as usize {
-        if !solid(i - 1) || solid(i) {
+        let rung = !solid(i - 1) && climbable(i);
+        if solid(i) || !(solid(i - 1) || rung) {
             continue;
         }
         let mut free = 0u8;
@@ -446,11 +455,7 @@ fn scan_column(
         }
         if free >= STAND_HEADROOM {
             let water = scratch.get(i).is_some_and(|&b| reg.is_liquid(b));
-            let mut climb = 0u8;
-            while climb < HEADROOM_CAP && scratch.get(i + climb as usize).is_some_and(|&b| reg.is_climbable(b)) {
-                climb += 1;
-            }
-            out.push(Surface { y: min_y + i as i32, headroom: free, water, climb });
+            out.push(Surface { y: min_y + i as i32, headroom: free, water, ladder: climbable(i), rung });
         }
     }
     out
@@ -493,16 +498,20 @@ impl NavView<'_> {
         let mut walked = false;
         for m in g.column_nodes(ni) {
             let to = g.nodes[m as usize];
-            // Ladders (straight across only): up from a ladder's foot onto the surface next
-            // door it reaches, and down again.
-            if !diagonal && to.headroom >= STAND_HEADROOM && !(self.dry && to.water && !from.water) {
-                let up = to.y > from.y + 1 && from.climb > 0 && from.y + from.climb as i32 >= to.y;
-                let down = to.y + 1 < from.y && to.climb > 0 && to.y + to.climb as i32 >= from.y;
-                if up || down {
+            // On or off a ladder (straight across only): from a rung onto a ledge level with it
+            // or one up, and back; from rung to rung on the level.
+            if from.rung || to.rung {
+                let dy = to.y - from.y;
+                let ok = match (from.rung, to.rung) {
+                    (true, false) => dy == 0 || dy == 1,
+                    (false, true) => dy == 0 || dy == -1,
+                    _ => dy == 0,
+                };
+                if ok && !diagonal && to.headroom >= STAND_HEADROOM && !(self.dry && to.water && !from.water) {
                     walked = true;
-                    out.push((m, len + CLIMB_COST * (to.y - from.y).unsigned_abs() as f32));
-                    continue;
+                    out.push((m, len + 0.25 * dy.unsigned_abs() as f32));
                 }
+                continue;
             }
             if !g.walk_edge(from, to, self.max_drop) || (self.dry && to.water && !from.water) {
                 continue;
@@ -517,12 +526,32 @@ impl NavView<'_> {
             }
             out.push((m, cost));
         }
-        // Diggers can tunnel through a wall: aim at the surface on top of the obstacle.
-        if self.dig && !walked && !diagonal
-            && let Some(m) = g.column_nodes(ni).find(|&m| g.nodes[m as usize].y > from.y + 1)
+        // Diggers can tunnel through a wall: aim at the surface on top of the obstacle. (Not
+        // from or onto a ladder: they climb it.)
+        if self.dig && !walked && !diagonal && !from.rung
+            && let Some(m) = g.column_nodes(ni).find(|&m| g.nodes[m as usize].y > from.y + 1 && !g.nodes[m as usize].rung)
         {
             let rise = g.nodes[m as usize].y - from.y;
             out.push((m, len + DIG_COST_PER_BLOCK * (rise - 1) as f32));
+        }
+    }
+}
+
+impl NavView<'_> {
+    /// Up and down a ladder: from a climbable cell to the rung just above, and from a rung to
+    /// whatever is just below it in the column (another rung, or the ladder's foot).
+    fn ladder_edges(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>) {
+        let g = self.g;
+        let from = g.nodes[node as usize];
+        if !from.ladder && !from.rung {
+            return;
+        }
+        let i = g.node_col[node as usize] as usize;
+        for m in g.column_nodes(i) {
+            let to = g.nodes[m as usize];
+            if (from.ladder && to.rung && to.y == from.y + 1) || (from.rung && to.y == from.y - 1) {
+                out.push((m, CLIMB_COST));
+            }
         }
     }
 }
@@ -540,6 +569,7 @@ impl NavGraph for NavView<'_> {
         for d in DIRS {
             self.edges_toward(node, col, d, out);
         }
+        self.ladder_edges(node, out);
     }
 
     fn predecessors(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>) {
@@ -557,6 +587,16 @@ impl NavGraph for NavView<'_> {
                 buf.clear();
                 self.edges_toward(m, col + d, -d, &mut buf);
                 out.extend(buf.iter().filter(|(to, _)| *to == node).map(|&(_, c)| (m, c)));
+            }
+        }
+        // Up or down a ladder in its own column.
+        if let Some(i) = g.col_index(col) {
+            for m in g.column_nodes(i) {
+                if (g.nodes[m as usize].y - g.nodes[node as usize].y).abs() == 1 {
+                    buf.clear();
+                    self.ladder_edges(m, &mut buf);
+                    out.extend(buf.iter().filter(|(to, _)| *to == node).map(|&(_, c)| (m, c)));
+                }
             }
         }
     }

@@ -72,8 +72,12 @@ pub struct Blocks {
     pub pine_leaves: BlockId,
     pub birch_leaves: BlockId,
     pub autumn_leaves: BlockId,
-    /// A wooden ladder (climbable, not solid; see `ladders`).
+    /// A wooden ladder (climbable, not solid; see `ladders`): the first kind, leaning on
+    /// whatever solid block is beside it (only in games from before facing ladders).
     pub ladder: BlockId,
+    /// Ladders fixed to the face of the block beside them, by which way that block is
+    /// ([`crate::ladders::FACINGS`]: +x, -x, +z, -z).
+    pub ladders: [BlockId; 4],
 }
 
 impl Blocks {
@@ -83,8 +87,14 @@ impl Blocks {
     }
 
     /// Wooden blocks the player can build with (each costs a wood).
-    pub fn wood_building(&self) -> [BlockId; 8] {
-        [self.planks, self.beam, self.dark_planks, self.birch_planks, self.log_wall, self.pallet, self.lamp, self.ladder]
+    pub fn wood_building(&self) -> [BlockId; 12] {
+        let [a, b, c, d] = self.ladders;
+        [self.planks, self.beam, self.dark_planks, self.birch_planks, self.log_wall, self.pallet, self.lamp, self.ladder, a, b, c, d]
+    }
+
+    /// Any kind of ladder.
+    pub fn is_ladder(&self, b: BlockId) -> bool {
+        b == self.ladder || self.ladders.contains(&b)
     }
 
     /// Tree trunks of every kind.
@@ -405,6 +415,8 @@ impl Plugin for WorldPlugin {
             autumn_leaves: def(BlockDef { solid: false, ..BlockDef::solid("autumn leaves", [0.85, 0.46, 0.14], 1) }),
             // (Not solid, not drawn as a cube: `draw_ladders` draws rails and rungs.)
             ladder: def(BlockDef { solid: false, opaque: false, climbable: true, ..BlockDef::solid("ladder", [0.55, 0.38, 0.20], 2) }),
+            ladders: ["ladder +x", "ladder -x", "ladder +z", "ladder -z"]
+                .map(|name| def(BlockDef { solid: false, opaque: false, climbable: true, ..BlockDef::solid(name, [0.55, 0.38, 0.20], 2) })),
         };
         let palette = TerrainPalette {
             stone: blocks.stone,

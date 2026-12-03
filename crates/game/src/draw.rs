@@ -433,14 +433,21 @@ fn draw_doors(
     }
 }
 
-/// Ladders as two rails and rungs, against the wall they lean on.
-fn draw_ladders(mesh: Res<UnitMesh>, ladders: Res<crate::ladders::Ladders>, world: Res<vs_voxel::VoxelWorld>, reg: Res<vs_voxel::BlockRegistry>, mut rq: ResMut<RenderQueue>) {
+/// Ladders as two rails and rungs, against the face they're fixed to.
+fn draw_ladders(
+    mesh: Res<UnitMesh>,
+    ladders: Res<crate::ladders::Ladders>,
+    world: Res<vs_voxel::VoxelWorld>,
+    reg: Res<vs_voxel::BlockRegistry>,
+    blocks: Res<crate::world::Blocks>,
+    mut rq: ResMut<RenderQueue>,
+) {
     let m = mesh.0;
     let wood = [0.62, 0.42, 0.22, 1.0];
     for &(x, y, z) in &ladders.0 {
         let p = IVec3::new(x, y, z);
-        // The wall it leans on: a solid neighbour (straight across).
-        let Some(wall) = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z].into_iter().find(|&d| reg.is_solid(world.get(p + d))) else { continue };
+        let Some(toward) = crate::ladders::facing(&world, &reg, &blocks, p) else { continue };
+        let wall = IVec3::new(toward.x, 0, toward.y);
         let center = p.as_vec3() + Vec3::new(0.5, 0.5, 0.5) + wall.as_vec3() * 0.38;
         let across = if wall.x != 0 { Vec3::Z } else { Vec3::X };
         let thin = Vec3::new(1.0, 1.0, 1.0) - wall.abs().as_vec3() * 0.92 - across * 0.9;

@@ -133,7 +133,7 @@ impl Tool {
             Tool::Bridge => "Drag from bank to bank: a paved stone bridge with parapets, piers and arches",
             Tool::Tunnel => "Drag from land on one shore to land on the other: a passage dug deep under the water, with steps down at each end (the stone comes back)",
             Tool::Dynamite => "Click against the ground or a wall to place a charge · X sets them all off (everyone close by gets hurt, yours too)",
-            Tool::Ladder => "Click the ground beside a wall or cliff (2 to 6 high): a wooden ladder up onto it (enemies can climb it too)",
+            Tool::Ladder => "Click the side of a wall or cliff: a wooden ladder from the ground up that face, as high as it goes (enemies can climb it too)",
             Tool::Shape(s) => s.hint(),
             Tool::Deconstruct => "Drag over walls, buildings or turrets to take them down",
             Tool::Building(BuildingKind::Pallet) => "Click for one pallet, drag for a row, Shift+drag to fill an area · hold Ctrl to place without asking",
@@ -509,6 +509,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// Turn a finished drag into an order awaiting approval. `None` if it would do nothing.
+#[allow(clippy::too_many_arguments)]
 fn make_order(
     tool: Tool,
     a: IVec2,
@@ -521,6 +522,7 @@ fn make_order(
     start_y: i32,
     keep_level: u8,
     material: Material,
+    hover: Option<RayHit>,
 ) -> Option<PendingOrder> {
     if tool == Tool::Dig && !cancel {
         return dig_order(DigOrder { a, b, start_y, depth: 1, level: false }, planner);
@@ -592,13 +594,17 @@ fn make_order(
                 let cmd = PlayerCommand::BuildDoor { from: a, to: b };
                 (cmd, format!("Build doorway: {} for {} {}?", plural(n, "block", "blocks"), n as u32 * per, resources::name(r).to_lowercase()), true)
             }
-            Tool::Ladder => match crate::ladders::plan(planner.nav, planner.world, planner.reg, b) {
-                Ok(cells) => {
-                    let n = cells.len();
-                    (PlayerCommand::BuildLadder { at: b }, format!("Build a ladder: {} for {n} wood?", plural(n, "rung", "rungs")), true)
+            Tool::Ladder => {
+                let (at, toward) = hover.and_then(|h| ladder_face(h, planner.world, planner.reg)).unwrap_or((IVec3::new(b.x, start_y + 1, b.y), IVec2::ZERO));
+                let cmd = PlayerCommand::BuildLadder { at, toward };
+                match crate::ladders::plan(planner.world, planner.reg, at, toward) {
+                    Ok(cells) => {
+                        let n = cells.len();
+                        (cmd, format!("Build a ladder: {} for {n} wood?", plural(n, "rung", "rungs")), true)
+                    }
+                    Err(why) => (cmd, why.to_string(), false),
                 }
-                Err(why) => (PlayerCommand::BuildLadder { at: b }, why.to_string(), false),
-            },
+            }
             Tool::Stairs => {
                 let n = planner.stair_targets(a, b).len();
                 if n == 0 {
@@ -1172,7 +1178,7 @@ pub fn tool_input(
             // now, and keep going": no approval bubble, and the tool stays for the next one.
             let ctrl = input.key_down(Key::Ctrl);
             let placing = matches!(c.tool, Tool::Building(_));
-            c.pending = make_order(c.tool, a, b, ctrl && !placing, fill, &planner, &stock, &taken, start_y, keep.level, c.material);
+            c.pending = make_order(c.tool, a, b, ctrl && !placing, fill, &planner, &stock, &taken, start_y, keep.level, c.material, c.hover);
             // (A spot that can't be built on, or too little stock, keeps its bubble to say why.)
             if ctrl && placing && let Some(order) = c.pending.take_if(|o| o.allowed) {
                 queue.push(order.command);
@@ -1198,6 +1204,19 @@ pub fn tool_input(
             let units = c.selection.iter().filter_map(|e| workers.get(*e).ok().map(|(.., id)| *id)).collect();
             queue.push(PlayerCommand::MoveUnits { units, to: col });
         }
+    }
+}
+
+/// Where a ladder goes for a click on a block (`ladders::plan`): in front of a side face,
+/// fixed to it; on top of the ground, against the highest wall beside that spot.
+fn ladder_face(h: RayHit, world: &VoxelWorld, reg: &BlockRegistry) -> Option<(IVec3, IVec2)> {
+    if h.normal.y == 0 {
+        Some((h.voxel + h.normal, IVec2::new(-h.normal.x, -h.normal.z)))
+    } else if h.normal.y > 0 {
+        let cell = h.voxel + IVec3::Y;
+        crate::ladders::face_from_ground(world, reg, cell).map(|d| (cell, d))
+    } else {
+        None
     }
 }
 

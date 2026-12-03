@@ -195,11 +195,39 @@ fn ladders_lead_up_onto_a_wall_and_down_again() {
     }
     let g = graph(&w, &reg);
     let up = path(&g, foot, top).expect("up the ladder");
-    assert_eq!(up.len(), 2, "straight up: {up:?}");
+    assert_eq!(up.len(), 4, "foot, two rungs, the top: {up:?}");
+    assert_eq!(g.top_height(IVec2::new(5, 4)), Some(1), "rungs aren't ground");
     assert!(path(&g, top, foot).is_some(), "and down again");
     // From further out on the ground too, and on along the wall top.
     assert!(path(&g, (1, 1, 1), (6, 4, 10)).is_some());
     // A ladder too short for the wall leads nowhere.
     w.set(IVec3::new(5, 3, 4), vs_voxel::BlockId::AIR);
     assert!(path(&graph(&w, &reg), foot, top).is_none(), "two rungs short of the top: no way up");
+}
+
+/// A ladder as high as you like (here up a 14-high tower), rung by rung; units can step off
+/// onto a ledge halfway, and a rung can be stood on (a builder adding the next one).
+#[test]
+fn a_tall_ladder_goes_up_rung_by_rung_with_a_ledge_halfway() {
+    let (mut w, mut reg) = world_with_wall(false);
+    let stone = vs_voxel::BlockId(1);
+    let ladder = reg.register(BlockDef { solid: false, opaque: false, climbable: true, ..BlockDef::solid("ladder", [0.5; 3], 1) });
+    for y in 4..=14 {
+        w.set(IVec3::new(6, y, 4), stone);
+    }
+    // A pillar beside the ladder, 7 high (a ledge to step off onto).
+    for y in 1..=7 {
+        w.set(IVec3::new(5, y, 5), stone);
+    }
+    for y in 1..=14 {
+        w.set(IVec3::new(5, y, 4), ladder);
+    }
+    let g = graph(&w, &reg);
+    let up = path(&g, (5, 1, 4), (6, 15, 4)).expect("up the tower");
+    assert_eq!(up.len(), 15, "foot, 13 rungs, the top: {up:?}");
+    assert!(g.node_at(IVec2::new(5, 4), 9).is_some_and(|n| g.surface(n).rung), "rung 9 is a place to be");
+    // Off onto the pillar's top (8) from the rung beside it, and back.
+    assert!(path(&g, (5, 1, 4), (5, 8, 5)).is_some(), "the ledge, from the ladder");
+    assert!(path(&g, (5, 8, 5), (5, 1, 4)).is_some(), "the ladder, from the ledge");
+    assert!(path(&g, (6, 15, 4), (2, 1, 2)).is_some(), "and all the way down again");
 }

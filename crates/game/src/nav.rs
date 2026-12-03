@@ -374,6 +374,9 @@ pub enum Goal {
     /// Stand on a surface within `radius` columns of `column`; if `level` is set, within one
     /// block of that height (e.g. "on top of the wall", not "on the ground next to it").
     Near { column: IVec2, radius: i32, level: Option<i32> },
+    /// Where a builder can put up a ladder's rung `block`: like `ReachOver`, or on the ladder
+    /// itself, one or two rungs below.
+    Rung { block: IVec3 },
 }
 
 impl Navigation {
@@ -390,11 +393,15 @@ impl Navigation {
         let start = g.node_under(from)?;
         let (target, radius) = match goal {
             Goal::Reach { block, .. } => (IVec2::new(block.x, block.z), 1),
-            Goal::ReachOver { block } => (IVec2::new(block.x, block.z), 2),
+            Goal::ReachOver { block } | Goal::Rung { block } => (IVec2::new(block.x, block.z), 2),
             Goal::Near { column, radius, .. } => (column, radius),
         };
         let is_goal = |n: NodeId| {
             let c = g.node_column(n);
+            // (Nobody stops on a ladder, except to put up the next rung.)
+            if g.surface(n).rung && !matches!(goal, Goal::Rung { .. }) {
+                return false;
+            }
             let d = (c - target).abs().max_element();
             match goal {
                 Goal::Reach { block, beside } => {
@@ -404,7 +411,8 @@ impl Navigation {
                     let dy = g.surface(n).y - block.y;
                     d <= 1 && !(beside && d == 0) && (-3..=2).contains(&dy) && !g.surface(n).water
                 }
-                Goal::ReachOver { block } => {
+                Goal::Rung { block } if d == 0 => (-2..=-1).contains(&(g.surface(n).y - block.y)),
+                Goal::ReachOver { block } | Goal::Rung { block } => {
                     let off = c - target;
                     let dy = g.surface(n).y - block.y;
                     // Up to five blocks above the feet (builders bring ladders: a windmill's top).
@@ -628,7 +636,7 @@ fn apply_edits(world: &mut VoxelWorld, reg: &BlockRegistry, blocks: &crate::worl
         } else {
             doors.0.remove(&key);
         }
-        if b == blocks.ladder {
+        if blocks.is_ladder(b) {
             ladders.0.insert(key);
         } else {
             ladders.0.remove(&key);

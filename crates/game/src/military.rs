@@ -408,15 +408,16 @@ fn soldier_ai(
         if swimming {
             crate::water::float(&mut body, dt);
         }
-        crate::ladders::climb(&world, &reg, &mut body, s.path.first().copied());
+        let climbing = crate::ladders::climb(&world, &reg, &mut body, s.path.first().copied());
         let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
         let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
-        if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO {
+        if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO && !climbing {
             // (Out of the water a soldier hauls itself up a bank two blocks high.)
             body.velocity.y = if swimming { CLIMB_OUT_SPEED } else { JUMP_SPEED };
         }
         let moved = Vec2::new(body.position.x - here.x, body.position.z - here.z).length();
-        s.stuck = if wish != Vec2::ZERO && moved < SPEED * dt * 0.25 { s.stuck + dt } else { 0.0 };
+        // (Climbing counts as getting somewhere.)
+        s.stuck = if wish != Vec2::ZERO && moved < SPEED * dt * 0.25 && !climbing { s.stuck + dt } else { 0.0 };
         // A march that's run into something it can't get past: plan the leg again, veering.
         if s.stuck > 2.0 && s.march.is_some() {
             s.stuck = 0.0;

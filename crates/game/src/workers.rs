@@ -988,10 +988,13 @@ pub fn build_tunnel(world: &mut World, player: PlayerId, from: IVec2, to: IVec2)
     }
 }
 
-/// Command handler: a wooden ladder in column `at`, up the wall beside it.
-pub fn build_ladder(world: &mut World, player: PlayerId, at: IVec2) {
+/// Command handler: a wooden ladder in cell `at`, fixed to the block lying `toward`, from the
+/// floor up that face (`ladders::plan`). Built from the bottom up, each rung by a worker
+/// standing on the ones below.
+pub fn build_ladder(world: &mut World, player: PlayerId, at: IVec3, toward: IVec2) {
     plan_and_post(world, player, "Ladder", |_| {}, |p| {
-        crate::ladders::plan(p.nav, p.world, p.reg, at).map(|cells| cells.into_iter().map(|c| WorkJob::Build(c, p.blocks.ladder)).collect()).unwrap_or_default()
+        let block = crate::ladders::block_for(p.blocks, toward);
+        crate::ladders::plan(p.world, p.reg, at, toward).map(|cells| cells.into_iter().map(|c| WorkJob::Build(c, block)).collect()).unwrap_or_default()
     });
 }
 
@@ -1337,14 +1340,15 @@ pub(crate) fn worker_ai(
         if swimming {
             crate::water::float(&mut body, dt);
         }
-        crate::ladders::climb(&world, &reg, &mut body, w.path.first().copied());
+        let climbing = crate::ladders::climb(&world, &reg, &mut body, w.path.first().copied());
         let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
         let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
-        if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO {
+        if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO && !climbing {
             body.velocity.y = JUMP_SPEED;
         }
         let moved = Vec2::new(body.position.x - here.x, body.position.z - here.z).length();
-        w.stuck = if wish != Vec2::ZERO && moved < SPEED * dt * 0.25 { w.stuck + dt } else { 0.0 };
+        // (Climbing counts as getting somewhere.)
+        w.stuck = if wish != Vec2::ZERO && moved < SPEED * dt * 0.25 && !climbing { w.stuck + dt } else { 0.0 };
         position.0 = body.aabb().center();
         let pos = body.position;
 
@@ -1597,8 +1601,9 @@ pub(crate) fn worker_ai(
                     let (data, site) = (job.data, job.site);
                     let d = site - body.aabb().center();
                     // (Supply trips stop at the ring around the site, further out; builders reach
-                    // blueprint blocks from two columns away and higher up.)
-                    let (reach, reach_y) = if matches!(data, WorkJob::Construct(..)) { (REACH_OVER_XZ, REACH_OVER_Y) } else { (REACH_XZ, REACH_Y) };
+                    // blueprint blocks and ladder rungs from two columns away and higher up.)
+                    let over = matches!(data, WorkJob::Construct(..)) || matches!(data, WorkJob::Build(_, b) if blocks.is_ladder(b));
+                    let (reach, reach_y) = if over { (REACH_OVER_XZ, REACH_OVER_Y) } else { (REACH_XZ, REACH_Y) };
                     if !matches!(data, WorkJob::Supply(..)) && (Vec2::new(d.x, d.z).length() > reach || d.y.abs() > reach_y) {
                         abandon(w, jobs, tick);
                         continue;
@@ -1873,7 +1878,14 @@ fn job_ready(job: &WorkJob, group: u32, world: &VoxelWorld, reg: &BlockRegistry,
         WorkJob::Construct(p, _) => supported(world, reg, p),
         WorkJob::Build(p, b) => {
             let (r, n) = blocks.build_cost(b);
-            supported(world, reg, p) && stock.0.get(r) >= n && stored.get(r) >= n
+            // (A rung goes on the floor or on the rung below: ladders go up from the bottom.)
+            let held = if blocks.is_ladder(b) {
+                let below = world.get(p - IVec3::Y);
+                reg.is_solid(below) || reg.is_climbable(below)
+            } else {
+                supported(world, reg, p)
+            };
+            held && stock.0.get(r) >= n && stored.get(r) >= n
         }
         WorkJob::Supply(_, r, _) => stored.get(r) > 0,
     }
@@ -1987,8 +1999,8 @@ fn work_goal(job: &WorkJob, forest: &Forest, sites: &std::collections::BTreeMap<
     match *job {
         WorkJob::Dig(p) => Some(Goal::Reach { block: p, beside: false }),
         WorkJob::Chop(i) => Some(Goal::Reach { block: forest.trees[i].base, beside: true }),
-        // (Ladder rungs go up to five blocks above the builder, as on a windmill.)
-        WorkJob::Build(p, b) if b == blocks.ladder => Some(Goal::ReachOver { block: p }),
+        // (From the ground nearby, or standing on the rungs below.)
+        WorkJob::Build(p, b) if blocks.is_ladder(b) => Some(Goal::Rung { block: p }),
         WorkJob::Build(p, _) => Some(Goal::Reach { block: p, beside: true }),
         WorkJob::Construct(p, _) => Some(Goal::ReachOver { block: p }),
         // Stand on the crop beds.

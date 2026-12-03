@@ -435,15 +435,16 @@ fn enemy_ai(
         if swimming {
             crate::water::float(&mut body, dt);
         }
-        crate::ladders::climb(&world, &registry, &mut body, climb_to);
+        let climbing = crate::ladders::climb(&world, &registry, &mut body, climb_to);
         let geo = VoxelGeometry { world: &world, registry: &registry, passable: &[] };
         let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
-        if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO {
+        if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO && !climbing {
             body.velocity.y = JUMP_SPEED;
         }
         let progress = Vec2::new(body.position.x - before.x, body.position.z - before.z).length();
         let expected = wish.length() * dt;
-        enemy.stuck = if expected > 0.0 && progress < expected * 0.3 { enemy.stuck + dt } else { 0.0 };
+        // (Climbing a ladder isn't being stuck: no digging into the wall beside it.)
+        enemy.stuck = if expected > 0.0 && progress < expected * 0.3 && !climbing { enemy.stuck + dt } else { 0.0 };
         position.0 = body.aabb().center();
     }
 

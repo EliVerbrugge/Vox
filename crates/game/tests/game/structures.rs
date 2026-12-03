@@ -198,24 +198,26 @@ fn like_buildings_are_built_one_by_one() {
     assert!(first_done_at.is_some() && complete(&mut app, second), "both get built");
 }
 
-/// A ladder against a wall too high to step onto: workers build it rung by rung, and a worker
-/// sent onto the wall climbs it there (and the way down works too).
+/// A ladder up the side of a wall ten blocks high: workers build it rung by rung from the
+/// bottom (standing on the rungs below), a worker sent onto the wall climbs it there, workers
+/// carry stone up it to build on the wall top, and the way down works too.
 #[test]
-fn workers_build_a_ladder_and_climb_it_onto_a_wall() {
-    use vs_game::resources::WOOD;
+fn workers_build_a_tall_ladder_climb_it_and_carry_goods_up_it() {
+    use vs_game::resources::{STONE, WOOD};
     let mut app = rich_app(vs_game::keep::LOGISTICS_LEVEL, false);
-    add_to_keep(&mut app.world, WOOD, 20);
-    // A wall four blocks high along x = 16, z -3..=3.
+    add_to_keep(&mut app.world, WOOD, 30);
+    add_to_keep(&mut app.world, STONE, 10);
+    // A wall ten blocks high along x = 16, z -3..=3.
     let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(15, 0)).unwrap().y;
     let stone = app.world.resource::<vs_game::world::Blocks>().stone;
     {
         let mut vw = app.world.resource_mut::<vs_voxel::VoxelWorld>();
         for z in -3..=3 {
-            for y in ground - 1..ground + 4 {
+            for y in ground - 1..ground + 10 {
                 vw.set(vs_core::glam::IVec3::new(16, y, z), stone);
             }
             for x in 13..=15 {
-                for y in ground..ground + 6 {
+                for y in ground..ground + 13 {
                     vw.set(vs_core::glam::IVec3::new(x, y, z), vs_voxel::BlockId::AIR);
                 }
             }
@@ -224,7 +226,7 @@ fn workers_build_a_ladder_and_climb_it_onto_a_wall() {
     run(&mut app, 0.2);
     let top = IVec2::new(16, 0);
     let wall_top = app.world.resource::<vs_game::nav::Navigation>().surface_at(top).unwrap().y;
-    assert_eq!(wall_top, ground + 4);
+    assert_eq!(wall_top, ground + 10);
     let worker = |app: &mut App| app.world.query_filtered::<&vs_core::NetId, bevy_ecs::query::With<vs_game::workers::Worker>>().iter(&app.world).copied().min().unwrap();
     let w = worker(&mut app);
     let feet_of = |app: &mut App, id: vs_core::NetId| {
@@ -235,21 +237,36 @@ fn workers_build_a_ladder_and_climb_it_onto_a_wall() {
     send(&mut app, PlayerCommand::MoveUnits { units: vec![w], to: top });
     run(&mut app, 15.0);
     assert!(feet_of(&mut app, w).y < wall_top as f32 - 1.0, "can't get onto the wall without a ladder");
-    // The ladder.
-    send(&mut app, PlayerCommand::BuildLadder { at: IVec2::new(15, 0) });
+    // The ladder: a click on the wall's face, halfway up (it reaches down to the ground and up
+    // to the top from there).
+    let (vw, reg) = (app.world.resource::<vs_voxel::VoxelWorld>(), app.world.resource::<vs_voxel::BlockRegistry>());
+    let at = vs_core::glam::IVec3::new(15, ground + 5, 0);
+    assert_eq!(vs_game::ladders::plan(vw, reg, at, IVec2::X).map(|c| c.len()), Ok(10), "ground to top");
+    send(&mut app, PlayerCommand::BuildLadder { at, toward: IVec2::X });
     let rungs = |app: &App| app.world.resource::<vs_game::ladders::Ladders>().0.len();
-    for _ in 0..90 {
+    for _ in 0..150 {
         run(&mut app, 1.0);
-        if rungs(&app) == 4 {
+        if rungs(&app) == 10 {
             break;
         }
     }
-    assert_eq!(rungs(&app), 4, "all four rungs built");
+    assert_eq!(rungs(&app), 10, "all ten rungs built");
     // Up it, onto the wall.
     send(&mut app, PlayerCommand::MoveUnits { units: vec![w], to: top });
     run(&mut app, 20.0);
     let f = feet_of(&mut app, w);
     assert!((f.y - wall_top as f32).abs() < 0.6 && f.x.floor() as i32 == 16, "on the wall top: {f}");
+    // Stone carried up the ladder: a block on the wall top, three along.
+    let block = vs_core::glam::IVec3::new(16, wall_top, 3);
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(16, 3), to: IVec2::new(16, 3), height: 1, material: vs_game::materials::Material::StoneWall });
+    let built = |app: &App| app.world.resource::<vs_voxel::VoxelWorld>().get(block) != vs_voxel::BlockId::AIR;
+    for _ in 0..120 {
+        run(&mut app, 1.0);
+        if built(&app) {
+            break;
+        }
+    }
+    assert!(built(&app), "stone carried up and built on the wall top");
     // And down again.
     send(&mut app, PlayerCommand::MoveUnits { units: vec![w], to: IVec2::new(13, 0) });
     run(&mut app, 20.0);
