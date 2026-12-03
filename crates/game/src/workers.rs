@@ -1249,11 +1249,23 @@ pub(crate) fn worker_ai(
     }
     // Workers currently on each order, for the per-order caps.
     let mut busy: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
-    for (_, j) in jobs.board.iter() {
+    // (The same pass: blocks to build per order and material, and goods on their way to
+    // builders, by builder: so no worker scans the board for them.)
+    let mut to_build: std::collections::BTreeMap<(u32, ResourceId), u32> = std::collections::BTreeMap::new();
+    let mut brings: std::collections::BTreeMap<NetId, (JobId, u32, ResourceId, bool)> = std::collections::BTreeMap::new();
+    for (id, j) in jobs.board.iter() {
         if j.claimed_by.is_some() {
             *busy.entry(j.group).or_default() += 1;
         }
+        match j.data {
+            WorkJob::Build(_, b) => *to_build.entry((j.group, blocks.build_cost(b).0)).or_default() += 1,
+            WorkJob::Bring(to, r, _) => {
+                brings.insert(to, (id, j.group, r, j.claimed_by.is_some()));
+            }
+            _ => {}
+        }
     }
+    let building_with = |r: ResourceId| to_build.keys().any(|&(_, br)| br == r);
     // Workers on each order: those on one of its jobs, and those between its jobs (walking back,
     // delivering, looking for the next one) by the order they last worked for. Counting only
     // claimed jobs made an order look short for a moment every time a worker finished a job,
@@ -1436,12 +1448,10 @@ pub(crate) fn worker_ai(
                 let last_order = w.last_order;
                 // Goods on their way to it: wait for them (unless nobody comes, or its order
                 // doesn't need them any more).
-                let coming = jobs.board.iter().find(|(_, j)| matches!(j.data, WorkJob::Bring(to, ..) if to == *net_id)).map(|(id, j)| (id, j.clone()));
-                if let Some((bid, bj)) = coming {
-                    let WorkJob::Bring(_, r, _) = bj.data else { unreachable!() };
-                    let wanted = jobs.board.iter().any(|(_, j)| j.group == bj.group && matches!(j.data, WorkJob::Build(_, b) if blocks.build_cost(b).0 == r));
+                if let Some(&(bid, group, r, taken)) = brings.get(net_id) {
+                    let wanted = to_build.contains_key(&(group, r));
                     w.waiting += dt;
-                    let given_up = w.waiting > if bj.claimed_by.is_none() { WAIT_UNTAKEN } else { WAIT_IN_ALL };
+                    let given_up = w.waiting > if taken { WAIT_IN_ALL } else { WAIT_UNTAKEN };
                     if !wanted || given_up {
                         jobs.board.complete(bid);
                         w.waiting = 0.0;
@@ -1458,7 +1468,7 @@ pub(crate) fn worker_ai(
                 }
                 // Carrying building material (a builder's load, or what it just dug): build with
                 // it, the order it works for first.
-                let with_load = carrying.and_then(|(r, n)| {
+                let with_load = carrying.filter(|&(r, _)| building_with(r)).and_then(|(r, n)| {
                     jobs.board.find_nearest_ranked(pos, tick, |j| match j.data {
                         WorkJob::Build(p, b) if blocks.build_cost(b).0 == r && blocks.build_cost(b).1 <= n && build_held(&world, &reg, &blocks, p, b) => {
                             Some(u8::from(j.group != last_order))
@@ -1471,7 +1481,7 @@ pub(crate) fn worker_ai(
                 if with_load.is_none()
                     && let Some((r, _)) = carrying
                     && w.waiting < WAIT_IN_ALL
-                    && jobs.board.iter().any(|(_, j)| j.group == last_order && matches!(j.data, WorkJob::Build(p, b) if blocks.build_cost(b).0 == r && p.as_vec3().distance(pos) < HANDOFF_DISTANCE))
+                    && to_build.contains_key(&(last_order, r))
                 {
                     w.waiting += dt;
                     continue;
@@ -1660,7 +1670,7 @@ pub(crate) fn worker_ai(
                     // Building far from here: a full load for the order's blocks of this kind.
                     let want = match jobs.board.get(id) {
                         Some(j) if matches!(j.data, WorkJob::Build(..)) && j.site.distance(pos) > HANDOFF_DISTANCE => {
-                            let like = jobs.board.iter().filter(|(_, o)| o.group == j.group && o.claimed_by.is_none_or(|a| a == agent) && matches!(o.data, WorkJob::Build(_, b) if blocks.build_cost(b).0 == r)).count() as u32;
+                            let like = to_build.get(&(j.group, r)).copied().unwrap_or(1);
                             (n * like).clamp(n, CARRY_CAPACITY.max(n))
                         }
                         _ => n,
@@ -1758,9 +1768,10 @@ pub(crate) fn worker_ai(
                                 w.task = Task::Idle;
                                 // Far from storage, with more of the order to build than it carries:
                                 // have the goods brought (once at a time).
-                                let need = n * jobs.board.iter().filter(|(_, j)| j.group == group && matches!(j.data, WorkJob::Build(_, b) if blocks.build_cost(b).0 == r)).count() as u32;
+                                // (Counted at the start of the tick, this one included.)
+                                let need = n * to_build.get(&(group, r)).copied().unwrap_or(0).saturating_sub(1);
                                 let store_d = stores.iter().filter(|(s, _, _, o)| o.0 == player && s.items.get(r) > 0).map(|(_, sp, ..)| sp.0.distance(pos)).fold(f32::MAX, f32::min);
-                                let asked = jobs.board.iter().any(|(_, j)| matches!(j.data, WorkJob::Bring(to, ..) if to == *net_id));
+                                let asked = brings.contains_key(net_id);
                                 if group != 0 && need > left && store_d > HANDOFF_DISTANCE && store_d < f32::MAX && !asked {
                                     jobs.board.post_in(group, WorkJob::Bring(*net_id, r, (need - left).min(CARRY_CAPACITY)), pos);
                                 }
