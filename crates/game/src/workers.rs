@@ -1901,6 +1901,10 @@ pub(crate) fn worker_ai(
                                 let left = w.carrying.filter(|c| c.0 == r).map_or(0, |c| c.1.saturating_sub(n));
                                 w.carrying = (left > 0).then_some((r, left));
                                 let group = jobs.board.get(id).map_or(0, |j| j.group);
+                                if waiting.contains(&group) {
+                                    let at = p.as_vec3() + Vec3::splat(0.5);
+                                    jobs.board.retry_now_where(tick, |j| j.group == group && j.site.distance_squared(at) <= UNREACHABLE_NEAR * UNREACHABLE_NEAR);
+                                }
                                 jobs.board.complete(id);
                                 jobs.reserved.remove(&p);
                                 w.task = Task::Idle;
@@ -1932,6 +1936,12 @@ pub(crate) fn worker_ai(
                             } else {
                                 world.set(p, block);
                                 w.blocked = 0.0;
+                                // (A way to the order's waiting blocks close by may have opened.)
+                                let group = jobs.board.get(id).map_or(0, |j| j.group);
+                                if waiting.contains(&group) {
+                                    let at = p.as_vec3() + Vec3::splat(0.5);
+                                    jobs.board.retry_now_where(tick, |j| j.group == group && j.site.distance_squared(at) <= UNREACHABLE_NEAR * UNREACHABLE_NEAR);
+                                }
                                 jobs.board.complete(id);
                                 jobs.reserved.remove(&p);
                                 w.task = Task::Idle;
