@@ -102,7 +102,8 @@ pub struct WorldSettings {
     pub ore_nodes: bool,
     /// Plateaus, caves and waterfalls, by generation (see `TerrainGen::features`): 0 none,
     /// 1 as in 0.4.0, 2 as in 0.5.0 (overhangs), 3 as 2 plus varied ground, 4 mesas with
-    /// caprock and rock bridges, lakes, more waterfalls), 5 current (as 4 plus pines, birches and autumn trees).
+    /// caprock and rock bridges, lakes, more waterfalls), 5 as 4 plus pines, birches and autumn
+    /// trees, 6 current (as 5 with sheer mesa cliffs: no caprock or caves under the rim).
     pub terrain_features: u8,
     /// Rivers besides the main one (0 to 3), crossing it, so they connect.
     pub extra_rivers: u8,
@@ -122,7 +123,7 @@ impl Default for WorldSettings {
             keep_hp: 300.0,
             spawn_radius: 240.0,
             ore_nodes: true,
-            terrain_features: 5,
+            terrain_features: 6,
             extra_rivers: 3,
         }
     }
@@ -196,7 +197,7 @@ impl WorldSettings {
             keep_hp: f(self.keep_hp, 10.0, 100_000.0),
             spawn_radius: f(self.spawn_radius, 30.0, self.half_chunks.clamp(2, MAX_HALF_CHUNKS) as f32 * 32.0 - 8.0),
             ore_nodes: self.ore_nodes,
-            terrain_features: self.terrain_features.min(5),
+            terrain_features: self.terrain_features.min(6),
             extra_rivers: self.extra_rivers.min(3),
         }
     }

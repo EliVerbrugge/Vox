@@ -273,3 +273,47 @@ fn workers_build_a_tall_ladder_climb_it_and_carry_goods_up_it() {
     let f = feet_of(&mut app, w);
     assert!((f.y - ground as f32).abs() < 0.6, "back down: {f}");
 }
+
+/// A tall ladder far from storage: the builder takes a load of wood, and when it runs low the
+/// others bring it more (up the ladder to it) rather than it walking back for every rung.
+#[test]
+fn workers_bring_a_far_builder_its_goods() {
+    use vs_core::glam::IVec3;
+    let mut app = rich_app(vs_game::keep::LOGISTICS_LEVEL, false);
+    let nav = app.world.resource::<vs_game::nav::Navigation>();
+    // A tower 14 high, 45 blocks out (on level ground cleared round it).
+    let (tx, tz) = (45, 0);
+    let ground = nav.surface_at(IVec2::new(tx - 1, tz)).unwrap().y;
+    let stone = app.world.resource::<vs_game::world::Blocks>().stone;
+    {
+        let mut vw = app.world.resource_mut::<vs_voxel::VoxelWorld>();
+        for z in tz - 4..=tz + 4 {
+            for x in tx - 6..=tx + 1 {
+                for y in ground - 3..ground {
+                    vw.set(IVec3::new(x, y, z), stone);
+                }
+                for y in ground..ground + 20 {
+                    vw.set(IVec3::new(x, y, z), if x == tx && (z - tz).abs() <= 1 && y < ground + 14 { stone } else { vs_voxel::BlockId::AIR });
+                }
+            }
+        }
+    }
+    run(&mut app, 0.5);
+    send(&mut app, PlayerCommand::BuildLadder { at: IVec3::new(tx - 1, ground + 3, tz), toward: IVec2::X });
+    let rungs = |app: &App| app.world.resource::<vs_game::ladders::Ladders>().0.len();
+    let (mut brought, mut taken) = (false, false);
+    for _ in 0..240 {
+        run(&mut app, 1.0);
+        for (_, j) in p0::<vs_game::workers::Jobs>(&app.world).board.iter() {
+            if matches!(j.data, vs_game::workers::WorkJob::Bring(..)) {
+                brought = true;
+                taken |= j.claimed_by.is_some();
+            }
+        }
+        if rungs(&app) == 14 {
+            break;
+        }
+    }
+    assert_eq!(rungs(&app), 14, "all fourteen rungs");
+    assert!(brought && taken, "goods were brought to the builder (asked {brought}, taken {taken})");
+}

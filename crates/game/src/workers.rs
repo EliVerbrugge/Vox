@@ -46,6 +46,10 @@ pub enum WorkJob {
     Supply(NetId, ResourceId, u32),
     /// Forge a bar at the blacksmith whose footprint starts at this corner.
     Smith(IVec3),
+    /// Fetch this much of a resource from storage and hand it to the worker with this id: a
+    /// builder working far from storage (see [`HANDOFF_DISTANCE`]) keeps building while others
+    /// keep it supplied.
+    Bring(NetId, ResourceId, u32),
 }
 
 /// The job board plus the set of voxels already designated (so designations don't duplicate).
@@ -72,8 +76,8 @@ fn job_key(job: &WorkJob, forest: &Forest) -> IVec3 {
     match *job {
         WorkJob::Dig(p) | WorkJob::Build(p, _) | WorkJob::Construct(p, _) | WorkJob::Harvest(p) => p,
         WorkJob::Chop(i) => forest.trees[i].base,
-        // Supply trips and forging don't occupy a voxel.
-        WorkJob::Supply(..) | WorkJob::Smith(_) => IVec3::MIN,
+        // Supply trips, deliveries to builders and forging don't occupy a voxel.
+        WorkJob::Supply(..) | WorkJob::Bring(..) | WorkJob::Smith(_) => IVec3::MIN,
     }
 }
 
@@ -196,6 +200,9 @@ pub struct Worker {
     /// Ticks spent looking for work without being given any (see [`PATIENCE_TICKS`]).
     #[serde(skip)]
     idle_ticks: u32,
+    /// Seconds spent waiting for goods another worker is bringing (see [`WorkJob::Bring`]).
+    #[serde(skip)]
+    waiting: f32,
 }
 
 impl Worker {
@@ -215,6 +222,7 @@ impl Worker {
             last_hp: WORKER_HP,
             last_order: 0,
             idle_ticks: 0,
+            waiting: 0.0,
         }
     }
 
@@ -230,6 +238,16 @@ impl Worker {
 }
 
 pub const CARRY_CAPACITY: u32 = 5;
+/// A builder whose work is further than this from the nearest store with its material takes
+/// a full load of it, and others bring it more (see [`WorkJob::Bring`]) rather than it walking
+/// back for every block.
+pub const HANDOFF_DISTANCE: f32 = 24.0;
+/// Seconds a builder waits for goods being brought before fetching them itself: while nobody
+/// has taken the delivery, and in all.
+const WAIT_UNTAKEN: f32 = 20.0;
+const WAIT_IN_ALL: f32 = 90.0;
+/// How close (blocks, feet to feet) a worker must be to hand goods over.
+const HANDOFF_REACH: f32 = 3.0;
 const SPEED: f32 = 4.2;
 const JUMP_SPEED: f32 = 8.5;
 const REACH_XZ: f32 = 2.4;
@@ -994,7 +1012,7 @@ pub fn build_tunnel(world: &mut World, player: PlayerId, from: IVec2, to: IVec2)
 pub fn build_ladder(world: &mut World, player: PlayerId, at: IVec3, toward: IVec2) {
     plan_and_post(world, player, "Ladder", |_| {}, |p| {
         let block = crate::ladders::block_for(p.blocks, toward);
-        crate::ladders::plan(p.world, p.reg, at, toward).map(|cells| cells.into_iter().map(|c| WorkJob::Build(c, block)).collect()).unwrap_or_default()
+        crate::ladders::plan_for(p.nav, p.keep, p.world, p.reg, at, toward).map(|cells| cells.into_iter().map(|c| WorkJob::Build(c, block)).collect()).unwrap_or_default()
     });
 }
 
@@ -1203,7 +1221,13 @@ pub(crate) fn worker_ai(
     let _profile = vs_core::profile::scope("worker_ai");
     let dt = time.fixed_dt;
     let tick = time.tick;
-    let sites: std::collections::BTreeMap<NetId, (IVec3, i32)> = ctx.demands.iter().map(|(d, id)| (*id, (d.site, d.radius))).collect();
+    // Where goods go: demands' sites, and workers (by their id: deliveries to builders).
+    let mut sites: std::collections::BTreeMap<NetId, (IVec3, i32)> = ctx.demands.iter().map(|(d, id)| (*id, (d.site, d.radius))).collect();
+    sites.extend(workers.iter().map(|(_, b, .., id, _)| (*id, (b.position.floor().as_ivec3(), 0))));
+    // What each worker carries (to see who can take a delivery), and the goods handed over this
+    // tick (to whom, what), given after everyone has moved.
+    let carry_of: std::collections::BTreeMap<NetId, Option<(ResourceId, u32)>> = workers.iter().map(|(w, .., id, _)| (*id, w.carrying)).collect();
+    let mut handoffs: Vec<(NetId, ResourceId, u32)> = Vec::new();
     let mut occupied: Vec<Aabb> = others.iter().map(|b| b.aabb()).collect();
     occupied.extend(workers.iter().filter(|(w, ..)| !w.sheltered).map(|(_, b, ..)| b.aabb()));
     dig_cache.resize_with(all_jobs.len(), || None);
@@ -1244,6 +1268,13 @@ pub(crate) fn worker_ai(
     let idle_at: Vec<Vec3> = workers.iter().filter(|(w, _, _, _, _, o)| o.0 == player && w.task == Task::Idle && !w.sheltered && w.carrying.is_none()).map(|(_, b, ..)| b.position).collect();
     // Where each worker is, by agent id (to see who is nearer to a job).
     let positions: std::collections::BTreeMap<u64, Vec3> = workers.iter().map(|(_, b, _, _, id, _)| (id.0 as u64, b.position)).collect();
+    // Builders with a load for their order (order, where, what): its blocks there are theirs
+    // to build, rather than for others to walk all the way from storage for.
+    let loaded: Vec<(u32, Vec3, ResourceId)> = workers
+        .iter()
+        .filter(|(w, .., o)| o.0 == player && w.last_order != 0 && matches!(w.task, Task::Idle | Task::Work(_)))
+        .filter_map(|(w, b, ..)| w.carrying.map(|(r, _)| (w.last_order, b.position, r)))
+        .collect();
     // Which dig layers are open: worked out again only when jobs come or go.
     let rev = jobs.board.revision();
     let cache = &mut dig_cache[pi];
@@ -1403,6 +1434,21 @@ pub(crate) fn worker_ai(
                 }
                 let carrying = w.carrying;
                 let last_order = w.last_order;
+                // Goods on their way to it: wait for them (unless nobody comes, or its order
+                // doesn't need them any more).
+                let coming = jobs.board.iter().find(|(_, j)| matches!(j.data, WorkJob::Bring(to, ..) if to == *net_id)).map(|(id, j)| (id, j.clone()));
+                if let Some((bid, bj)) = coming {
+                    let WorkJob::Bring(_, r, _) = bj.data else { unreachable!() };
+                    let wanted = jobs.board.iter().any(|(_, j)| j.group == bj.group && matches!(j.data, WorkJob::Build(_, b) if blocks.build_cost(b).0 == r));
+                    w.waiting += dt;
+                    let given_up = w.waiting > if bj.claimed_by.is_none() { WAIT_UNTAKEN } else { WAIT_IN_ALL };
+                    if !wanted || given_up {
+                        jobs.board.complete(bid);
+                        w.waiting = 0.0;
+                    } else if carrying.is_none() {
+                        continue;
+                    }
+                }
                 w.idle_ticks = w.idle_ticks.saturating_add(1);
                 let patient = w.idle_ticks < PATIENCE_TICKS;
                 let big_board = jobs.board.len() > BACKOFF_ABOVE_JOBS;
@@ -1410,7 +1456,35 @@ pub(crate) fn worker_ai(
                 if searched && big_board {
                     searches_left -= 1;
                 }
-                let job = match carrying {
+                // Carrying building material (a builder's load, or what it just dug): build with
+                // it, the order it works for first.
+                let with_load = carrying.and_then(|(r, n)| {
+                    jobs.board.find_nearest_ranked(pos, tick, |j| match j.data {
+                        WorkJob::Build(p, b) if blocks.build_cost(b).0 == r && blocks.build_cost(b).1 <= n && build_held(&world, &reg, &blocks, p, b) => {
+                            Some(u8::from(j.group != last_order))
+                        }
+                        _ => None,
+                    })
+                });
+                // A load for its order and nothing of it ready yet (the next rung waits on the one
+                // below): wait for it rather than carry the load back.
+                if with_load.is_none()
+                    && let Some((r, _)) = carrying
+                    && w.waiting < WAIT_IN_ALL
+                    && jobs.board.iter().any(|(_, j)| j.group == last_order && matches!(j.data, WorkJob::Build(p, b) if blocks.build_cost(b).0 == r && p.as_vec3().distance(pos) < HANDOFF_DISTANCE))
+                {
+                    w.waiting += dt;
+                    continue;
+                }
+                // Nothing to do while on a ladder: get off it (onto the ground or a ledge nearby).
+                if carrying.is_none() && w.idle_ticks > (3.0 * crate::FIXED_HZ) as u32 && crate::ladders::on_ladder(&world, &reg, &body) && !body.grounded {
+                    let off = nav.find_path(pos, Goal::Near { column: IVec2::new(feet.x, feet.z), radius: 3, level: None });
+                    if let Some(path) = off {
+                        start(w, Task::Move, path);
+                        continue;
+                    }
+                }
+                let job = if with_load.is_some() { with_load } else { match carrying {
                     // Keep gathering the same resource nearby until full, then haul: from the
                     // highest-priority order with such a block close by (not just the nearest
                     // block, or two digs side by side ignore their order in the panel).
@@ -1439,7 +1513,11 @@ pub(crate) fn worker_ai(
                     None => {
                         // Workers on the order, not counting this one (it's free to choose again).
                         let on = |o: &crate::orders::Order| assigned.get(&o.id).copied().unwrap_or(0).saturating_sub(u32::from(o.id == last_order));
-                        let ready = |j: &vs_jobs::Job<WorkJob>| job_ready(&j.data, j.group, &world, &reg, stock, &stored, dig_tops, &blocks);
+                        let theirs = |j: &vs_jobs::Job<WorkJob>| match j.data {
+                            WorkJob::Build(_, b) => loaded.iter().any(|&(g, at, r)| g == j.group && r == blocks.build_cost(b).0 && at.distance(j.site) < HANDOFF_DISTANCE),
+                            _ => false,
+                        };
+                        let ready = |j: &vs_jobs::Job<WorkJob>| job_ready(&j.data, j.group, &world, &reg, stock, &stored, dig_tops, &blocks) && !theirs(j);
                         // The nearest job `accept` allows. With `costed`, one that workers already
                         // beside it would finish sooner than this one can walk there is turned down
                         // and the next nearest looked at (see `worth_sending`). Big boards skip the
@@ -1474,7 +1552,7 @@ pub(crate) fn worker_ai(
                             .or_else(|| list.iter().filter(below).find_map(|o| pick(&|j| j.group == o.id && ready(j), true)))
                             .or_else(|| pick(&|j| !list.iter().any(|o| o.id == j.group) && ready(j), true))
                     }
-                };
+                } };
                 // Nothing free: a dig block holding up its layer, claimed by a worker much
                 // further away, is taken over by this nearer one (the other goes idle and finds
                 // something else). Otherwise everyone waits while one walks across the map.
@@ -1502,7 +1580,8 @@ pub(crate) fn worker_ai(
                 }
                 if let Some(id) = job {
                     let data = jobs.board.get(id).unwrap().data;
-                    let fetch = matches!(data, WorkJob::Build(..) | WorkJob::Supply(..)) && carrying.is_none();
+                    let fetch = matches!(data, WorkJob::Build(..) | WorkJob::Supply(..) | WorkJob::Bring(..)) && carrying.is_none();
+                    w.waiting = 0.0;
                     let task = if fetch { Task::Fetch(id) } else { Task::Work(id) };
                     match task_goal(task, carrying, jobs, &forest, &stores, &sites, &blocks, player, pos).and_then(|g| nav.find_path(pos, g)) {
                         Some(path) => {
@@ -1571,18 +1650,26 @@ pub(crate) fn worker_ai(
                 } else if w.path.is_empty() {
                     // Walls need their whole block's worth; supply trips take what's there.
                     let (r, n, partial) = match jobs.board.get(id).map(|j| j.data) {
-                        Some(WorkJob::Supply(_, r, n)) => (r, n, true),
+                        Some(WorkJob::Supply(_, r, n) | WorkJob::Bring(_, r, n)) => (r, n, true),
                         Some(WorkJob::Build(_, b)) => {
                             let (r, n) = blocks.build_cost(b);
                             (r, n, false)
                         }
                         _ => (wall_cost().0, wall_cost().1, false),
                     };
+                    // Building far from here: a full load for the order's blocks of this kind.
+                    let want = match jobs.board.get(id) {
+                        Some(j) if matches!(j.data, WorkJob::Build(..)) && j.site.distance(pos) > HANDOFF_DISTANCE => {
+                            let like = jobs.board.iter().filter(|(_, o)| o.group == j.group && o.claimed_by.is_none_or(|a| a == agent) && matches!(o.data, WorkJob::Build(_, b) if blocks.build_cost(b).0 == r)).count() as u32;
+                            (n * like).clamp(n, CARRY_CAPACITY.max(n))
+                        }
+                        _ => n,
+                    };
                     let got = stores
                         .iter_mut()
                         .filter(|(s, p, _, o)| o.0 == player && s.in_reach(p.0, pos) && s.items.get(r) >= if partial { 1 } else { n })
                         .min_by_key(|(_, _, id, _)| **id)
-                        .map_or(0, |(mut s, ..)| s.take(r, n));
+                        .map_or(0, |(mut s, ..)| s.take(r, want));
                     if got > 0 {
                         w.carrying = Some((r, got));
                         let goal = task_goal(Task::Work(id), w.carrying, jobs, &forest, &stores, &sites, &blocks, player, pos);
@@ -1604,7 +1691,7 @@ pub(crate) fn worker_ai(
                     // blueprint blocks and ladder rungs from two columns away and higher up.)
                     let over = matches!(data, WorkJob::Construct(..)) || matches!(data, WorkJob::Build(_, b) if blocks.is_ladder(b));
                     let (reach, reach_y) = if over { (REACH_OVER_XZ, REACH_OVER_Y) } else { (REACH_XZ, REACH_Y) };
-                    if !matches!(data, WorkJob::Supply(..)) && (Vec2::new(d.x, d.z).length() > reach || d.y.abs() > reach_y) {
+                    if !matches!(data, WorkJob::Supply(..) | WorkJob::Bring(..)) && (Vec2::new(d.x, d.z).length() > reach || d.y.abs() > reach_y) {
                         abandon(w, jobs, tick);
                         continue;
                     }
@@ -1641,7 +1728,7 @@ pub(crate) fn worker_ai(
                                 jobs.board.complete(id);
                                 jobs.reserved.remove(&p);
                                 w.task = Task::Idle; // keeps the material; it gets delivered back
-                            } else if occupied.iter().any(|b| b.intersects(&cell)) {
+                            } else if reg.is_solid(block) && occupied.iter().any(|b| b.intersects(&cell)) {
                                 w.work_left = 0.5; // someone is standing there; try again shortly
                                 w.blocked += 0.5;
                                 if w.blocked > BLOCKED_GIVE_UP {
@@ -1661,10 +1748,22 @@ pub(crate) fn worker_ai(
                                         q -= IVec3::Y;
                                     }
                                 }
-                                w.carrying = None;
+                                // (What's left of a load stays in hand for the next block.)
+                                let (r, n) = blocks.build_cost(block);
+                                let left = w.carrying.filter(|c| c.0 == r).map_or(0, |c| c.1.saturating_sub(n));
+                                w.carrying = (left > 0).then_some((r, left));
+                                let group = jobs.board.get(id).map_or(0, |j| j.group);
                                 jobs.board.complete(id);
                                 jobs.reserved.remove(&p);
                                 w.task = Task::Idle;
+                                // Far from storage, with more of the order to build than it carries:
+                                // have the goods brought (once at a time).
+                                let need = n * jobs.board.iter().filter(|(_, j)| j.group == group && matches!(j.data, WorkJob::Build(_, b) if blocks.build_cost(b).0 == r)).count() as u32;
+                                let store_d = stores.iter().filter(|(s, _, _, o)| o.0 == player && s.items.get(r) > 0).map(|(_, sp, ..)| sp.0.distance(pos)).fold(f32::MAX, f32::min);
+                                let asked = jobs.board.iter().any(|(_, j)| matches!(j.data, WorkJob::Bring(to, ..) if to == *net_id));
+                                if group != 0 && need > left && store_d > HANDOFF_DISTANCE && store_d < f32::MAX && !asked {
+                                    jobs.board.post_in(group, WorkJob::Bring(*net_id, r, (need - left).min(CARRY_CAPACITY)), pos);
+                                }
                             }
                         }
                         WorkJob::Construct(p, block) => {
@@ -1714,6 +1813,30 @@ pub(crate) fn worker_ai(
                             }
                             jobs.board.complete(id);
                             w.task = Task::Idle;
+                        }
+                        WorkJob::Bring(to, r, _) => {
+                            let carried = w.carrying.filter(|c| c.0 == r).map_or(0, |c| c.1);
+                            let there = positions.get(&(to.0 as u64)).copied();
+                            let takes = carry_of.get(&to).is_some_and(|c| c.is_none_or(|(cr, _)| cr == r));
+                            match there {
+                                Some(at) if takes && carried > 0 && at.distance(pos) <= HANDOFF_REACH => {
+                                    handoffs.push((to, r, carried));
+                                    w.carrying = None;
+                                    jobs.board.complete(id);
+                                    w.task = Task::Idle;
+                                }
+                                // It moved on: after it (a few times).
+                                Some(at) if takes && carried > 0 && w.repaths < 6 => {
+                                    w.repaths += 1;
+                                    w.path = nav.find_path(pos, Goal::Rung { block: at.floor().as_ivec3() + IVec3::Y }).unwrap_or_default();
+                                    w.work_left = 0.3;
+                                }
+                                // Gone, or can't be reached: the goods go back to storage.
+                                _ => {
+                                    jobs.board.complete(id);
+                                    w.task = Task::Idle;
+                                }
+                            }
                         }
                         WorkJob::Supply(demand, r, n) => {
                             let carried = w.carrying.filter(|c| c.0 == r).map_or(0, |c| c.1);
@@ -1778,6 +1901,14 @@ pub(crate) fn worker_ai(
             }
         }
     }
+    }
+    // Goods handed to builders (see `WorkJob::Bring`).
+    for (to, r, n) in handoffs {
+        if let Some((mut w, ..)) = workers.iter_mut().find(|(.., id, _)| **id == to) {
+            let have = w.carrying.filter(|c| c.0 == r).map_or(0, |c| c.1);
+            w.carrying = Some((r, have + n));
+            w.waiting = 0.0;
+        }
     }
 }
 
@@ -1871,6 +2002,17 @@ impl DigTops {
 /// Can this job be started now? `stock` is what's spendable, `stored` what's physically in
 /// storage (supply trips pick up goods demands have already claimed).
 #[allow(clippy::too_many_arguments)]
+/// Has block `b` something to go on at `p`? (A rung goes on the floor or on the rung below:
+/// ladders go up from the bottom.)
+fn build_held(world: &VoxelWorld, reg: &BlockRegistry, blocks: &Blocks, p: IVec3, b: BlockId) -> bool {
+    if blocks.is_ladder(b) {
+        let below = world.get(p - IVec3::Y);
+        reg.is_solid(below) || reg.is_climbable(below)
+    } else {
+        supported(world, reg, p)
+    }
+}
+
 fn job_ready(job: &WorkJob, group: u32, world: &VoxelWorld, reg: &BlockRegistry, stock: &Stockpile, stored: &vs_economy::Stock, dig_tops: &DigTops, blocks: &Blocks) -> bool {
     match *job {
         WorkJob::Dig(p) => dig_tops.ready(p, group),
@@ -1878,16 +2020,9 @@ fn job_ready(job: &WorkJob, group: u32, world: &VoxelWorld, reg: &BlockRegistry,
         WorkJob::Construct(p, _) => supported(world, reg, p),
         WorkJob::Build(p, b) => {
             let (r, n) = blocks.build_cost(b);
-            // (A rung goes on the floor or on the rung below: ladders go up from the bottom.)
-            let held = if blocks.is_ladder(b) {
-                let below = world.get(p - IVec3::Y);
-                reg.is_solid(below) || reg.is_climbable(below)
-            } else {
-                supported(world, reg, p)
-            };
-            held && stock.0.get(r) >= n && stored.get(r) >= n
+            build_held(world, reg, blocks, p, b) && stock.0.get(r) >= n && stored.get(r) >= n
         }
-        WorkJob::Supply(_, r, _) => stored.get(r) > 0,
+        WorkJob::Supply(_, r, _) | WorkJob::Bring(_, r, _) => stored.get(r) > 0,
     }
 }
 
@@ -1945,7 +2080,7 @@ fn work_time(job: &WorkJob, world: &VoxelWorld, reg: &BlockRegistry) -> f32 {
         WorkJob::Dig(p) => 0.3 + 0.3 * reg.get(world.get(p)).hardness as f32,
         WorkJob::Chop(_) | WorkJob::Harvest(_) => 3.0,
         WorkJob::Build(..) | WorkJob::Construct(..) => 1.0,
-        WorkJob::Supply(..) => 0.3,
+        WorkJob::Supply(..) | WorkJob::Bring(..) => 0.3,
         WorkJob::Smith(_) => crate::forge::FORGE_SECS,
     }
 }
@@ -1980,7 +2115,7 @@ fn task_goal(
             nearest(&|s| s.space_for(r) > 0)
         }
         Task::Fetch(id) => match jobs.board.get(id)?.data {
-            WorkJob::Supply(_, r, _) => nearest(&|s| s.items.get(r) > 0),
+            WorkJob::Supply(_, r, _) | WorkJob::Bring(_, r, _) => nearest(&|s| s.items.get(r) > 0),
             WorkJob::Build(_, b) => {
                 let (r, n) = blocks.build_cost(b);
                 nearest(&|s| s.items.get(r) >= n)
@@ -2008,6 +2143,8 @@ fn work_goal(job: &WorkJob, forest: &Forest, sites: &std::collections::BTreeMap<
         // At the anvil.
         WorkJob::Smith(origin) => Some(Goal::Reach { block: crate::forge::anvil(origin), beside: false }),
         WorkJob::Supply(d, ..) => sites.get(&d).map(|&(site, radius)| Goal::Near { column: IVec2::new(site.x, site.z), radius, level: None }),
+        // Up to the builder (onto its ladder below it, if it's on one).
+        WorkJob::Bring(to, ..) => sites.get(&to).map(|&(feet, _)| Goal::Rung { block: feet + IVec3::Y }),
     }
 }
 
@@ -2072,7 +2209,7 @@ pub fn stalled_workers(world: &mut World, min_idle: u32) -> Vec<Stall> {
         // Every free job: ready, or why not.
         let mut held_back: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
         let mut ready: Vec<(f32, JobId, WorkJob)> = Vec::new();
-        for (id, j) in jobs.board.iter().filter(|(_, j)| j.claimed_by.is_none() && !matches!(j.data, WorkJob::Supply(..))) {
+        for (id, j) in jobs.board.iter().filter(|(_, j)| j.claimed_by.is_none() && !matches!(j.data, WorkJob::Supply(..) | WorkJob::Bring(..))) {
             let why = if j.retry_at > tick {
                 Some("waiting to retry (unreachable before)")
             } else if !room(j.group) {
@@ -2183,6 +2320,8 @@ fn validate_jobs(
             WorkJob::Harvest(origin) => !farms.iter().any(|b| b.origin == origin && b.complete),
             WorkJob::Smith(origin) => !forges.iter().any(|(b, f)| b.origin == origin && b.complete && f.assigned > 0),
             WorkJob::Supply(d, ..) => !demands.iter().any(|id| *id == d),
+            // (The builder sees to its own deliveries: see `worker_ai`.)
+            WorkJob::Bring(..) => false,
         })
         .map(|(id, _)| id)
         .collect();

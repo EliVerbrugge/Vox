@@ -101,6 +101,12 @@ pub fn sim_hash(world: &mut World) -> u64 {
                 h.i32(p.z);
             }
             WorkJob::Chop(i) => h.u32(i as u32),
+            WorkJob::Bring(d, r, n) => {
+                h.u32(0xB419);
+                h.u32(d.0);
+                h.u32(r.0 as u32);
+                h.u32(n);
+            }
             WorkJob::Supply(d, r, n) => {
                 h.u32(d.0);
                 h.u32(r.0 as u32);

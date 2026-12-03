@@ -78,11 +78,17 @@ fn current_world_generation_is_pinned() {
     use vs_game::maps::WorldSettings;
     let fp = fingerprint(&GameConfig { world: WorldSettings { terrain_features: 4, ..Default::default() }, ..Default::default() });
     assert_eq!(fp, CURRENT, "terrain generation 4 changed: once released, existing saves would break (fingerprint {fp:#x})");
-    // Generation 5 is the current one (0.10.0: pines, birches and autumn trees).
-    assert_eq!(GameConfig::default().world.terrain_features, 5);
-    let fp5 = fingerprint(&GameConfig::default());
+    // Generation 5 (0.10.0: pines, birches and autumn trees).
+    let fp5 = fingerprint(&GameConfig { world: WorldSettings { terrain_features: 5, ..Default::default() }, ..Default::default() });
     assert_eq!(fp5, CURRENT_5, "terrain generation 5 changed: once released, existing saves would break (fingerprint {fp5:#x})");
+    // Generation 6 is the current one (0.12.0: sheer mesa cliffs).
+    assert_eq!(GameConfig::default().world.terrain_features, 6);
+    let fp6 = fingerprint(&GameConfig::default());
+    assert_eq!(fp6, CURRENT_6, "terrain generation 6 changed: once released, existing saves would break (fingerprint {fp6:#x})");
 }
+
+/// Recorded for generation 6 (generation 5 with sheer mesa cliffs). Never change it once released.
+const CURRENT_6: u64 = 0x991b28bafb04134d;
 
 /// Recorded for generation 5 (generation 4 plus tree variety). Never change it once released.
 const CURRENT_5: u64 = 0x98f989c1523c8e85;
@@ -92,8 +98,9 @@ const CURRENT: u64 = 0x8fedfc9b4cf52541;
 
 #[test]
 fn generation_4_has_mesas_caprock_rock_bridges_rivers_and_lakes() {
-    use vs_game::maps::GameConfig;
-    let config = GameConfig::default();
+    use vs_game::maps::{GameConfig, WorldSettings};
+    // (Generation 5 has the same terrain; 6 drops the caprock.)
+    let config = GameConfig { world: WorldSettings { terrain_features: 5, ..Default::default() }, ..Default::default() };
     let t = vs_game::world::WorldPlugin::for_config(&config).terrain;
     let half = config.world.half_chunks * 32;
     // Every other column of the whole map.
@@ -192,4 +199,52 @@ fn generation_5_grows_every_kind_of_tree_and_older_worlds_only_oaks() {
     }
     let old = kinds(&GameConfig { world: WorldSettings { terrain_features: 4, ..Default::default() }, ..Default::default() });
     assert_eq!(old.keys().collect::<Vec<_>>(), ["Oak"], "generation 4 worlds only have oaks: {old:?}");
+}
+
+/// Generation 6: mesa cliffs go sheer to the top: no caprock jutting out over them, and no
+/// caves hollowing them out under the rim (a ladder up the face reaches the top).
+#[test]
+fn generation_6_mesa_cliffs_are_sheer() {
+    use vs_game::maps::GameConfig;
+    let config = GameConfig::default();
+    let mut app = vs_core::App::new(30.0);
+    app.world.insert_resource(config.clone());
+    app.add_plugin(vs_game::world::WorldPlugin::for_config(&config));
+    let t = vs_game::world::WorldPlugin::for_config(&config).terrain;
+    let (world, reg) = (app.world.resource::<vs_voxel::VoxelWorld>(), app.world.resource::<vs_voxel::BlockRegistry>());
+    let half = config.world.half_chunks * 32;
+    let (mut mesa, mut ledges) = (0, 0);
+    for z in (-half..half).step_by(3) {
+        for x in (-half..half).step_by(3) {
+            let c = t.column(x, z);
+            if c.band.is_some_and(|(lo, hi)| hi - lo == 1) && c.capped {
+                ledges += 1;
+            }
+            if c.strata {
+                mesa += 1;
+            }
+            // Near the cliffs (caves may run further in).
+            if c.strata && !c.mesa_inner {
+                // Solid from the top down past where the plains are.
+                for y in (c.height - 14).max(1)..c.height {
+                    // (Waterfalls cut notches down some faces: water, not air.)
+                    let b = world.get(vs_core::glam::IVec3::new(x, y, z));
+                    assert!(reg.is_solid(b) || reg.is_liquid(b), "mesa rock hollowed at ({x}, {y}, {z}): top {}", c.height);
+                }
+            }
+        }
+    }
+    assert!(mesa > 500, "still plenty of mesas: {mesa}");
+    // Thin grass-topped rock in the air: what's left are rock bridges' decks.
+    let old = vs_game::world::WorldPlugin::for_config(&GameConfig { world: vs_game::maps::WorldSettings { terrain_features: 5, ..Default::default() }, ..Default::default() }).terrain;
+    let mut old_ledges = 0;
+    for z in (-half..half).step_by(3) {
+        for x in (-half..half).step_by(3) {
+            let c = old.column(x, z);
+            if c.band.is_some_and(|(lo, hi)| hi - lo == 1) && c.capped {
+                old_ledges += 1;
+            }
+        }
+    }
+    assert!(ledges * 4 < old_ledges, "no caprock: {ledges} thin ledges, generation 5 had {old_ledges}");
 }

@@ -597,7 +597,7 @@ fn make_order(
             Tool::Ladder => {
                 let (at, toward) = hover.and_then(|h| ladder_face(h, planner.world, planner.reg)).unwrap_or((IVec3::new(b.x, start_y + 1, b.y), IVec2::ZERO));
                 let cmd = PlayerCommand::BuildLadder { at, toward };
-                match crate::ladders::plan(planner.world, planner.reg, at, toward) {
+                match crate::ladders::plan_for(planner.nav, planner.keep, planner.world, planner.reg, at, toward) {
                     Ok(cells) => {
                         let n = cells.len();
                         (cmd, format!("Build a ladder: {} for {n} wood?", plural(n, "rung", "rungs")), true)

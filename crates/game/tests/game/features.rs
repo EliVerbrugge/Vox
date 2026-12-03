@@ -564,7 +564,8 @@ fn maps_have_plateaus_caves_and_waterfalls() {
             hollow += (10..top - 4).filter(|&y| world.get(IVec3::new(x, y, z)).is_air()).count();
         }
     }
-    assert!(hollow > 500, "caves underground: {hollow} hollow blocks sampled");
+    // (Generation 6 keeps them out of the mesas' edges: fewer than before.)
+    assert!(hollow > 300, "caves underground: {hollow} hollow blocks sampled");
 }
 
 #[test]
@@ -738,7 +739,7 @@ fn doorways_can_be_turned() {
 fn every_map_template_uses_the_current_terrain() {
     for p in vs_game::maps::presets() {
         let config = vs_game::maps::GameConfig { map: p.map, ..Default::default() };
-        assert_eq!(config.world.terrain_features, 5, "{} uses terrain generation 5", p.name);
+        assert_eq!(config.world.terrain_features, 6, "{} uses terrain generation 6", p.name);
     }
 }
 

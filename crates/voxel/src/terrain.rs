@@ -86,6 +86,8 @@ pub struct TerrainGen {
     /// overhangs in mountainsides and fewer waterfalls, 3 as 2 plus varied ground (gravel and clay
     /// riverbeds, snowy peaks, layered rock), 4 as 3 with terraced mesas (layered rock, caprock
     /// overhangs), stone arches, lakes and more waterfalls, and without the slope cave mouths.
+    /// 5 adds tree variety (the game's forests); 6 makes mesa cliffs sheer to the top (no
+    /// caprock jutting out, no caves hollowing out under the rim), so ladders reach the top.
     pub features: u8,
     /// Every cell's arch, worked out once (see [`TerrainGen::cache_arches`]).
     pub arch_cache: Option<Arc<std::collections::BTreeMap<(i32, i32), Option<Arch>>>>,
@@ -142,6 +144,9 @@ pub struct Column {
     pub strata: bool,
     /// The band is a mesa's caprock: grass on top, like the mesa it juts out from.
     pub capped: bool,
+    /// Mesa rock well inside the cliffs (caves may run here from generation 6; nearer the
+    /// edge they would hollow out the cliff under its rim).
+    pub mesa_inner: bool,
 }
 
 impl TerrainGen {
@@ -357,6 +362,10 @@ impl TerrainGen {
         if self.features == 0 || col.river || col.rock || col.beach {
             return None;
         }
+        // Generation 6: no caves in mesa rock near its cliffs (they hollowed them out under the rim).
+        if self.features >= 6 && col.strata && !col.mesa_inner {
+            return None;
+        }
         let widest = self.rivers.iter().map(|r| r.half_width).fold(0.0, f32::max);
         if !self.rivers.is_empty() && col.river_distance < widest + 8.0 {
             return None;
@@ -405,9 +414,9 @@ impl TerrainGen {
         let ridge = 1.0 - fbm(fx / 55.0, fz / 55.0, s ^ 0x5A5A, 4).abs();
         h += mask * ridge * ridge * self.mountain_amplitude;
 
-        let (mut strata, mut ledge, mut lake) = (false, None, false);
+        let (mut strata, mut ledge, mut lake, mut inner) = (false, None, false, false);
         if self.features >= 4 {
-            (h, strata, ledge) = self.mesa(fx, fz, h);
+            (h, strata, ledge, inner) = self.mesa(fx, fz, h);
             if !strata {
                 (h, lake) = self.lake(fx, fz, h, mask);
             }
@@ -459,7 +468,7 @@ impl TerrainGen {
         }
 
         if let Some((top, rock)) = island {
-            return Column { height: top, river: false, river_distance, beach: !rock, rock, ore: None, band: None, strata: false, capped: false };
+            return Column { height: top, river: false, river_distance, beach: !rock, rock, ore: None, band: None, strata: false, capped: false, mesa_inner: false };
         }
         // A lake (where no river runs): water like a river's.
         if lake && !river && h < self.water_level as f32 {
@@ -470,7 +479,7 @@ impl TerrainGen {
         let beach = river || nearest.is_some_and(|(rp, d)| d < rp.half_width + 2.0);
         // (Caprock doesn't hang over water.)
         let band = ledge.filter(|_| !river);
-        Column { height, river, river_distance, beach, rock: false, ore: None, band, strata: strata && !river, capped: band.is_some() }
+        Column { height, river, river_distance, beach, rock: false, ore: None, band, strata: strata && !river, capped: band.is_some(), mesa_inner: inner && strata && !river }
     }
 
     /// Where a river's centre line crosses at `along` (z for a river running north-south, x for
@@ -505,7 +514,7 @@ impl TerrainGen {
         let river = water > 0.5 && h < wl;
         let beach = river || water > 0.15 || w[Biome::Sand as usize] > 0.5;
         let height = if river { (h as i32).min(self.water_level - 1) } else { (h.round() as i32).max(self.water_level) };
-        Column { height, river, river_distance: if river { 0.0 } else { f32::INFINITY }, beach, rock: false, ore: None, band: None, strata: false, capped: false }
+        Column { height, river, river_distance: if river { 0.0 } else { f32::INFINITY }, beach, rock: false, ore: None, band: None, strata: false, capped: false, mesa_inner: false }
     }
 
     /// Chance (0..1) that a tree grows at this spot.
@@ -816,25 +825,28 @@ const ARCH_REACH: i32 = 40;
 impl TerrainGen {
     /// Generation 4 mesas: flat tops in one or two tiers, sheer sides. Returns the new height,
     /// whether the column is mesa rock, and a caprock ledge (lo..=hi) hanging out past the cliff
-    /// if this column is just outside one.
-    fn mesa(&self, fx: f32, fz: f32, h: f32) -> (f32, bool, Option<(i32, i32)>) {
+    /// if this column is just outside one, and whether it's well inside the cliffs.
+    fn mesa(&self, fx: f32, fz: f32, h: f32) -> (f32, bool, Option<(i32, i32)>, bool) {
         let s = self.seed;
         let keep_d = self.keep_distance(fx, fz);
         let away = smoothstep(60.0, 95.0, keep_d);
         if away <= 0.0 {
-            return (h, false, None);
+            return (h, false, None, false);
         }
         let p = fbm(fx / 95.0, fz / 95.0, s ^ 0x3E5A, 3) - (1.0 - away) * 0.3;
         const EDGE: f32 = 0.36;
+        // How far past the edge counts as well inside (some 6 blocks, where the noise is steep).
+        const INNER: f32 = 0.08;
         let top = self.base_height + 13.0 + (fbm(fx / 500.0, fz / 500.0, s ^ 0x1717, 1) * 3.0).round();
         // An upper tier on the biggest mesas.
         let top = if p > EDGE + 0.12 { top + 6.0 } else { top };
         if p >= EDGE {
-            return (h.max(top), true, None);
+            return (h.max(top), true, None, p >= EDGE + INNER);
         }
         // Just outside the cliff: the caprock juts out 1-3 blocks (varying round the rim). Measured
         // in blocks to the nearest mesa column (the noise alone spreads it far on gentle slopes).
-        if p >= EDGE - 0.1 && h < top - 4.0 {
+        // (Not from generation 6: sheer cliffs.)
+        if self.features < 6 && p >= EDGE - 0.1 && h < top - 4.0 {
             let reach = 1 + (2.0 * (fbm(fx / 18.0, fz / 18.0, s ^ 0xCA90, 2) * 0.5 + 0.5)).round() as i32;
             let mesa_at = |x: f32, z: f32| fbm(x / 95.0, z / 95.0, s ^ 0x3E5A, 3) - (1.0 - away) * 0.3 >= EDGE;
             let near = (1..=reach).any(|d| {
@@ -843,10 +855,10 @@ impl TerrainGen {
             });
             if near {
                 let cap = (self.base_height + 13.0 + (fbm(fx / 500.0, fz / 500.0, s ^ 0x1717, 1) * 3.0).round()) as i32;
-                return (h, false, Some((cap - 1, cap)));
+                return (h, false, Some((cap - 1, cap)), false);
             }
         }
-        (h, false, None)
+        (h, false, None, false)
     }
 
     /// Generation 4 lakes: basins in the open plains, away from the start and the mountains.

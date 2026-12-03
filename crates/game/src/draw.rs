@@ -230,7 +230,7 @@ fn draw_jobs(mesh: Res<UnitMesh>, jobs: crate::players::Mine<Jobs>, forest: Res<
                 cube(&mut rq, m, marker, Vec3::splat(0.5), Quat::IDENTITY, [1.0, 0.55, 0.15, 1.0]);
             }
             // Supply trips show as goods in workers' hands.
-            WorkJob::Supply(..) => {}
+            WorkJob::Supply(..) | WorkJob::Bring(..) => {}
         }
     }
 }

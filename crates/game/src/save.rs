@@ -75,7 +75,14 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 /// Upgrades, oldest first: each one turns any older file into the format of its version.
 /// Never edit or remove an entry once released; add a new one instead.
 pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
-    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0)];
+    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0)];
+
+/// 0.12.0: terrain generation 6 (sheer mesa cliffs) for new games, and goods brought to
+/// builders working far from storage (a new kind of job). Older games keep their generation
+/// (it's saved) and had no such jobs: nothing to change.
+fn migrate_to_0_12_0(_save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    Ok(())
+}
 
 /// 0.11.0: ladders fixed to a block's face (four new blocks, one per facing), any height.
 /// Older games' ladders stay the first kind (leaning on the solid block beside them), which
@@ -388,6 +395,7 @@ enum SavedWork {
     Harvest(P3),
     Supply(u32, u8, u32),
     Smith(P3),
+    Bring(u32, u8, u32),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -642,6 +650,7 @@ fn save_player(world: &mut World, p: PlayerId) -> SavedPlayer {
                 WorkJob::Harvest(p) => SavedWork::Harvest(p3(p)),
                 WorkJob::Supply(d, r, n) => SavedWork::Supply(d.0, r.0, n),
                 WorkJob::Smith(p) => SavedWork::Smith(p3(p)),
+                WorkJob::Bring(d, r, n) => SavedWork::Bring(d.0, r.0, n),
             },
             site: f3(j.site),
         })
@@ -707,6 +716,7 @@ fn load_jobs(world: &mut World, p: PlayerId, saved: &[SavedJob]) {
                 SavedWork::Harvest(p) => WorkJob::Harvest(iv(p)),
                 SavedWork::Supply(d, r, n) => WorkJob::Supply(NetId(d), ResourceId(r as _), n),
                 SavedWork::Smith(p) => WorkJob::Smith(iv(p)),
+                SavedWork::Bring(d, r, n) => WorkJob::Bring(NetId(d), ResourceId(r as _), n),
             };
             board.post_in(j.group, work, v3(j.site));
         }
