@@ -586,3 +586,56 @@ fn every_player_starts_with_the_lobby_s_units_and_goods() {
         assert_eq!(app.world.resource::<PerPlayer<Stockpile>>()[PlayerId(p)].0.get(WOOD), 200, "five times the 40 wood");
     }
 }
+
+/// Versus: a tower's shots at a rival behind the rival's own wall (taller than the line of
+/// fire) hit the wall, breaking it block by block, rather than passing through.
+#[test]
+fn towers_shoot_through_rival_walls_only_by_breaking_them() {
+    use vs_core::glam::{IVec3, Vec3};
+    let mut app = vs_game::build_app_with(&GameConfig { players: 2, world: WorldSettings::for_players(2), creative: true, mode: vs_game::maps::MatchMode::LastKeepStanding, ..Default::default() });
+    run(&mut app, 0.5);
+    let k1 = keeps(&app)[1].clone();
+    let nav = app.world.resource::<vs_game::nav::Navigation>();
+    let ground = |c: IVec2| nav.surface_at(c).unwrap();
+    // Player 1's soldier 8 blocks out from their keep, their wall 3 further on, player 0's
+    // sniper tower 12 beyond that.
+    let base = IVec2::new(k1.base.x, k1.base.z);
+    let (at_soldier, at_wall, at_tower) = (base + IVec2::new(k1.half + 8, 0), base + IVec2::new(k1.half + 11, 0), base + IVec2::new(k1.half + 23, 0));
+    let (gs, gw, gt) = (ground(at_soldier), ground(at_wall), ground(at_tower));
+    let bricks = app.world.resource::<vs_game::world::Blocks>().stone_bricks;
+    let wall: Vec<IVec3> = (-2..=2).flat_map(|dz| (-2..10).map(move |dy| IVec3::new(at_wall.x, gw.y + dy, at_wall.y + dz))).collect();
+    {
+        let mut vw = app.world.resource_mut::<vs_voxel::VoxelWorld>();
+        for &p in &wall {
+            vw.set(p, bricks);
+        }
+    }
+    let id = app.world.resource_mut::<vs_core::NetIds>().allocate();
+    vs_game::military::spawn_recruit(&mut app.world, PlayerId(1));
+    {
+        let mut q = app.world.query::<(&mut vs_physics::CharacterBody, &Owner, &mut vs_game::military::Soldier)>();
+        for (mut b, o, mut s) in q.iter_mut(&mut app.world) {
+            if o.0 == PlayerId(1) {
+                b.position = gs.as_vec3() + Vec3::new(0.5, 0.05, 0.5);
+                s.guard = Some(b.position);
+            }
+        }
+    }
+    let config = app.world.resource::<GameConfig>().clone();
+    app.world.spawn((vs_combat::Turret::new(vs_game::turrets::TurretKind::Sniper.stats()), vs_core::Position(gt.as_vec3() + Vec3::new(0.5, 2.5, 0.5)), vs_game::military::team_of(&config, PlayerId(0)), id));
+    run(&mut app, 8.0);
+    let hp = {
+        let mut q = app.world.query::<(&vs_combat::Health, &Owner, &vs_game::military::Soldier)>();
+        q.iter(&app.world).find(|(_, o, _)| o.0 == PlayerId(1)).map(|(h, ..)| h.hp).unwrap()
+    };
+    let struck = |app: &App| {
+        let (vw, damage) = (app.world.resource::<vs_voxel::VoxelWorld>(), app.world.resource::<vs_game::enemy::BlockDamage>());
+        (wall.iter().filter(|&&p| damage.hits(p) > 0).count(), wall.iter().filter(|&&p| vw.get(p) != bricks).count())
+    };
+    let (hit, broken) = struck(&app);
+    assert!(hit + broken > 0, "the wall took the shots");
+    assert_eq!(hp, vs_game::military::SOLDIER_HP, "and the soldier behind it none");
+    // Kept at, the wall breaks.
+    run(&mut app, 60.0);
+    assert!(struck(&app).1 > 0, "a block of it broken");
+}

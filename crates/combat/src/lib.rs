@@ -132,6 +132,8 @@ impl Turret {
 pub struct Projectile {
     /// The shooter's team: an area hit spares its own side.
     pub team: Option<Team>,
+    /// Where it was fired from (the game may stop it on the way, e.g. at a wall).
+    pub origin: Vec3,
     pub target: Entity,
     pub target_pos: Vec3,
     pub speed: f32,
@@ -193,6 +195,7 @@ fn turret_fire(mut commands: Commands, time: Res<Time>, mut turrets: Query<(&mut
             Position(tp.0),
             Projectile {
                 team,
+                origin: tp.0,
                 target: entity,
                 target_pos: pos.0,
                 speed: s.projectile_speed,

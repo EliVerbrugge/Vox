@@ -3,7 +3,7 @@
 
 use bevy_ecs::prelude::*;
 use vs_combat::{Effect, TurretStats};
-use vs_core::glam::IVec3;
+use vs_core::glam::{IVec3, Vec3};
 use vs_core::{App, Plugin};
 use vs_economy::Cost;
 use vs_voxel::VoxelWorld;
@@ -11,6 +11,7 @@ use vs_voxel::VoxelWorld;
 use crate::SimSet;
 
 use crate::resources::{BARS, IRON, STONE, WOOD};
+use crate::players::PerPlayer;
 use crate::world::Blocks;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -163,7 +164,68 @@ pub struct TurretsPlugin;
 
 impl Plugin for TurretsPlugin {
     fn build(&self, app: &mut App) {
-        app.fixed.add_systems((destroy_unmounted, remove_orphan_guns).in_set(SimSet::Cleanup));
+        app.fixed.add_systems((walls_stop_shots, destroy_unmounted, remove_orphan_guns).chain().in_set(SimSet::Cleanup));
+    }
+}
+
+/// Block hits a shot that strikes a wall does, per point of its damage (a sniper's 9: 4 hits).
+const WALL_HITS_PER_DAMAGE: f32 = 0.5;
+
+/// Versus matches: a shot fired this tick at a rival (a unit or structure on another side) that
+/// has a rival's wall in its way (a block a player built, nearer a rival keep than the shooter's
+/// own side's) strikes the wall instead: it takes damage and, hit enough, breaks. The shooter's
+/// own walls and the terrain don't stop shots (towers fire over them); nor at the waves.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn walls_stop_shots(
+    mut commands: Commands,
+    mut world: ResMut<VoxelWorld>,
+    reg: Res<vs_voxel::BlockRegistry>,
+    blocks: Res<crate::world::Blocks>,
+    keeps: Res<PerPlayer<crate::keep::Keep>>,
+    config: Res<crate::maps::GameConfig>,
+    mut damage: ResMut<crate::enemy::BlockDamage>,
+    mut fx: ResMut<crate::effects::Effects>,
+    shots: Query<(Entity, &vs_combat::Projectile), Added<vs_combat::Projectile>>,
+    teams: Query<&vs_combat::Team>,
+) {
+    if keeps.len() < 2 {
+        return;
+    }
+    let sides: Vec<(vs_combat::Team, &crate::keep::Keep)> = keeps.iter().filter(|(_, k)| !k.destroyed()).map(|(p, k)| (crate::military::team_of(&config, p), k)).collect();
+    // (In a fixed order, so every machine breaks the same blocks.)
+    let mut list: Vec<(Entity, Vec3, Vec3, Option<vs_combat::Team>, f32, Option<vs_combat::Team>)> =
+        shots.iter().map(|(e, p)| (e, p.origin, p.target_pos, p.team, p.damage, teams.get(p.target).ok().copied())).collect();
+    list.sort_by(|a, b| a.1.to_array().map(f32::to_bits).cmp(&b.1.to_array().map(f32::to_bits)).then(a.2.to_array().map(f32::to_bits).cmp(&b.2.to_array().map(f32::to_bits))));
+    for (e, from, to, team, dmg, target_team) in list {
+        // Only shots at a rival: their target is on a team that isn't the shooter's.
+        let (Some(team), Some(them)) = (team, target_team) else { continue };
+        if them == team {
+            continue;
+        }
+        let d = to - from;
+        let theirs = |p: IVec3| {
+            let b = world.get(p);
+            if !reg.is_solid(b) || !blocks.is_player_built(b) {
+                return false;
+            }
+            let at = p.as_vec3() + Vec3::splat(0.5);
+            let near = |own: bool| sides.iter().filter(|(t, _)| (*t == team) == own).map(|(_, k)| k.distance_xz(at)).fold(f32::MAX, f32::min);
+            near(false) < near(true)
+        };
+        // (Up to just short of the target: a block it stands on or in isn't in the way.)
+        let Some(hit) = vs_voxel::raycast(from, d, (d.length() - 0.8).max(0.0), theirs) else { continue };
+        commands.entity(e).despawn();
+        let wall = hit.voxel;
+        fx.arrow(from, wall.as_vec3() + Vec3::splat(0.5));
+        let hardness = reg.get(world.get(wall)).hardness;
+        if hardness == 0 {
+            continue;
+        }
+        damage.hit(wall, (dmg * WALL_HITS_PER_DAMAGE).ceil().max(1.0) as u8);
+        if damage.hits(wall) >= hardness {
+            damage.clear(wall);
+            world.set(wall, vs_voxel::BlockId::AIR);
+        }
     }
 }
 
