@@ -209,8 +209,10 @@ fn assign_teams(
 const KEEP_DAMAGE: f32 = 2.5;
 /// A soldier this close (horizontally) to a rival keep's wall hits it.
 const KEEP_REACH: f32 = 1.5;
-/// Hits a soldier's blow does to a rival turret's pillar block.
+/// Hits a soldier's blow does to a rival turret's pillar block (or a rival's building or wall).
 const PILLAR_HITS: u8 = 2;
+/// Seconds a marching soldier must be held up by a rival's wall before it breaks through.
+const BREACH_AFTER: f32 = 1.0;
 
 /// Something a soldier can go for, as it was at the start of the tick.
 #[derive(Clone, Copy)]
@@ -225,8 +227,14 @@ struct Foe {
 /// What a soldier does about a foe it picked.
 enum Aim {
     Unit(Entity, Vec3),
+    /// A block to break: a rival turret's pillar, or one of a rival building's blocks.
     Pillar(vs_core::glam::IVec3),
     Keep(PlayerId, Vec3),
+}
+
+/// Height of a body's feet.
+fn here_y(body: &CharacterBody) -> f32 {
+    body.position.y
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -245,6 +253,7 @@ fn soldier_ai(
         Query<&mut Health>,
     )>,
     pillars: Query<(&crate::turrets::TurretMount, &vs_core::NetId, Option<&vs_combat::Team>)>,
+    buildings: Query<(&crate::buildings::Building, &vs_core::NetId, &Owner)>,
     nav: Res<Navigation>,
     mut scratch: Local<Vec<Aabb>>,
 ) {
@@ -258,6 +267,19 @@ fn soldier_ai(
     pillar_blocks.sort_by_key(|(id, _, b)| (*id, b.y));
     let keep_teams: Vec<(PlayerId, vs_combat::Team, bool)> = keeps.iter().map(|(p, k)| (p, team_of(&config, p), k.destroyed())).collect();
     let versus = keeps.len() > 1;
+    // Players' buildings in NetId order: whose side, where, and their blocks still standing
+    // (turrets are fought by their pillars, above).
+    let mut structures: Vec<(vs_core::NetId, vs_combat::Team, Vec3, Vec<vs_core::glam::IVec3>)> = if versus {
+        buildings
+            .iter()
+            .filter(|(b, ..)| !matches!(b.kind, crate::buildings::BuildingKind::Turret(_)))
+            .map(|(b, id, o)| (*id, team_of(&config, o.0), b.center(), b.blocks.iter().filter(|(p, blk)| world.get(*p) == *blk && *blk != vs_voxel::BlockId::AIR).map(|(p, _)| *p).collect::<Vec<_>>()))
+            .filter(|(.., standing)| !standing.is_empty())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    structures.sort_by_key(|(id, ..)| *id);
     let mut hits: Vec<(vs_core::NetId, vs_core::NetId, Entity, f32)> = Vec::new();
     let mut keep_hits: Vec<(PlayerId, f32)> = Vec::new();
     let mut digs: Vec<vs_core::glam::IVec3> = Vec::new();
@@ -294,16 +316,33 @@ fn soldier_ai(
                 .min_by(|a, b| (a.2.as_vec3() + Vec3::splat(0.5)).distance(center).total_cmp(&(b.2.as_vec3() + Vec3::splat(0.5)).distance(center)))
                 .map(|(.., b)| Aim::Pillar(*b))
         };
-        let keep = || {
-            keep_teams
-                .iter()
-                .filter(|(_, team, fallen)| !fallen && rival(Some(*team)))
-                .map(|(p, ..)| (*p, keeps[*p].distance_xz(center), keeps[*p].center()))
-                .filter(|(_, d, at)| *d < AGGRO_RANGE && near(*at) || *d < KEEP_REACH)
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(p, _, at)| Aim::Keep(p, at))
+        let keep = keep_teams
+            .iter()
+            .filter(|(_, team, fallen)| !fallen && rival(Some(*team)))
+            .map(|(p, ..)| (*p, keeps[*p].distance_xz(center), keeps[*p].center()))
+            .filter(|(_, d, at)| *d < AGGRO_RANGE && near(*at) || *d < KEEP_REACH)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(p, d, at)| (d, Aim::Keep(p, at)));
+        // A rival's building: its nearest block within reach of the ground it stands on (low
+        // blocks first: the roof comes down once the walls go).
+        let building = structures
+            .iter()
+            .filter(|(_, team, at, _)| rival(Some(*team)) && Vec2::new(at.x - center.x, at.z - center.z).length() < AGGRO_RANGE + 3.0 && near(*at))
+            .flat_map(|(.., standing)| standing.iter())
+            .map(|b| {
+                let at = b.as_vec3() + Vec3::splat(0.5);
+                let flat = Vec2::new(at.x - center.x, at.z - center.z).length();
+                (flat + 2.0 * (at.y - here_y(&body) - 1.0).abs(), flat, *b)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.2.to_array().cmp(&b.2.to_array())))
+            .filter(|(_, flat, _)| *flat < AGGRO_RANGE)
+            .map(|(_, flat, b)| (flat, Aim::Pillar(b)));
+        // Whichever rival structure is nearer: a building, or the keep.
+        let structure = match (keep, building) {
+            (Some(k), Some(b)) => Some(if b.0 < k.0 { b.1 } else { k.1 }),
+            (k, b) => k.or(b).map(|x| x.1),
         };
-        let aim = unit.or_else(pillar).or_else(keep);
+        let aim = unit.or_else(pillar).or(structure);
 
         let here = body.position;
         let mut wish = Vec2::ZERO;
@@ -418,6 +457,30 @@ fn soldier_ai(
         let moved = Vec2::new(body.position.x - here.x, body.position.z - here.z).length();
         // (Climbing counts as getting somewhere.)
         s.stuck = if wish != Vec2::ZERO && moved < SPEED * dt * 0.25 && !climbing { s.stuck + dt } else { 0.0 };
+        // Held up on the way (to a march's end, or a foe behind it) by a wall a player built
+        // nearer a rival's keep than its own side's: break through it (the block ahead, or the
+        // one above it to climb over).
+        if versus && s.stuck > BREACH_AFTER && s.attack_cooldown <= 0.0 {
+            let dir = wish.normalize_or_zero();
+            let feet = body.position.floor().as_ivec3();
+            let ahead = (body.position + Vec3::new(dir.x, 0.0, dir.y) * (body.half_extents.x + 0.45)).floor().as_ivec3();
+            let ahead = vs_core::glam::IVec3::new(ahead.x, feet.y, ahead.z);
+            let theirs = |b: vs_core::glam::IVec3| {
+                let d = |own: bool| {
+                    keep_teams
+                        .iter()
+                        .filter(|(_, team, fallen)| !fallen && (rival(Some(*team)) != own))
+                        .map(|(p, ..)| keeps[*p].distance_xz(b.as_vec3()))
+                        .fold(f32::MAX, f32::min)
+                };
+                blocks.is_player_built(world.get(b)) && d(false) < d(true)
+            };
+            if let Some(b) = [ahead, ahead + vs_core::glam::IVec3::Y].into_iter().find(|&b| theirs(b)) {
+                digs.push(b);
+                s.attack_cooldown = ATTACK_INTERVAL;
+                s.stuck = BREACH_AFTER * 0.5;
+            }
+        }
         // A march that's run into something it can't get past: plan the leg again, veering.
         if s.stuck > 2.0 && s.march.is_some() {
             s.stuck = 0.0;

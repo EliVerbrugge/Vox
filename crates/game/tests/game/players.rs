@@ -444,3 +444,84 @@ fn players_can_pick_where_they_start_or_have_the_sites_dealt_at_random() {
     sorted.sort_by_key(|c| (c.x, c.y));
     assert_eq!(shuffled, sorted, "the same sites");
 }
+
+/// Player 1's four soldiers, recruited and standing `off` from player 0's keep.
+fn raiders(app: &mut App, off: IVec2) -> Vec<NetId> {
+    for r in [vs_game::resources::IRON, vs_game::resources::FOOD] {
+        vs_game::storage::add_to_keep_of(&mut app.world, PlayerId(1), r, 400);
+    }
+    for _ in 0..4 {
+        send_as(app, 1, PlayerCommand::RecruitSoldier);
+    }
+    run(app, 5.0);
+    let k0 = keeps(app)[0].clone();
+    let at = IVec2::new(k0.base.x, k0.base.z) + off;
+    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(at).unwrap().as_vec3() + vs_core::glam::Vec3::new(0.5, 0.05, 0.5);
+    let mut q = app.world.query_filtered::<(&NetId, &mut vs_physics::CharacterBody, &Owner), bevy_ecs::query::With<vs_game::military::Soldier>>();
+    let mut out = Vec::new();
+    for (n, mut b, o) in q.iter_mut(&mut app.world) {
+        if o.0 == PlayerId(1) {
+            b.position = ground;
+            out.push(*n);
+        }
+    }
+    assert_eq!(out.len(), 4, "recruited");
+    out
+}
+
+/// In a versus match soldiers wreck a rival's buildings, not just its keep.
+#[test]
+fn soldiers_wreck_a_rival_building() {
+    let mut app = vs_game::build_app_with(&GameConfig { players: 2, world: WorldSettings::for_players(2), creative: true, mode: vs_game::maps::MatchMode::LastKeepStanding, ..Default::default() });
+    run(&mut app, 0.5);
+    let k0 = keeps(&app)[0].clone();
+    let around = (8..24).flat_map(|d| [IVec2::new(d, 0), IVec2::new(-d, 0), IVec2::new(0, d), IVec2::new(0, -d)]).map(|o| IVec2::new(k0.base.x, k0.base.z) + o);
+    let house = place_somewhere(&mut app, BuildingKind::House, around).expect("a house for player 0");
+    for _ in 0..120 {
+        run(&mut app, 1.0);
+        if buildings(&mut app, BuildingKind::House).iter().any(|(n, b)| *n == house && b.complete) {
+            break;
+        }
+    }
+    let (_, b) = buildings(&mut app, BuildingKind::House).into_iter().find(|(n, _)| *n == house).expect("still there");
+    assert!(b.complete, "the house got built");
+    let off = IVec2::new(b.origin.x - k0.base.x, b.origin.z - k0.base.z);
+    let off = off + off.signum() * 5;
+    let soldiers = raiders(&mut app, off);
+    send_as(&mut app, 1, PlayerCommand::MoveUnits { units: soldiers, to: IVec2::new(b.origin.x, b.origin.z) + off.signum() * 3 });
+    for _ in 0..90 {
+        run(&mut app, 1.0);
+        if !buildings(&mut app, BuildingKind::House).iter().any(|(n, _)| *n == house) {
+            return;
+        }
+    }
+    panic!("the rival house still stands");
+}
+
+/// Soldiers break through a rival's wall round its keep to get at it.
+#[test]
+fn soldiers_break_through_a_rival_wall_to_its_keep() {
+    let mut app = vs_game::build_app_with(&GameConfig { players: 2, world: WorldSettings::for_players(2), creative: true, mode: vs_game::maps::MatchMode::LastKeepStanding, ..Default::default() });
+    run(&mut app, 0.5);
+    let k0 = keeps(&app)[0].clone();
+    // A ring of stone wall three high, four blocks out from the keep.
+    let r = k0.half + 4;
+    let bricks = app.world.resource::<vs_game::world::Blocks>().stone_bricks;
+    let ground = |app: &App, c: IVec2| app.world.resource::<vs_game::nav::Navigation>().surface_at(c).unwrap().y;
+    let ring: Vec<IVec2> = (-r..=r).flat_map(|i| [IVec2::new(i, -r), IVec2::new(i, r), IVec2::new(-r, i), IVec2::new(r, i)]).map(|o| IVec2::new(k0.base.x, k0.base.z) + o).collect();
+    let heights: Vec<i32> = ring.iter().map(|&c| ground(&app, c)).collect();
+    {
+        let mut vw = app.world.resource_mut::<vs_voxel::VoxelWorld>();
+        for (c, y) in ring.iter().zip(heights) {
+            for dy in 0..3 {
+                vw.set(vs_core::glam::IVec3::new(c.x, y + dy, c.y), bricks);
+            }
+        }
+    }
+    run(&mut app, 0.5);
+    let soldiers = raiders(&mut app, IVec2::new(r + 6, 0));
+    send_as(&mut app, 1, PlayerCommand::MoveUnits { units: soldiers, to: IVec2::new(k0.base.x + k0.half + 2, k0.base.z) });
+    run(&mut app, 60.0);
+    let hp = keeps(&app)[0].hp;
+    assert!(hp < k0.max_hp, "through the wall and at the keep: {hp} / {}", k0.max_hp);
+}

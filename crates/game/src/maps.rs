@@ -76,8 +76,10 @@ impl MatchMode {
     }
 }
 
-/// Biggest world: 44 chunks (1408 blocks) across (a match of 5 to 8 players).
-pub const MAX_HALF_CHUNKS: i32 = 22;
+/// Biggest world: 64 chunks (2048 blocks) across (a match of 7 or 8 players). Measured
+/// natively: about 4x a default world's generation time and chunks, with ticks costing about
+/// the same.
+pub const MAX_HALF_CHUNKS: i32 = 32;
 
 /// The shape of the generated world. Part of the config (and of save games) so a saved game
 /// regenerates exactly the world it was played on, even after the defaults change.
@@ -130,15 +132,24 @@ impl Default for WorldSettings {
 }
 
 impl WorldSettings {
-    /// The default world for a match of `players`: the map grows with them (up to 2 players the
-    /// usual 1152 blocks across, 3-4 players 1280, 5-8 players 1408), its rivers in proportion.
+    /// The default world for a match of `players`: the map grows with them, about the same
+    /// land for each player (up to 2 players the usual 1152 blocks across, 3 1408, 4 1600, 5
+    /// 1792, 6 1984, more 2048), its rivers in proportion.
     pub fn for_players(players: u8) -> Self {
         let d = Self::default();
-        let half_chunks = match players {
-            0..=2 => d.half_chunks,
-            3..=4 => 20,
-            _ => MAX_HALF_CHUNKS,
+        let half_chunks = if players <= 2 {
+            d.half_chunks
+        } else {
+            // (Area in proportion to players: the side as the square root.)
+            let k = (players as f32 / 2.0).sqrt();
+            ((d.half_chunks as f32 * k).round() as i32).min(MAX_HALF_CHUNKS)
         };
+        Self::scaled_to(half_chunks)
+    }
+
+    /// The default world made `half_chunks` across, its rivers in proportion.
+    pub fn scaled_to(half_chunks: i32) -> Self {
+        let d = Self::default();
         let s = half_chunks as f32 / d.half_chunks as f32;
         Self {
             half_chunks,
