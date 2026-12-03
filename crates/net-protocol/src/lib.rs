@@ -179,9 +179,24 @@ impl LobbyUi {
             }
             ServerMsg::Left => self.lobby = None,
             ServerMsg::Notice(why) => self.notice = why.clone(),
+            // Turned away (most often an older copy of the game, cached by the browser): say
+            // so, rather than show an empty list of lobbies.
+            ServerMsg::Refused(why) => {
+                self.ready = true;
+                self.notice = refused_notice(why);
+            }
             _ => {}
         }
         *self != before
+    }
+}
+
+/// What to tell a player the server turned away.
+pub fn refused_notice(why: &str) -> String {
+    if why.starts_with("game version") || why.starts_with("protocol") {
+        format!("This copy of the game doesn't match the server's ({why}): reload the page (Ctrl+Shift+R) to get the one it runs.")
+    } else {
+        format!("The server turned us away: {why}")
     }
 }
 
@@ -388,5 +403,12 @@ mod tests {
         assert!(!ui.apply(&ServerMsg::Lobbies(vec![])), "the same list again changes nothing");
         assert!(ui.apply(&ServerMsg::Notice("no".into())));
         assert!(!ui.apply(&ServerMsg::Turn { n: 0, cmds: vec![] }), "game messages aren't lobby state");
+    }
+
+    #[test]
+    fn being_turned_away_for_an_old_copy_says_to_reload() {
+        let mut ui = LobbyUi::default();
+        assert!(ui.apply(&ServerMsg::Refused("game version 0.12.0, server runs 0.13.0".into())));
+        assert!(ui.ready && ui.notice.contains("reload the page"), "{}", ui.notice);
     }
 }

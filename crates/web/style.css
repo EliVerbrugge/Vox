@@ -915,7 +915,8 @@ body.in-menu #building-card {
   text-align: center;
   /* Opaque: while the world is generating (or loading) nothing of the half-built game shows. */
   background: #000;
-  z-index: 100;
+  /* Over the menu screens too. */
+  z-index: 105;
   font-size: 16px;
 }
 
@@ -1102,7 +1103,8 @@ body.in-menu #minimap { display: none; }
   font-size: 13px;
   pointer-events: none;
   opacity: 0;
-  z-index: 50;
+  /* (Over the menus: "Saved to …" shows from the pause menu.) */
+  z-index: 120;
 }
 #toast.show {
   animation: toast 3.2s ease forwards;
@@ -1802,7 +1804,8 @@ body.mp .sp-only { display: none !important; }
   display: none;
   position: fixed;
   inset: 0;
-  z-index: 95;
+  /* Over the menu screens (the lobby room stays open behind it). */
+  z-index: 110;
   align-items: center;
   justify-content: center;
   background: #000000c8;

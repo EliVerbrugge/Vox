@@ -100,24 +100,38 @@ pub fn lighting_at(t: f32) -> (Lighting, [f32; 3]) {
 #[derive(Resource, Debug, Default, Clone, Copy)]
 pub struct LightPreview(pub f32);
 
+/// Presentation setting: always draw daytime light (no night). Only the lighting: the
+/// simulation and the HUD clock go on as usual.
+#[derive(Resource, Debug, Default, Clone, Copy)]
+pub struct AlwaysDay(pub bool);
+
+/// The time of day the light is drawn for with [`AlwaysDay`]: late morning (the sun high
+/// enough to light everything, low enough to give shapes shading).
+const ALWAYS_DAY_AT: f32 = 0.40;
+
 pub struct DaylightPlugin;
 
 impl Plugin for DaylightPlugin {
     fn build(&self, app: &mut App) {
         app.world.init_resource::<LightPreview>();
+        app.world.init_resource::<AlwaysDay>();
         app.frame.add_systems((apply_daylight, place_lights).in_set(FrameSet::Draw));
     }
 }
 
-fn apply_daylight(time: Res<Time>, preview: Res<LightPreview>, mut rq: ResMut<RenderQueue>) {
-    let (lighting, sky) = lighting_at(drawn_time(&time, &preview));
+fn apply_daylight(time: Res<Time>, preview: Res<LightPreview>, day: Res<AlwaysDay>, mut rq: ResMut<RenderQueue>) {
+    let (lighting, sky) = lighting_at(drawn_time(&time, &preview, &day));
     // Shadows stay however the renderer settings left them.
     rq.lighting = Lighting { shadows: rq.lighting.shadows, ..lighting };
     rq.sky_color = sky;
 }
 
-/// The time of day the lighting is drawn for (the simulation's, plus any preview offset).
-fn drawn_time(time: &Time, preview: &LightPreview) -> f32 {
+/// The time of day the lighting is drawn for (the simulation's, plus any preview offset; or
+/// always late morning, see [`AlwaysDay`]).
+fn drawn_time(time: &Time, preview: &LightPreview, day: &AlwaysDay) -> f32 {
+    if day.0 {
+        return ALWAYS_DAY_AT;
+    }
     (time_of_day(time.tick) + preview.0).fract()
 }
 
@@ -142,13 +156,14 @@ fn place_lights(
     time: Res<Time>,
     frame: Res<vs_core::FrameTime>,
     preview: Res<LightPreview>,
+    day: Res<AlwaysDay>,
     mesh: Res<crate::draw::UnitMesh>,
     keeps: Option<Res<crate::players::PerPlayer<crate::keep::Keep>>>,
     nav: Option<Res<crate::nav::Navigation>>,
     lamps: Query<(&crate::buildings::Building, &vs_power::Powered)>,
     mut rq: ResMut<RenderQueue>,
 ) {
-    let strength = lamp_strength(drawn_time(&time, &preview));
+    let strength = lamp_strength(drawn_time(&time, &preview, &day));
     let t = frame.elapsed as f32;
     let scale = |c: [f32; 3], s: f32| c.map(|v| v * s);
     // Torches round every keep.

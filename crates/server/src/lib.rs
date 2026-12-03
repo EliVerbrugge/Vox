@@ -105,7 +105,10 @@ pub async fn serve(listener: tokio::net::TcpListener, opts: Options) -> std::io:
             HeaderName::from_static("cross-origin-embedder-policy"),
             HeaderValue::from_static("require-corp"),
         );
-        app = app.fallback_service(tower_http::services::ServeDir::new(dir)).layer(coop).layer(coep);
+        // Browsers check for a newer copy every time (a 304 if nothing changed), so nobody joins
+        // with an old build the server would turn away.
+        let fresh = tower_http::set_header::SetResponseHeaderLayer::overriding(HeaderName::from_static("cache-control"), HeaderValue::from_static("no-cache"));
+        app = app.fallback_service(tower_http::services::ServeDir::new(dir)).layer(coop).layer(coep).layer(fresh);
     }
     axum::serve(listener, app).await
 }

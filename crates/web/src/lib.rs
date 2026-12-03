@@ -63,6 +63,8 @@ struct State {
     sim_systems: Vec<(String, f32, f32)>,
     /// The performance overlay is showing (F3, or the graphics dialog).
     show_perf: bool,
+    /// Always daytime light (the graphics dialog), put into whichever game is running.
+    always_day: bool,
     /// `?slow=N`: act as if the CPU were N times slower (development aid).
     slowdown: Option<f32>,
     /// Frames handed to the GPU that it hasn't finished.
@@ -590,6 +592,15 @@ impl State {
         }
     }
 
+    /// Always daytime light, or the day/night cycle (remembered).
+    fn set_always_day(&mut self, on: bool) {
+        store_flag(DAY_KEY, on);
+        self.always_day = on;
+        if let Some(c) = element("gfx-day").and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+            c.set_checked(on);
+        }
+    }
+
     /// Use (and remember) these graphics settings.
     fn set_graphics(&mut self, g: graphics::Graphics) {
         self.graphics = g;
@@ -961,6 +972,7 @@ async fn run() -> Result<(), String> {
         sim_perf: None,
         sim_systems: Vec::new(),
         show_perf: load_flag(PERF_KEY) || slowdown.is_some(),
+        always_day: load_flag(DAY_KEY),
         slowdown,
         gpu_queued: 0,
         gpu_ms: 0.0,
@@ -1080,6 +1092,10 @@ fn frame(s: &mut State) {
     let t = now();
     let dt = (((t - s.last_time) / 1000.0) as f32).clamp(0.0, 0.1);
     s.last_time = t;
+    // (Into whichever game is running: a new game or a load replaces the app.)
+    if s.app.world.get_resource::<vs_game::daylight::AlwaysDay>().is_none_or(|d| d.0 != s.always_day) {
+        s.app.world.insert_resource(vs_game::daylight::AlwaysDay(s.always_day));
+    }
     if dt > 0.0 {
         s.fps += (1.0 / dt - s.fps) * 0.05;
     }
@@ -1625,6 +1641,8 @@ struct SimPerf {
 
 /// Whether the performance overlay shows (local storage).
 const PERF_KEY: &str = "voxel-siege.perf";
+/// Remembered "always daytime" setting (graphics dialog).
+const DAY_KEY: &str = "voxel-siege-always-day";
 
 fn load_flag(key: &str) -> bool {
     web_sys::window().and_then(|w| w.local_storage().ok().flatten()).and_then(|s| s.get_item(key).ok().flatten()).is_some_and(|v| v == "1")
@@ -2292,6 +2310,15 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         let on = state.borrow().show_perf;
         state.borrow_mut().set_show_perf(on);
     }
+    // Graphics dialog: always daytime.
+    if let Some(c) = document.get_element_by_id("gfx-day") {
+        let s = state.clone();
+        listen(c.as_ref(), "change", move |e: web_sys::Event| {
+            let on = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()).is_some_and(|i| i.checked());
+            with_state(&s, |st| st.set_always_day(on));
+        })?;
+    }
+    state.borrow_mut().set_always_day(load_flag(DAY_KEY));
 
     // Graphics dialog: one setting changed.
     let s = state.clone();
