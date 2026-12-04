@@ -1,5 +1,5 @@
-# Simulation code must be bit-identical on the native server and in WASM clients (lockstep
-# multiplayer). The platform math library isn't, so these are banned; use `vs_core::dmath`.
+# Simulation code must be bit-identical natively (the server, tests) and in WASM (the browser's
+# single player, `?mode=hashcheck`): replays, saves and the golden hashes depend on it. The platform math library isn't, so these are banned; use `vs_core::dmath`.
 # Presentation-only modules (rendering, camera, UI) opt out with
 # `#![allow(clippy::disallowed_methods)]`.
 disallowed-methods = [

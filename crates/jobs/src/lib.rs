@@ -2,7 +2,7 @@
 //!
 //! Gameplay posts jobs (`T` is whatever describes the work) at a world-space site. Agents ask for
 //! the nearest available job, claim it, and later complete or release it. Iteration order is
-//! by [`JobId`], so results are identical across machines (required for lockstep multiplayer).
+//! by [`JobId`], so results are identical across machines (required for replays).
 
 use std::collections::BTreeMap;
 

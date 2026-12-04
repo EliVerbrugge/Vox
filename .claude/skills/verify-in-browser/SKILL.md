@@ -63,11 +63,12 @@ To drive an `<input type=range>`: set `.value`, then dispatch `input` and `chang
 ## 5. Multiplayer
 
 Run a throwaway server on another port (never restart the user's on 9000):
-`target/release/vs-server.exe --players 2 --port 9001` (build it with
+`target/release/vs-server --port 9001` (build it with
 `cargo build --release -p vs-server`). Open two tabs on
 `?mode=mp&server=ws://127.0.0.1:9001/ws` (`tabs_create` makes a background tab - a good test of
-a hidden tab keeping up). Expect the status `Multiplayer · player 1 of 2 · turn N · 0 behind`
-rising, and no `desync` in the server log. Stop the server and close the extra tab after.
+a hidden tab keeping up). One tab hosts a lobby, the other joins, the host starts. Expect the
+status `Multiplayer · player 1 of 2 · … · N frames waiting` with N staying small, and no errors
+in the server log. Stop the server and close the extra tab after.
 
 ## Performance
 

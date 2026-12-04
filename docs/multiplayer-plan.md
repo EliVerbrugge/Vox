@@ -1,6 +1,6 @@
 # Multiplayer plan
 
-> **Superseded in part:** lockstep is being retired; every match runs on the server, which
+> **Superseded in part:** lockstep is retired; every match runs on the server, which
 > streams state to clients through a documented protocol. See `protocol-plan.md`. Determinism
 > (§2) still applies: replays, saves and the hash checks depend on it.
 

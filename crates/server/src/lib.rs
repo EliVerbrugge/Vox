@@ -1,11 +1,11 @@
-//! Dedicated lockstep server. Players connect over WebSocket (`/ws`), browse or create lobbies,
-//! and a lobby's host starts its match. The server then broadcasts a turn every `turn_ms` no
-//! matter what, so a slow client only lags itself, and compares the state hashes clients report
-//! and announces desyncs. Any number of lobbies and matches run side by side. It can also serve
-//! the built client (`dist/`) with the cross-origin headers the game needs.
+//! Dedicated server. Players connect over WebSocket (`/ws`), browse or create lobbies, and a
+//! lobby's host starts its match. The server runs each match on its own thread: every `turn_ms`
+//! it runs the commands players sent since the last turn and sends everyone what changed, so a
+//! slow client only lags itself. Any number of lobbies and matches run side by side. It can also
+//! serve the built client (`dist/`) with the cross-origin headers the game needs.
 //!
-//! A player who drops out can come back: the server has a player who stayed send a snapshot and
-//! everyone continues from it (see `vs_net_protocol`). Desyncs are mended the same way.
+//! A player who drops out can come back with their token and gets the game as it is now (see
+//! `vs_net_protocol`).
 
 pub mod lobbies;
 pub mod room;
@@ -54,13 +54,11 @@ pub struct Options {
     /// A connection silent this long (no message, not even a pong to the server's pings) is
     /// dropped, and a match nobody is left in closes.
     pub silent_limit: Duration,
-    /// Clients simulate matches in lockstep (the old way) instead of the server.
-    pub lockstep: bool,
 }
 
 impl Options {
     pub fn new(config: ConfigWire) -> Self {
-        Self { turn_ms: vs_net_protocol::TURN_MS, config, static_dir: None, max_lobbies: 32, max_connections: 512, silent_limit: SILENT_LIMIT, lockstep: false }
+        Self { turn_ms: vs_net_protocol::TURN_MS, config, static_dir: None, max_lobbies: 32, max_connections: 512, silent_limit: SILENT_LIMIT }
     }
 }
 
@@ -87,7 +85,6 @@ pub async fn serve(listener: tokio::net::TcpListener, opts: Options) -> std::io:
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
     let mut lobbies = Lobbies::new(opts.config, opts.max_lobbies, seed);
     lobbies.turn_ms = opts.turn_ms;
-    lobbies.server_run = !opts.lockstep;
     let frames = tx.clone();
     lobbies.sim_sink = Some(std::sync::Arc::new(move |code: &str, out| {
         let _ = frames.send(Event::Sim(code.to_string(), out));

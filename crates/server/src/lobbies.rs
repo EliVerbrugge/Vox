@@ -22,14 +22,13 @@ pub struct Lobbies {
     rng: u64,
     /// Milliseconds a turn takes (the server's clock).
     pub turn_ms: u64,
-    /// Matches are simulated here (else by the clients in lockstep), their frames going here.
-    pub server_run: bool,
+    /// Where the matches' threads send their frames.
     pub sim_sink: Option<crate::sim::SimSink>,
 }
 
 impl Lobbies {
     pub fn new(base: ConfigWire, max_lobbies: usize, seed: u64) -> Self {
-        Self { rooms: BTreeMap::new(), in_room: BTreeMap::new(), base, max_lobbies, rng: seed | 1, turn_ms: vs_net_protocol::TURN_MS, server_run: false, sim_sink: None }
+        Self { rooms: BTreeMap::new(), in_room: BTreeMap::new(), base, max_lobbies, rng: seed | 1, turn_ms: vs_net_protocol::TURN_MS, sim_sink: None }
     }
 
     pub fn len(&self) -> usize {
@@ -96,7 +95,6 @@ impl Lobbies {
                 let code = self.new_code();
                 let mut room = Room::new(code.clone(), (conn, &player), &name, max_players, mode, private, &self.base);
                 room.turn_ms = self.turn_ms;
-                room.server_run = self.server_run;
                 room.sim_sink = self.sim_sink.clone();
                 let out = room.announce();
                 log::info!("lobby {code} opened ({} open)", self.rooms.len() + 1);
@@ -170,7 +168,7 @@ impl Lobbies {
                     Err(why) => vec![Out::one(conn, ServerMsg::RejoinFailed(why))],
                 }
             }
-            msg @ (ClientMsg::Commands { .. } | ClientMsg::Pong(_) | ClientMsg::Hash { .. } | ClientMsg::Snapshot { .. }) => match self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) {
+            msg @ (ClientMsg::Commands(_) | ClientMsg::Pong(_)) => match self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) {
                 Some(room) => room.message(conn, msg),
                 None => vec![],
             },
@@ -207,7 +205,7 @@ impl Lobbies {
             .values_mut()
             .flat_map(|r| {
                 let mut out = r.clock();
-                out.extend(r.next_turn());
+                r.next_turn();
                 out.extend(r.pings());
                 out
             })
@@ -257,10 +255,9 @@ mod tests {
         assert!(notice(&l.handle(2, ClientMsg::StartGame)).unwrap().contains("host"));
         let out = l.handle(1, ClientMsg::StartGame);
         assert_eq!(out.iter().filter(|o| matches!(o.msg, ServerMsg::Start { .. })).count(), 2);
-        // A running match leaves the list, and its turns come with the clock.
+        // A running match leaves the list.
         let ServerMsg::Lobbies(list) = l.handle(9, ClientMsg::ListLobbies).remove(0).msg else { panic!() };
         assert!(list.is_empty());
-        assert!(matches!(l.tick().as_slice(), [Out { msg: ServerMsg::Turn { n: 0, .. }, .. }]));
         assert!(notice(&join(&mut l, 3, &code)).unwrap().contains("started"));
     }
 
@@ -295,7 +292,7 @@ mod tests {
     #[test]
     fn messages_from_outside_a_match_do_nothing() {
         let mut l = lobbies(2);
-        assert!(l.handle(1, ClientMsg::Commands { turn: 0, cmds: vec![] }).is_empty());
+        assert!(l.handle(1, ClientMsg::Commands(vec![])).is_empty());
         assert!(notice(&l.handle(1, ClientMsg::StartGame)).unwrap().contains("not in a lobby"));
         assert!(l.handle(1, ClientMsg::LeaveLobby).is_empty());
     }

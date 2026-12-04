@@ -1,9 +1,9 @@
-//! Desync detection and replay: a hash of the whole simulation state, and a scripted session
+//! Determinism checks and replay: a hash of the whole simulation state, and a scripted session
 //! that drives the game through a fixed command log.
 //!
-//! Lockstep multiplayer only works if every machine computes the exact same state from the
-//! same commands. `sim_hash` makes that checkable: run the same command log natively, in WASM,
-//! in different browsers, and compare the hash streams.
+//! Replays and saves only work if every run computes the exact same state from the same
+//! commands, natively (the server) and in WASM (the browser). `sim_hash` makes that checkable:
+//! run the same command log on each and compare the hash streams.
 
 use bevy_ecs::prelude::*;
 use vs_combat::Health;

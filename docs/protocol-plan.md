@@ -7,7 +7,8 @@ Nothing in the protocol assumes voxels, meshes or a camera.
 ## 1. Where we are
 
 - **Server-run matches are already the default.** `vs-server` simulates each match and streams
-  `replica::Frame`s; lockstep needs `--lockstep`. So the server is already authoritative.
+  `replica::Frame`s (lockstep needed `--lockstep`, now removed). So the server is already
+  authoritative.
 - **The state stream is not a protocol.** A frame is postcard-encoded Rust structs:
   - bevy components (`CharacterBody`, `Worker`, `Building` with its full block list), whole
     resources (`PerPlayer<Jobs>`, which can be thousands of jobs), and raw voxel edits;
@@ -294,7 +295,7 @@ have to pass on it. Saves are unaffected (the graph is rebuilt on load).
 
 Each step is shippable on its own.
 
-0. **Retire lockstep.** Remove `--lockstep`, the room's turn clock and command relay
+0. **Retire lockstep (done).** Remove `--lockstep`, the room's turn clock and command relay
    (`ServerMsg::Turn`), the client's turn driver, `ClientMsg::Hash`/`Snapshot`, desync detection
    and the page's lockstep path. Server-run matches stay as they are. Determinism stays required
    (replays, saves, `?mode=hashcheck`, `cargo tg determinism`). The protocol number goes up.

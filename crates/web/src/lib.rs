@@ -2616,10 +2616,10 @@ fn draw_minimap(s: &mut State) {
     ctx.set_line_width(1.0);
 }
 
-/// Multiplayer bookkeeping without drawing: handle server messages, send local commands, run
-/// up to `max_turns` of the turns that have arrived. Called every frame, and by a timer while
-/// the tab is hidden (frames don't run then).
-fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
+/// Multiplayer bookkeeping without drawing: handle server messages, send local commands, apply
+/// the frames that have arrived. Called every frame, and by a timer while the tab is hidden
+/// (frames don't run then).
+fn net_pump(s: &mut State, session: &mut net::NetSession) {
     let mut lobby_changed = false;
     for msg in session.poll() {
         lobby_changed |= session.lobby.apply(&msg);
@@ -2630,7 +2630,7 @@ fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
                     let camera = s.mp_started.then(|| s.app.world.get_resource::<vs_game::controls::RtsCamera>().cloned()).flatten();
                     s.config = app.world.resource::<vs_game::maps::GameConfig>().clone();
                     s.app = app;
-                    // (Everyone reloading mid-match keeps looking where they were.)
+                    // (Back in the match: keep looking where we were.)
                     if let Some(c) = camera {
                         s.app.world.insert_resource(c);
                     }
@@ -2657,26 +2657,15 @@ fn net_pump(s: &mut State, session: &mut net::NetSession, max_turns: usize) {
     if !session.started {
         return;
     }
-    // Local orders go to the server; they come back in a turn, for everyone at once.
-    if let Some(m) = session.lock.outgoing_commands(&mut s.app) {
+    // Local orders go to the server; its frames show what came of them.
+    if let Some(m) = vs_net_protocol::outgoing_commands(&mut s.app) {
         session.send(&m);
     }
-    if session.server_run {
-        // The server runs the game: show its frames.
-        while let Some(f) = session.frames.pop_front() {
-            if let Err(e) = vs_game::replica::Mirror::apply(&mut s.app.world, &f) {
-                log::warn!("{e}");
-            }
-            session.last_turn_at = now();
+    while let Some(f) = session.frames.pop_front() {
+        if let Err(e) = vs_game::replica::Mirror::apply(&mut s.app.world, &f) {
+            log::warn!("{e}");
         }
-        set_text("net-status", &session.status_line());
-        return;
-    }
-    if session.lock.run(&mut s.app, max_turns) > 0 {
         session.last_turn_at = now();
-    }
-    for h in session.lock.outgoing_hashes() {
-        session.send(&h);
     }
     set_text("net-status", &session.status_line());
 }
@@ -2764,10 +2753,10 @@ fn sim_frame(s: &mut State, dt: f32) {
 }
 
 /// One frame of a multiplayer game: draw, then pump (commands issued while drawing go out,
-/// turns that arrived run).
+/// frames that arrived are applied).
 fn net_frame(s: &mut State, session: &mut net::NetSession, dt: f32) {
     if !session.started {
-        net_pump(s, session, 0);
+        net_pump(s, session);
         // Nothing runs until the game starts; the lobby screens are up, or the overlay says
         // why not (connecting, or a connection that failed).
         if s.mp_waiting || (!s.mp_started && is_problem(&session.status)) {
@@ -2780,9 +2769,7 @@ fn net_frame(s: &mut State, session: &mut net::NetSession, dt: f32) {
     let tick_ms = vs_net_protocol::TURN_MS as f64 / vs_net_protocol::TURN_TICKS as f64;
     let alpha = (((now() - session.last_turn_at) / tick_ms) as f32).clamp(0.0, 1.0);
     s.app.run_frame(dt, alpha);
-    // Catch up faster when behind (e.g. just back from the background).
-    let max = if session.lock.backlog() > 4 { 12 } else { 3 };
-    net_pump(s, session, max);
+    net_pump(s, session);
 }
 
 /// While the tab is hidden, browsers stop animation frames and slow timers to about once a
@@ -2796,7 +2783,7 @@ fn start_background_pump(state: Rc<RefCell<State>>) {
             && now() - s.last_time > 250.0
             && let Some(mut session) = s.net.take()
         {
-            net_pump(&mut s, &mut session, 2000);
+            net_pump(&mut s, &mut session);
             s.net = Some(session);
         }
     });

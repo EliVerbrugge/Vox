@@ -1,9 +1,9 @@
 //! The simulation worker: runs the game off the main thread and sends each tick's changes to
 //! the page (which keeps a mirror to draw; see `vs_game::replica`).
 //!
-//! Single player, it keeps its own clock. In multiplayer it owns the connection to the
-//! lockstep server, so the game keeps up with the other players even while the page's tab is
-//! in the background (browsers throttle a worker's timers far less than a page's).
+//! Single player, it keeps its own clock. In multiplayer it owns the connection to the game
+//! server and applies its frames, so the game keeps up even while the page's tab is in the
+//! background (browsers throttle a worker's timers far less than a page's).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -182,29 +182,17 @@ impl Worker {
         if session.started
             && let Some(app) = self.core.app.as_mut()
         {
-            // Local orders go to the server; they come back in a turn, for everyone at once.
-            if let Some(m) = session.lock.outgoing_commands(app) {
+            // Local orders go to the server; its frames show what came of them.
+            if let Some(m) = vs_net_protocol::outgoing_commands(app) {
                 session.send(&m);
             }
-            if session.server_run {
-                // The server runs the game: bring this copy up to date with its frames (the
-                // usual capture then passes the changes on to the page, and meshing follows).
-                while let Some(f) = session.frames.pop_front() {
-                    if let Err(e) = vs_game::replica::Mirror::apply(&mut app.world, &f) {
-                        log::warn!("{e}");
-                    }
-                    ran = true;
+            // The server runs the game: bring this copy up to date with its frames (the usual
+            // capture then passes the changes on to the page, and meshing follows).
+            while let Some(f) = session.frames.pop_front() {
+                if let Err(e) = vs_game::replica::Mirror::apply(&mut app.world, &f) {
+                    log::warn!("{e}");
                 }
-            } else {
-                // Catch up quickly when behind (e.g. after a stall).
-                let max = if session.lock.backlog() > 4 { 30 } else { 3 };
-                let turns = session.lock.run(app, max);
-                ran = turns > 0;
-                // (Counted for the performance line, as `run_ticks` would.)
-                self.core.ticks_run += (turns as u32 * session.lock.turn_ticks()) as u64;
-                for h in session.lock.outgoing_hashes() {
-                    session.send(&h);
-                }
+                ran = true;
             }
         }
         let status = if session.started {

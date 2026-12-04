@@ -1,10 +1,10 @@
-//! `vs-server [--port 9000] [--turn-ms 66] [--static dist] [--creative] [--lockstep] [--max-lobbies 32] [--path-threads N]`
+//! `vs-server [--port 9000] [--turn-ms 66] [--static dist] [--creative] [--max-lobbies 32] [--path-threads N]`
 //!
 //! Players connect, browse or create lobbies, and a lobby's host starts its match; any number
 //! run side by side. The host picks how a match is won (last keep standing, or co-op for N
 //! waves); the map and enemies are the server's. `--creative`: no enemies. `--static`: also
 //! serve the built client from that folder. Matches are simulated on the server (the clients
-//! only draw them); `--lockstep`: the clients simulate them in lockstep instead. Open the game with `?mode=mp` (or
+//! only draw them). Open the game with `?mode=mp` (or
 //! `?mode=mp&server=wss://HOST/ws` for another server). `--path-threads`: threads a match's path
 //! searches are spread over (default: every core but one, at most 8). Profiling a match:
 //! `scripts/profile-server.sh`.
@@ -30,15 +30,10 @@ async fn main() {
     let _ = log::set_logger(&Logger).map(|_| log::set_max_level(log::LevelFilter::Info));
     let mut args = std::env::args().skip(1);
     let (mut port, mut turn_ms, mut static_dir, mut creative, mut max_lobbies) = (9000u16, vs_net_protocol::TURN_MS, None, false, 32usize);
-    let mut lockstep = false;
     // Path searches in parallel: every core but one by default (the hub and the matches' own
     // threads have that), at most 8.
     let mut path_threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, 8);
     while let Some(a) = args.next() {
-        if a == "--lockstep" {
-            lockstep = true;
-            continue;
-        }
         if a == "--creative" {
             creative = true;
             continue;
@@ -59,9 +54,9 @@ async fn main() {
     START.get_or_init(std::time::Instant::now);
     vs_core::profile::set_clock(|| START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0));
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.expect("bind the port");
-    log::info!("{} server on port {port}: up to {max_lobbies} lobbies, a turn every {turn_ms} ms, path searches on {path_threads} threads{}", if lockstep { "lockstep" } else { "game" }, if creative { ", creative" } else { "" });
+    log::info!("game server on port {port}: up to {max_lobbies} lobbies, a turn every {turn_ms} ms, path searches on {path_threads} threads{}", if creative { ", creative" } else { "" });
     let config = (&vs_sim::maps::GameConfig { creative, ..Default::default() }).into();
     let mut options = vs_server::Options::new(config);
-    (options.turn_ms, options.static_dir, options.max_lobbies, options.lockstep) = (turn_ms, static_dir, max_lobbies, lockstep);
+    (options.turn_ms, options.static_dir, options.max_lobbies) = (turn_ms, static_dir, max_lobbies);
     vs_server::serve(listener, options).await.expect("server");
 }

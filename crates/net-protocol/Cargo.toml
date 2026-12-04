@@ -1,6 +1,6 @@
 [package]
 name = "vs-net-protocol"
-description = "Lockstep multiplayer messages, and the client-side driver that runs network turns on a game."
+description = "Multiplayer messages between clients and the game server (lobbies, commands, frames)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

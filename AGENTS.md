@@ -3,12 +3,13 @@
 A browser voxel **top-down RTS / colony-defense** game: Rust → WASM, WebGPU (`wgpu`),
 standalone `bevy_ecs`. The player commands workers (gather, carry to drop-offs, dig, build
 castles from blocks) and places automated turrets against escalating enemy waves on fully
-deformable terrain. Lockstep multiplayer exists alongside single-player survival. Built for
+deformable terrain. Server-run multiplayer exists alongside single-player survival. Built for
 scale: hundreds of workers, thousands of enemies, many chunks on screen.
 
 ## Determinism (the simulation must replay bit-for-bit)
 
-Lockstep multiplayer, replays and saves depend on it. Background: `docs/multiplayer-plan.md`.
+Replays, saves and the hash checks depend on it. Multiplayer matches run on the server, which
+streams them to clients (`docs/protocol-plan.md`).
 
 - Fixed tick (`vs_game::FIXED_HZ`), seeded RNG, read `Time` only (`FrameTime` is wall clock,
   for presentation).
@@ -54,8 +55,8 @@ meshes, cost grids and spatial queries, and the voxel world connects only throug
 | `voxel-adapters` | Implements `mesh`/`physics`/`nav` traits for the voxel world | `core`, `voxel`, those interfaces |
 | `sim` | The simulation: gameplay, commands, saves, replication; installs the modules. No drawing, HUD or controls (what the server runs) | everything but `render`'s GPU backend |
 | `game` | What the player sees and controls: drawing, HUD, controls, menus, chunk meshes, on top of `sim` (re-exports its modules) | anything |
-| `net-protocol` | Lockstep messages and client turn driver | `core`, `sim` |
-| `server` | `vs-server`: lobby, turn clock, runs matches, desync detection | `sim`, `net-protocol` |
+| `net-protocol` | Messages between clients and the server (lobbies, commands, frames) | `core`, `sim` |
+| `server` | `vs-server`: lobbies, runs matches and streams them to clients | `sim`, `net-protocol` |
 | `web` | WASM entry, canvas, simulation worker, HTML UI bridge | `game` and what it wires up |
 
 ## Commands
@@ -67,8 +68,8 @@ Rust lives in `%USERPROFILE%\.cargo\bin` (not always on PATH).
   Web compile check: `cargo cw`. Aliases live in `.cargo/config.toml`.
 - Skills: `game-tests` before writing or changing tests; `verify-in-browser` before calling a
   UI change done.
-- Multiplayer: `cargo run --release -p vs-server -- --players 2` (port 9000), then `?mode=mp`
-  in two tabs.
+- Multiplayer: `cargo run --release -p vs-server` (port 9000), then `?mode=mp` in two tabs
+  (one hosts a lobby, the other joins).
 - Local git on `main`; commit finished, tested work.
 
 ## Save games and versions

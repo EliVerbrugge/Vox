@@ -1,6 +1,6 @@
 [package]
 name = "vs-server"
-description = "Dedicated lockstep server: lobby, turn clock, desync detection, static files."
+description = "Dedicated game server: lobbies, runs every match and streams it to the clients, static files."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

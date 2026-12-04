@@ -1,8 +1,8 @@
 //! Deterministic math for simulation code.
 //!
 //! `f32::sin`, `cos`, `powf`, … call the platform's math library, which differs between native
-//! builds (the dedicated server) and WASM (browser clients). Lockstep multiplayer needs every
-//! machine to compute bit-identical results, so simulation code uses these pure-Rust versions
+//! builds (the dedicated server) and WASM (browser clients). Replays, saves and the hash checks
+//! need every machine to compute bit-identical results, so simulation code uses these pure-Rust versions
 //! instead. (`+ - * /` and `sqrt` are exactly specified by IEEE 754 and are fine as they are.)
 //!
 //! Rendering and UI code may keep using the std versions.

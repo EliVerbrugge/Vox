@@ -2,7 +2,7 @@
 //!
 //! Controls/UI push [`PlayerCommand`]s into the [`CommandQueue`]; they are applied at the start
 //! of the next fixed tick. Because the simulation is deterministic, a recorded command stream
-//! replays exactly, and lockstep multiplayer only needs to exchange commands.
+//! replays exactly. In multiplayer, clients send the server their commands and it runs them.
 
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec2, IVec3};

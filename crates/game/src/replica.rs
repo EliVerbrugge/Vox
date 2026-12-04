@@ -23,7 +23,7 @@ pub enum ToSim {
     Paused(bool),
     /// Write a save game and send it back.
     Save,
-    /// Join the lockstep server at this address (lobbies, then the host starts the game).
+    /// Join the game server at this address (lobbies, then the host starts the game).
     Multiplayer(String),
     /// Get back into a running match (lobby code, token), e.g. after the page was reloaded.
     Rejoin(String, String),
