@@ -437,12 +437,25 @@ pub struct Building {
     /// own, `BuildingKind::footprint`).
     #[serde(default)]
     pub size: [i32; 2],
+    /// A structure kind of the rules' own it is (built on `kind`); `None`: the game's `kind`.
+    #[serde(default)]
+    pub structure: Option<crate::rules::StructureId>,
 }
 
 impl Building {
     /// The blocks its upgrade adds, absolute.
     pub fn upgrade_blocks(&self, b: &Blocks) -> Vec<(IVec3, BlockId)> {
         self.kind.upgrade_layout(b, self.size()).into_iter().map(|(r, blk)| (self.origin + r, blk)).collect()
+    }
+
+    /// Its numbers under the game's rules (its own kind's, or its game kind's).
+    pub fn stats<'a>(&self, book: &'a crate::rules::RuleBook) -> &'a crate::rules::StructureStats {
+        book.stats(self.kind, self.structure)
+    }
+
+    /// What it cost to build, under the game's rules.
+    pub fn cost(&self, book: &crate::rules::RuleBook) -> vs_economy::Cost {
+        self.stats(book).cost.clone()
     }
 
     /// Its footprint in tiles (x, z).
@@ -521,12 +534,17 @@ pub struct Placement {
     pub columns: Vec<IVec2>,
 }
 
-/// Work out a placement centred on `column`, or say why it can't go there.
+/// Work out a placement centred on `column`, or say why it can't go there (at the footprint
+/// the game's rules give `kind`).
 pub fn plan(kind: BuildingKind, column: IVec2, p: &Planner, taken: &[(IVec2, IVec2)]) -> Result<Placement, &'static str> {
+    plan_sized(kind, p.book.footprint(kind), column, p, taken)
+}
+
+/// [`plan`] at footprint `size` (a structure kind of the rules' own may have another).
+pub fn plan_sized(kind: BuildingKind, size: IVec2, column: IVec2, p: &Planner, taken: &[(IVec2, IVec2)]) -> Result<Placement, &'static str> {
     if kind == BuildingKind::Turret(TurretKind::Naval) {
         return plan_naval(column, p, taken);
     }
-    let size = p.book.footprint(kind);
     let lo = column - (size - IVec2::ONE) / 2;
     let hi = lo + size - IVec2::ONE;
     let mut columns = Vec::new();
@@ -685,7 +703,17 @@ pub fn footprints(world: &mut World) -> Vec<(IVec2, IVec2)> {
 
 /// Command handler: place a building blueprint if it's unlocked, fits and is affordable.
 pub fn place(world: &mut World, player: PlayerId, kind: BuildingKind, column: IVec2) -> Outcome {
-    place_in(world, player, kind, column, None)
+    place_in(world, player, kind, None, column, None)
+}
+
+/// Command handler: place a blueprint of the rules' structure kind with id `id` (the game's own,
+/// or one of the rules' own, which is built like its base).
+pub fn place_structure(world: &mut World, player: PlayerId, id: &str, column: IVec2) -> Outcome {
+    let book = world.resource::<crate::rules::RuleBook>();
+    let Some(s) = book.find_structure(id) else { return refuse(RefusalCode::NotFound, format!("There's no kind of structure called \"{id}\"")) };
+    let kind = book.structure(s).base;
+    let own = (s != book.own(kind)).then_some(s);
+    place_in(world, player, kind, own, column, None)
 }
 
 /// Command handler: place a 1×1 building (pallets) at each column, skipping the ones that
@@ -704,7 +732,7 @@ pub fn place_many(world: &mut World, player: PlayerId, kind: BuildingKind, colum
     let mut first = None;
     let mut placed = false;
     for &c in columns.iter().take(max) {
-        match place_in(world, player, kind, c, Some(group)) {
+        match place_in(world, player, kind, None, c, Some(group)) {
             Ok(()) => placed = true,
             Err(why) => {
                 first.get_or_insert(why);
@@ -718,7 +746,7 @@ pub fn place_many(world: &mut World, player: PlayerId, kind: BuildingKind, colum
 }
 
 /// Place one blueprint; its supply and construction go into order `group` (or a new one).
-fn place_in(world: &mut World, player: PlayerId, kind: BuildingKind, column: IVec2, group: Option<u32>) -> Outcome {
+fn place_in(world: &mut World, player: PlayerId, kind: BuildingKind, structure: Option<crate::rules::StructureId>, column: IVec2, group: Option<u32>) -> Outcome {
     if kind.retired() {
         return refuse(RefusalCode::Locked, format!("{} are no longer built", kind.name()));
     }
@@ -726,14 +754,18 @@ fn place_in(world: &mut World, player: PlayerId, kind: BuildingKind, column: IVe
         return refuse(RefusalCode::Locked, format!("{} needs keep level {}", kind.name(), kind.keep_level()));
     }
     let taken = footprints(world);
-    let placement = crate::world_edits::with_planner(world, player, |p| plan(kind, column, p, &taken));
+    let (size, cost, name) = {
+        let s = world.resource::<crate::rules::RuleBook>().stats(kind, structure);
+        (s.footprint, s.cost.clone(), if structure.is_some() { s.id.replace('_', " ") } else { kind.name().to_string() })
+    };
+    let placement = crate::world_edits::with_planner(world, player, |p| plan_sized(kind, size, column, p, &taken));
     let placement = placement.map_err(|why| Refusal::new(RefusalCode::Blocked, why))?;
-    crate::storage::afford(world, player, &kind.cost())?;
+    crate::storage::afford(world, player, &cost)?;
     // The blueprint waits for its materials; workers fetch them from storage.
     let (site, radius) = supply_site(world, player, kind, placement.origin);
-    let id = spawn_blueprint(world, player, kind, placement, false);
-    let group = group.unwrap_or_else(|| world.resource_mut::<PerPlayer<crate::orders::Orders>>()[player].create(kind.name(), 0));
-    crate::storage::request_in(world, player, &kind.cost(), site, radius, crate::storage::DemandAction::Building(id.0), Some(group));
+    let id = spawn_blueprint(world, player, kind, structure, placement, false);
+    let group = group.unwrap_or_else(|| world.resource_mut::<PerPlayer<crate::orders::Orders>>()[player].create(name, 0));
+    crate::storage::request_in(world, player, &cost, site, radius, crate::storage::DemandAction::Building(id.0), Some(group));
     Ok(())
 }
 
@@ -837,7 +869,7 @@ pub fn supplied(world: &mut World, id: NetId, group: u32) {
 
 /// Put down a blueprint: clear foliage and spawn the entity. Construction is posted now if
 /// it's already `supplied` (paid for), otherwise when its materials arrive.
-pub(crate) fn spawn_blueprint(world: &mut World, owner: PlayerId, kind: BuildingKind, placement: Placement, supplied: bool) -> NetId {
+pub(crate) fn spawn_blueprint(world: &mut World, owner: PlayerId, kind: BuildingKind, structure: Option<crate::rules::StructureId>, placement: Placement, supplied: bool) -> NetId {
     {
         // Clear foliage in the way.
         let blocks = *world.resource::<Blocks>();
@@ -852,7 +884,7 @@ pub(crate) fn spawn_blueprint(world: &mut World, owner: PlayerId, kind: Building
         crate::world_edits::post_construction(world, owner, kind.name(), &placement.blocks);
     }
     let size = if placement.size == kind.footprint() { [0, 0] } else { placement.size.to_array() };
-    let building = Building { kind, origin: placement.origin, blocks: placement.blocks, complete: false, supplied, upgraded: false, upgrading: false, guns: Vec::new(), size };
+    let building = Building { kind, origin: placement.origin, blocks: placement.blocks, complete: false, supplied, upgraded: false, upgrading: false, guns: Vec::new(), size, structure };
     let pos = building.center();
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
     world.spawn((building, id, Position(pos), Owner(owner)));
@@ -891,12 +923,12 @@ pub fn relocate(world: &mut World, id: NetId, column: IVec2) -> Outcome {
     match placement {
         // Already paid for: workers just rebuild it.
         Ok(pl) => {
-            spawn_blueprint(world, owner, b.kind, pl, true);
+            spawn_blueprint(world, owner, b.kind, b.structure, pl, true);
             Ok(())
         }
         // Couldn't fit there after all: its materials go back into storage.
         Err(why) => {
-            for &(r, n) in &b.kind.cost().0 {
+            for &(r, n) in &b.cost(world.resource::<crate::rules::RuleBook>()).0 {
                 crate::storage::refund(world, owner, b.center(), r, n);
             }
             refuse(RefusalCode::Blocked, format!("{why}: it was taken down and its materials went back into storage"))
@@ -1013,7 +1045,8 @@ fn update_buildings(
             let built: Vec<(IVec3, BlockId)> = b.blocks.iter().filter(|(p, blk)| world.get(*p) == *blk && blocks.is_player_built(*blk)).copied().collect();
             let (solid, loose): (Vec<_>, Vec<_>) = built.into_iter().partition(|(_, blk)| registry.is_solid(*blk));
             let missing = (b.blocks.len() - placed + loose.len()) as u32;
-            let refund: Vec<(ResourceId, u32)> = b.kind.cost().0.iter().map(|&(r, n)| (r, n * missing / b.blocks.len() as u32)).collect();
+            let cost = b.cost(&book);
+            let refund: Vec<(ResourceId, u32)> = cost.0.iter().map(|&(r, n)| (r, n * missing / b.blocks.len() as u32)).collect();
             let at = b.center();
             let label = format!("Clear {}", b.kind.name());
             // What was built is taken down by workers and paid back in full as it comes out (it
@@ -1022,7 +1055,7 @@ fn update_buildings(
             if !solid.is_empty() {
                 // (The rest of the cost: with the unbuilt share it comes to all of it, exactly.)
                 let mut basis = Stock::default();
-                for &(r, n) in &b.kind.cost().0 {
+                for &(r, n) in &cost.0 {
                     basis.add(r, n - n * missing / b.blocks.len() as u32);
                 }
                 commands.entity(e).insert(crate::world_edits::Demolishing { basis, total: solid.len() as u32, paid: Stock::default() });
@@ -1054,16 +1087,16 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building, owner: 
     let mut ent = commands.entity(e);
     match b.kind {
         BuildingKind::LumberCamp => {
-            ent.insert((Store::multi(resource_mask(&[WOOD]), CAMP_CAPACITY, half), Position(center)));
+            ent.insert((Store::multi(resource_mask(&[WOOD]), b.stats(book).capacity, half), Position(center)));
         }
         BuildingKind::MiningCamp => {
-            ent.insert((Store::multi(resource_mask(&[STONE, IRON, GOLD]), CAMP_CAPACITY, half), Position(center)));
+            ent.insert((Store::multi(resource_mask(&[STONE, IRON, GOLD]), b.stats(book).capacity, half), Position(center)));
         }
         BuildingKind::CartDepot => {
             ent.insert(crate::transport::Depot);
         }
         BuildingKind::Dock => {
-            ent.insert((Store::multi(u32::MAX, DOCK_CAPACITY, half), crate::transport::Dock { berth: None }, Position(center)));
+            ent.insert((Store::multi(u32::MAX, b.stats(book).capacity, half), crate::transport::Dock { berth: None }, Position(center)));
         }
         BuildingKind::Pallet => {
             ent.insert((Store::pallet(), Position(b.origin.as_vec3() + Vec3::new(0.5, 1.0, 0.5))));
@@ -1077,7 +1110,7 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building, owner: 
             ent.insert((crate::forge::Forge::default(), crate::forge::forge_store(half), Position(center)));
         }
         BuildingKind::TownCenter => {
-            ent.insert((TownCenter, Store::multi(u32::MAX, TOWN_CENTER_CAPACITY, half), Position(center)));
+            ent.insert((TownCenter, Store::multi(u32::MAX, b.stats(book).capacity, half), Position(center)));
         }
         BuildingKind::Fortress => {
             // A gun on each corner tower (its id was handed out when the fortress was finished).
@@ -1100,8 +1133,8 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building, owner: 
         BuildingKind::Turret(kind) => {
             let base = b.origin;
             let head = base.as_vec3() + Vec3::new(0.5, 2.5, 0.5);
-            let mut turret = Turret::new(book.turret(kind));
-            let need = book.turret_power(kind);
+            let (stats, need) = b.stats(book).turret.clone().unwrap_or_else(|| (book.turret(kind), book.turret_power(kind)));
+            let mut turret = Turret::new(stats);
             turret.enabled = need <= 0.0;
             ent.insert((turret, TurretMount { kind, blocks: [base, base + IVec3::Y] }, Position(head)));
             if need > 0.0 {
@@ -1111,9 +1144,9 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building, owner: 
     }
 }
 
-fn grow_farms(time: Res<Time>, mut jobs: ResMut<PerPlayer<Jobs>>, mut q: Query<(&Building, &mut Farm, &Owner)>) {
+fn grow_farms(time: Res<Time>, book: Res<crate::rules::RuleBook>, mut jobs: ResMut<PerPlayer<Jobs>>, mut q: Query<(&Building, &mut Farm, &Owner)>) {
     for (b, mut f, owner) in &mut q {
-        f.growth = (f.growth + time.fixed_dt / FARM_GROW_SECS).min(1.0);
+        f.growth = (f.growth + time.fixed_dt / b.stats(&book).grow_secs).min(1.0);
         if f.growth >= 1.0 && !f.harvest_posted {
             f.harvest_posted = true;
             crate::workers::post_harvest(&mut jobs[owner.0], b.origin, b.center());
@@ -1127,9 +1160,9 @@ fn power_turrets(mut q: Query<(&mut Turret, &Powered)>) {
     }
 }
 
-/// What a harvest gives.
-pub fn harvest_yield() -> (ResourceId, u32) {
-    (FOOD, FARM_YIELD)
+/// What a harvest of farm `b` gives, under the game's rules.
+pub fn harvest_yield(b: &Building, book: &crate::rules::RuleBook) -> (ResourceId, u32) {
+    (FOOD, b.stats(book).harvest)
 }
 
 #[cfg(test)]

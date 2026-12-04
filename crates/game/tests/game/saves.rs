@@ -97,12 +97,18 @@ fn write_fixture_for_this_version() {
     let mut rules = vs_game::rules::Rules::preset("wilds").expect("a preset");
     // (Houses of another size, and one placed.)
     rules.structures.iter_mut().find(|s| s.id == "house").expect("houses are resizable").footprint = Some([5, 5]);
+    // (And a structure kind of the rules' own, one of which is placed.)
+    let longhouse = vs_game::rules::Rules::preset("outposts").expect("a preset").structures.into_iter().find(|s| s.id == "longhouse").expect("outposts has longhouses");
+    rules.structures.push(longhouse);
     let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { rules, ..Default::default() });
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 80);
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::IRON, 4);
     app.world.resource_mut::<CommandQueue>().push(PlayerCommand::Train { kind: "spearman".into(), at: None });
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::WOOD, 40);
     app.world.resource_mut::<CommandQueue>().push(PlayerCommand::PlaceBuilding { kind: vs_game::buildings::BuildingKind::House, column: IVec2::new(0, 13) });
+    vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::WOOD, 40);
+    vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 10);
+    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::PlaceStructure { id: "longhouse".into(), column: IVec2::new(0, -13) });
     run(&mut app, 0.5);
     let ground = app.world.resource::<vs_game::navigation::Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
     {

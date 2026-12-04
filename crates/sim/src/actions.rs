@@ -139,6 +139,9 @@ pub enum Action {
     // --- Buildings
     /// Blueprints of `kind` on each tile, as one order (several tiles: one-block kinds only).
     Place { kind: BuildingKind, tiles: Vec<Tile> },
+    /// A blueprint of the rules' structure kind `structure` (by id: the game's own, like
+    /// "house", or one of the rules' own) centred on tile `at`.
+    PlaceStructure { structure: String, at: Tile },
     /// Start the keep's next upgrade, or a house's or windmill's.
     Upgrade { target: UpgradeTarget },
     /// Take a building down (three quarters back as workers do), or cancel a blueprint (all back).
@@ -234,6 +237,7 @@ impl Action {
             Action::BuildVehicle { at } => C::BuildVehicle { at: NetId(at) },
             Action::Place { kind, tiles } if tiles.len() == 1 => C::PlaceBuilding { kind, column: tile(tiles[0]) },
             Action::Place { kind, tiles } => C::PlaceMany { kind, columns: tiles.into_iter().map(tile).collect() },
+            Action::PlaceStructure { structure, at } => C::PlaceStructure { id: structure, column: tile(at) },
             Action::Upgrade { target: UpgradeTarget::Keep } => C::UpgradeKeep,
             Action::Upgrade { target: UpgradeTarget::Building(id) } => C::UpgradeBuilding { id: NetId(id) },
             Action::Destroy { id } => C::DestroyBuilding { id: NetId(id) },
@@ -326,6 +330,21 @@ fn blocks_cost(world: &World, block: vs_voxel::BlockId, n: usize) -> Cost {
 pub fn plan(world: &mut World, player: PlayerId, action: &Action) -> Plan {
     use crate::world_edits::with_planner;
     let mut plan = match action {
+        Action::PlaceStructure { structure, at } => {
+            let book = world.resource::<crate::rules::RuleBook>();
+            let Some(s) = book.find_structure(structure) else {
+                return Plan::default().problem(RefusalCode::NotFound, format!("There's no kind of structure called \"{structure}\""));
+            };
+            let (kind, size, cost) = (book.structure(s).base, book.structure(s).footprint, book.structure(s).cost.clone());
+            if kind.retired() {
+                return Plan::default().problem(RefusalCode::Locked, format!("{} are no longer built", kind.name()));
+            }
+            let taken = crate::buildings::footprints(world);
+            match with_planner(world, player, |p| crate::buildings::plan_sized(kind, size, tile(*at), p, &taken)) {
+                Ok(pl) => Plan::of_cells(pl.blocks.iter().map(|(c, _)| *c)).costing(&cost),
+                Err(why) => Plan::default().costing(&cost).problem(RefusalCode::Blocked, why),
+            }
+        }
         Action::Place { kind, tiles } => {
             let kind = *kind;
             let taken = crate::buildings::footprints(world);
@@ -346,7 +365,8 @@ pub fn plan(world: &mut World, player: PlayerId, action: &Action) -> Plan {
             if world.resource::<crate::players::PerPlayer<crate::keep::Keep>>()[player].level < kind.keep_level() {
                 out = out.problem(RefusalCode::Locked, format!("{} needs keep level {}", kind.name(), kind.keep_level()));
             }
-            let cost = total((0..placed).map(|_| kind.cost()));
+            let unit = world.resource::<crate::rules::RuleBook>().cost(kind);
+            let cost = total((0..placed).map(|_| unit.clone()));
             // (Several spots: the ones that fit are placed, so only a plan where none fit fails.)
             if placed > 0 && tiles.len() > 1 {
                 out.problem = None;

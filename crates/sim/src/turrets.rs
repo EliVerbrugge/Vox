@@ -316,10 +316,11 @@ pub fn rebuild(world: &mut World, player: crate::players::PlayerId, id: vs_core:
         return refuse(RefusalCode::NothingToDo, "It isn't a ruin");
     }
     let kind = b.kind;
-    crate::storage::afford(world, player, &kind.cost())?;
+    let cost = b.cost(world.resource::<crate::rules::RuleBook>());
+    crate::storage::afford(world, player, &cost)?;
     world.entity_mut(e).remove::<Ruin>();
     let group = world.resource_mut::<crate::players::PerPlayer<crate::orders::Orders>>()[player].create(format!("Rebuild {}", kind.name().to_lowercase()), 0);
     let (site, radius) = crate::buildings::supply_site(world, player, kind, b.origin);
-    crate::storage::request_in(world, player, &kind.cost(), site, radius, crate::storage::DemandAction::Building(id.0), Some(group));
+    crate::storage::request_in(world, player, &cost, site, radius, crate::storage::DemandAction::Building(id.0), Some(group));
     Ok(())
 }

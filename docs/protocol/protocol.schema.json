@@ -201,6 +201,37 @@
           ]
         },
         {
+          "description": "A blueprint of the rules' structure kind `structure` (by id: the game's own, like\n\"house\", or one of the rules' own) centred on tile `at`.",
+          "type": "object",
+          "properties": {
+            "PlaceStructure": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2
+                },
+                "structure": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "structure",
+                "at"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "PlaceStructure"
+          ]
+        },
+        {
           "description": "Start the keep's next upgrade, or a house's or windmill's.",
           "type": "object",
           "properties": {
@@ -1173,6 +1204,10 @@
             ]
           }
         },
+        "structure": {
+          "description": "Its structure kind's id in the game's rules (\"house\", or a kind of the rules' own built\non `kind`).",
+          "type": "string"
+        },
         "upgraded": {
           "description": "Upgraded (houses, windmills, …).",
           "type": "boolean"
@@ -1181,6 +1216,7 @@
       "required": [
         "id",
         "kind",
+        "structure",
         "owner",
         "area",
         "floor",
@@ -1790,6 +1826,91 @@
             },
             "structures": [
               {
+                "attacks": [],
+                "base": null,
+                "capacity": 100,
+                "cost": [
+                  [
+                    "Wood",
+                    25
+                  ]
+                ],
+                "footprint": [
+                  3,
+                  3
+                ],
+                "grow_secs": null,
+                "harvest": null,
+                "id": "lumber_camp",
+                "power": 0.0,
+                "room": null
+              },
+              {
+                "attacks": [],
+                "base": null,
+                "capacity": 100,
+                "cost": [
+                  [
+                    "Wood",
+                    20
+                  ],
+                  [
+                    "Stone",
+                    10
+                  ]
+                ],
+                "footprint": [
+                  3,
+                  3
+                ],
+                "grow_secs": null,
+                "harvest": null,
+                "id": "mining_camp",
+                "power": 0.0,
+                "room": null
+              },
+              {
+                "attacks": [],
+                "base": null,
+                "capacity": null,
+                "cost": [
+                  [
+                    "Wood",
+                    20
+                  ]
+                ],
+                "footprint": [
+                  4,
+                  4
+                ],
+                "grow_secs": 80.0,
+                "harvest": 10,
+                "id": "farm",
+                "power": 0.0,
+                "room": null
+              },
+              {
+                "attacks": [],
+                "base": null,
+                "capacity": null,
+                "cost": [
+                  [
+                    "Wood",
+                    25
+                  ],
+                  [
+                    "Stone",
+                    10
+                  ]
+                ],
+                "footprint": null,
+                "grow_secs": null,
+                "harvest": null,
+                "id": "windmill",
+                "power": 0.0,
+                "room": null
+              },
+              {
                 "attacks": [
                   {
                     "against": {
@@ -1806,9 +1927,24 @@
                     "range": 13.0
                   }
                 ],
+                "base": null,
+                "capacity": null,
+                "cost": [
+                  [
+                    "Stone",
+                    8
+                  ],
+                  [
+                    "Wood",
+                    8
+                  ]
+                ],
                 "footprint": null,
+                "grow_secs": null,
+                "harvest": null,
                 "id": "bolt_turret",
-                "power": 0.0
+                "power": 0.0,
+                "room": null
               },
               {
                 "attacks": [
@@ -1834,9 +1970,24 @@
                     "range": 14.0
                   }
                 ],
+                "base": null,
+                "capacity": null,
+                "cost": [
+                  [
+                    "Stone",
+                    10
+                  ],
+                  [
+                    "Wood",
+                    10
+                  ]
+                ],
                 "footprint": null,
+                "grow_secs": null,
+                "harvest": null,
                 "id": "frost_turret",
-                "power": 2.0
+                "power": 2.0,
+                "room": null
               },
               {
                 "attacks": [
@@ -1862,9 +2013,32 @@
                     "range": 18.0
                   }
                 ],
+                "base": null,
+                "capacity": null,
+                "cost": [
+                  [
+                    "Stone",
+                    12
+                  ],
+                  [
+                    "Wood",
+                    10
+                  ],
+                  [
+                    "Iron",
+                    2
+                  ],
+                  [
+                    "Bars",
+                    3
+                  ]
+                ],
                 "footprint": null,
+                "grow_secs": null,
+                "harvest": null,
                 "id": "blast_turret",
-                "power": 3.0
+                "power": 3.0,
+                "room": null
               },
               {
                 "attacks": [
@@ -1883,9 +2057,28 @@
                     "range": 50.0
                   }
                 ],
+                "base": null,
+                "capacity": null,
+                "cost": [
+                  [
+                    "Stone",
+                    15
+                  ],
+                  [
+                    "Wood",
+                    10
+                  ],
+                  [
+                    "Iron",
+                    4
+                  ]
+                ],
                 "footprint": null,
+                "grow_secs": null,
+                "harvest": null,
                 "id": "sniper_tower",
-                "power": 3.0
+                "power": 3.0,
+                "room": null
               },
               {
                 "attacks": [
@@ -1904,99 +2097,279 @@
                     "range": 17.0
                   }
                 ],
+                "base": null,
+                "capacity": null,
+                "cost": [
+                  [
+                    "Wood",
+                    16
+                  ],
+                  [
+                    "Stone",
+                    6
+                  ],
+                  [
+                    "Iron",
+                    3
+                  ]
+                ],
                 "footprint": null,
+                "grow_secs": null,
+                "harvest": null,
                 "id": "naval_turret",
-                "power": 0.0
+                "power": 0.0,
+                "room": null
               },
               {
                 "attacks": [],
-                "footprint": [
-                  3,
-                  3
+                "base": null,
+                "capacity": null,
+                "cost": [
+                  [
+                    "Wood",
+                    5
+                  ]
                 ],
-                "id": "lumber_camp",
-                "power": 0.0
+                "footprint": null,
+                "grow_secs": null,
+                "harvest": null,
+                "id": "pallet",
+                "power": 0.0,
+                "room": null
               },
               {
                 "attacks": [],
-                "footprint": [
-                  3,
-                  3
+                "base": null,
+                "capacity": null,
+                "cost": [
+                  [
+                    "Wood",
+                    40
+                  ],
+                  [
+                    "Stone",
+                    10
+                  ]
                 ],
-                "id": "mining_camp",
-                "power": 0.0
-              },
-              {
-                "attacks": [],
-                "footprint": [
-                  3,
-                  3
-                ],
-                "id": "trading_post",
-                "power": 0.0
-              },
-              {
-                "attacks": [],
-                "footprint": [
-                  4,
-                  4
-                ],
-                "id": "farm",
-                "power": 0.0
-              },
-              {
-                "attacks": [],
                 "footprint": [
                   2,
                   2
                 ],
+                "grow_secs": null,
+                "harvest": null,
                 "id": "cart_depot",
-                "power": 0.0
+                "power": 0.0,
+                "room": null
               },
               {
                 "attacks": [],
-                "footprint": [
-                  2,
-                  2
+                "base": null,
+                "capacity": 200,
+                "cost": [
+                  [
+                    "Wood",
+                    30
+                  ],
+                  [
+                    "Stone",
+                    10
+                  ]
                 ],
-                "id": "workshop",
-                "power": 0.0
-              },
-              {
-                "attacks": [],
                 "footprint": [
                   4,
                   4
                 ],
+                "grow_secs": null,
+                "harvest": null,
                 "id": "dock",
-                "power": 0.0
+                "power": 0.0,
+                "room": null
               },
               {
                 "attacks": [],
+                "base": null,
+                "capacity": null,
+                "cost": [
+                  [
+                    "Wood",
+                    20
+                  ],
+                  [
+                    "Stone",
+                    5
+                  ]
+                ],
                 "footprint": [
                   3,
                   3
                 ],
+                "grow_secs": null,
+                "harvest": null,
                 "id": "house",
-                "power": 0.0
+                "power": 0.0,
+                "room": 5
               },
               {
                 "attacks": [],
+                "base": null,
+                "capacity": null,
+                "cost": [
+                  [
+                    "Wood",
+                    40
+                  ],
+                  [
+                    "Stone",
+                    15
+                  ]
+                ],
+                "footprint": [
+                  3,
+                  3
+                ],
+                "grow_secs": null,
+                "harvest": null,
+                "id": "trading_post",
+                "power": 0.0,
+                "room": null
+              },
+              {
+                "attacks": [],
+                "base": null,
+                "capacity": null,
+                "cost": [
+                  [
+                    "Wood",
+                    30
+                  ],
+                  [
+                    "Stone",
+                    20
+                  ],
+                  [
+                    "Iron",
+                    4
+                  ]
+                ],
+                "footprint": [
+                  2,
+                  2
+                ],
+                "grow_secs": null,
+                "harvest": null,
+                "id": "workshop",
+                "power": 0.0,
+                "room": null
+              },
+              {
+                "attacks": [],
+                "base": null,
+                "capacity": null,
+                "cost": [
+                  [
+                    "Wood",
+                    4
+                  ],
+                  [
+                    "Iron",
+                    1
+                  ]
+                ],
+                "footprint": null,
+                "grow_secs": null,
+                "harvest": null,
+                "id": "lamp",
+                "power": 0.0,
+                "room": null
+              },
+              {
+                "attacks": [],
+                "base": null,
+                "capacity": null,
+                "cost": [
+                  [
+                    "Wood",
+                    40
+                  ],
+                  [
+                    "Stone",
+                    30
+                  ],
+                  [
+                    "Iron",
+                    6
+                  ]
+                ],
+                "footprint": null,
+                "grow_secs": null,
+                "harvest": null,
+                "id": "blacksmith",
+                "power": 0.0,
+                "room": null
+              },
+              {
+                "attacks": [],
+                "base": null,
+                "capacity": 300,
+                "cost": [
+                  [
+                    "Wood",
+                    120
+                  ],
+                  [
+                    "Stone",
+                    150
+                  ],
+                  [
+                    "Iron",
+                    20
+                  ],
+                  [
+                    "Gold",
+                    10
+                  ]
+                ],
                 "footprint": [
                   5,
                   5
                 ],
+                "grow_secs": null,
+                "harvest": null,
                 "id": "town_center",
-                "power": 0.0
+                "power": 0.0,
+                "room": 10
               },
               {
                 "attacks": [],
+                "base": null,
+                "capacity": null,
+                "cost": [
+                  [
+                    "Stone",
+                    420
+                  ],
+                  [
+                    "Wood",
+                    80
+                  ],
+                  [
+                    "Iron",
+                    30
+                  ],
+                  [
+                    "Bars",
+                    12
+                  ]
+                ],
                 "footprint": [
                   7,
                   7
                 ],
+                "grow_secs": null,
+                "harvest": null,
                 "id": "fortress",
-                "power": 0.0
+                "power": 0.0,
+                "room": null
               }
             ],
             "units": [
@@ -4493,7 +4866,7 @@
       ]
     },
     "StructureKind": {
-      "description": "A kind of structure: a turret (its attack and power) or a building (its footprint).",
+      "description": "A kind of structure: one of the game's buildings and turrets (by its id, see\n[`structure_id`]) with the rules' numbers, or a kind of the rules' own built on one of them\n(`base`): it behaves like its base, with its own numbers.",
       "type": "object",
       "properties": {
         "attacks": {
@@ -4502,6 +4875,47 @@
           "default": [],
           "items": {
             "$ref": "#/$defs/Attack"
+          }
+        },
+        "base": {
+          "description": "A kind of the rules' own: the game's structure it's built on (its id). The game's own\nkinds have none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "capacity": {
+          "description": "Camps, docks and town centers: goods it holds of each kind (`None`: its base's).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "cost": {
+          "description": "What it costs to build (`None`: its base's).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/Resource"
+              },
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
           }
         },
         "footprint": {
@@ -4519,8 +4933,26 @@
           "maxItems": 2,
           "minItems": 2
         },
+        "grow_secs": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float",
+          "default": null
+        },
+        "harvest": {
+          "description": "Farms: food a harvest gives, and seconds the crop takes to ripen (`None`: its base's).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
         "id": {
-          "description": "Turrets: \"bolt_turret\", \"frost_turret\", \"blast_turret\", \"sniper_tower\", \"naval_turret\".\nBuildings with a footprint of the rules' choosing: see [`RESIZABLE`].",
+          "description": "The game's own: \"house\", \"farm\", \"bolt_turret\", … ([`structure_id`]); or the rules' own.",
           "type": "string"
         },
         "power": {
@@ -4528,6 +4960,16 @@
           "type": "number",
           "format": "float",
           "default": 0.0
+        },
+        "room": {
+          "description": "Houses and town centers: units it has room for (`None`: its base's).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
         }
       },
       "required": [

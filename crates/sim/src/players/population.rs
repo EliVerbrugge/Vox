@@ -35,19 +35,19 @@ pub fn cap(houses: usize) -> u32 {
 }
 
 /// Counts from what a system can see (the HUD uses this).
-pub fn count<'a>(units: usize, buildings: impl Iterator<Item = &'a Building>, demands: impl Iterator<Item = &'a Demand>) -> Population {
-    // An upgraded house counts twice.
-    // An upgraded house counts twice, a town center as two houses.
-    let houses = buildings
+pub fn count<'a>(units: usize, buildings: impl Iterator<Item = &'a Building>, demands: impl Iterator<Item = &'a Demand>, book: &crate::rules::RuleBook) -> Population {
+    // Room from the rules: each finished house's (twice over once upgraded), each town
+    // center's.
+    let room: u32 = buildings
         .filter(|b| b.complete)
         .map(|b| match b.kind {
-            BuildingKind::House => 1 + usize::from(b.upgraded),
-            BuildingKind::TownCenter => 2,
+            BuildingKind::House => b.stats(book).room * (1 + u32::from(b.upgraded)),
+            BuildingKind::TownCenter => b.stats(book).room,
             _ => 0,
         })
         .sum();
     let queued = demands.filter(|d| matches!(d.action, DemandAction::TrainWorker | DemandAction::RecruitSoldier | DemandAction::TrainAt(_) | DemandAction::RecruitAt(_) | DemandAction::RecruitArcher(_) | DemandAction::Train { .. })).count();
-    Population { units: units as u32, queued: queued as u32, cap: cap(houses) }
+    Population { units: units as u32, queued: queued as u32, cap: KEEP_ROOM + room }
 }
 
 /// The population of a game right now.
@@ -55,7 +55,8 @@ pub fn of(world: &mut World, player: PlayerId) -> Population {
     let units = world.query_filtered::<&Owner, Or<(With<crate::workers::Worker>, With<crate::military::Soldier>)>>().iter(world).filter(|o| o.0 == player).count();
     let mut b = world.query::<(&Building, &Owner)>();
     let mut d = world.query::<(&Demand, &Owner)>();
-    count(units, b.iter(world).filter(|(_, o)| o.0 == player).map(|(b, _)| b), d.iter(world).filter(|(_, o)| o.0 == player).map(|(d, _)| d))
+    let book = world.resource::<crate::rules::RuleBook>();
+    count(units, b.iter(world).filter(|(_, o)| o.0 == player).map(|(b, _)| b), d.iter(world).filter(|(_, o)| o.0 == player).map(|(d, _)| d), book)
 }
 
 /// Room for one more unit (refused when the houses are full).

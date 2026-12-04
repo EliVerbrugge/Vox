@@ -93,9 +93,9 @@ fn tool_detail(t: Tool, book: &crate::rules::RuleBook) -> String {
     match t {
         Tool::Building(BuildingKind::Turret(k)) => {
             let s = book.turret(k);
-            format!("{} · {} · range {:.0}", cost_text(&k.cost()), BuildingKind::Turret(k).description(), s.range)
+            format!("{} · {} · range {:.0}", cost_text(&book.cost(BuildingKind::Turret(k))), BuildingKind::Turret(k).description(), s.range)
         }
-        Tool::Building(k) => format!("{} · {}", cost_text(&k.cost()), k.description()),
+        Tool::Building(k) => format!("{} · {}", cost_text(&book.cost(k)), k.description()),
         t => t.hint().to_string(),
     }
 }

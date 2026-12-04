@@ -328,6 +328,100 @@ fn footprints_outside_the_limits_are_refused() {
     r.structures.iter_mut().find(|s| s.id == "fortress").unwrap().footprint = Some([12, 12]);
     assert!(r.check().unwrap_err().contains("fortress"));
     let mut r = Rules::standard();
-    r.structures.push(vs_game::rules::StructureKind { id: "castle".into(), attacks: Vec::new(), power: 0.0, footprint: Some([9, 9]) });
+    let mut castle = r.structures.iter().find(|s| s.id == "house").unwrap().clone();
+    castle.id = "castle".into();
+    r.structures.push(castle);
     assert!(r.check().unwrap_err().contains("castle"));
+}
+
+/// A game under the outposts rules (structures of their own), with goods, waves held off.
+fn outposts() -> App {
+    let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { rules: Rules::preset("outposts").unwrap(), ..Default::default() });
+    hold_off_waves(&mut app);
+    for (r, n) in [(vs_game::resources::WOOD, 300), (vs_game::resources::STONE, 300)] {
+        vs_game::storage::add_to_keep(&mut app.world, r, n);
+    }
+    app
+}
+
+/// Place a structure kind by id somewhere round the keep; its building's id.
+fn place_structure(app: &mut App, id: &str) -> Option<vs_core::NetId> {
+    let before: Vec<vs_core::NetId> = { let mut q = app.world.query::<(&vs_core::NetId, &vs_game::buildings::Building)>(); q.iter(&app.world).map(|(n, _)| *n).collect() };
+    for c in ring(8).into_iter().chain(ring(12)).chain(ring(16)) {
+        send(app, vs_game::commands::PlayerCommand::PlaceStructure { id: id.into(), column: c });
+        run(app, 0.1);
+        let mut q = app.world.query::<(&vs_core::NetId, &vs_game::buildings::Building)>();
+        if let Some(n) = q.iter(&app.world).map(|(n, _)| *n).find(|n| !before.contains(n)) {
+            return Some(n);
+        }
+    }
+    None
+}
+
+fn building(app: &mut App, id: vs_core::NetId) -> vs_game::buildings::Building {
+    let mut q = app.world.query::<(&vs_core::NetId, &vs_game::buildings::Building)>();
+    q.iter(&app.world).find(|(n, _)| **n == id).map(|(_, b)| b.clone()).unwrap()
+}
+
+fn finish(app: &mut App, id: vs_core::NetId) -> bool {
+    for _ in 0..90 {
+        run(app, 2.0);
+        if complete(app, id) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A structure kind of the rules' own is built like its base, with its own footprint, cost and
+/// numbers: a longhouse is a 4x6 house with room for eight, kept through a save.
+#[test]
+fn structure_kinds_of_the_rules_own_are_built_with_their_numbers() {
+    let mut app = outposts();
+    let me = vs_game::players::PlayerId(0);
+    let cap = |app: &mut App| vs_game::players::population::of(&mut app.world, vs_game::players::PlayerId(0)).cap;
+    let before = cap(&mut app);
+    let plan = vs_game::actions::plan(&mut app.world, me, &vs_game::actions::Action::PlaceStructure { structure: "longhouse".into(), at: [0, 13] });
+    assert!(plan.cost.contains(&(vs_game::actions::Resource::Wood, 40)), "its own cost: {:?}", plan.cost);
+    let id = place_structure(&mut app, "longhouse").expect("a longhouse");
+    let b = building(&mut app, id);
+    assert_eq!((b.kind, b.size()), (BuildingKind::House, vs_core::glam::IVec2::new(4, 6)), "a house, 4x6");
+    assert!(finish(&mut app, id), "built");
+    assert_eq!(cap(&mut app), before + 8, "room for eight more");
+    let json = vs_game::save::to_json(&mut app.world);
+    let mut loaded = vs_game::save::load_json(&json).expect("loads");
+    assert_eq!(building(&mut loaded, id).structure, b.structure, "still a longhouse");
+    assert_eq!(cap(&mut loaded), before + 8);
+}
+
+/// A watchtower is a bolt turret with its own attack; town centers hold what the rules say.
+#[test]
+fn turret_and_store_numbers_come_from_the_rules() {
+    let mut app = outposts();
+    p0_mut::<vs_game::keep::Keep>(&mut app.world).level = vs_game::keep::LOGISTICS_LEVEL;
+    for (r, n) in [(vs_game::resources::IRON, 30), (vs_game::resources::GOLD, 20)] {
+        vs_game::storage::add_to_keep(&mut app.world, r, n);
+    }
+    // (More hands: a town center is a big build.)
+    let keep = p0::<vs_game::keep::Keep>(&app.world).center();
+    for _ in 0..10 {
+        vs_game::workers::spawn_worker(&mut app.world, vs_game::players::PlayerId(0), keep + vs_core::glam::Vec3::new(4.0, 0.0, 0.0));
+    }
+    let tower = place_structure(&mut app, "watchtower").expect("a watchtower");
+    let hall = place_structure(&mut app, "town_center").expect("a town center");
+    assert!(finish(&mut app, tower) && finish(&mut app, hall), "built");
+    run(&mut app, 0.5);
+    let mut q = app.world.query::<(&vs_core::NetId, &vs_combat::Turret)>();
+    let range = q.iter(&app.world).find(|(n, _)| **n == tower).map(|(_, t)| t.stats.range);
+    assert_eq!(range, Some(20.0), "a watchtower's range");
+    let mut q = app.world.query::<(&vs_core::NetId, &vs_game::storage::Store)>();
+    let capacity = q.iter(&app.world).find(|(n, _)| **n == hall).map(|(_, s)| s.capacity);
+    assert_eq!(capacity, Some(500), "a town center's capacity under these rules");
+    // Kinds built on retired buildings are refused.
+    let mut r = Rules::preset("outposts").unwrap();
+    let mut camp = r.structures.iter().find(|s| s.id == "granary").unwrap().clone();
+    camp.id = "depot".into();
+    camp.base = Some("mining_camp".into());
+    r.structures.push(camp);
+    assert!(r.check().unwrap_err().contains("no longer built"));
 }

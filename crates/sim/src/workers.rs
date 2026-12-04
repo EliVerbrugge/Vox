@@ -1138,11 +1138,12 @@ pub(crate) fn worker_ai(
                             }
                         }
                         WorkJob::Harvest(origin) => {
-                            if let Some((_, mut farm)) = farms.iter_mut().find(|(b, _)| b.origin == origin) {
+                            if let Some((b, mut farm)) = farms.iter_mut().find(|(b, _)| b.origin == origin) {
                                 farm.growth = 0.0;
                                 farm.harvest_posted = false;
-                                w.carrying = Some(harvest_yield());
-                                stock.record_gathered(harvest_yield().0, harvest_yield().1);
+                                let (r, n) = harvest_yield(b, &ctx.book);
+                                w.carrying = Some((r, n));
+                                stock.record_gathered(r, n);
                             }
                             jobs.board.complete(id);
                             jobs.reserved.remove(&origin);

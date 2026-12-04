@@ -119,7 +119,8 @@ impl Plugin for WorkshopPlugin {
 
 /// Keep every turret's stats in line with the upgrades (new turrets, and all of them after a
 /// purchase).
-fn upgrade_turrets(upgrades: Res<PerPlayer<TurretUpgrades>>, book: Res<crate::rules::RuleBook>, mut q: Query<(&mut Turret, &TurretMount, &Owner)>, mut guns: Query<(&mut Turret, &crate::turrets::FortressGun, &Owner), Without<TurretMount>>) {
+#[allow(clippy::type_complexity)]
+fn upgrade_turrets(upgrades: Res<PerPlayer<TurretUpgrades>>, book: Res<crate::rules::RuleBook>, mut q: Query<(&mut Turret, &TurretMount, &Owner, Option<&crate::buildings::Building>)>, mut guns: Query<(&mut Turret, &crate::turrets::FortressGun, &Owner), Without<TurretMount>>) {
     let all = upgrades.is_changed() || book.is_changed();
     // Fortress guns: their own heavier stats, upgraded the same way.
     for (mut t, g, owner) in &mut guns {
@@ -132,12 +133,16 @@ fn upgrade_turrets(upgrades: Res<PerPlayer<TurretUpgrades>>, book: Res<crate::ru
             t.stats = want;
         }
     }
-    for (mut t, m, owner) in &mut q {
+    for (mut t, m, owner, b) in &mut q {
         if !all && !t.is_added() {
             continue;
         }
         let Some(u) = upgrades.get(owner.0) else { continue };
-        let want = u.stats(&book, m.kind);
+        // From its own structure kind's attack (a kind of the rules' own), else its turret kind's.
+        let want = match b.and_then(|b| b.stats(&book).turret.clone()) {
+            Some((base, _)) => u.apply(base),
+            None => u.stats(&book, m.kind),
+        };
         if t.stats != want {
             t.stats = want;
         }

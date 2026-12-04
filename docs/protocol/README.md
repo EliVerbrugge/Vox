@@ -17,7 +17,7 @@ a client only shows it. Clients can be written in any language: nothing here nee
 ## Connecting
 
 ```json
-{"Hello": {"protocol": 22}}
+{"Hello": {"protocol": 23}}
 ```
 
 `protocol` must be the server's (`vs_net_protocol::PROTOCOL`), or the server answers
@@ -54,6 +54,10 @@ clients never see them.)
              [2, {"Dig": {"area": {"min": [0, 0], "max": [3, 3]}, "floor": 10}}],
              [3, "CallWave"]]}
 ```
+
+Buildings: `{"PlaceStructure": {"structure": "longhouse", "at": [12, 4]}}` places any structure
+kind of the match's rules by its id (the game's own, like `"house"`, or the rules' own; the
+rules, with each kind's cost and footprint, come in `Start`'s config).
 
 Each action goes with a sequence number the client picks (0: no answer wanted). Actions run on
 the server's next turn (every 66 ms). Values are absolute (a priority, a count of smiths), so

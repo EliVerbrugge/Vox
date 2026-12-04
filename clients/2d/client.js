@@ -79,6 +79,7 @@ function handle(kind, body) {
       $("lobby").hidden = true;
       $("tools").hidden = false;
       trainButtons(body.config.rules);
+      structureChoices(body.config.rules);
       say({ Watch: "Tiles" });
       say({ Watch: "State" });
       break;
@@ -423,8 +424,20 @@ function dig(a, b) {
 }
 
 function place(at) {
-  act({ Place: { kind: "House", tiles: [tileAt(...at)] } });
+  act({ PlaceStructure: { structure: $("structure").value || "house", at: tileAt(...at) } });
   setTool(null);
+}
+
+// The structure kinds the Build tool can place, from the match's rules (the server says if one
+// can't be built: locked, retired, not affordable).
+function structureChoices(rules) {
+  const pick = $("structure");
+  pick.replaceChildren();
+  for (const s of rules.structures) {
+    const cost = (s.cost ?? []).map(([r, n]) => `${n} ${r}`).join(", ");
+    const size = s.footprint ? ` ${s.footprint[0]}x${s.footprint[1]}` : "";
+    pick.append(new Option(`${s.id.replace(/_/g, " ")}${size}${cost ? ` (${cost})` : ""}`, s.id, false, s.id === "house"));
+  }
 }
 
 function setTool(t) {

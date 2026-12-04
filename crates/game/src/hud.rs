@@ -261,6 +261,8 @@ impl Plugin for HudPlugin {
 #[derive(bevy_ecs::system::SystemParam)]
 struct HudExtra<'w, 's> {
     power: Res<'w, vs_power::PowerStats>,
+    /// The game's rules (costs, room).
+    book: Res<'w, crate::rules::RuleBook>,
     demands: Query<'w, 's, (&'static crate::storage::Demand, Option<&'static Owner>)>,
     damage: Res<'w, crate::enemy::BlockDamage>,
     registry: Res<'w, vs_voxel::BlockRegistry>,
@@ -353,6 +355,7 @@ fn update_hud(
         workers.len() + soldiers,
         buildings.iter().filter(|(.., o)| mine(*o)).map(|(b, ..)| b),
         extra.demands.iter().filter(|(_, o)| mine(*o)).map(|(d, _)| d),
+        &extra.book,
     );
     h.resources.push(ResourceView {
         icon: "🏠",
@@ -441,7 +444,7 @@ fn update_hud(
     h.hint = format!("{} · T: train worker ({train}) · Space: build menu", controls.tool.hint());
     h.xray = controls.xray;
     if let Tool::Building(k) = controls.tool {
-        h.hint = format!("{} · {} · costs {}", k.description(), controls.tool.hint(), cost_text(&k.cost()));
+        h.hint = format!("{} · {} · costs {}", k.description(), controls.tool.hint(), cost_text(&extra.book.cost(k)));
     }
     h.materials.clear();
     if controls.tool.lays_blocks() {
@@ -507,7 +510,7 @@ fn update_hud(
             let cost = crate::turrets::repair_cost(h);
             (format!("Repair ({})", cost_text(&cost)), stock.0.can_afford(&cost))
         });
-        let rebuild = ruined.then(|| (format!("Rebuild ({})", cost_text(&b.kind.cost())), stock.0.can_afford(&b.kind.cost())));
+        let rebuild = ruined.then(|| (format!("Rebuild ({})", cost_text(&b.cost(&extra.book))), stock.0.can_afford(&b.cost(&extra.book))));
         let detail = if ruined {
             "Ruined: its pillar was broken".to_string()
         } else if !b.complete {
@@ -630,7 +633,7 @@ fn update_hud(
                 Tool::Stairs | Tool::Door => (per_block.clone(), stock.0.get(wall_r) >= wall_n),
                 Tool::Bridge => (format!("{per_block}, three in ten free"), stock.0.get(wall_r) >= wall_n),
                 Tool::Building(k) if keep.level < k.keep_level() => (format!("🔒 Needs keep level {} · {}", k.keep_level(), k.description()), false),
-                Tool::Building(k) => (format!("{} · {}", cost_text(&k.cost()), k.description()), stock.0.can_afford(&k.cost())),
+                Tool::Building(k) => (format!("{} · {}", cost_text(&extra.book.cost(k)), k.description()), stock.0.can_afford(&extra.book.cost(k))),
             };
             ToolView { index: i as u8, hotkey: Tool::hotkey(i), icon: t.icon(), name: t.name(), group: t.group(), detail, available }
         })

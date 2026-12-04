@@ -47,7 +47,7 @@ pub fn destroy(world: &mut World, id: NetId) -> crate::commands::Outcome {
         world.despawn(e);
         if b.complete {
             let (site, _) = supply_site(world, owner, b.kind, b.origin);
-            for &(r, n) in &b.kind.cost().0 {
+            for &(r, n) in &b.cost(world.resource::<crate::rules::RuleBook>()).0 {
                 crate::storage::refund(world, owner, site.as_vec3(), r, n * crate::world_edits::DESTROY_REFUND_PERCENT / 100);
             }
         }
@@ -76,7 +76,7 @@ pub fn destroy(world: &mut World, id: NetId) -> crate::commands::Outcome {
             b.blocks.iter().filter(|(p, blk)| vw.get(*p) == *blk && blocks.is_player_built(*blk)).map(|(p, _)| *p).collect()
         };
         let mut cost = vs_economy::Stock::default();
-        cost.add_cost(&b.kind.cost());
+        cost.add_cost(&b.cost(world.resource::<crate::rules::RuleBook>()));
         if b.upgraded
             && let Some(up) = b.kind.upgrade_cost()
         {

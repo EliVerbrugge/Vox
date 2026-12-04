@@ -71,6 +71,8 @@ pub enum PlayerCommand {
     BuildStairs { from: IVec2, to: IVec2 },
     /// Blueprint a building (camp, farm, windmill, turret) centred on column. Paid up front.
     PlaceBuilding { kind: BuildingKind, column: IVec2 },
+    /// A blueprint of the rules' structure kind `id` centred on `column`.
+    PlaceStructure { id: String, column: IVec2 },
     /// Take a building down (workers deconstruct it; blueprints are cancelled and refunded).
     DestroyBuilding { id: NetId },
     /// Move a 1×1 building (turret) to another column.
@@ -385,6 +387,7 @@ fn apply(world: &mut World, p: PlayerId, cmd: PlayerCommand) -> Outcome {
         PlayerCommand::BuildBridge { from, to } => crate::world_edits::build_bridge(world, p, from, to),
         PlayerCommand::BuildTunnel { from, to } => crate::world_edits::build_tunnel(world, p, from, to),
         PlayerCommand::PlaceBuilding { kind, column } => crate::buildings::place(world, p, kind, column),
+        PlayerCommand::PlaceStructure { id, column } => crate::buildings::place_structure(world, p, &id, column),
         PlayerCommand::DestroyBuilding { id } => {
             own(world, p, id)?;
             crate::world_edits::destroy(world, id)

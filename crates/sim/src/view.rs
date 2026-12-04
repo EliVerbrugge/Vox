@@ -108,6 +108,9 @@ pub enum JobKind {
 pub struct Building {
     pub id: u32,
     pub kind: BuildingKind,
+    /// Its structure kind's id in the game's rules ("house", or a kind of the rules' own built
+    /// on `kind`).
+    pub structure: String,
     pub owner: u8,
     /// The tiles it stands on.
     pub area: Rect,
@@ -404,6 +407,7 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
             wanted.insert(b, amounts(&d.needs));
         }
     }
+    let structures = world.resource::<crate::rules::RuleBook>().clone();
     let mut q = world.query::<(&NetId, &crate::buildings::Building, &Owner, Has<crate::turrets::Ruin>, Has<crate::world_edits::Demolishing>, Option<&vs_power::Powered>, Option<&crate::storage::Store>)>();
     let vw = world.resource::<vs_voxel::VoxelWorld>();
     for (id, b, o, ruin, demolishing, powered, store) in q.iter(world) {
@@ -425,6 +429,7 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
             Thing::Building(Building {
                 id: id.0,
                 kind: b.kind,
+                structure: structures.stats(b.kind, b.structure).id.clone(),
                 owner: o.0.0,
                 area: Rect { min: lo.to_array(), max: hi.to_array() },
                 floor: b.origin.y,

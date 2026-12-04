@@ -628,7 +628,7 @@ fn make_order(
                     }
                 }
                 let n = spots.len() as u32;
-                let cost = vs_economy::Cost(kind.cost().0.iter().map(|&(r, k)| (r, k * n)).collect());
+                let cost = vs_economy::Cost(planner.book.cost(kind).0.iter().map(|&(r, k)| (r, k * n)).collect());
                 let price = cost_text(&cost);
                 let skipped = preview.len() - spots.len();
                 let note = if skipped > 0 { format!(" ({skipped} spots blocked)") } else { String::new() };
@@ -643,7 +643,7 @@ fn make_order(
                 (Action::Place { kind, tiles: spots.iter().map(|c| c.to_array()).collect() }, text, ok)
             }
             Tool::Building(kind) => {
-                let cost = kind.cost();
+                let cost = planner.book.cost(kind);
                 let price = cost_text(&cost);
                 let plan = match kind.keep_level() {
                     need if keep_level >= need => buildings::plan(kind, b, planner, taken),

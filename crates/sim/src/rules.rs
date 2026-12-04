@@ -239,13 +239,32 @@ pub struct Against {
     pub keep: f32,
 }
 
-/// A kind of structure: a turret (its attack and power) or a building (its footprint).
+/// A kind of structure: one of the game's buildings and turrets (by its id, see
+/// [`structure_id`]) with the rules' numbers, or a kind of the rules' own built on one of them
+/// (`base`): it behaves like its base, with its own numbers.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct StructureKind {
-    /// Turrets: "bolt_turret", "frost_turret", "blast_turret", "sniper_tower", "naval_turret".
-    /// Buildings with a footprint of the rules' choosing: see [`RESIZABLE`].
+    /// The game's own: "house", "farm", "bolt_turret", … ([`structure_id`]); or the rules' own.
     pub id: String,
+    /// A kind of the rules' own: the game's structure it's built on (its id). The game's own
+    /// kinds have none.
+    #[serde(default)]
+    pub base: Option<String>,
+    /// What it costs to build (`None`: its base's).
+    #[serde(default)]
+    pub cost: Option<Vec<(crate::actions::Resource, u32)>>,
+    /// Houses and town centers: units it has room for (`None`: its base's).
+    #[serde(default)]
+    pub room: Option<u32>,
+    /// Camps, docks and town centers: goods it holds of each kind (`None`: its base's).
+    #[serde(default)]
+    pub capacity: Option<u32>,
+    /// Farms: food a harvest gives, and seconds the crop takes to ripen (`None`: its base's).
+    #[serde(default)]
+    pub harvest: Option<u32>,
+    #[serde(default)]
+    pub grow_secs: Option<f32>,
     /// What it fires (a turret's first attack; buildings: none).
     #[serde(default)]
     pub attacks: Vec<Attack>,
@@ -276,6 +295,69 @@ pub const RESIZABLE: [(BuildingKind, &str, u32, u32); 10] = [
 /// The id of a resizable building's structure kind.
 pub fn building_id(kind: BuildingKind) -> Option<&'static str> {
     RESIZABLE.iter().find(|r| r.0 == kind).map(|r| r.1)
+}
+
+/// Every building and turret the game has.
+pub const GAME_STRUCTURES: [BuildingKind; 19] = [
+    BuildingKind::LumberCamp,
+    BuildingKind::MiningCamp,
+    BuildingKind::Farm,
+    BuildingKind::Windmill,
+    BuildingKind::Turret(TurretKind::Bolt),
+    BuildingKind::Turret(TurretKind::Frost),
+    BuildingKind::Turret(TurretKind::Blast),
+    BuildingKind::Turret(TurretKind::Sniper),
+    BuildingKind::Turret(TurretKind::Naval),
+    BuildingKind::Pallet,
+    BuildingKind::CartDepot,
+    BuildingKind::Dock,
+    BuildingKind::House,
+    BuildingKind::TradingPost,
+    BuildingKind::Workshop,
+    BuildingKind::Lamp,
+    BuildingKind::Blacksmith,
+    BuildingKind::TownCenter,
+    BuildingKind::Fortress,
+];
+
+/// The id of one of the game's structures in the rules.
+pub fn structure_id(kind: BuildingKind) -> &'static str {
+    match kind {
+        BuildingKind::Turret(k) => turret_id(k),
+        BuildingKind::LumberCamp => "lumber_camp",
+        BuildingKind::MiningCamp => "mining_camp",
+        BuildingKind::Farm => "farm",
+        BuildingKind::Windmill => "windmill",
+        BuildingKind::Pallet => "pallet",
+        BuildingKind::CartDepot => "cart_depot",
+        BuildingKind::Dock => "dock",
+        BuildingKind::House => "house",
+        BuildingKind::TradingPost => "trading_post",
+        BuildingKind::Workshop => "workshop",
+        BuildingKind::Lamp => "lamp",
+        BuildingKind::Blacksmith => "blacksmith",
+        BuildingKind::TownCenter => "town_center",
+        BuildingKind::Fortress => "fortress",
+    }
+}
+
+/// The game's structure with this id.
+pub fn game_structure(id: &str) -> Option<BuildingKind> {
+    GAME_STRUCTURES.into_iter().find(|&k| structure_id(k) == id)
+}
+
+/// The standard numbers of one of the game's structures: room, capacity, harvest, growing time.
+fn standard_numbers(kind: BuildingKind) -> (u32, u32, u32, f32) {
+    use crate::buildings::{CAMP_CAPACITY, DOCK_CAPACITY, FARM_GROW_SECS, FARM_YIELD, TOWN_CENTER_CAPACITY};
+    use crate::players::population::HOUSE_ROOM;
+    match kind {
+        BuildingKind::House => (HOUSE_ROOM, 0, 0, 0.0),
+        BuildingKind::TownCenter => (2 * HOUSE_ROOM, TOWN_CENTER_CAPACITY, 0, 0.0),
+        BuildingKind::LumberCamp | BuildingKind::MiningCamp => (0, CAMP_CAPACITY, 0, 0.0),
+        BuildingKind::Dock => (0, DOCK_CAPACITY, 0, 0.0),
+        BuildingKind::Farm => (0, 0, FARM_YIELD, FARM_GROW_SECS),
+        _ => (0, 0, 0, 0.0),
+    }
 }
 
 /// The ids of the game's own unit kinds, which every rule set has (this version).
@@ -412,26 +494,42 @@ impl Rules {
                 attacks: vec![melee(enemy::BRUTE_DAMAGE, enemy::MELEE_REACH, enemy::ATTACK_INTERVAL, Against { units: 1.0, structures: 2.0, keep: enemy::KEEP_DAMAGE_FACTOR })],
             },
         ];
-        let structures = TurretKind::ALL
+        let structures = GAME_STRUCTURES
             .into_iter()
-            .map(|k| {
-                let s = k.base_stats();
-                let attack = Attack {
-                    kind: if s.aoe_radius > 0.0 { AttackKind::Area } else { AttackKind::Ranged },
-                    damage: s.damage,
-                    range: s.range,
-                    interval: s.fire_interval,
-                    projectile_speed: s.projectile_speed,
-                    radius: s.aoe_radius,
-                    effects: s.effects.iter().map(|e| Effect::from_combat(*e)).collect(),
-                    against: Against { units: 1.0, structures: 1.0, keep: 1.0 },
+            .map(|kind| {
+                let (room, capacity, harvest, grow) = standard_numbers(kind);
+                let some = |n: u32| (n > 0).then_some(n);
+                let mut s = StructureKind {
+                    id: structure_id(kind).into(),
+                    base: None,
+                    cost: Some(amounts(&kind.cost())),
+                    room: some(room),
+                    capacity: some(capacity),
+                    harvest: some(harvest),
+                    grow_secs: (grow > 0.0).then_some(grow),
+                    attacks: Vec::new(),
+                    power: 0.0,
+                    footprint: building_id(kind).map(|_| {
+                        let f = kind.footprint();
+                        [f.x as u32, f.y as u32]
+                    }),
                 };
-                StructureKind { id: turret_id(k).into(), attacks: vec![attack], power: k.power_need(), footprint: None }
+                if let BuildingKind::Turret(k) = kind {
+                    let t = k.base_stats();
+                    s.attacks = vec![Attack {
+                        kind: if t.aoe_radius > 0.0 { AttackKind::Area } else { AttackKind::Ranged },
+                        damage: t.damage,
+                        range: t.range,
+                        interval: t.fire_interval,
+                        projectile_speed: t.projectile_speed,
+                        radius: t.aoe_radius,
+                        effects: t.effects.iter().map(|e| Effect::from_combat(*e)).collect(),
+                        against: Against { units: 1.0, structures: 1.0, keep: 1.0 },
+                    }];
+                    s.power = k.power_need();
+                }
+                s
             })
-            .chain(RESIZABLE.iter().map(|&(kind, id, ..)| {
-                let f = kind.footprint();
-                StructureKind { id: id.into(), attacks: Vec::new(), power: 0.0, footprint: Some([f.x as u32, f.y as u32]) }
-            }))
             .collect();
         Rules { name: "standard".into(), units, structures, waves: None, neutrals: NeutralRules::default() }
     }
@@ -469,7 +567,31 @@ impl Rules {
                 s.footprint = Some([f, f]);
             }
         }
-        vec![standard, glass, long, Self::skirmish(), Self::wilds(), grand]
+        vec![standard, glass, long, Self::skirmish(), Self::wilds(), grand, Self::outposts()]
+    }
+
+    /// Standard, with structures of its own: longhouses (4x6, room for 8), watchtowers (bolt
+    /// turrets that see further) and granaries (6x6 farms that give 20 a harvest); farms that
+    /// give 12 a harvest and town centers that hold 500 of each good.
+    fn outposts() -> Rules {
+        use crate::actions::Resource::{Stone, Wood};
+        let mut r = Rules::standard();
+        r.name = "outposts".into();
+        let own = |id: &str, base: &str| StructureKind { id: id.into(), base: Some(base.into()), cost: None, room: None, capacity: None, harvest: None, grow_secs: None, attacks: Vec::new(), power: 0.0, footprint: None };
+        let longhouse = StructureKind { footprint: Some([4, 6]), room: Some(8), cost: Some(vec![(Wood, 40), (Stone, 10)]), ..own("longhouse", "house") };
+        let mut bolt = r.structure("bolt_turret").expect("standard").attacks[0].clone();
+        bolt.range = 20.0;
+        bolt.damage = 2.0;
+        let watchtower = StructureKind { attacks: vec![bolt], cost: Some(vec![(Stone, 14), (Wood, 10)]), ..own("watchtower", "bolt_turret") };
+        let granary = StructureKind { footprint: Some([6, 6]), harvest: Some(20), cost: Some(vec![(Wood, 20), (Stone, 10)]), ..own("granary", "farm") };
+        r.structures.extend([longhouse, watchtower, granary]);
+        if let Some(f) = r.structures.iter_mut().find(|s| s.id == "farm") {
+            f.harvest = Some(12);
+        }
+        if let Some(t) = r.structures.iter_mut().find(|s| s.id == "town_center") {
+            t.capacity = Some(500);
+        }
+        r
     }
 
     /// Skirmish, with bandits in the wilds: four camps of swordsmen and archers guarding gold
@@ -662,26 +784,48 @@ impl Rules {
             }
         }
         for s in &self.structures {
-            if let Some(&(_, _, lo, hi)) = RESIZABLE.iter().find(|r| r.1 == s.id) {
-                match s.footprint {
+            // What it is: one of the game's, or built on one.
+            let base = match (game_structure(&s.id), &s.base) {
+                (Some(k), None) => k,
+                (Some(_), Some(_)) => return Err(format!("{}: the game's own kinds have no base", s.id)),
+                (None, Some(b)) => match game_structure(b) {
+                    Some(k) if k.retired() => return Err(format!("{}: {b} are no longer built", s.id)),
+                    Some(k) => k,
+                    None => return Err(format!("{}: \"{b}\" isn't one of the game's structures to build on", s.id)),
+                },
+                (None, None) => return Err(format!("\"{}\" isn't one of the game's structures: give it a base", s.id)),
+            };
+            match RESIZABLE.iter().find(|r| r.0 == base) {
+                Some(&(_, _, lo, hi)) => match s.footprint {
                     Some([x, z]) if (lo..=hi).contains(&x) && (lo..=hi).contains(&z) => {}
+                    None if s.base.is_some() => {}
                     _ => return Err(format!("{}: a footprint from {lo}x{lo} to {hi}x{hi}", s.id)),
+                },
+                None if s.footprint.is_some() => return Err(format!("{}: its footprint is its base's", s.id)),
+                None => {}
+            }
+            if let Some(cost) = &s.cost
+                && (cost.len() > 6 || cost.iter().any(|&(_, n)| n > 10_000))
+            {
+                return Err(format!("{}: a cost of at most 10000 of each good", s.id));
+            }
+            if s.room.is_some_and(|n| n > 200) || s.capacity.is_some_and(|n| n > 100_000) || s.harvest.is_some_and(|n| n > 1000) {
+                return Err(format!("{}: room up to 200, capacity up to 100000, a harvest up to 1000", s.id));
+            }
+            if let Some(g) = s.grow_secs {
+                within(&format!("{}: growing time", s.id), g, Limit { lo: 1.0, hi: 3600.0 })?;
+            }
+            if let BuildingKind::Turret(_) = base {
+                within(&format!("{}: power", s.id), s.power, POWER)?;
+                check_attacks(&s.id, &s.attacks)?;
+                if s.attacks.is_empty() {
+                    return Err(format!("{}: needs an attack", s.id));
                 }
-                if !s.attacks.is_empty() {
-                    return Err(format!("{}: buildings don't attack", s.id));
+                if s.attacks[0].kind == AttackKind::Melee {
+                    return Err(format!("{}: a turret shoots (ranged or area)", s.id));
                 }
-                continue;
-            }
-            if !TurretKind::ALL.iter().any(|&k| turret_id(k) == s.id) {
-                return Err(format!("\"{}\" isn't a kind of structure the game has", s.id));
-            }
-            within(&format!("{}: power", s.id), s.power, POWER)?;
-            check_attacks(&s.id, &s.attacks)?;
-            if s.attacks.is_empty() {
-                return Err(format!("{}: needs an attack", s.id));
-            }
-            if s.attacks[0].kind == AttackKind::Melee {
-                return Err(format!("{}: a turret shoots (ranged or area)", s.id));
+            } else if !s.attacks.is_empty() {
+                return Err(format!("{}: buildings don't attack", s.id));
             }
         }
         Ok(())
@@ -718,7 +862,21 @@ impl Rules {
             }
         }
         for t in &self.structures {
-            let Some(s) = std.structure(&t.id) else { continue };
+            let Some(s) = std.structure(&t.id) else {
+                out.push(format!("{}: a new kind ({})", t.id, t.base.as_deref().unwrap_or("?")));
+                continue;
+            };
+            let opt = |out: &mut Vec<String>, what: &str, a: Option<u32>, b: Option<u32>| {
+                if a != b {
+                    out.push(format!("{}: {what} {} → {}", t.id, a.unwrap_or(0), b.unwrap_or(0)));
+                }
+            };
+            opt(&mut out, "room", s.room, t.room);
+            opt(&mut out, "capacity", s.capacity, t.capacity);
+            opt(&mut out, "harvest", s.harvest, t.harvest);
+            if t.cost.is_some() && s.cost != t.cost {
+                out.push(format!("{}: another cost", t.id));
+            }
             if let (Some([a, b]), Some([c, d])) = (s.footprint, t.footprint)
                 && [a, b] != [c, d]
             {
@@ -850,25 +1008,50 @@ pub struct RuleBook {
     waves: Option<WaveRules>,
     /// Neutral camps and roamers.
     pub neutrals: NeutralRules,
-    /// Resizable buildings' footprints (the rest keep `BuildingKind::footprint`).
-    footprints: Vec<(BuildingKind, vs_core::glam::IVec2)>,
+    /// Every kind of structure: the game's own (one each, standard numbers where the rules
+    /// don't say) and then the rules' own. A building's [`StructureId`] is its place here.
+    pub structures: Vec<StructureStats>,
     pub worker: UnitStats,
     pub soldier: UnitStats,
     pub archer: UnitStats,
     pub enemy: UnitStats,
     pub enemy_archer: UnitStats,
     pub brute: UnitStats,
-    turrets: [(vs_combat::TurretStats, f32); 5],
 }
 
-impl RuleBook {
-    /// From checked rules (anything missing falls back to the standard kind).
-    pub fn new(rules: &Rules) -> Self {
-        let std = Rules::standard();
-        let unit = |id: &str| UnitStats::of(rules.unit(id).or_else(|| std.unit(id)).expect("standard has every kind"));
-        let turret = |k: TurretKind| {
-            let s = rules.structure(turret_id(k)).or_else(|| std.structure(turret_id(k))).expect("standard has every kind");
-            let a = &s.attacks[0];
+/// A structure kind's numbers as the systems read them.
+#[derive(Debug, Clone)]
+pub struct StructureStats {
+    pub id: String,
+    /// The game's building it behaves like (itself, for the game's own).
+    pub base: BuildingKind,
+    pub footprint: vs_core::glam::IVec2,
+    pub cost: vs_economy::Cost,
+    pub room: u32,
+    pub capacity: u32,
+    pub harvest: u32,
+    pub grow_secs: f32,
+    /// Turrets: what they fire and the power they need.
+    pub turret: Option<(vs_combat::TurretStats, f32)>,
+}
+
+/// A building's structure kind: its place in [`RuleBook::structures`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, serde::Serialize, serde::Deserialize)]
+pub struct StructureId(pub u16);
+
+impl StructureStats {
+    /// From a structure kind of the rules, built on `base`, filling what it leaves out from
+    /// `fallback` (its base's numbers).
+    fn of(s: &StructureKind, base: BuildingKind, fallback: Option<&StructureStats>) -> Self {
+        let std = || {
+            let (room, capacity, harvest, grow) = standard_numbers(base);
+            (base.cost(), room, capacity, harvest, grow)
+        };
+        let (cost, room, capacity, harvest, grow) = match fallback {
+            Some(f) => (f.cost.clone(), f.room, f.capacity, f.harvest, f.grow_secs),
+            None => std(),
+        };
+        let turret = s.attacks.first().map(|a| {
             let stats = vs_combat::TurretStats {
                 range: a.range,
                 fire_interval: a.interval,
@@ -878,7 +1061,41 @@ impl RuleBook {
                 effects: a.effects.iter().map(|e| e.to_combat()).collect(),
             };
             (stats, s.power)
-        };
+        });
+        Self {
+            id: s.id.clone(),
+            base,
+            footprint: s.footprint.map_or_else(|| fallback.map_or_else(|| base.footprint(), |f| f.footprint), |[x, z]| vs_core::glam::IVec2::new(x as i32, z as i32)),
+            cost: s.cost.as_ref().map_or(cost, |c| vs_economy::Cost(c.iter().map(|&(r, n)| (r.id(), n)).collect())),
+            room: s.room.unwrap_or(room),
+            capacity: s.capacity.unwrap_or(capacity),
+            harvest: s.harvest.unwrap_or(harvest),
+            grow_secs: s.grow_secs.unwrap_or(grow),
+            turret: turret.or_else(|| fallback.and_then(|f| f.turret.clone())),
+        }
+    }
+}
+
+impl RuleBook {
+    /// From checked rules (anything missing falls back to the standard kind).
+    pub fn new(rules: &Rules) -> Self {
+        let std = Rules::standard();
+        let unit = |id: &str| UnitStats::of(rules.unit(id).or_else(|| std.unit(id)).expect("standard has every kind"));
+        // The game's own structures first, in a fixed order (the rules' numbers, else the
+        // standard ones), then the rules' own on top of their bases.
+        let mut structures: Vec<StructureStats> = GAME_STRUCTURES
+            .into_iter()
+            .map(|k| {
+                let id = structure_id(k);
+                let s = rules.structure(id).or_else(|| std.structure(id)).expect("standard has every kind");
+                StructureStats::of(s, k, None)
+            })
+            .collect();
+        for s in rules.structures.iter().filter(|s| s.base.is_some()) {
+            let Some(base) = s.base.as_deref().and_then(game_structure) else { continue };
+            let fallback = structures[GAME_STRUCTURES.iter().position(|&k| k == base).expect("every kind")].clone();
+            structures.push(StructureStats::of(s, base, Some(&fallback)));
+        }
         let kinds: Vec<UnitStats> = rules.units.iter().map(UnitStats::of).collect();
         let at = |id: &str| kinds.iter().position(|k| k.id == id).map_or(0, |i| i as u16);
         let ids = OwnKinds { worker: at("worker"), soldier: at("soldier"), archer: at("archer"), enemy: at("enemy"), enemy_archer: at("enemy_archer"), brute: at("brute") };
@@ -887,17 +1104,13 @@ impl RuleBook {
             ids,
             waves: rules.waves.clone(),
             neutrals: rules.neutrals.clone(),
-            footprints: RESIZABLE
-                .iter()
-                .filter_map(|&(kind, id, ..)| rules.structure(id).and_then(|s| s.footprint).map(|[x, z]| (kind, vs_core::glam::IVec2::new(x as i32, z as i32))))
-                .collect(),
+            structures,
             worker: unit("worker"),
             soldier: unit("soldier"),
             archer: unit("archer"),
             enemy: unit("enemy"),
             enemy_archer: unit("enemy_archer"),
             brute: unit("brute"),
-            turrets: TurretKind::ALL.map(turret),
         }
     }
 
@@ -949,23 +1162,48 @@ impl RuleBook {
         id(&w.base)
     }
 
+    /// The structure kind of one of the game's buildings.
+    pub fn own(&self, kind: BuildingKind) -> StructureId {
+        StructureId(GAME_STRUCTURES.iter().position(|&k| k == kind).expect("every kind is in GAME_STRUCTURES") as u16)
+    }
+
+    /// A structure kind's numbers.
+    pub fn structure(&self, s: StructureId) -> &StructureStats {
+        self.structures.get(s.0 as usize).unwrap_or(&self.structures[0])
+    }
+
+    /// The structure kind with this id.
+    pub fn find_structure(&self, id: &str) -> Option<StructureId> {
+        self.structures.iter().position(|s| s.id == id).map(|i| StructureId(i as u16))
+    }
+
+    /// A building's numbers: its own kind's (`structure`, a kind of the rules' own) or its game
+    /// kind's.
+    pub fn stats(&self, kind: BuildingKind, structure: Option<StructureId>) -> &StructureStats {
+        match structure {
+            Some(s) => self.structure(s),
+            None => self.structure(self.own(kind)),
+        }
+    }
+
     /// The footprint a new building of `kind` gets.
     pub fn footprint(&self, kind: BuildingKind) -> vs_core::glam::IVec2 {
-        self.footprints.iter().find(|(k, _)| *k == kind).map_or_else(|| kind.footprint(), |(_, f)| *f)
+        self.stats(kind, None).footprint
+    }
+
+    /// What one of the game's buildings costs.
+    pub fn cost(&self, kind: BuildingKind) -> vs_economy::Cost {
+        self.stats(kind, None).cost.clone()
     }
 
     /// A turret kind's stats (before upgrades).
     pub fn turret(&self, kind: TurretKind) -> vs_combat::TurretStats {
-        self.turrets[Self::index(kind)].0.clone()
+        self.stats(BuildingKind::Turret(kind), None).turret.clone().map(|t| t.0).unwrap_or_else(|| kind.base_stats())
     }
 
     /// Power a turret kind needs (0: none).
     pub fn turret_power(&self, kind: TurretKind) -> f32 {
-        self.turrets[Self::index(kind)].1
-    }
-
-    fn index(kind: TurretKind) -> usize {
-        TurretKind::ALL.iter().position(|&k| k == kind).expect("every kind is in ALL")
+        self.stats(BuildingKind::Turret(kind), None).turret.as_ref().map_or(0.0, |t| t.1)
     }
 }
 
@@ -1012,6 +1250,10 @@ mod tests {
             assert_eq!(r.check(), Ok(()), "{}", r.name);
         }
         assert!(Rules::standard().differences().is_empty());
+        let outposts = Rules::preset("outposts").unwrap().differences();
+        for want in ["longhouse: a new kind (house)", "farm: harvest 10 → 12", "town_center: capacity 300 → 500"] {
+            assert!(outposts.iter().any(|d| d == want), "{want} in {outposts:?}");
+        }
     }
 
     #[test]
@@ -1065,6 +1307,9 @@ mod tests {
         fn soldier(r: &mut Rules) -> &mut UnitKind {
             r.units.iter_mut().find(|u| u.id == "soldier").unwrap()
         }
+        fn bolt(r: &mut Rules) -> &mut StructureKind {
+            r.structures.iter_mut().find(|s| s.id == "bolt_turret").unwrap()
+        }
         type BreakIt = Box<dyn Fn(&mut Rules)>;
         let cases: Vec<(&str, BreakIt)> = vec![
             ("name", Box::new(|r| r.name = String::new())),
@@ -1079,7 +1324,7 @@ mod tests {
             ("soldier: heal delay", Box::new(|r| soldier(r).heal = Some(Heal { delay: -1.0, rate: 1.0 }))),
             ("soldier: attack range", Box::new(|r| soldier(r).attacks[0].range = 0.0)),
             ("soldier: attack interval", Box::new(|r| soldier(r).attacks[0].interval = 0.0)),
-            ("bolt_turret: attack projectile speed", Box::new(|r| r.structures[0].attacks[0].projectile_speed = 500.0)),
+            ("bolt_turret: attack projectile speed", Box::new(|r| bolt(r).attacks[0].projectile_speed = 500.0)),
             ("soldier: attack slow factor", Box::new(|r| soldier(r).attacks[0].effects.push(Effect::Slow { factor: 1.5, secs: 1.0 }))),
             (
                 "at most",
@@ -1090,8 +1335,8 @@ mod tests {
                 }),
             ),
             ("soldier: needs an attack", Box::new(|r| soldier(r).attacks.clear())),
-            ("bolt_turret: a turret shoots", Box::new(|r| r.structures[0].attacks[0].kind = AttackKind::Melee)),
-            ("bolt_turret: power", Box::new(|r| r.structures[0].power = 1000.0)),
+            ("bolt_turret: a turret shoots", Box::new(|r| bolt(r).attacks[0].kind = AttackKind::Melee)),
+            ("bolt_turret: power", Box::new(|r| bolt(r).power = 1000.0)),
         ];
         for (expected, break_it) in cases {
             let mut r = Rules::standard();

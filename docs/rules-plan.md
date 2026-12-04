@@ -127,8 +127,16 @@ unchanged) until a step says otherwise.
   anvil by the building's corner) and the one-block buildings theirs; a bigger farm or house
   doesn't yet harvest or house more (R5's numbers). The `grand halls` preset shows it. Save
   format 0.19.0.
-- **R5. Structures by kind.** New structure kinds from the rules (another house, another
-  turret), like R2 for units.
+- **R5. Structures by kind (done).** Every building and turret of the game is a structure kind
+  in the rules (`rules::structure_id`), with its numbers: cost, room (houses, town centers),
+  capacity (camps, docks, town centers), harvest and growing time (farms), footprint, and a
+  turret's attack and power. A rule set can add kinds of its own built on one of them (`base`):
+  they behave like their base with their own numbers. `PlaceStructure { structure, at }` places
+  any kind by id; a building remembers its kind (`Building::structure`), and its numbers come
+  from it everywhere (costs and refunds, room, store capacity, harvests, turret stats with
+  workshop upgrades on top). The `outposts` preset shows it (longhouses, watchtowers,
+  granaries). Save format 0.20.0, protocol 23. As built: kinds can't be built on the retired
+  camps; a building's keep level and upgrade are its base's.
 
 ## 5. Decisions
 

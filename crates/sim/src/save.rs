@@ -75,7 +75,15 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 /// Upgrades, oldest first: each one turns any older file into the format of its version.
 /// Never edit or remove an entry once released; add a new one instead.
 pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
-    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0), ((0, 14, 0), migrate_to_0_14_0), ((0, 15, 0), migrate_to_0_15_0), ((0, 16, 0), migrate_to_0_16_0), ((0, 17, 0), migrate_to_0_17_0), ((0, 18, 0), migrate_to_0_18_0), ((0, 19, 0), migrate_to_0_19_0)];
+    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0), ((0, 14, 0), migrate_to_0_14_0), ((0, 15, 0), migrate_to_0_15_0), ((0, 16, 0), migrate_to_0_16_0), ((0, 17, 0), migrate_to_0_17_0), ((0, 18, 0), migrate_to_0_18_0), ((0, 19, 0), migrate_to_0_19_0), ((0, 20, 0), migrate_to_0_20_0)];
+
+/// 0.20.0: structure kinds of the rules' own (a building's `structure`), and buildings'
+/// numbers from the rules (costs, room, capacity, harvests). Older games' buildings are the
+/// game's own kinds and older rules gave none of these numbers, so the standard ones apply:
+/// nothing to change.
+fn migrate_to_0_20_0(_save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    Ok(())
+}
 
 /// 0.19.0: buildings' footprints from the rules (a building's `size` when it isn't its kind's;
 /// rules' structure kinds with a footprint). Older games' buildings have their kind's
@@ -550,6 +558,9 @@ struct SavedBuilding {
     /// Its footprint when the rules gave it another than its kind's (0.19.0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     size: Option<[i32; 2]>,
+    /// The rules' own structure kind it is (its id), if one of those (0.20.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    structure: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     owner: u8,
     /// A house or windmill upgraded, or being upgraded (0.8.0).
@@ -687,6 +698,7 @@ pub fn save(world: &mut World) -> SaveGame {
         .iter(world)
         .map(|(id, b, farm, store, ruined, forge, o, route, demolishing)| SavedBuilding {
             size: (b.size != [0, 0]).then_some(b.size),
+            structure: b.structure.map(|s| book.structure(s).id.clone()),
             demolishing: demolishing.cloned(),
             route: route.cloned(),
             owner: owner_of(o),
@@ -978,6 +990,7 @@ pub fn load_with(save: &SaveGame, build: impl FnOnce(&GameConfig) -> App) -> Res
             upgrading: s.upgrading,
             guns: s.guns.iter().map(|g| NetId(*g)).collect(),
             size: s.size.unwrap_or([0, 0]),
+            structure: s.structure.as_deref().and_then(|id| book.find_structure(id)),
         };
         let e = world.spawn((b.clone(), NetId(s.id), Position(b.center()), Owner(PlayerId(s.owner)))).id();
         if s.ruined {
