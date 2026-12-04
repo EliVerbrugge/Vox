@@ -289,3 +289,64 @@ fn enemy_field_phases() {
     let (phases, slices) = nav.time_enemy_field(40_000, &clock);
     println!("{} nodes; {slices} slices of 40k; {phases:?}", nav.graph.node_count());
 }
+
+/// The tile graph against the layered one on the default map: building both views, a whole
+/// enemy flow field to the keep, and a batch of walking path searches round the keep.
+/// `cargo tg -- --ignored perf::tiles_against_layers --nocapture --test-threads=1`
+#[test]
+#[ignore]
+fn tiles_against_layers() {
+    use vs_core::glam::{IVec2, UVec2, Vec3};
+    use vs_nav::{FlowField, NavGraph, astar};
+    use vs_voxel_adapters::{TileNavGraph, VoxelNavGraph};
+    let app = vs_game::build_app();
+    let (vw, reg) = (app.world.resource::<vs_voxel::VoxelWorld>(), app.world.resource::<vs_voxel::BlockRegistry>());
+    let door = app.world.resource::<vs_game::world::Blocks>().door;
+    let b = *app.world.resource::<vs_game::world::WorldBounds>();
+    let (min, max) = (b.min_block(), b.max_block());
+    let size = UVec2::new((max.x - min.x + 1) as u32, (max.z - min.z + 1) as u32);
+    let origin = IVec2::new(min.x, min.z);
+    let keep = app.world.resource::<vs_game::players::PerPlayer<vs_game::keep::Keep>>()[vs_game::players::PlayerId(0)].clone();
+    // Path searches: from beside the keep to points on rings round it, 20 to 140 blocks out.
+    let targets: Vec<IVec2> = (0..200).map(|i| {
+        let a = i as f32 * 2.399;
+        let r = 20.0 + (i % 7) as f32 * 20.0;
+        IVec2::new(keep.base.x + (vs_core::dmath::cos(a) * r) as i32, keep.base.z + (vs_core::dmath::sin(a) * r) as i32)
+    }).collect();
+    let from = IVec2::new(keep.base.x + keep.half + 2, keep.base.z);
+    macro_rules! measure {
+        ($name:literal, $ty:ty) => {{
+            let t = Instant::now();
+            let mut gs = <$ty>::build_several(vw, reg, origin, size, (min.y, max.y), &[&[door], &[]]);
+            let build = t.elapsed();
+            let (dig, walk) = (gs.pop().unwrap(), gs.pop().unwrap());
+            let r = keep.half + 1;
+            let mut goals: Vec<u32> = (-r..=r).flat_map(|z| (-r..=r).map(move |x| IVec2::new(x, z))).filter(|d| d.x.abs() == r || d.y.abs() == r)
+                .filter_map(|d| { let c = IVec2::new(keep.base.x, keep.base.z) + d; dig.surfaces(c).iter().position(|s| (s.y - keep.base.y).abs() <= 1).and_then(|k| dig.node_index(c, k)) }).collect();
+            goals.sort_unstable();
+            let t = Instant::now();
+            let field = FlowField::compute(&dig.diggers(), &goals);
+            let field_ms = t.elapsed();
+            let reached = field.distance.iter().filter(|d| d.is_finite()).count();
+            let view = walk.dry_walkers();
+            let start = walk.top(from).unwrap();
+            let t = Instant::now();
+            let (mut found, mut steps) = (0, 0);
+            for &c in &targets {
+                let Some(goal) = walk.top(c) else { continue };
+                let gp = view.position(goal);
+                if let Some(p) = astar(&view, start, &|n| n == goal, &|n| { let d = (view.position(n) - gp).abs(); d.x.max(d.z) + 0.414 * d.x.min(d.z) }, 40_000) {
+                    found += 1;
+                    steps += p.len();
+                }
+            }
+            let search = t.elapsed();
+            let _ = Vec3::ZERO;
+            println!("{:>7}: build both {:>6.0} ms, {} nodes; enemy field {:>5.0} ms ({reached} reached); 200 searches {:>5.1} ms ({found} found, {steps} steps)", $name, build.as_secs_f64() * 1000.0, view.node_count(), field_ms.as_secs_f64() * 1000.0, search.as_secs_f64() * 1000.0);
+        }};
+    }
+    for _ in 0..2 {
+        measure!("layered", VoxelNavGraph);
+        measure!("tiles", TileNavGraph);
+    }
+}

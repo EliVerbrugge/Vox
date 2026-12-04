@@ -341,8 +341,17 @@ Each step is shippable on its own.
    served at `/2d/`: it draws the map from the tiles and the things from the records, and
    selects, moves, digs, places houses and trains. Its headless bot (`bot.mjs`) plays a match
    in the server's tests when Node is installed. Protocol 20.
-5. **Tile navigation.** Add `TileNavGraph` behind `NavGraph`; measure, switch, and regenerate the
-   golden hashes.
+5. **Tile navigation (done).** `TileNavGraph` in `vs_voxel_adapters::tile_nav` replaces the
+   layered graph for navigation; same API, so `Navigation` switched by changing a type. Each
+   column has two fixed node slots (its top and one place beneath), so node ids never move; an
+   edit rewrites its column in place. Ladders are not nodes: a ladder is an edge from its foot
+   onto the ledges beside it, costing 1.5 per block climbed plus 1.25 to step off. Builders put
+   up a ladder from its foot, however tall. Everything else costs the same as before, and the
+   golden hashes did not change. Measured on the default map (tiles against layers): building
+   both graphs 142 ms against 112 ms (made from the layered scan), a full enemy flow field
+   235 ms against 270 ms, 200 path searches the same (164 ms); 2,142 fewer places reachable
+   (0.18% of columns, under natural arches, had a third level, now dropped). The layered graph
+   stays for building the tiles and for comparison (`perf::tiles_against_layers`).
 6. **A 2D reference client (started in 4b).** A small canvas page that draws tiles by height and ground, and units
    as dots, and sends actions. It proves nothing depends on our renderer, and makes a good
    debugging view of the server.

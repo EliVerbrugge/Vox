@@ -7,20 +7,21 @@ use vs_core::glam::{IVec2, IVec3, UVec2, Vec2, Vec3};
 use vs_core::{App, Plugin, Time};
 use vs_nav::{FlowField, FlowFieldJob, NavGraph, NodeId, Splice, astar};
 use vs_voxel::{BlockRegistry, VoxelWorld};
-use vs_voxel_adapters::VoxelNavGraph;
+use vs_voxel_adapters::TileNavGraph;
 
 use crate::SimSet;
 use crate::keep::Keep;
 use crate::world::WorldBounds;
 
-/// Ground navigation over the layered voxel graph: A* for workers and a flow field toward the
-/// keep for enemies.
+/// Ground navigation over the tile graph (`vs_voxel_adapters::tile_nav`: each column's top and
+/// one place beneath, the protocol's tiles; ladders lead from their foot onto the ledges beside
+/// them): A* for workers and a flow field toward the keep for enemies.
 #[derive(Resource)]
 pub struct Navigation {
     /// Workers' view (doors are open), always up to date with the world.
-    pub graph: VoxelNavGraph,
+    pub graph: TileNavGraph,
     /// Enemies' view (doors are solid), always up to date with the world.
-    dig_graph: VoxelNavGraph,
+    dig_graph: TileNavGraph,
     /// The enemies' flow field toward the keeps, over `dig_graph` (kept up to date as the world
     /// changes, see [`LiveField`]).
     enemy: LiveField,
@@ -148,7 +149,7 @@ enum FieldKind {
 }
 
 impl FieldKind {
-    fn view(self, g: &VoxelNavGraph) -> Exact<vs_voxel_adapters::navigation::NavView<'_>> {
+    fn view(self, g: &TileNavGraph) -> Exact<vs_voxel_adapters::TileNavView<'_>> {
         Exact(match self {
             FieldKind::Enemies => g.diggers(),
             FieldKind::Carriers => g.dry_walkers(),
@@ -259,7 +260,7 @@ impl LiveField {
 
     /// Bring the field up to date with `graph` and `goals` (live node ids, sorted): a slice of
     /// `work` on a field being worked out from scratch, and a repair of up to `budget`.
-    fn update(&mut self, graph: &VoxelNavGraph, goals: Vec<NodeId>, work: usize, budget: usize) {
+    fn update(&mut self, graph: &TileNavGraph, goals: Vec<NodeId>, work: usize, budget: usize) {
         self.rest = self.rest.saturating_sub(1);
         // A rebuild waiting out its rest: edits pile up for it (no repair attempts meanwhile).
         if self.rebuild_due {
@@ -324,7 +325,7 @@ impl LiveField {
         }
     }
 
-    fn start(&mut self, graph: &VoxelNavGraph, goals: Vec<NodeId>) {
+    fn start(&mut self, graph: &TileNavGraph, goals: Vec<NodeId>) {
         let _t = vs_core::profile::scope("field: rebuild start");
         self.rebuilds += 1;
         // (The snapshot has every edit so far.)
@@ -336,7 +337,7 @@ impl LiveField {
     }
 
     /// Finish now if there's no field to follow yet.
-    fn finish_now(&mut self, graph: &VoxelNavGraph, goals: Vec<NodeId>) {
+    fn finish_now(&mut self, graph: &TileNavGraph, goals: Vec<NodeId>) {
         if self.ready {
             return;
         }
@@ -408,8 +409,8 @@ pub enum Goal {
     /// Stand on a surface within `radius` columns of `column`; if `level` is set, within one
     /// block of that height (e.g. "on top of the wall", not "on the ground next to it").
     Near { column: IVec2, radius: i32, level: Option<i32> },
-    /// Where a builder can put up a ladder's rung `block`: like `ReachOver`, or on the ladder
-    /// itself, one or two rungs below.
+    /// Where a builder can put up a ladder's rung `block`: like `ReachOver`, or at the foot of
+    /// the ladder below it (builders put up a ladder from its foot, however tall).
     Rung { block: IVec3 },
 }
 
@@ -435,10 +436,6 @@ impl Navigation {
         };
         let is_goal = |n: NodeId| {
             let c = g.node_column(n);
-            // (Nobody stops on a ladder, except to put up the next rung.)
-            if g.surface(n).rung && !matches!(goal, Goal::Rung { .. }) {
-                return false;
-            }
             let d = (c - target).abs().max_element();
             match goal {
                 Goal::Reach { block, beside } => {
@@ -451,7 +448,10 @@ impl Navigation {
                     let down = if beside { 3 } else { 2 };
                     d <= 1 && !(beside && d == 0) && (-3..=down).contains(&dy) && !g.surface(n).water
                 }
-                Goal::Rung { block } if d == 0 => (-2..=-1).contains(&(g.surface(n).y - block.y)),
+                // At the ladder's foot, with the ladder up to one or two below the rung (builders
+                // put up a ladder from its foot, however tall; the one below may still be going
+                // up).
+                Goal::Rung { block } if d == 0 => g.surface(n).y < block.y && g.ladder_top(n).is_some_and(|t| t >= block.y - 2),
                 Goal::ReachOver { block } | Goal::Rung { block } => {
                     let off = c - target;
                     let dy = g.surface(n).y - block.y;
@@ -683,9 +683,9 @@ impl Plugin for NavPlugin {
         let creative = app.world.get_resource::<crate::maps::GameConfig>().is_some_and(|c| c.creative);
         // Friendly units walk through doors; enemies (simulation only) don't. One pass for both.
         let (graph, dig_graph) = if mirror {
-            (VoxelNavGraph::build_with(vw, reg, origin, size, (min.y, max.y), &[door]), VoxelNavGraph::build(vw, reg, origin, UVec2::ZERO, (min.y, max.y)))
+            (TileNavGraph::build_with(vw, reg, origin, size, (min.y, max.y), &[door]), TileNavGraph::build(vw, reg, origin, UVec2::ZERO, (min.y, max.y)))
         } else {
-            let mut g = VoxelNavGraph::build_several(vw, reg, origin, size, (min.y, max.y), &[&[door], &[]]);
+            let mut g = TileNavGraph::build_several(vw, reg, origin, size, (min.y, max.y), &[&[door], &[]]);
             let dig = g.pop().expect("two graphs");
             (g.pop().expect("two graphs"), dig)
         };

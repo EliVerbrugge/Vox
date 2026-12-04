@@ -33,9 +33,9 @@ pub const CLIMB_COST: f32 = 1.5;
 /// Cost multiplier for wading through water.
 pub const WATER_COST: f32 = 4.0;
 /// Units need this many free cells to stand.
-const STAND_HEADROOM: u8 = 2;
+pub(crate) const STAND_HEADROOM: u8 = 2;
 /// Stepping up one block needs room to jump.
-const JUMP_HEADROOM: u8 = 3;
+pub(crate) const JUMP_HEADROOM: u8 = 3;
 const HEADROOM_CAP: u8 = 8;
 
 #[derive(Debug, Clone)]
@@ -415,7 +415,7 @@ impl VoxelNavGraph {
 }
 
 /// An empty node slot (room for a column to gain surfaces without moving anyone's ids).
-const EMPTY: Surface = Surface { y: i32::MIN, headroom: 0, water: false, ladder: false, rung: false };
+pub(crate) const EMPTY: Surface = Surface { y: i32::MIN, headroom: 0, water: false, ladder: false, rung: false };
 /// Empty slots each column starts with, and gets when it outgrows its slots.
 const SPARE_SLOTS: u32 = 1;
 const GROW_SLOTS: u32 = 2;
@@ -453,7 +453,7 @@ fn surfaces_from_bits(solid: u128, liquid: u128, climb: u128, (min_y, max_y): (i
     }
 }
 
-fn scan_column(
+pub(crate) fn scan_column(
     world: &VoxelWorld,
     reg: &BlockRegistry,
     x: i32,

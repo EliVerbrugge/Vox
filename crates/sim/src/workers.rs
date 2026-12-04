@@ -1002,8 +1002,13 @@ pub(crate) fn worker_ai(
                     let d = site - body.aabb().center();
                     // (Supply trips stop at the ring around the site, further out; builders reach
                     // blueprint blocks and ladder rungs from two columns away and higher up.)
-                    let over = matches!(data, WorkJob::Construct(..)) || matches!(data, WorkJob::Build(_, b) if blocks.is_ladder(b));
-                    let (reach, reach_y) = if over { (REACH_OVER_XZ, REACH_OVER_Y) } else { (REACH_XZ, REACH_Y) };
+                    let ladder = matches!(data, WorkJob::Build(_, b) if blocks.is_ladder(b));
+                    let over = ladder || matches!(data, WorkJob::Construct(..));
+                    let (reach, mut reach_y) = if over { (REACH_OVER_XZ, REACH_OVER_Y) } else { (REACH_XZ, REACH_Y) };
+                    // (A ladder goes up from its foot, however tall: rungs aren't places to stand.)
+                    if ladder {
+                        reach_y = f32::INFINITY;
+                    }
                     if !matches!(data, WorkJob::Supply(..) | WorkJob::Bring(..)) && (Vec2::new(d.x, d.z).length() > reach || d.y.abs() > reach_y) {
                         abandon(w, jobs, tick);
                         continue;
@@ -1348,7 +1353,7 @@ pub(crate) fn safe_push(nav: &Navigation, here: Vec3, push: Vec2) -> Vec2 {
     let (from, to) = (nav.graph.node_under(here), IVec2::new(probe.x.floor() as i32, probe.z.floor() as i32));
     let ok = from.is_some_and(|n| {
         let s = nav.graph.surface(n);
-        nav.graph.node_at(to, s.y).is_some_and(|m| !nav.graph.surface(m).water) && !s.rung
+        nav.graph.node_at(to, s.y).is_some_and(|m| !nav.graph.surface(m).water)
     });
     if ok { push } else { Vec2::ZERO }
 }
@@ -1583,7 +1588,7 @@ fn work_goal(job: &WorkJob, forest: &Forest, sites: &std::collections::BTreeMap<
     match *job {
         WorkJob::Dig(p) => Some(Goal::Reach { block: p, beside: false }),
         WorkJob::Chop(i) => Some(Goal::Reach { block: forest.trees[i].base, beside: true }),
-        // (From the ground nearby, or standing on the rungs below.)
+        // (From the ground nearby, or at the ladder's foot.)
         WorkJob::Build(p, b) if blocks.is_ladder(b) => Some(Goal::Rung { block: p }),
         WorkJob::Build(p, _) => Some(Goal::Reach { block: p, beside: true }),
         WorkJob::Construct(p, _) => Some(Goal::ReachOver { block: p }),
@@ -1592,7 +1597,7 @@ fn work_goal(job: &WorkJob, forest: &Forest, sites: &std::collections::BTreeMap<
         // At the anvil.
         WorkJob::Smith(origin) => Some(Goal::Reach { block: crate::forge::anvil(origin), beside: false }),
         WorkJob::Supply(d, ..) => sites.get(&d).map(|&(site, radius)| Goal::Near { column: IVec2::new(site.x, site.z), radius, level: None }),
-        // Up to the builder (onto its ladder below it, if it's on one).
+        // Up to the builder.
         WorkJob::Bring(to, ..) => sites.get(&to).map(|&(feet, _)| Goal::Rung { block: feet + IVec3::Y }),
     }
 }

@@ -1,7 +1,7 @@
 //! Wooden ladders: fixed to the side of a block, running from the floor below up that face as
 //! high as it goes (no limit), they let units climb up and back down (enemies too). The blocks
-//! are climbable and not solid; each rung is a place in the navigation graph, joined to the
-//! rungs above and below and to ledges beside it (`vs_voxel_adapters::navigation`). A unit on
+//! are climbable and not solid. In the navigation graph a ladder is a way from its foot onto
+//! the ledges beside it, as high as it reaches (`vs_voxel_adapters::tile_nav`). A unit on
 //! a ladder climbs at a steady speed and holds on when it stops; it never falls off.
 
 use bevy_ecs::prelude::*;
@@ -145,8 +145,7 @@ pub fn plan(world: &VoxelWorld, reg: &BlockRegistry, cell: IVec3, toward: IVec2)
 }
 
 /// [`plan`], refused if workers from `keep` couldn't walk to its foot (e.g. it would stand on a
-/// ledge too high to step onto): they'd put up the rungs they can reach from the ground and no
-/// more, since the rest are put up standing on the ladder.
+/// ledge too high to step onto): rungs are put up from the ladder's foot.
 pub fn plan_for(nav: &crate::navigation::Navigation, keep: &crate::keep::Keep, keeps: &[crate::keep::Keep], world: &VoxelWorld, reg: &BlockRegistry, cell: IVec3, toward: IVec2) -> Result<Vec<IVec3>, &'static str> {
     let cells = plan(world, reg, cell, toward)?;
     let foot = cells[0];
