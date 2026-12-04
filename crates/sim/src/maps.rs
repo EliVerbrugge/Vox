@@ -50,6 +50,7 @@ pub struct GameConfig {
 /// What each player starts the game with: workers, soldiers, and the starting goods so many
 /// times over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct StartSettings {
     pub workers: u8,
     pub soldiers: u8,
@@ -75,6 +76,7 @@ impl StartSettings {
 
 /// How a match is won.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum MatchMode {
     /// Each player plays until their keep falls (a game alone).
     #[default]
@@ -113,6 +115,7 @@ pub const MAX_HALF_CHUNKS: i32 = 32;
 /// The shape of the generated world. Part of the config (and of save games) so a saved game
 /// regenerates exactly the world it was played on, even after the defaults change.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct WorldSettings {
     /// The world spans `2 * half_chunks` chunks (of 32 blocks) on each side.
     pub half_chunks: i32,
@@ -245,6 +248,7 @@ impl WorldSettings {
 
 /// How tough the waves are. Chosen in the survival menu; saved with the game.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct EnemySettings {
     /// Hit points of a wave-1 enemy.
     pub health: f32,
@@ -505,6 +509,7 @@ fn river(m: &mut BiomeMap, points: &[(i32, i32)]) {
 /// [`GameConfig`] in a form that serializes (for the network and files): painted maps as
 /// their digit string.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ConfigWire {
     pub map: MapWire,
     pub enemies: EnemySettings,
@@ -526,6 +531,7 @@ pub struct ConfigWire {
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum MapWire {
     RiverValley,
     Painted(String),

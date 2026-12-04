@@ -1,16 +1,40 @@
-# Voxel Siege protocol: actions, tiles and state
+# Voxel Siege protocol
 
 A client connects to the server's WebSocket (`/ws`), says hello, joins a lobby, and once the
-match starts gives **actions**. The server runs every match; a client only shows it.
+match starts asks for what it wants to see and gives **actions**. The server runs every match;
+a client only shows it. Clients can be written in any language: nothing here needs our code.
 
-- `actions.schema.json` is the JSON Schema of the actions, their answers and plans, and the
-  map as tiles and the game's state as records, generated from the game's types
-  (`crates/sim/src/actions.rs`, `tiles.rs`, `view.rs`) and
-  checked by a test, so it's always current. Descriptions come from the code's own comments.
-- Messages are JSON text. A client asks for the feeds it wants: the world as tiles, the game
-  as records (below). Every client also gets the game's own binary frames, which only our 3D
-  client reads (ignore binary messages).
-- The protocol number is `vs_net_protocol::PROTOCOL`; a client with another one is refused.
+- `protocol.schema.json` is the JSON Schema of every message (`ClientMsg`, what a client
+  sends; `ServerMsg`, what the server sends), generated from the game's types and checked by a
+  test, so it's always current. Descriptions come from the code's own comments. Generate types
+  from it for your language (e.g. quicktype, json-schema-to-typescript, datamodel-code-generator).
+- Messages are JSON text. Enums are a string (`"Idle"`) or an object with one key
+  (`{"Working": "Dig"}`); pairs and fixed-size tuples are arrays.
+- `../../clients/2d/` is a reference client in plain JavaScript: a page that draws the map and
+  sends actions (served by the server at `/2d/`), and a headless bot (`bot.mjs`) the server's
+  tests run. Start there.
+
+## Connecting
+
+```json
+{"Hello": {"protocol": 20}}
+```
+
+`protocol` must be the server's (`vs_net_protocol::PROTOCOL`), or the server answers
+`{"Refused": "…"}` and hangs up. The server then sends the open lobbies. Then:
+
+- `"ListLobbies"`, `{"CreateLobby": {"name": "", "player": "Ann", "max_players": 2, "mode": {"Coop": {"waves": 10}}, "private": false}}`,
+  `{"JoinLobby": {"code": "AB12", "player": "Bea"}}`; the server sends `{"Lobby": …}` whenever
+  the lobby changes. The host sends `"StartGame"`.
+- `{"Start": {"player": 0, "players": 2, "names": [...], …}}`: the match runs, you are `player`.
+  Ask for the feeds you want (below).
+- Answer `{"Ping": {"seq": 7, …}}` with `{"Pong": 7}`.
+- `{"Rejoin": {"code": …, "token": …}}` (the token comes in `Start`) gets you back into a
+  running match after dropping out; then ask for your feeds again.
+
+(Our own 3D client mirrors the simulation instead: it says `"frames": true` and the server's
+exact `"version"` in its hello, and gets binary frames of the simulation's own data. Other
+clients never see them.)
 
 ## Coordinates
 

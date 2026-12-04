@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "Voxel Siege 2D reference client: plain JavaScript over the documented protocol"
+}

@@ -10,7 +10,7 @@
 //! and the problem if it can't be done. Any client can preview an order with it.
 //!
 //! The JSON Schema of these types (feature `schema`) is committed as
-//! `docs/protocol/actions.schema.json`; a test checks it's current.
+//! `docs/protocol/protocol.schema.json` (with the rest of the protocol); a test checks it's current.
 
 use bevy_ecs::prelude::*;
 use vs_core::NetId;
@@ -92,9 +92,10 @@ impl Resource {
     }
 }
 
-/// Someone to train or recruit.
+/// Someone to train or recruit. (`Trainable` in the JSON Schema, apart from the unit records
+/// of `view`.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema), schemars(rename = "Trainable"))]
 pub enum Unit {
     Worker,
     Soldier,

@@ -4,6 +4,9 @@
 //! slow client only lags itself. Any number of lobbies and matches run side by side. It can also
 //! serve the built client (`dist/`) with the cross-origin headers the game needs.
 //!
+//! It also serves the 2D reference client (`clients/2d`, plain JavaScript over the documented
+//! protocol) at `/2d/`.
+//!
 //! A player who drops out can come back with their token and gets the game as it is now (see
 //! `vs_net_protocol`).
 
@@ -63,8 +66,9 @@ impl Options {
 }
 
 enum Event {
-    /// A client said a valid hello. `reply` gets its connection number, or why not.
-    Connect { out: mpsc::UnboundedSender<Wire>, reply: oneshot::Sender<Result<ConnId, String>> },
+    /// A client said a valid hello (`frames`: it wants the binary frames). `reply` gets its
+    /// connection number, or why not.
+    Connect { out: mpsc::UnboundedSender<Wire>, frames: bool, reply: oneshot::Sender<Result<ConnId, String>> },
     Msg(ConnId, ClientMsg),
     Leave(ConnId),
     /// Output from a server-run match's thread: (lobby code, output).
@@ -77,7 +81,8 @@ enum Wire {
     Binary(Vec<u8>),
 }
 
-type Clients = BTreeMap<ConnId, mpsc::UnboundedSender<Wire>>;
+/// Each connection's outbox, and whether it wants the binary frames.
+type Clients = BTreeMap<ConnId, (mpsc::UnboundedSender<Wire>, bool)>;
 
 /// Serve until the listener fails.
 pub async fn serve(listener: tokio::net::TcpListener, opts: Options) -> std::io::Result<()> {
@@ -91,7 +96,12 @@ pub async fn serve(listener: tokio::net::TcpListener, opts: Options) -> std::io:
     }));
     tokio::spawn(hub(rx, lobbies, opts.turn_ms, opts.max_connections));
     let silent = opts.silent_limit;
-    let mut app = Router::new().route("/ws", get(ws_handler)).with_state((tx, silent));
+    let mut app = Router::new()
+        .route("/ws", get(ws_handler))
+        .route("/2d", get(|| async { axum::response::Redirect::permanent("/2d/") }))
+        .route("/2d/", get(|| two_d(axum::extract::Path("index.html".to_string()))))
+        .route("/2d/{file}", get(two_d))
+        .with_state((tx, silent));
     if let Some(dir) = opts.static_dir {
         // SharedArrayBuffer (WASM threads) needs these on every page.
         let coop = tower_http::set_header::SetResponseHeaderLayer::overriding(
@@ -110,31 +120,52 @@ pub async fn serve(listener: tokio::net::TcpListener, opts: Options) -> std::io:
     axum::serve(listener, app).await
 }
 
+/// The 2D reference client's files, built into the server.
+const TWO_D: [(&str, &str, &str); 3] = [
+    ("index.html", "text/html; charset=utf-8", include_str!("../../../clients/2d/index.html")),
+    ("client.js", "text/javascript; charset=utf-8", include_str!("../../../clients/2d/client.js")),
+    ("protocol.js", "text/javascript; charset=utf-8", include_str!("../../../clients/2d/protocol.js")),
+];
+
+async fn two_d(axum::extract::Path(file): axum::extract::Path<String>) -> Response {
+    use axum::response::IntoResponse;
+    match TWO_D.iter().find(|(name, ..)| *name == file) {
+        Some((_, mime, body)) => ([(axum::http::header::CONTENT_TYPE, *mime), (axum::http::header::CACHE_CONTROL, "no-cache")], *body).into_response(),
+        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 fn send(clients: &Clients, out: Vec<Out>) {
     for Out { to, msg } in out {
         let wire = |m: &ServerMsg| match m {
             ServerMsg::Frame(bytes) => Wire::Binary(bytes.clone()),
             other => Wire::Text(encode(other)),
         };
+        // Frames and saves are the simulation's own data: only for clients that mirror it.
+        let mirrors_only = matches!(msg, ServerMsg::Frame(_) | ServerMsg::Resync { .. });
         for conn in to {
-            if let Some(c) = clients.get(&conn) {
+            if let Some((c, frames)) = clients.get(&conn)
+                && (*frames || !mirrors_only)
+            {
                 let _ = c.send(wire(&msg));
             }
         }
     }
 }
 
-/// Checks a client's first message. `Err`: why it's refused.
-fn check_hello(hello: &ClientMsg) -> Result<(), String> {
+/// Checks a client's first message: whether it wants frames, or (`Err`) why it's refused. A
+/// client that mirrors the simulation (frames) must run the server's build; others only need
+/// to speak its protocol.
+fn check_hello(hello: &ClientMsg) -> Result<bool, String> {
     match hello {
-        ClientMsg::Hello { protocol, version } => {
+        ClientMsg::Hello { protocol, version, frames } => {
             if *protocol != PROTOCOL {
                 return Err(format!("protocol {protocol}, server speaks {PROTOCOL}"));
             }
-            if *version != vs_net_protocol::version() {
+            if *frames && *version != vs_net_protocol::version() {
                 return Err(format!("game version {version}, server runs {}", vs_net_protocol::version()));
             }
-            Ok(())
+            Ok(*frames)
         }
         _ => Err("expected Hello".into()),
     }
@@ -154,14 +185,14 @@ async fn hub(mut events: mpsc::UnboundedReceiver<Event>, mut lobbies: Lobbies, t
             event = events.recv() => {
                 let Some(event) = event else { return };
                 match event {
-                    Event::Connect { out, reply } => {
+                    Event::Connect { out, frames, reply } => {
                         if clients.len() >= max_connections {
                             let _ = reply.send(Err("the server is full".into()));
                             continue;
                         }
                         let conn = next_conn;
                         next_conn += 1;
-                        clients.insert(conn, out);
+                        clients.insert(conn, (out, frames));
                         log::info!("connection {conn} ({} connected)", clients.len());
                         let _ = reply.send(Ok(conn));
                         // Start them off with what there is to join.
@@ -207,13 +238,16 @@ async fn connection(socket: WebSocket, events: mpsc::UnboundedSender<Event>, sil
         _ => return,
     };
     let Ok(hello) = hello else { return };
-    if let Err(why) = check_hello(&hello) {
-        let _ = sink.send(Message::Text(refuse(why).into())).await;
-        return;
-    }
+    let frames = match check_hello(&hello) {
+        Ok(frames) => frames,
+        Err(why) => {
+            let _ = sink.send(Message::Text(refuse(why).into())).await;
+            return;
+        }
+    };
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Wire>();
     let (reply_tx, reply_rx) = oneshot::channel();
-    if events.send(Event::Connect { out: out_tx, reply: reply_tx }).is_err() {
+    if events.send(Event::Connect { out: out_tx, frames, reply: reply_tx }).is_err() {
         return;
     }
     let id = match reply_rx.await {

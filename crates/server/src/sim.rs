@@ -41,7 +41,7 @@ pub enum SimOut {
     Tiles(vs_sim::tiles::TileChanges),
     /// The whole game as records, for a connection (playing as this player) that started
     /// watching them.
-    FullState { conn: crate::room::ConnId, state: vs_sim::view::State },
+    FullState { conn: crate::room::ConnId, state: Box<vs_sim::view::State> },
     /// What a turn changed, as records: one for each player, in player order.
     State(Vec<vs_sim::view::State>),
 }
@@ -199,7 +199,7 @@ impl SimHandle {
                     }
                     SimIn::State(conn, player) => {
                         let state = sim.full_state(player);
-                        sink(&code, SimOut::FullState { conn, state });
+                        sink(&code, SimOut::FullState { conn, state: Box::new(state) });
                     }
                     SimIn::Join(conn) => {
                         let (save, full) = sim.join();

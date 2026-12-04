@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Voxel Siege · 2D client</title>
+  <style>
+    :root { color-scheme: dark; --bg: #15171c; --panel: #1f232b; --line: #343a46; --text: #e6e8ec; --dim: #9aa3b2; --accent: #6ea8fe; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
+    header { display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+    header h1 { font-size: 15px; margin: 0 8px 0 0; font-weight: 600; }
+    #hud { display: flex; gap: 14px; color: var(--dim); flex-wrap: wrap; }
+    #hud b { color: var(--text); font-weight: 600; }
+    main { flex: 1; position: relative; min-height: 0; }
+    canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
+    #tools { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 6px; flex-wrap: wrap; }
+    button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font: inherit; cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+    button.on { background: var(--accent); color: #0b1220; border-color: var(--accent); }
+    #toast { position: absolute; right: 12px; bottom: 12px; max-width: 360px; display: flex; flex-direction: column; gap: 6px; }
+    #toast div { background: #3a1f24; border: 1px solid #7a3340; border-radius: 6px; padding: 6px 10px; }
+    #lobby { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--bg); }
+    #lobby section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px; width: min(440px, 92vw); display: flex; flex-direction: column; gap: 10px; }
+    #lobby h2 { margin: 0; font-size: 18px; }
+    #lobby input, #lobby select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; }
+    #lobby ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+    #lobby li { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .dim { color: var(--dim); }
+    #help { position: absolute; right: 12px; top: 12px; color: var(--dim); font-size: 12px; background: rgba(21, 23, 28, 0.8); padding: 6px 10px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Voxel Siege · 2D</h1>
+    <div id="hud"><span class="dim" id="status">Connecting…</span></div>
+  </header>
+  <main>
+    <canvas id="map"></canvas>
+    <div id="help">Drag: select · Right-click: move · Wheel: zoom · Middle-drag or arrows: pan · Esc: cancel tool</div>
+    <div id="tools" hidden>
+      <button data-act="worker">Train worker</button>
+      <button data-act="soldier">Recruit soldier</button>
+      <button data-tool="dig">Dig</button>
+      <button data-tool="house">House</button>
+      <button data-act="wave">Call wave</button>
+      <button data-act="home">Home</button>
+    </div>
+    <div id="toast"></div>
+    <div id="lobby">
+      <section>
+        <h2>2D reference client</h2>
+        <p class="dim">Plain JavaScript over the documented protocol: no game code.</p>
+        <label class="row">Name <input id="name" value="Scout" maxlength="24"></label>
+        <div class="row">
+          <select id="mode">
+            <option value="coop">Co-op, 10 waves</option>
+            <option value="survival">Survival</option>
+            <option value="lks">Last keep standing</option>
+          </select>
+          <button id="create">Open a lobby</button>
+        </div>
+        <div><b>Open lobbies</b> <button id="refresh">Refresh</button></div>
+        <ul id="lobbies"><li class="dim">None yet</li></ul>
+        <div id="inlobby" hidden></div>
+      </section>
+    </div>
+  </main>
+  <script type="module" src="client.js"></script>
+</body>
+</html>

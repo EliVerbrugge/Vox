@@ -262,7 +262,7 @@ fn open_socket(
         let ws2 = ws.clone();
         let on_open = Closure::<dyn FnMut()>::new(move || {
             open.set(true);
-            let _ = ws2.send_with_str(&encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version() }));
+            let _ = ws2.send_with_str(&encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: true }));
             if let Some((code, token)) = rejoin.borrow().clone() {
                 let _ = ws2.send_with_str(&encode(&ClientMsg::Rejoin { code, token }));
             }

@@ -540,7 +540,7 @@ impl Room {
             crate::sim::SimOut::FullState { conn, state } => {
                 let Some(m) = self.members.iter_mut().find(|m| m.conn == conn && m.present) else { return Vec::new() };
                 m.state = true;
-                vec![Out::one(conn, ServerMsg::State(Box::new(state)))]
+                vec![Out::one(conn, ServerMsg::State(state))]
             }
             // Each watching player gets their own.
             crate::sim::SimOut::State(states) => states
@@ -845,7 +845,7 @@ mod tests {
         room.message(1, ClientMsg::Watch(Feed::State));
         room.message(2, ClientMsg::Watch(Feed::State));
         for conn in [1, 2] {
-            let out = room.sim_out(crate::sim::SimOut::FullState { conn, state: State { full: true, ..state(0) } });
+            let out = room.sim_out(crate::sim::SimOut::FullState { conn, state: Box::new(State { full: true, ..state(0) }) });
             assert!(matches!(out.as_slice(), [Out { to, msg: ServerMsg::State(s) }] if to == &[conn] && s.full), "{out:?}");
         }
         let out = room.sim_out(crate::sim::SimOut::State(vec![state(1), state(2)]));

@@ -104,7 +104,7 @@ async fn client(url: String, role: Role, name: &'static str, play: impl Play, dr
 async fn answered_client(url: String, role: Role, name: &'static str, mut play: impl Play, drop_at: Option<u64>) -> (u8, App, Vec<Answer>) {
     let (mut seq, mut answers) = (0u32, Vec::new());
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: true }).await;
     let mut lobbying = Lobbying::new(role, name);
     let (mut app, mut me, mut code, mut token, mut dropped) = (None::<App>, 0u8, String::new(), String::new(), false);
     loop {
@@ -155,7 +155,7 @@ async fn answered_client(url: String, role: Role, name: &'static str, mut play: 
             tokio::time::sleep(Duration::from_millis(200)).await;
             let (w, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
             ws = w;
-            say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+            say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: true }).await;
             say(&mut ws, &ClientMsg::Rejoin { code: code.clone(), token: token.clone() }).await;
             app = None;
             continue;
@@ -190,11 +190,90 @@ fn workers(app: &mut App, p: u8) -> u32 {
     vs_game::players::count_owned::<vs_game::workers::Worker>(&mut app.world, PlayerId(p))
 }
 
+/// A client that doesn't mirror the simulation needs only the protocol number (no game
+/// version), and gets no binary frames: everything it hears is JSON.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_without_frames_needs_no_game_version_and_gets_only_json() {
+    let url = start_server(10, creative()).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
+    ws.send(Message::Text(format!(r#"{{"Hello": {{"protocol": {PROTOCOL}}}}}"#).into())).await.unwrap();
+    say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Bot".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;
+    let (mut started, mut pings) = (false, 0);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while pings < 3 {
+            match ws.next().await {
+                Some(Ok(Message::Binary(_))) => panic!("a binary frame for a client that didn't ask"),
+                Some(Ok(Message::Text(t))) => match decode::<ServerMsg>(&t).unwrap() {
+                    ServerMsg::Lobby(_) if !started => {
+                        started = true;
+                        say(&mut ws, &ClientMsg::StartGame).await;
+                    }
+                    ServerMsg::Ping { seq, .. } => {
+                        pings += 1;
+                        say(&mut ws, &ClientMsg::Pong(seq)).await;
+                    }
+                    ServerMsg::Refused(why) | ServerMsg::Notice(why) => panic!("{why}"),
+                    _ => {}
+                },
+                Some(Ok(_)) => {}
+                _ => panic!("connection closed"),
+            }
+        }
+    })
+    .await
+    .expect("three seconds of a running match");
+}
+
+/// The 2D reference client speaks the server's protocol number.
+#[test]
+fn the_javascript_client_speaks_this_protocol() {
+    let js = include_str!("../../../clients/2d/protocol.js");
+    assert!(js.contains(&format!("export const PROTOCOL = {PROTOCOL};")), "clients/2d/protocol.js: set PROTOCOL to {PROTOCOL}");
+}
+
+/// The headless JavaScript client (`clients/2d/bot.mjs`, no game code: the documented protocol
+/// only) plays a match: trains a worker and digs a pit, and sees both. Needs Node (with
+/// WebSocket: 22+, or 20+ with a flag); without it, says so and passes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_javascript_bot_plays_a_match() {
+    let node = |args: &[&str]| std::process::Command::new("node").args(args).output();
+    let flag = match node(&["-e", "process.exit(typeof WebSocket === 'function' ? 0 : 1)"]) {
+        Err(_) => {
+            eprintln!("node isn't installed: skipping the JavaScript bot");
+            return;
+        }
+        Ok(o) if o.status.success() => None,
+        Ok(_) => Some("--experimental-websocket"),
+    };
+    let url = start_server(10, creative()).await;
+    let bot = concat!(env!("CARGO_MANIFEST_DIR"), "/../../clients/2d/bot.mjs");
+    let args: Vec<String> = flag.into_iter().chain([bot, url.as_str()]).map(String::from).collect();
+    let out = tokio::task::spawn_blocking(move || std::process::Command::new("node").args(&args).output()).await.unwrap().expect("node runs");
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    println!("{stdout}");
+    assert!(out.status.success(), "the bot failed: {stdout}{stderr}");
+}
+
+/// The 2D client's page and scripts are served at /2d/.
+#[tokio::test]
+async fn the_2d_client_is_served() {
+    let url = start_server(50, creative()).await;
+    let http = url.replace("ws://", "").replace("/ws", "");
+    for (path, has) in [("/2d/", "<canvas"), ("/2d/client.js", "applyState"), ("/2d/protocol.js", "PROTOCOL")] {
+        let mut s = tokio::net::TcpStream::connect(&http).await.unwrap();
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        s.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut body = String::new();
+        s.read_to_string(&mut body).await.unwrap();
+        assert!(body.starts_with("HTTP/1.1 200") && body.contains(has), "{path}: {}", &body[..body.len().min(200)]);
+    }
+}
+
 #[tokio::test]
 async fn wrong_versions_are_refused() {
     let url = start_server(50, creative()).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: "0.0.1".into() }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: "0.0.1".into(), frames: true }).await;
     let Some(Ok(Message::Text(t))) = ws.next().await else { panic!("no reply") };
     assert!(matches!(decode::<ServerMsg>(&t).unwrap(), ServerMsg::Refused(_)));
 }
@@ -249,7 +328,7 @@ async fn each_player_hears_what_came_of_their_commands() {
 async fn plans_come_back_without_anything_being_done() {
     let url = start_server(10, creative()).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: false }).await;
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;
     let mut plans: Vec<(u32, Plan)> = Vec::new();
     let (mut started, mut asked) = (false, false);
@@ -291,7 +370,7 @@ async fn a_client_sees_the_world_as_tiles_and_its_digging_in_them() {
     use vs_game::tiles::{Ground, Map, Tile};
     let url = start_server(10, creative()).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: false }).await;
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;
     let mut tiles: std::collections::BTreeMap<[i32; 2], Tile> = Default::default();
     let mut map: Option<Map> = None;
@@ -350,7 +429,7 @@ async fn a_client_sees_the_game_as_records_and_its_new_worker_in_them() {
     use vs_game::view::{Thing, UnitKind};
     let url = start_server(10, creative()).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: false }).await;
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;
     let mut things: std::collections::BTreeMap<u32, Thing> = Default::default();
     let mut started = false;
@@ -493,7 +572,7 @@ async fn a_match_everyone_has_silently_left_closes() {
     options.silent_limit = Duration::from_millis(900);
     tokio::spawn(vs_server::serve(listener, options));
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: false }).await;
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 2, mode: MatchMode::Coop { waves: 5 }, private: false }).await;
     let (mut code, mut token) = (String::new(), String::new());
     while token.is_empty() {
@@ -526,7 +605,7 @@ async fn a_match_everyone_has_silently_left_closes() {
     drop(ws);
     // Back with the token: the match is gone.
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: false }).await;
     say(&mut ws, &ClientMsg::Rejoin { code, token }).await;
     let answer = tokio::time::timeout(Duration::from_secs(5), async {
         loop {

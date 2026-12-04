@@ -27,7 +27,7 @@ use vs_sim::commands::Answer;
 use vs_sim::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 19;
+pub const PROTOCOL: u32 = 20;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -54,10 +54,20 @@ pub fn min_players(mode: vs_sim::maps::MatchMode) -> u8 {
 /// How a client moves through the server: it connects and says [`ClientMsg::Hello`], browses
 /// lobbies, creates or joins one, and the lobby's host starts the match. From then on the
 /// lobby is a match: the server sends frames and the client sends its player's commands.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum ClientMsg {
-    /// First message after connecting.
-    Hello { protocol: u32, version: String },
+    /// First message after connecting. `protocol` must be the server's [`PROTOCOL`].
+    /// `frames`: also send this client the game's binary frames ([`ServerMsg::Frame`]) and, on
+    /// rejoining, a save ([`ServerMsg::Resync`]): only for a client that mirrors the simulation
+    /// (ours), which then has to run the same build: `version` must be the server's
+    /// [`version`]. Other clients leave both out and use the feeds ([`ClientMsg::Watch`]).
+    Hello {
+        protocol: u32,
+        #[serde(default)]
+        version: String,
+        #[serde(default)]
+        frames: bool,
+    },
     /// Ask for the open public lobbies (answered with [`ServerMsg::Lobbies`]).
     ListLobbies,
     /// Open a lobby and become its host. `private`: only joinable by its code.
@@ -106,7 +116,7 @@ pub enum ClientMsg {
 
 /// What a client can ask to get as the match goes on, beyond the frames everyone gets. Feeds
 /// belong to the connection: after rejoining, ask again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Feed {
     /// The world as tiles: a [`ServerMsg::Map`], then [`ServerMsg::Tiles`] as they change.
     Tiles,
@@ -117,7 +127,7 @@ pub enum Feed {
 }
 
 /// One open lobby in the list.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct LobbyInfo {
     pub code: String,
     pub name: String,
@@ -128,7 +138,7 @@ pub struct LobbyInfo {
 }
 
 /// The lobby you are in, as you see it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct LobbyView {
     pub code: String,
     pub name: String,
@@ -167,7 +177,7 @@ pub struct LobbyView {
 
 /// The start-picking phase: the match's config (to draw its map), seconds left, and each
 /// player's pick so far.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Picking {
     pub config: ConfigWire,
     pub seconds_left: u32,
@@ -226,7 +236,7 @@ pub fn refused_notice(why: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum ServerMsg {
     /// The open public lobbies.
     Lobbies(Vec<LobbyInfo>),
@@ -234,16 +244,19 @@ pub enum ServerMsg {
     Lobby(LobbyView),
     /// You are no longer in a lobby.
     Left,
-    /// The match began: build its world from `config` and show it as player `player`; frames
-    /// follow. `token` gets this player back into the match if they drop out (keep it with the
+    /// The match began: you are player `player` (of `players`, named `names`). A client that
+    /// mirrors the simulation builds its world from `config` and frames follow; others ask for
+    /// the feeds they want. `token` gets this player back into the match if they drop out (keep it with the
     /// lobby code).
     Start { config: ConfigWire, players: u8, player: PlayerId, names: Vec<String>, token: String },
-    /// Back in a running match: throw any game away and show this one (a save) as player
+    /// Back in a running match (only for a client that asked for frames, see
+    /// [`ClientMsg::Hello`]): throw any game away and show this one (a save) as player
     /// `player`. A [`ServerMsg::Frame`] listing everything follows; frames before this message
-    /// are for the game being thrown away.
+    /// are for the game being thrown away. (Other clients just ask for their feeds again.)
     Resync { player: PlayerId, names: Vec<String>, snapshot: String },
-    /// A match's frame (`vs_sim::replica::Frame`, encoded): what changed. Sent as a
-    /// binary message, not JSON.
+    /// A match's frame (`vs_sim::replica::Frame`, encoded): what changed in the simulation's own
+    /// data, for a client that mirrors it (only to clients that asked, see
+    /// [`ClientMsg::Hello`]). Sent as a binary message, not JSON.
     #[serde(skip)]
     Frame(Vec<u8>),
     /// Who is connected, by player number.

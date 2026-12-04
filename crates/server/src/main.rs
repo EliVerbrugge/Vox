@@ -5,7 +5,8 @@
 //! waves); the map and enemies are the server's. `--creative`: no enemies. `--static`: also
 //! serve the built client from that folder. Matches are simulated on the server (the clients
 //! only draw them). Open the game with `?mode=mp` (or
-//! `?mode=mp&server=wss://HOST/ws` for another server). `--path-threads`: threads a match's path
+//! `?mode=mp&server=wss://HOST/ws` for another server). The 2D reference client (plain
+//! JavaScript, `clients/2d`) is at `http://HOST:PORT/2d/`. `--path-threads`: threads a match's path
 //! searches are spread over (default: every core but one, at most 8). Profiling a match:
 //! `scripts/profile-server.sh`.
 

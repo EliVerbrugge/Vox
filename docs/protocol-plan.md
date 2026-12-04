@@ -306,7 +306,7 @@ Each step is shippable on its own.
 2. **Actions (done).** `vs_sim::actions`: `Action`, each becoming one `PlayerCommand` (two new
    absolute commands, `SetOrder` and `SetSmiths`), and `plan()` behind `ClientMsg::Plan` /
    `ServerMsg::Planned`. Our client's controls give actions (`ActionQueue`). The JSON Schema is
-   `docs/protocol/actions.schema.json` (generated, checked by a test), with a guide in
+   `docs/protocol/actions.schema.json` (generated, checked by a test; since 4b `protocol.schema.json`), with a guide in
    `docs/protocol/README.md`. Protocol 17. (In `vs-sim` rather than a crate of its own: the actions
    name the game's own kinds, so a separate crate would depend on the simulation anyway.)
 3. **Tile view (done).** `vs_sim::tiles`: a `TileMap` resource derived from the voxels, built
@@ -333,9 +333,17 @@ Each step is shippable on its own.
    - The keep is in the player's state, not a `Building` (it isn't one in the simulation).
    - No `facing` or `target` on units yet, no `Blast`/`UnderAttack` events (the simulation
      has no such events yet), no routes in the player state. `refused` stays in `Answers`.
+4b. **Clients in any language (done).** The JSON Schema covers every message
+   (`docs/protocol/protocol.schema.json`: `ClientMsg` and `ServerMsg`, lobby included). Binary
+   frames go only to clients that ask in their hello (`"frames": true`, ours), and only those
+   must match the server's exact build version; any other client needs just the protocol
+   number. The 2D reference client (step 6, early) is plain JavaScript in `clients/2d/`,
+   served at `/2d/`: it draws the map from the tiles and the things from the records, and
+   selects, moves, digs, places houses and trains. Its headless bot (`bot.mjs`) plays a match
+   in the server's tests when Node is installed. Protocol 20.
 5. **Tile navigation.** Add `TileNavGraph` behind `NavGraph`; measure, switch, and regenerate the
    golden hashes.
-6. **A 2D reference client.** A small canvas page that draws tiles by height and ground, and units
+6. **A 2D reference client (started in 4b).** A small canvas page that draws tiles by height and ground, and units
    as dots, and sends actions. It proves nothing depends on our renderer, and makes a good
    debugging view of the server.
 7. **Fog of war.** Sight radii, the per-player visibility grid, and per-player filtering of the

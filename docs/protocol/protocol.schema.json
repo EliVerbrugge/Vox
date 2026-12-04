@@ -1,41 +1,21 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Protocol",
-  "description": "Everything a client sends or reads about actions, gathered so the schema lists them all.",
+  "description": "Every message: what a client sends, and what the server sends (as JSON text; the binary\nframes for clients that mirror the simulation aren't part of it).",
   "type": "object",
   "properties": {
-    "action": {
-      "description": "What a client sends: `ClientMsg::Actions` (with sequence numbers) and `ClientMsg::Plan`.",
-      "$ref": "#/$defs/Action"
+    "client": {
+      "description": "What a client sends.",
+      "$ref": "#/$defs/ClientMsg"
     },
-    "answer": {
-      "description": "The answer to an action (`ServerMsg::Answers`).",
-      "$ref": "#/$defs/Answer"
-    },
-    "map": {
-      "description": "The whole map as tiles (`ServerMsg::Map`, after `ClientMsg::Watch(\"Tiles\")`).",
-      "$ref": "#/$defs/Map"
-    },
-    "plan": {
-      "description": "The answer to a plan request (`ServerMsg::Planned`).",
-      "$ref": "#/$defs/Plan"
-    },
-    "state": {
-      "description": "The game as records (`ServerMsg::State`, after `ClientMsg::Watch(\"State\")`).",
-      "$ref": "#/$defs/State"
-    },
-    "tiles": {
-      "description": "Tiles that changed in a turn (`ServerMsg::Tiles`).",
-      "$ref": "#/$defs/TileChanges"
+    "server": {
+      "description": "What the server sends.",
+      "$ref": "#/$defs/ServerMsg"
     }
   },
   "required": [
-    "action",
-    "answer",
-    "plan",
-    "map",
-    "tiles",
-    "state"
+    "client",
+    "server"
   ],
   "$defs": {
     "Action": {
@@ -150,7 +130,7 @@
                   "minimum": 0
                 },
                 "unit": {
-                  "$ref": "#/$defs/Unit"
+                  "$ref": "#/$defs/Trainable"
                 }
               },
               "required": [
@@ -1243,6 +1223,435 @@
         "lit"
       ]
     },
+    "ClientMsg": {
+      "description": "How a client moves through the server: it connects and says [`ClientMsg::Hello`], browses\nlobbies, creates or joins one, and the lobby's host starts the match. From then on the\nlobby is a match: the server sends frames and the client sends its player's commands.",
+      "oneOf": [
+        {
+          "description": "First message after connecting. `protocol` must be the server's [`PROTOCOL`].\n`frames`: also send this client the game's binary frames ([`ServerMsg::Frame`]) and, on\nrejoining, a save ([`ServerMsg::Resync`]): only for a client that mirrors the simulation\n(ours), which then has to run the same build: `version` must be the server's\n[`version`]. Other clients leave both out and use the feeds ([`ClientMsg::Watch`]).",
+          "type": "object",
+          "properties": {
+            "Hello": {
+              "type": "object",
+              "properties": {
+                "frames": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "protocol": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "version": {
+                  "type": "string",
+                  "default": ""
+                }
+              },
+              "required": [
+                "protocol"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Hello"
+          ]
+        },
+        {
+          "description": "Ask for the open public lobbies (answered with [`ServerMsg::Lobbies`]).",
+          "type": "string",
+          "const": "ListLobbies"
+        },
+        {
+          "description": "Open a lobby and become its host. `private`: only joinable by its code.",
+          "type": "object",
+          "properties": {
+            "CreateLobby": {
+              "type": "object",
+              "properties": {
+                "max_players": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0
+                },
+                "mode": {
+                  "$ref": "#/$defs/MatchMode"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "player": {
+                  "type": "string"
+                },
+                "private": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "name",
+                "player",
+                "max_players",
+                "mode",
+                "private"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "CreateLobby"
+          ]
+        },
+        {
+          "description": "Join a lobby by its code.",
+          "type": "object",
+          "properties": {
+            "JoinLobby": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "player": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "player"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "JoinLobby"
+          ]
+        },
+        {
+          "description": "Leave the lobby (or the match). The next player in the lobby becomes host.",
+          "type": "string",
+          "const": "LeaveLobby"
+        },
+        {
+          "description": "The host starts the match with everyone who is in the lobby.",
+          "type": "string",
+          "const": "StartGame"
+        },
+        {
+          "description": "In the lobby: play on this team (1 and up) in a last-keep-standing match, or alone (0).",
+          "type": "object",
+          "properties": {
+            "SetTeam": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "SetTeam"
+          ]
+        },
+        {
+          "description": "The host picks the map (`vs_sim::maps::presets` index, or a map of their own: name and\n`BiomeMap::to_digits`), difficulty (`EnemySettings::presets` index), whether enemies\ncome at all, and what everyone starts with.",
+          "type": "object",
+          "properties": {
+            "LobbySettings": {
+              "type": "object",
+              "properties": {
+                "creative": {
+                  "type": "boolean"
+                },
+                "custom_map": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "default": null,
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "difficulty": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0
+                },
+                "map": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0
+                },
+                "pick_starts": {
+                  "type": "boolean"
+                },
+                "start": {
+                  "$ref": "#/$defs/StartSettings",
+                  "default": {
+                    "goods_times": 1,
+                    "soldiers": 0,
+                    "workers": 6
+                  }
+                }
+              },
+              "required": [
+                "map",
+                "difficulty",
+                "creative",
+                "pick_starts"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "LobbySettings"
+          ]
+        },
+        {
+          "description": "The host ends the match and brings everyone still here back to the lobby (a rematch).",
+          "type": "string",
+          "const": "EndMatch"
+        },
+        {
+          "description": "While players pick their starts: this spot (x, z) is mine.",
+          "type": "object",
+          "properties": {
+            "PickStart": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int32"
+              },
+              "maxItems": 2,
+              "minItems": 2
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "PickStart"
+          ]
+        },
+        {
+          "description": "Actions the player gave, each with a sequence number for its answer (0: none wanted),\nto run on the server's next turn.",
+          "type": "object",
+          "properties": {
+            "Actions": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0
+                  },
+                  {
+                    "$ref": "#/$defs/Action"
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Actions"
+          ]
+        },
+        {
+          "description": "What would this action do now? Answered with [`ServerMsg::Planned`] under `seq`.",
+          "type": "object",
+          "properties": {
+            "Plan": {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "$ref": "#/$defs/Action"
+                },
+                "seq": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "seq",
+                "action"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Plan"
+          ]
+        },
+        {
+          "description": "In a match: start getting this feed (answered with what it starts from, see [`Feed`]).",
+          "type": "object",
+          "properties": {
+            "Watch": {
+              "$ref": "#/$defs/Feed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Watch"
+          ]
+        },
+        {
+          "description": "Stop getting this feed.",
+          "type": "object",
+          "properties": {
+            "Unwatch": {
+              "$ref": "#/$defs/Feed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Unwatch"
+          ]
+        },
+        {
+          "description": "The answer to [`ServerMsg::Ping`].",
+          "type": "object",
+          "properties": {
+            "Pong": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Pong"
+          ]
+        },
+        {
+          "description": "Back into a running match after dropping out, with the token from its [`ServerMsg::Start`].",
+          "type": "object",
+          "properties": {
+            "Rejoin": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "token": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "token"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Rejoin"
+          ]
+        },
+        {
+          "description": "Say something to everyone in the lobby or match.",
+          "type": "object",
+          "properties": {
+            "Chat": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Chat"
+          ]
+        }
+      ]
+    },
+    "ConfigWire": {
+      "description": "[`GameConfig`] in a form that serializes (for the network and files): painted maps as\ntheir digit string.",
+      "type": "object",
+      "properties": {
+        "creative": {
+          "type": "boolean",
+          "default": false
+        },
+        "enemies": {
+          "$ref": "#/$defs/EnemySettings"
+        },
+        "map": {
+          "$ref": "#/$defs/MapWire"
+        },
+        "mode": {
+          "$ref": "#/$defs/MatchMode",
+          "default": "Survival"
+        },
+        "players": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "start": {
+          "$ref": "#/$defs/StartSettings",
+          "default": {
+            "goods_times": 1,
+            "soldiers": 0,
+            "workers": 6
+          }
+        },
+        "start_seed": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "starts": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "maxItems": 2,
+            "minItems": 2
+          }
+        },
+        "teams": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          }
+        },
+        "world": {
+          "$ref": "#/$defs/WorldSettings"
+        }
+      },
+      "required": [
+        "map",
+        "enemies",
+        "world"
+      ]
+    },
     "Dir": {
       "description": "A direction on the map: north is towards -z, east towards +x.",
       "type": "string",
@@ -1251,6 +1660,80 @@
         "E",
         "S",
         "W"
+      ]
+    },
+    "EnemySettings": {
+      "description": "How tough the waves are. Chosen in the survival menu; saved with the game.",
+      "type": "object",
+      "properties": {
+        "archers_from": {
+          "description": "First wave with archers (ranged enemies, every third one). 0: no archers.\n(Settings remembered by the menu from before archers get them; saves are migrated.)",
+          "type": "integer",
+          "format": "uint32",
+          "default": 3,
+          "minimum": 0
+        },
+        "brute_health": {
+          "description": "A brute's health, as a multiple of an ordinary enemy's in its wave.",
+          "type": "number",
+          "format": "float",
+          "default": 12.0
+        },
+        "brutes_from": {
+          "description": "First wave with a brute (a big enemy), then one more every five waves. 0: no brutes.\n(Settings remembered by the menu from before brutes get them; saves are migrated.)",
+          "type": "integer",
+          "format": "uint32",
+          "default": 10,
+          "minimum": 0
+        },
+        "damage": {
+          "description": "Damage per hit to workers and soldiers (the keep takes 1.5×).",
+          "type": "number",
+          "format": "float"
+        },
+        "first_wave": {
+          "description": "Enemies in the first wave.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "health": {
+          "description": "Hit points of a wave-1 enemy.",
+          "type": "number",
+          "format": "float"
+        },
+        "health_per_wave": {
+          "description": "Extra hit points per wave after the first.",
+          "type": "number",
+          "format": "float"
+        },
+        "per_wave": {
+          "description": "Extra enemies in each following wave.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "speed": {
+          "description": "Walking speed, blocks per second.",
+          "type": "number",
+          "format": "float"
+        },
+        "structure_damage": {
+          "description": "Hits a block takes per strike when enemies break walls and turrets.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "health",
+        "health_per_wave",
+        "speed",
+        "first_wave",
+        "per_wave",
+        "damage",
+        "structure_damage"
       ]
     },
     "Event": {
@@ -1460,6 +1943,21 @@
         }
       ]
     },
+    "Feed": {
+      "description": "What a client can ask to get as the match goes on, beyond the frames everyone gets. Feeds\nbelong to the connection: after rejoining, ask again.",
+      "oneOf": [
+        {
+          "description": "The world as tiles: a [`ServerMsg::Map`], then [`ServerMsg::Tiles`] as they change.",
+          "type": "string",
+          "const": "Tiles"
+        },
+        {
+          "description": "Units, buildings, vehicles, charges, the player's own state, job panel and events, as\ntyped records (`vs_sim::view`): a full [`ServerMsg::State`], then one per turn with what\nchanged.",
+          "type": "string",
+          "const": "State"
+        }
+      ]
+    },
     "Ground": {
       "description": "What a tile's ground is made of.",
       "oneOf": [
@@ -1648,6 +2146,169 @@
         }
       ]
     },
+    "LobbyInfo": {
+      "description": "One open lobby in the list.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "max_players": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "mode": {
+          "$ref": "#/$defs/MatchMode"
+        },
+        "name": {
+          "type": "string"
+        },
+        "players": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "host",
+        "players",
+        "max_players",
+        "mode"
+      ]
+    },
+    "LobbyView": {
+      "description": "The lobby you are in, as you see it.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "creative": {
+          "type": "boolean",
+          "default": false
+        },
+        "custom_map": {
+          "description": "The host's own map instead of a preset: its name.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "difficulty": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "map": {
+          "description": "The host's choices: map preset, difficulty preset (`None`: the server's), no enemies.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "max_players": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "min_to_start": {
+          "description": "The match can start with this many players.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "mode": {
+          "$ref": "#/$defs/MatchMode"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pick_starts": {
+          "description": "Players pick where they start before the match (otherwise the sites are dealt at random).",
+          "type": "boolean",
+          "default": false
+        },
+        "picking": {
+          "description": "Players are picking their starts right now.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Picking"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "players": {
+          "description": "Names, in join order; the first is the host.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "private": {
+          "type": "boolean"
+        },
+        "start": {
+          "description": "What everyone starts with.",
+          "$ref": "#/$defs/StartSettings",
+          "default": {
+            "goods_times": 1,
+            "soldiers": 0,
+            "workers": 6
+          }
+        },
+        "teams": {
+          "description": "Each player's team (0: alone), as in `players`.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          }
+        },
+        "you": {
+          "description": "Your place in `players`.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "private",
+        "mode",
+        "max_players",
+        "players",
+        "you",
+        "min_to_start"
+      ]
+    },
     "Map": {
       "description": "The whole map (or the part a client may see), sent once when a client starts watching the\ntiles: square regions of [`REGION`] tiles a side, each a palette of the different tiles in it\nand runs over the palette.",
       "type": "object",
@@ -1699,6 +2360,66 @@
         "depth",
         "region",
         "regions"
+      ]
+    },
+    "MapWire": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "RiverValley"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Painted": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Painted"
+          ]
+        }
+      ]
+    },
+    "MatchMode": {
+      "description": "How a match is won.",
+      "oneOf": [
+        {
+          "description": "Each player plays until their keep falls (a game alone).",
+          "type": "string",
+          "const": "Survival"
+        },
+        {
+          "description": "The last keep standing wins.",
+          "type": "string",
+          "const": "LastKeepStanding"
+        },
+        {
+          "description": "Everyone still standing wins together once each of them has beaten this many waves.",
+          "type": "object",
+          "properties": {
+            "Coop": {
+              "type": "object",
+              "properties": {
+                "waves": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "waves"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Coop"
+          ]
+        }
       ]
     },
     "Material": {
@@ -1890,6 +2611,40 @@
         "ground",
         "water",
         "feature"
+      ]
+    },
+    "Picking": {
+      "description": "The start-picking phase: the match's config (to draw its map), seconds left, and each\nplayer's pick so far.",
+      "type": "object",
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/ConfigWire"
+        },
+        "picks": {
+          "type": "array",
+          "items": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "maxItems": 2,
+            "minItems": 2
+          }
+        },
+        "seconds_left": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "config",
+        "seconds_left",
+        "picks"
       ]
     },
     "Plan": {
@@ -2226,6 +2981,330 @@
         "Bars"
       ]
     },
+    "ServerMsg": {
+      "oneOf": [
+        {
+          "description": "The open public lobbies.",
+          "type": "object",
+          "properties": {
+            "Lobbies": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/LobbyInfo"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Lobbies"
+          ]
+        },
+        {
+          "description": "You are in this lobby; sent again whenever it changes.",
+          "type": "object",
+          "properties": {
+            "Lobby": {
+              "$ref": "#/$defs/LobbyView"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Lobby"
+          ]
+        },
+        {
+          "description": "You are no longer in a lobby.",
+          "type": "string",
+          "const": "Left"
+        },
+        {
+          "description": "The match began: you are player `player` (of `players`, named `names`). A client that\nmirrors the simulation builds its world from `config` and frames follow; others ask for\nthe feeds they want. `token` gets this player back into the match if they drop out (keep it with the\nlobby code).",
+          "type": "object",
+          "properties": {
+            "Start": {
+              "type": "object",
+              "properties": {
+                "config": {
+                  "$ref": "#/$defs/ConfigWire"
+                },
+                "names": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "player": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0
+                },
+                "players": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0
+                },
+                "token": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "config",
+                "players",
+                "player",
+                "names",
+                "token"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Start"
+          ]
+        },
+        {
+          "description": "Back in a running match (only for a client that asked for frames, see\n[`ClientMsg::Hello`]): throw any game away and show this one (a save) as player\n`player`. A [`ServerMsg::Frame`] listing everything follows; frames before this message\nare for the game being thrown away. (Other clients just ask for their feeds again.)",
+          "type": "object",
+          "properties": {
+            "Resync": {
+              "type": "object",
+              "properties": {
+                "names": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "player": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0
+                },
+                "snapshot": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "player",
+                "names",
+                "snapshot"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Resync"
+          ]
+        },
+        {
+          "description": "Who is connected, by player number.",
+          "type": "object",
+          "properties": {
+            "Presence": {
+              "type": "array",
+              "items": {
+                "type": "boolean"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Presence"
+          ]
+        },
+        {
+          "description": "Someone in the lobby or match said something. `player`: their number once the match runs.",
+          "type": "object",
+          "properties": {
+            "Chat": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "string"
+                },
+                "player": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "from",
+                "text"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Chat"
+          ]
+        },
+        {
+          "description": "The host ended the match: leave the game for the lobby (a [`ServerMsg::Lobby`] follows).",
+          "type": "string",
+          "const": "BackToLobby"
+        },
+        {
+          "description": "[`ClientMsg::Rejoin`] didn't work (the match is over, or the token is wrong): forget it.",
+          "type": "object",
+          "properties": {
+            "RejoinFailed": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "RejoinFailed"
+          ]
+        },
+        {
+          "description": "What came of this player's actions (by sequence number), after the turn they ran in.",
+          "type": "object",
+          "properties": {
+            "Answers": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Answer"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Answers"
+          ]
+        },
+        {
+          "description": "The answer to [`ClientMsg::Plan`] number `seq`.",
+          "type": "object",
+          "properties": {
+            "Planned": {
+              "type": "object",
+              "properties": {
+                "plan": {
+                  "$ref": "#/$defs/Plan"
+                },
+                "seq": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "seq",
+                "plan"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Planned"
+          ]
+        },
+        {
+          "description": "The whole map as tiles (watching [`Feed::Tiles`]); the [`ServerMsg::Tiles`] after it apply\non top.",
+          "type": "object",
+          "properties": {
+            "Map": {
+              "$ref": "#/$defs/Map"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Map"
+          ]
+        },
+        {
+          "description": "Tiles that changed in the last turn (watching [`Feed::Tiles`]).",
+          "type": "object",
+          "properties": {
+            "Tiles": {
+              "$ref": "#/$defs/TileChanges"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Tiles"
+          ]
+        },
+        {
+          "description": "The game as typed records (watching [`Feed::State`]): everything first (`full`), then\nwhat changed in each turn that changed something.",
+          "type": "object",
+          "properties": {
+            "State": {
+              "$ref": "#/$defs/State"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "State"
+          ]
+        },
+        {
+          "description": "Answer with [`ClientMsg::Pong`] (the server measures each player's round trip).\n`rtt_ms`: this player's round trip.",
+          "type": "object",
+          "properties": {
+            "Ping": {
+              "type": "object",
+              "properties": {
+                "rtt_ms": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "seq": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "seq",
+                "rtt_ms"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Ping"
+          ]
+        },
+        {
+          "description": "A request that couldn't be done (lobby full, no such code, …); the connection stays.",
+          "type": "object",
+          "properties": {
+            "Notice": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Notice"
+          ]
+        },
+        {
+          "description": "Not accepted (wrong version, server full, …); the server closes the connection.",
+          "type": "object",
+          "properties": {
+            "Refused": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Refused"
+          ]
+        }
+      ]
+    },
     "Shape": {
       "description": "How a line of blocks is shaped: solid, or with gaps that make pillars, arches, battlements or\nwindows. Sent in commands, so new ones go last.",
       "oneOf": [
@@ -2295,6 +3374,35 @@
           "type": "string",
           "const": "Demolishing"
         }
+      ]
+    },
+    "StartSettings": {
+      "description": "What each player starts the game with: workers, soldiers, and the starting goods so many\ntimes over.",
+      "type": "object",
+      "properties": {
+        "goods_times": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "soldiers": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "workers": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "workers",
+        "soldiers",
+        "goods_times"
       ]
     },
     "State": {
@@ -2378,7 +3486,7 @@
           "type": "object",
           "properties": {
             "Unit": {
-              "$ref": "#/$defs/Unit2"
+              "$ref": "#/$defs/Unit"
             }
           },
           "additionalProperties": false,
@@ -2517,6 +3625,15 @@
         "tiles"
       ]
     },
+    "Trainable": {
+      "description": "Someone to train or recruit. (`Trainable` in the JSON Schema, apart from the unit records\nof `view`.)",
+      "type": "string",
+      "enum": [
+        "Worker",
+        "Soldier",
+        "Archer"
+      ]
+    },
     "TurretKind": {
       "oneOf": [
         {
@@ -2547,15 +3664,6 @@
       ]
     },
     "Unit": {
-      "description": "Someone to train or recruit.",
-      "type": "string",
-      "enum": [
-        "Worker",
-        "Soldier",
-        "Archer"
-      ]
-    },
-    "Unit2": {
       "description": "A worker, soldier or enemy.",
       "type": "object",
       "properties": {
@@ -2852,6 +3960,89 @@
           "type": "string",
           "const": "Arriving"
         }
+      ]
+    },
+    "WorldSettings": {
+      "description": "The shape of the generated world. Part of the config (and of save games) so a saved game\nregenerates exactly the world it was played on, even after the defaults change.",
+      "type": "object",
+      "properties": {
+        "extra_rivers": {
+          "description": "Rivers besides the main one (0 to 3), crossing it, so they connect.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "half_chunks": {
+          "description": "The world spans `2 * half_chunks` chunks (of 32 blocks) on each side.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "keep_half": {
+          "description": "Keep footprint is `2 * keep_half + 1` square; walls this tall.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "keep_height": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "keep_hp": {
+          "type": "number",
+          "format": "float"
+        },
+        "ore_nodes": {
+          "description": "Iron and gold deposits on the surface (marked on the minimap).",
+          "type": "boolean"
+        },
+        "river_amplitude": {
+          "type": "number",
+          "format": "float"
+        },
+        "river_half_width": {
+          "type": "number",
+          "format": "float"
+        },
+        "river_islands": {
+          "description": "Little sand islands and rocks in the river.",
+          "type": "boolean"
+        },
+        "river_wavelength": {
+          "type": "number",
+          "format": "float"
+        },
+        "river_x": {
+          "description": "River centre line at z = 0, meander amplitude and wavelength, and half its width.",
+          "type": "number",
+          "format": "float"
+        },
+        "spawn_radius": {
+          "description": "Enemies appear on a ring this far from the keep.",
+          "type": "number",
+          "format": "float"
+        },
+        "terrain_features": {
+          "description": "Plateaus, caves and waterfalls, by generation (see `TerrainGen::features`): 0 none,\n1 as in 0.4.0, 2 as in 0.5.0 (overhangs), 3 as 2 plus varied ground, 4 mesas with\ncaprock and rock bridges, lakes, more waterfalls), 5 as 4 plus pines, birches and autumn\ntrees, 6 current (as 5 with sheer mesa cliffs: no caprock or caves under the rim).",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "half_chunks",
+        "river_x",
+        "river_amplitude",
+        "river_wavelength",
+        "river_half_width",
+        "river_islands",
+        "keep_half",
+        "keep_height",
+        "keep_hp",
+        "spawn_radius",
+        "ore_nodes",
+        "terrain_features",
+        "extra_rivers"
       ]
     }
   }
