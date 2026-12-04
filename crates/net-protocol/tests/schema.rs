@@ -19,6 +19,8 @@ struct Protocol {
     map: vs_sim::tiles::Map,
     /// Tiles that changed in a turn (`ServerMsg::Tiles`).
     tiles: vs_sim::tiles::TileChanges,
+    /// The game as records (`ServerMsg::State`, after `ClientMsg::Watch("State")`).
+    state: vs_sim::view::State,
 }
 
 #[test]

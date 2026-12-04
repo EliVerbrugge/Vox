@@ -37,6 +37,8 @@ struct Member {
     rtt: Option<f32>,
     /// They get the tiles as they change (they've had the map).
     tiles: bool,
+    /// They get the records as they change (they've had them all).
+    state: bool,
 }
 
 pub struct Room {
@@ -95,7 +97,7 @@ impl Room {
             private,
             max_players: max_players.clamp(min_players(mode), MAX_PLAYERS),
             config,
-            members: vec![Member { conn: host.0, name: host_name, present: true, token: String::new(), team: 0, ping: None, rtt: None, tiles: false }],
+            members: vec![Member { conn: host.0, name: host_name, present: true, token: String::new(), team: 0, ping: None, rtt: None, tiles: false, state: false }],
             started: false,
             turn: 0,
             pending: Vec::new(),
@@ -174,7 +176,7 @@ impl Room {
         if self.members.len() >= self.max_players as usize {
             return Err("that lobby is full".into());
         }
-        self.members.push(Member { conn, name: clean_name(name, "Player"), present: true, token: String::new(), team: 0, ping: None, rtt: None, tiles: false });
+        self.members.push(Member { conn, name: clean_name(name, "Player"), present: true, token: String::new(), team: 0, ping: None, rtt: None, tiles: false, state: false });
         Ok(self.announce())
     }
 
@@ -414,6 +416,7 @@ impl Room {
         m.present = true;
         // (Feeds belong to the connection: a new one asks again.)
         m.tiles = false;
+        m.state = false;
         log::info!("{} rejoined {} as player {i}", m.name, self.code);
         if let Some(sim) = &self.sim {
             // A save and a full frame from the match's thread (see `sim_out`).
@@ -449,6 +452,16 @@ impl Room {
             }
             ClientMsg::Unwatch(vs_net_protocol::Feed::Tiles) => {
                 self.members[from as usize].tiles = false;
+                vec![]
+            }
+            ClientMsg::Watch(vs_net_protocol::Feed::State) => {
+                if let Some(sim) = &self.sim {
+                    sim.state(self.members[from as usize].conn, from);
+                }
+                vec![]
+            }
+            ClientMsg::Unwatch(vs_net_protocol::Feed::State) => {
+                self.members[from as usize].state = false;
                 vec![]
             }
             ClientMsg::Pong(seq) => {
@@ -524,6 +537,18 @@ impl Room {
                 m.tiles = true;
                 vec![Out::one(conn, ServerMsg::Map(map))]
             }
+            crate::sim::SimOut::FullState { conn, state } => {
+                let Some(m) = self.members.iter_mut().find(|m| m.conn == conn && m.present) else { return Vec::new() };
+                m.state = true;
+                vec![Out::one(conn, ServerMsg::State(Box::new(state)))]
+            }
+            // Each watching player gets their own.
+            crate::sim::SimOut::State(states) => states
+                .into_iter()
+                .zip(&self.members)
+                .filter(|(s, m)| m.present && m.state && !s.is_empty())
+                .map(|(s, m)| Out::one(m.conn, ServerMsg::State(Box::new(s))))
+                .collect(),
             crate::sim::SimOut::Tiles(changes) => {
                 let to: Vec<ConnId> = self.members.iter().filter(|m| m.present && m.tiles).map(|m| m.conn).collect();
                 if to.is_empty() { Vec::new() } else { vec![Out { to, msg: ServerMsg::Tiles(changes) }] }
@@ -806,6 +831,29 @@ mod tests {
         assert_eq!(to(room.sim_out(changes())), vec![2], "Bea has the map: she gets the changes");
         room.message(2, ClientMsg::Unwatch(Feed::Tiles));
         assert!(room.sim_out(changes()).is_empty(), "and stops when she asks");
+    }
+
+    #[test]
+    fn each_watching_player_gets_their_own_records() {
+        use vs_net_protocol::Feed;
+        use vs_sim::view::State;
+        let mut room = room(2, MatchMode::Coop { waves: 5 });
+        room.join(2, "Bea").unwrap();
+        room.start(1, &mut tokens()).unwrap();
+        let state = |tick: u64| State { tick, full: false, spawned: Vec::new(), changed: Vec::new(), gone: vec![tick as u32], player: None, orders: None, events: Vec::new() };
+        assert!(room.sim_out(crate::sim::SimOut::State(vec![state(1), state(2)])).is_empty(), "nobody is watching");
+        room.message(1, ClientMsg::Watch(Feed::State));
+        room.message(2, ClientMsg::Watch(Feed::State));
+        for conn in [1, 2] {
+            let out = room.sim_out(crate::sim::SimOut::FullState { conn, state: State { full: true, ..state(0) } });
+            assert!(matches!(out.as_slice(), [Out { to, msg: ServerMsg::State(s) }] if to == &[conn] && s.full), "{out:?}");
+        }
+        let out = room.sim_out(crate::sim::SimOut::State(vec![state(1), state(2)]));
+        let got: Vec<(ConnId, u64)> = out.iter().map(|o| match &o.msg { ServerMsg::State(s) => (o.to[0], s.tick), m => panic!("{m:?}") }).collect();
+        assert_eq!(got, vec![(1, 1), (2, 2)], "player 0's to Ann, player 1's to Bea");
+        room.message(1, ClientMsg::Unwatch(Feed::State));
+        let out = room.sim_out(crate::sim::SimOut::State(vec![state(1), state(2)]));
+        assert!(matches!(out.as_slice(), [Out { to, .. }] if to == &[2]), "{out:?}");
     }
 
     #[test]

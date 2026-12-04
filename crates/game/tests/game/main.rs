@@ -21,6 +21,7 @@ mod saves;
 mod smoke;
 mod structures;
 mod tiles;
+mod view;
 mod stutter;
 mod transport;
 mod water;

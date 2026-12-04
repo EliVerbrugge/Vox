@@ -1,14 +1,15 @@
-# Voxel Siege protocol: actions and tiles
+# Voxel Siege protocol: actions, tiles and state
 
 A client connects to the server's WebSocket (`/ws`), says hello, joins a lobby, and once the
 match starts gives **actions**. The server runs every match; a client only shows it.
 
 - `actions.schema.json` is the JSON Schema of the actions, their answers and plans, and the
-  map as tiles, generated from the game's types (`crates/sim/src/actions.rs`, `tiles.rs`) and
+  map as tiles and the game's state as records, generated from the game's types
+  (`crates/sim/src/actions.rs`, `tiles.rs`, `view.rs`) and
   checked by a test, so it's always current. Descriptions come from the code's own comments.
-- Messages are JSON text. The world can be had as tiles (below); the rest of the state stream
-  (units, buildings) is still the game's own binary frame for now; a documented one follows
-  (`../protocol-plan.md`, step 4).
+- Messages are JSON text. A client asks for the feeds it wants: the world as tiles, the game
+  as records (below). Every client also gets the game's own binary frames, which only our 3D
+  client reads (ignore binary messages).
 - The protocol number is `vs_net_protocol::PROTOCOL`; a client with another one is refused.
 
 ## Coordinates
@@ -93,3 +94,39 @@ changed any (`{"Unwatch": "Tiles"}` stops them; after rejoining, ask again):
 - `under`: a second place to stand beneath the top (`height`, `headroom`, `ground`, `water`,
   `feature`): the floor under a bridge or a deck, a doorway under a wall, a tunnel, a hollow
   under an overhang.
+
+## The game as records
+
+```json
+{"Watch": "State"}
+```
+
+The server answers with everything (`"full": true`), then, after each turn that changed
+something, what changed (`{"Unwatch": "State"}` stops them; after rejoining, ask again):
+
+```json
+{"State": {"tick": 124, "full": false,
+           "spawned": [{"Unit": {"id": 51, "kind": "Worker", "owner": 0, "pos": [3.5, 27.0, -2.5],
+                                 "hp": 20.0, "max_hp": 20.0, "state": "Idle", "carrying": null}}],
+           "changed": [{"Building": {"id": 40, "kind": "House", "owner": 0,
+                                     "area": {"min": [9, -1], "max": [11, 1]}, "floor": 27,
+                                     "stage": {"Building": 35}, "upgraded": false, "powered": null,
+                                     "store": [], "demand": []}}],
+           "gone": [17],
+           "player": null, "orders": null,
+           "events": [{"Built": {"id": 38}}, {"Arrow": {"from": [..], "to": [..]}}]}}
+```
+
+- **Things** are `Unit`, `Building`, `Vehicle` (carts, boats, trade carts) and `Charge`, each with
+  an `id`. `spawned` are new, `changed` are sent whole, `gone` are ids to forget. A `full`
+  update lists every thing: forget any it doesn't list.
+- A unit's `state`: `Idle`, `Moving`, `{"Working": job}` (`Dig`, `Chop`, `Build`, `Construct`,
+  `Harvest`, `Supply`, `Smith`, `Bring`), `Fetching`, `Carrying`, `Fighting`, `Sheltered`.
+  Enemies have no `owner`.
+- A building's `stage`: `Blueprint` (goods on their way: `demand`), `{"Building": percent}`,
+  `Done`, `Ruin`, `Demolishing`.
+- `player` is your own state (stock, population, keep, wave, research, offers, over and won)
+  and `orders` your job panel (each order's priority, workers, limit, jobs done of total),
+  each sent when it changed.
+- `events`: `Arrow`, `Poof`, `WaveStarted`, `Built`, `Destroyed`, `GameOver`.
+- Positions are `[x, y, z]` with `y` the height, rounded to hundredths; health to tenths.

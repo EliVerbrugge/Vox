@@ -343,6 +343,62 @@ async fn a_client_sees_the_world_as_tiles_and_its_digging_in_them() {
     assert_eq!(tiles.len(), (map.width * map.depth) as usize, "every tile came in the map");
 }
 
+/// A client that knows nothing of the simulation's components: it watches the records, sees
+/// its workers and keep, trains a worker and sees it appear.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_sees_the_game_as_records_and_its_new_worker_in_them() {
+    use vs_game::view::{Thing, UnitKind};
+    let url = start_server(10, creative()).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;
+    let mut things: std::collections::BTreeMap<u32, Thing> = Default::default();
+    let mut started = false;
+    let mut start_workers = None;
+    let workers = |things: &std::collections::BTreeMap<u32, Thing>| things.values().filter(|t| matches!(t, Thing::Unit(u) if u.kind == UnitKind::Worker && u.owner == Some(0))).count();
+    tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            let Some(Ok(msg)) = ws.next().await else { panic!("connection closed") };
+            let Message::Text(t) = msg else { continue };
+            match decode::<ServerMsg>(&t).unwrap() {
+                ServerMsg::Lobby(_) if !started => {
+                    started = true;
+                    say(&mut ws, &ClientMsg::StartGame).await;
+                }
+                ServerMsg::Start { .. } => say(&mut ws, &ClientMsg::Watch(vs_net_protocol::Feed::State)).await,
+                ServerMsg::State(s) => {
+                    if s.full {
+                        things.clear();
+                    }
+                    for t in s.spawned.into_iter().chain(s.changed) {
+                        things.insert(t.id(), t);
+                    }
+                    for id in s.gone {
+                        things.remove(&id);
+                    }
+                    if let Some(p) = s.player
+                        && start_workers.is_none()
+                    {
+                        start_workers = Some(workers(&things));
+                        assert!(p.keep.id.is_some() && !p.keep.fallen, "{:?}", p.keep);
+                        say(&mut ws, &ClientMsg::Actions(vec![(1, Action::Train { unit: Unit::Worker, at: None })])).await;
+                    }
+                    if start_workers.is_some_and(|n| workers(&things) > n) {
+                        break;
+                    }
+                }
+                ServerMsg::Answers(a) => assert!(matches!(a.as_slice(), [Answer::Done { seq: 1 }]), "{a:?}"),
+                ServerMsg::Ping { seq, .. } => say(&mut ws, &ClientMsg::Pong(seq)).await,
+                ServerMsg::Refused(why) | ServerMsg::Notice(why) => panic!("{why}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the new worker shows in the records");
+    assert_eq!(start_workers, Some(vs_game::maps::StartSettings::default().workers as usize));
+}
+
 /// Two lobbies on one server, each its own match with its own orders. Once the first is running
 /// it's off the list, so the second pair's guest finds only their host.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

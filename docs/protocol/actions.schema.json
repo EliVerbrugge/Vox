@@ -20,6 +20,10 @@
       "description": "The answer to a plan request (`ServerMsg::Planned`).",
       "$ref": "#/$defs/Plan"
     },
+    "state": {
+      "description": "The game as records (`ServerMsg::State`, after `ClientMsg::Watch(\"State\")`).",
+      "$ref": "#/$defs/State"
+    },
     "tiles": {
       "description": "Tiles that changed in a turn (`ServerMsg::Tiles`).",
       "$ref": "#/$defs/TileChanges"
@@ -30,7 +34,8 @@
     "answer",
     "plan",
     "map",
-    "tiles"
+    "tiles",
+    "state"
   ],
   "$defs": {
     "Action": {
@@ -1013,6 +1018,98 @@
         }
       ]
     },
+    "Building": {
+      "description": "A building (the keep is in [`Player`]).",
+      "type": "object",
+      "properties": {
+        "area": {
+          "description": "The tiles it stands on.",
+          "$ref": "#/$defs/Rect"
+        },
+        "demand": {
+          "description": "Goods still to be brought before it can be built.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/Resource"
+              },
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
+          }
+        },
+        "floor": {
+          "description": "The height its floor is at.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/BuildingKind"
+        },
+        "owner": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "powered": {
+          "description": "For buildings that need power: whether they get it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "stage": {
+          "$ref": "#/$defs/Stage"
+        },
+        "store": {
+          "description": "What it holds (stores, camps, docks, …).",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/Resource"
+              },
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
+          }
+        },
+        "upgraded": {
+          "description": "Upgraded (houses, windmills, …).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "owner",
+        "area",
+        "floor",
+        "stage",
+        "upgraded",
+        "store",
+        "demand"
+      ]
+    },
     "BuildingKind": {
       "oneOf": [
         {
@@ -1099,6 +1196,53 @@
         }
       ]
     },
+    "Charge": {
+      "description": "A dynamite charge.",
+      "type": "object",
+      "properties": {
+        "armed": {
+          "description": "Its goods have been brought: it can be set off.",
+          "type": "boolean"
+        },
+        "at": {
+          "description": "The tile, `[x, z]`, and the height of the cell it sits in.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "height": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "lit": {
+          "description": "The fuse is burning.",
+          "type": "boolean"
+        },
+        "owner": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "owner",
+        "at",
+        "height",
+        "armed",
+        "lit"
+      ]
+    },
     "Dir": {
       "description": "A direction on the map: north is towards -z, east towards +x.",
       "type": "string",
@@ -1107,6 +1251,179 @@
         "E",
         "S",
         "W"
+      ]
+    },
+    "Event": {
+      "description": "Something that happened.",
+      "oneOf": [
+        {
+          "description": "An arrow or bolt flew (it has already hit).",
+          "type": "object",
+          "properties": {
+            "Arrow": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "format": "float"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3
+                },
+                "to": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "format": "float"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3
+                }
+              },
+              "required": [
+                "from",
+                "to"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Arrow"
+          ]
+        },
+        {
+          "description": "A puff of smoke: a unit appeared or vanished, a block broke.",
+          "type": "object",
+          "properties": {
+            "Poof": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "format": "float"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3
+                }
+              },
+              "required": [
+                "at"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Poof"
+          ]
+        },
+        {
+          "description": "A player's next wave started coming.",
+          "type": "object",
+          "properties": {
+            "WaveStarted": {
+              "type": "object",
+              "properties": {
+                "player": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0
+                },
+                "wave": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "player",
+                "wave"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "WaveStarted"
+          ]
+        },
+        {
+          "description": "A building was finished.",
+          "type": "object",
+          "properties": {
+            "Built": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "id"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Built"
+          ]
+        },
+        {
+          "description": "A building was knocked down or taken away.",
+          "type": "object",
+          "properties": {
+            "Destroyed": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "id"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Destroyed"
+          ]
+        },
+        {
+          "description": "The match is over for a player.",
+          "type": "object",
+          "properties": {
+            "GameOver": {
+              "type": "object",
+              "properties": {
+                "player": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0
+                },
+                "won": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "player",
+                "won"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "GameOver"
+          ]
+        }
       ]
     },
     "Feature": {
@@ -1197,6 +1514,95 @@
           "type": "string",
           "const": "Structure"
         }
+      ]
+    },
+    "JobKind": {
+      "description": "What a worker's job is.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Dig",
+            "Chop",
+            "Harvest",
+            "Smith"
+          ]
+        },
+        {
+          "description": "Placing a block of a wall, stairs, a bridge, … (fetching it first).",
+          "type": "string",
+          "const": "Build"
+        },
+        {
+          "description": "Placing a block of a paid-for building.",
+          "type": "string",
+          "const": "Construct"
+        },
+        {
+          "description": "Carrying goods to where they're wanted.",
+          "type": "string",
+          "const": "Supply"
+        },
+        {
+          "description": "Taking goods to a builder working far from the stores.",
+          "type": "string",
+          "const": "Bring"
+        }
+      ]
+    },
+    "Keep": {
+      "type": "object",
+      "properties": {
+        "area": {
+          "$ref": "#/$defs/Rect"
+        },
+        "fallen": {
+          "type": "boolean"
+        },
+        "floor": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "hp": {
+          "type": "number",
+          "format": "float"
+        },
+        "id": {
+          "description": "Its id. (Actions at the keep, like training, need none: they take the keep when no id\nis given.)",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "level": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "max_hp": {
+          "type": "number",
+          "format": "float"
+        },
+        "upgrading": {
+          "description": "Seconds left on an upgrade under way.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "area",
+        "floor",
+        "level",
+        "hp",
+        "max_hp",
+        "fallen"
       ]
     },
     "LineKind": {
@@ -1321,6 +1727,124 @@
         }
       ]
     },
+    "Offer": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "give": {
+          "type": "array",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/Resource"
+            },
+            {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          ]
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "to": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "want": {
+          "type": "array",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/Resource"
+            },
+            {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "from",
+        "to",
+        "give",
+        "want"
+      ]
+    },
+    "Order": {
+      "description": "One line of the job panel.",
+      "type": "object",
+      "properties": {
+        "done": {
+          "description": "Jobs done of the `total` it started with.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "label": {
+          "type": "string"
+        },
+        "max": {
+          "description": "At most this many workers at once (`None`: no limit).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "order": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "permanent": {
+          "description": "A standing order (it stays when it has no jobs, and can't be cancelled).",
+          "type": "boolean"
+        },
+        "priority": {
+          "description": "Its place in the list (0: first, done before the rest).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "workers": {
+          "description": "Workers kept on it.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "order",
+        "label",
+        "priority",
+        "workers",
+        "done",
+        "total",
+        "permanent"
+      ]
+    },
     "Ore": {
       "type": "string",
       "enum": [
@@ -1419,6 +1943,102 @@
       "required": [
         "cells",
         "cost"
+      ]
+    },
+    "Player": {
+      "description": "A player's own state: what their HUD shows.",
+      "type": "object",
+      "properties": {
+        "keep": {
+          "$ref": "#/$defs/Keep"
+        },
+        "offers": {
+          "description": "Open trade offers to or from this player.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Offer"
+          }
+        },
+        "over": {
+          "description": "The match is over for this player (their keep fell, or the match was decided).",
+          "type": "boolean"
+        },
+        "player": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "population": {
+          "$ref": "#/$defs/Population"
+        },
+        "research": {
+          "description": "Turret upgrade levels bought.",
+          "$ref": "#/$defs/Research"
+        },
+        "stock": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/Resource"
+              },
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
+          }
+        },
+        "wave": {
+          "$ref": "#/$defs/Wave"
+        },
+        "won": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "player",
+        "stock",
+        "population",
+        "keep",
+        "wave",
+        "research",
+        "offers",
+        "over",
+        "won"
+      ]
+    },
+    "Population": {
+      "type": "object",
+      "properties": {
+        "cap": {
+          "description": "Room for this many.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "queued": {
+          "description": "Being trained or recruited (their goods are on the way).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "units": {
+          "description": "Workers and soldiers there are.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "units",
+        "queued",
+        "cap"
       ]
     },
     "Rect": {
@@ -1566,6 +2186,34 @@
         "runs"
       ]
     },
+    "Research": {
+      "type": "object",
+      "properties": {
+        "damage": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "fire_rate": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "range": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "damage",
+        "range",
+        "fire_rate"
+      ]
+    },
     "Resource": {
       "description": "Goods.",
       "type": "string",
@@ -1605,6 +2253,174 @@
           "description": "A wall with a window opening every third block.",
           "type": "string",
           "const": "Windows"
+        }
+      ]
+    },
+    "Stage": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Done"
+          ]
+        },
+        {
+          "description": "Placed: goods are on their way.",
+          "type": "string",
+          "const": "Blueprint"
+        },
+        {
+          "description": "Going up: this many percent of its blocks are in place.",
+          "type": "object",
+          "properties": {
+            "Building": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Building"
+          ]
+        },
+        {
+          "description": "Knocked down by enemies; it can be rebuilt.",
+          "type": "string",
+          "const": "Ruin"
+        },
+        {
+          "description": "Being taken down by its workers.",
+          "type": "string",
+          "const": "Demolishing"
+        }
+      ]
+    },
+    "State": {
+      "description": "What a player is told about the game: everything (`full`: the first update), or what\nchanged since the last one.",
+      "type": "object",
+      "properties": {
+        "changed": {
+          "description": "Things that changed, each in full.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Thing"
+          }
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Event"
+          }
+        },
+        "full": {
+          "description": "Lists every thing there is: forget any not listed.",
+          "type": "boolean"
+        },
+        "gone": {
+          "description": "Things that are gone (by id).",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "orders": {
+          "description": "The job panel, when it changed.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/Order"
+          }
+        },
+        "player": {
+          "description": "The player's own state, when it changed.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Player"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "spawned": {
+          "description": "New things.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Thing"
+          }
+        },
+        "tick": {
+          "description": "The simulation tick it shows.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "tick",
+        "full",
+        "spawned",
+        "changed",
+        "gone",
+        "events"
+      ]
+    },
+    "Thing": {
+      "description": "Something on the map with an id.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "Unit": {
+              "$ref": "#/$defs/Unit2"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Unit"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Building": {
+              "$ref": "#/$defs/Building"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Building"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Vehicle": {
+              "$ref": "#/$defs/Vehicle"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Vehicle"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Charge": {
+              "$ref": "#/$defs/Charge"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Charge"
+          ]
         }
       ]
     },
@@ -1739,6 +2555,140 @@
         "Archer"
       ]
     },
+    "Unit2": {
+      "description": "A worker, soldier or enemy.",
+      "type": "object",
+      "properties": {
+        "carrying": {
+          "description": "What a worker is carrying.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/Resource"
+            },
+            {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          ]
+        },
+        "hp": {
+          "type": "number",
+          "format": "float"
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/UnitKind"
+        },
+        "max_hp": {
+          "type": "number",
+          "format": "float"
+        },
+        "owner": {
+          "description": "The player it belongs to (`None`: an enemy).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "pos": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "state": {
+          "$ref": "#/$defs/UnitState"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "pos",
+        "hp",
+        "max_hp",
+        "state"
+      ]
+    },
+    "UnitKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Worker",
+            "Soldier",
+            "Archer",
+            "Enemy"
+          ]
+        },
+        {
+          "description": "An enemy that shoots from range.",
+          "type": "string",
+          "const": "EnemyArcher"
+        },
+        {
+          "description": "A big, tough enemy.",
+          "type": "string",
+          "const": "Brute"
+        }
+      ]
+    },
+    "UnitState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Idle",
+            "Moving",
+            "Fighting"
+          ]
+        },
+        {
+          "description": "At work on a job of this kind (or on its way to it).",
+          "type": "object",
+          "properties": {
+            "Working": {
+              "$ref": "#/$defs/JobKind"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Working"
+          ]
+        },
+        {
+          "description": "Getting material for a job from a store.",
+          "type": "string",
+          "const": "Fetching"
+        },
+        {
+          "description": "Taking goods to a store.",
+          "type": "string",
+          "const": "Carrying"
+        },
+        {
+          "description": "Inside the keep (or a town center): hidden and safe.",
+          "type": "string",
+          "const": "Sheltered"
+        }
+      ]
+    },
     "Upgrade": {
       "description": "An upgrade track.",
       "oneOf": [
@@ -1781,6 +2731,126 @@
           "required": [
             "Building"
           ]
+        }
+      ]
+    },
+    "Vehicle": {
+      "description": "A cart, a boat or a trade cart.",
+      "type": "object",
+      "properties": {
+        "cargo": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/Resource"
+              },
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
+          }
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/VehicleKind"
+        },
+        "owner": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "pos": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "pos",
+        "cargo"
+      ]
+    },
+    "VehicleKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Cart",
+            "Boat"
+          ]
+        },
+        {
+          "description": "Trades between a trading post and a market.",
+          "type": "string",
+          "const": "TradeCart"
+        }
+      ]
+    },
+    "Wave": {
+      "type": "object",
+      "properties": {
+        "number": {
+          "description": "The last wave that came (0: none yet).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "phase": {
+          "$ref": "#/$defs/WavePhase"
+        },
+        "seconds_left": {
+          "description": "Seconds until the next wave comes (between waves).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "number",
+        "phase"
+      ]
+    },
+    "WavePhase": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Fighting",
+            "Over"
+          ]
+        },
+        {
+          "description": "Time to build before the next wave.",
+          "type": "string",
+          "const": "Waiting"
+        },
+        {
+          "description": "Enemies are arriving.",
+          "type": "string",
+          "const": "Arriving"
         }
       ]
     }

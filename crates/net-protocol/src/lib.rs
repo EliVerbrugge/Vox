@@ -15,6 +15,9 @@
 //! whole map once ([`ServerMsg::Map`]), then the tiles that changed after each turn that changed
 //! any ([`ServerMsg::Tiles`]).
 //!
+//! Likewise the game's state as typed records (`vs_sim::view`, [`Feed::State`]): what any client
+//! needs to show the game, without linking the simulation.
+//!
 //! Messages are JSON text (easy to read in browser dev tools); frames are binary.
 
 use serde::{Deserialize, Serialize};
@@ -24,7 +27,7 @@ use vs_sim::commands::Answer;
 use vs_sim::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 18;
+pub const PROTOCOL: u32 = 19;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -107,6 +110,10 @@ pub enum ClientMsg {
 pub enum Feed {
     /// The world as tiles: a [`ServerMsg::Map`], then [`ServerMsg::Tiles`] as they change.
     Tiles,
+    /// Units, buildings, vehicles, charges, the player's own state, job panel and events, as
+    /// typed records (`vs_sim::view`): a full [`ServerMsg::State`], then one per turn with what
+    /// changed.
+    State,
 }
 
 /// One open lobby in the list.
@@ -256,6 +263,9 @@ pub enum ServerMsg {
     Map(vs_sim::tiles::Map),
     /// Tiles that changed in the last turn (watching [`Feed::Tiles`]).
     Tiles(vs_sim::tiles::TileChanges),
+    /// The game as typed records (watching [`Feed::State`]): everything first (`full`), then
+    /// what changed in each turn that changed something.
+    State(Box<vs_sim::view::State>),
     /// Answer with [`ClientMsg::Pong`] (the server measures each player's round trip).
     /// `rtt_ms`: this player's round trip.
     Ping { seq: u32, rtt_ms: u32 },

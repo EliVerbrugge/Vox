@@ -42,6 +42,7 @@ pub mod tiles;
 pub mod trade;
 pub mod transport;
 pub mod turrets;
+pub mod view;
 pub mod water;
 pub mod workers;
 pub mod workshop;

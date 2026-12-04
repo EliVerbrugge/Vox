@@ -320,9 +320,19 @@ Each step is shippable on its own.
    heights and `under`); features are `door`, `ladder(dir)` and `crops`. Tree trunks aren't
    ground: a tree's tile is the ground it grows from (the walking graph still stands on trunk
    tops; tiles and graph agree everywhere else, checked by a test).
-4. **Typed state.** A `view` module turns ECS state into §4's records (entities, player state,
-   order summaries, events) and replaces `replica::Frame` on the wire. Our 3D client subscribes to
-   `Blocks` and keeps its mirror for now, fed from `view`.
+4. **Typed state (done, as a feed).** `vs_sim::view`: records for units, buildings,
+   vehicles and charges, the player's state, job panel summaries and events, as a feed a client
+   watches (`ClientMsg::Watch(Feed::State)`: a full `ServerMsg::State`, then one per turn with
+   what changed). Updates are per player (the player state and job panel; with fog of war the
+   entities too). In the JSON Schema. Protocol 19. As built:
+   - **`replica::Frame` stays on the wire** for our 3D client, which still mirrors the
+     simulation from it; it moves to the records in a later step (with step 8). Moving it means
+     reworking its HUD, drawing and controls, which read 25 components and 14 resources the
+     records deliberately leave out.
+   - Changed things are sent whole, not field by field (records are small; simpler clients).
+   - The keep is in the player's state, not a `Building` (it isn't one in the simulation).
+   - No `facing` or `target` on units yet, no `Blast`/`UnderAttack` events (the simulation
+     has no such events yet), no routes in the player state. `refused` stays in `Answers`.
 5. **Tile navigation.** Add `TileNavGraph` behind `NavGraph`; measure, switch, and regenerate the
    golden hashes.
 6. **A 2D reference client.** A small canvas page that draws tiles by height and ground, and units

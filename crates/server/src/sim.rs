@@ -39,6 +39,11 @@ pub enum SimOut {
     Map { conn: crate::room::ConnId, map: vs_sim::tiles::Map },
     /// The tiles a turn changed, for everyone watching them.
     Tiles(vs_sim::tiles::TileChanges),
+    /// The whole game as records, for a connection (playing as this player) that started
+    /// watching them.
+    FullState { conn: crate::room::ConnId, state: vs_sim::view::State },
+    /// What a turn changed, as records: one for each player, in player order.
+    State(Vec<vs_sim::view::State>),
 }
 
 /// Where a match's thread delivers its output: (lobby code, output).
@@ -49,6 +54,7 @@ enum SimIn {
     Join(crate::room::ConnId),
     Plan(u8, u32, vs_sim::actions::Action),
     Map(crate::room::ConnId),
+    State(crate::room::ConnId, u8),
 }
 
 /// Turns between a match's load reports in the log (a minute's worth).
@@ -173,6 +179,9 @@ impl SimHandle {
                         if !answers.is_empty() {
                             sink(&code, SimOut::Answers(answers));
                         }
+                        if let Some(states) = sim.state_changes() {
+                            sink(&code, SimOut::State(states));
+                        }
                         let tiles = sim.tile_changes();
                         if !tiles.tiles.is_empty() {
                             sink(&code, SimOut::Tiles(tiles));
@@ -187,6 +196,10 @@ impl SimHandle {
                         let map = sim.map();
                         log::info!("match {code}: tile map for a watcher in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
                         sink(&code, SimOut::Map { conn, map });
+                    }
+                    SimIn::State(conn, player) => {
+                        let state = sim.full_state(player);
+                        sink(&code, SimOut::FullState { conn, state });
                     }
                     SimIn::Join(conn) => {
                         let (save, full) = sim.join();
@@ -216,6 +229,12 @@ impl SimHandle {
         let _ = self.tx.send(SimIn::Map(conn));
     }
 
+    /// This connection (playing as `player`) starts watching the records: everything (answered
+    /// with [`SimOut::FullState`]).
+    pub fn state(&self, conn: crate::room::ConnId, player: u8) {
+        let _ = self.tx.send(SimIn::State(conn, player));
+    }
+
     /// Someone is joining on this connection: the save and full frame they need.
     pub fn join(&self, conn: crate::room::ConnId) {
         let _ = self.tx.send(SimIn::Join(conn));
@@ -227,6 +246,10 @@ pub struct MatchSim {
     replicator: Replicator,
     turn_ticks: u32,
     players: usize,
+    /// Since someone first watched the records: what they were last told.
+    viewer: Option<vs_sim::view::Viewer>,
+    /// The last turn's changes as records (one per player), not yet taken.
+    states: Option<Vec<vs_sim::view::State>>,
 }
 
 impl MatchSim {
@@ -234,7 +257,7 @@ impl MatchSim {
     pub fn new(config: &vs_sim::maps::GameConfig, turn_ticks: u32) -> Self {
         let mut app = vs_sim::build_app_with(config);
         let replicator = Replicator::new(&mut app.world);
-        Self { app, replicator, turn_ticks: turn_ticks.max(1), players: vs_sim::players::count_in(config) }
+        Self { app, replicator, turn_ticks: turn_ticks.max(1), players: vs_sim::players::count_in(config), viewer: None, states: None }
     }
 
     /// One turn: these orders (each for the player who sent it), then the turn's ticks. What
@@ -244,7 +267,32 @@ impl MatchSim {
         for _ in 0..self.turn_ticks {
             self.app.run_tick();
         }
-        self.replicator.capture(&mut self.app.world)
+        self.capture()
+    }
+
+    /// The turn's frame, and its changes as records if anyone watches them.
+    fn capture(&mut self) -> Frame {
+        let frame = self.replicator.capture(&mut self.app.world);
+        if let Some(v) = &mut self.viewer {
+            let _scope = vs_core::profile::scope("state records");
+            self.states = Some(v.update(&mut self.app.world, &frame.effects));
+        }
+        frame
+    }
+
+    /// Everything as records, for `player` starting to watch them (the records of every turn
+    /// after this one follow).
+    pub fn full_state(&mut self, player: u8) -> vs_sim::view::State {
+        if self.viewer.is_none() {
+            self.viewer = Some(vs_sim::view::Viewer::new(&mut self.app.world));
+        }
+        vs_sim::view::full(&mut self.app.world, Player(player.min(self.players.saturating_sub(1) as u8)))
+    }
+
+    /// The last turn's changes as records, one per player (`None` if nobody watches, or nothing
+    /// changed for anyone).
+    pub fn state_changes(&mut self) -> Option<Vec<vs_sim::view::State>> {
+        self.states.take().filter(|s| s.iter().any(|s| !s.is_empty()))
     }
 
     /// [`MatchSim::turn`], adding each tick's time (ms) to `ticks` (profiling).
@@ -256,7 +304,7 @@ impl MatchSim {
             ticks.extend([t.elapsed().as_secs_f64() * 1000.0]);
         }
         let _scope = vs_core::profile::scope("frame capture");
-        self.replicator.capture(&mut self.app.world)
+        self.capture()
     }
 
     /// Queue orders for the next tick, each for the player who sent it (a number past the
