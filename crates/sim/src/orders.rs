@@ -237,7 +237,7 @@ pub fn cancel(world: &mut World, player: PlayerId, id: u32) {
     if world.resource::<PerPlayer<Orders>>()[player].get(id).is_none_or(|o| o.permanent) {
         return;
     }
-    crate::workers::cancel_group(world, player, id);
+    crate::world_edits::cancel_group(world, player, id);
     crate::storage::cancel_group(world, player, id);
     world.resource_mut::<PerPlayer<Orders>>()[player].list.retain(|o| o.id != id);
 }

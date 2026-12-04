@@ -13,7 +13,7 @@ use vs_render::{Instance, MeshData, MeshId, RenderQueue};
 use crate::FrameSet;
 use crate::controls::{Controls, Tool};
 use crate::enemy::Enemy;
-use crate::nav::Navigation;
+use crate::navigation::Navigation;
 use crate::buildings::{Building, Farm, Windmill};
 use crate::resources::{FOOD, GOLD, IRON, STONE, WOOD};
 use crate::turrets::TurretMount;
@@ -438,7 +438,7 @@ fn draw_keep_colours(mesh: Res<UnitMesh>, keeps: Res<crate::players::PerPlayer<c
 /// Doors as wooden panels with a yellow handle; they swing open when a friendly unit is close.
 fn draw_doors(
     mesh: Res<UnitMesh>,
-    doors: Res<crate::nav::Doors>,
+    doors: Res<crate::navigation::Doors>,
     world: Res<vs_voxel::VoxelWorld>,
     reg: Res<vs_voxel::BlockRegistry>,
     mut rq: ResMut<RenderQueue>,
@@ -480,7 +480,7 @@ fn draw_doors(
 /// Ladders as two rails and rungs, against the face they're fixed to.
 fn draw_ladders(
     mesh: Res<UnitMesh>,
-    ladders: Res<crate::ladders::Ladders>,
+    ladders: Res<crate::navigation::ladders::Ladders>,
     world: Res<vs_voxel::VoxelWorld>,
     reg: Res<vs_voxel::BlockRegistry>,
     blocks: Res<crate::world::Blocks>,
@@ -490,7 +490,7 @@ fn draw_ladders(
     let wood = [0.62, 0.42, 0.22, 1.0];
     for &(x, y, z) in &ladders.0 {
         let p = IVec3::new(x, y, z);
-        let Some(toward) = crate::ladders::facing(&world, &reg, &blocks, p) else { continue };
+        let Some(toward) = crate::navigation::ladders::facing(&world, &reg, &blocks, p) else { continue };
         let wall = IVec3::new(toward.x, 0, toward.y);
         let center = p.as_vec3() + Vec3::new(0.5, 0.5, 0.5) + wall.as_vec3() * 0.38;
         let across = if wall.x != 0 { Vec3::Z } else { Vec3::X };

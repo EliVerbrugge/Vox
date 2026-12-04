@@ -95,7 +95,7 @@ fn write_fixture_for_this_version() {
     let mut app = vs_game::build_app();
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 80);
     run(&mut app, 0.5);
-    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
+    let ground = app.world.resource::<vs_game::navigation::Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
     {
         let mut q = app.world.resource_mut::<CommandQueue>();
         q.push(PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(10, 0), floor: ground - 2 });

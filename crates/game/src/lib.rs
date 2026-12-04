@@ -16,8 +16,8 @@ pub mod replica;
 pub mod tech;
 
 pub use vs_sim::{
-    FIXED_HZ, SimSet, bench, buildings, commands, determinism, dynamite, effects, enemy, exchange, forge, keep, ladders, maps, markets, materials, military, nav, orders, players,
-    population, resources, rng, routes, stats, storage, trade, transport, turrets, water, workers, workshop,
+    FIXED_HZ, SimSet, bench, buildings, commands, determinism, dynamite, effects, enemy, exchange, forge, keep, maps, markets, materials, military, navigation, orders, physics,
+    players, resources, rng, routes, stats, storage, trade, transport, turrets, water, workers, workshop, world_edits,
 };
 
 /// The world: `vs_sim::world`, plus the chunk meshes drawn from it.

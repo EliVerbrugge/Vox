@@ -196,7 +196,7 @@ pub fn send_cart(world: &mut World, player: crate::players::PlayerId, post: vs_c
 pub fn trade_cart_built(world: &mut World, post: vs_core::NetId, market: u8) {
     let Some((_, b)) = crate::buildings::find(world, post) else { return };
     let c = b.center();
-    let ground = world.resource::<crate::nav::Navigation>().ground(c.x + 2.0, c.z).unwrap_or(c.y as i32) as f32;
+    let ground = world.resource::<crate::navigation::Navigation>().ground(c.x + 2.0, c.z).unwrap_or(c.y as i32) as f32;
     let pos = Vec3::new(c.x + 2.0, ground + 0.05, c.z);
     let owner = crate::players::owner_of(world, post).unwrap_or_default();
     let id = world.resource_mut::<vs_core::NetIds>().allocate();

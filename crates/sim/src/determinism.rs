@@ -18,7 +18,7 @@ use crate::enemy::{WavePhase, Waves};
 use crate::keep::Keep;
 use crate::players::PerPlayer;
 use crate::maps::GameConfig;
-use crate::nav::Navigation;
+use crate::navigation::Navigation;
 use crate::resources::{ALL, Stockpile};
 use crate::rng::Rng;
 use crate::turrets::TurretKind;

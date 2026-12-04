@@ -53,7 +53,7 @@ async fn main() {
             other => panic!("unknown argument {other} (see the doc comment in main.rs)"),
         }
     }
-    vs_sim::nav::set_path_threads(path_threads);
+    vs_sim::navigation::set_path_threads(path_threads);
     // Matches log their load every minute (see `sim::Load`).
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now);

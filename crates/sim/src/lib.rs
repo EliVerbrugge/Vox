@@ -4,6 +4,12 @@
 //! host adds).
 //!
 //! Deterministic and driven only by [`commands::PlayerCommand`]s (see AGENTS.md).
+//!
+//! The engine-facing modules, each one plugin with a short API:
+//! - [`physics`]: units walking, swimming, climbing and colliding with the world;
+//! - [`players`]: player ids, ownership, per-player state, names, presence, population;
+//! - [`navigation`]: the walking graph, path searches (batched, in parallel), flow fields, ladders;
+//! - [`world_edits`]: digging, felling trees, building, taking buildings down, refunds.
 
 pub mod bench;
 pub mod buildings;
@@ -15,15 +21,14 @@ pub mod enemy;
 pub mod exchange;
 pub mod forge;
 pub mod keep;
-pub mod ladders;
 pub mod markets;
 pub mod maps;
 pub mod materials;
 pub mod military;
-pub mod nav;
+pub mod navigation;
 pub mod orders;
+pub mod physics;
 pub mod players;
-pub mod population;
 pub mod replica;
 pub mod resources;
 pub mod rng;
@@ -38,6 +43,7 @@ pub mod water;
 pub mod workers;
 pub mod workshop;
 pub mod world;
+pub mod world_edits;
 
 // Only the `stutter` benchmark uses these (to time systems); the library doesn't.
 #[cfg(feature = "profile")]
@@ -80,10 +86,8 @@ pub fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut World), p
 
     // Plugins read the config while building (world size, keep size, …).
     app.world.insert_resource(config.clone());
-    app.world.init_resource::<players::LocalPlayer>();
-    app.world.init_resource::<players::PlayerNames>();
-    app.world.init_resource::<players::PlayerPresence>();
     prepare(&mut app.world);
+    app.add_plugin(players::PlayersPlugin);
     // A mirror given its world skips what generating one needs (finding the start sites is
     // seconds of work with several players, and it would be on the page's thread).
     let world = if app.world.contains_resource::<replica::ProvidedWorld>() { world::WorldPlugin::provided(config) } else { world::WorldPlugin::for_config(config) };
@@ -91,7 +95,8 @@ pub fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut World), p
         .add_plugin(resources::ResourcesPlugin)
         .add_plugin(world)
         .add_plugin(keep::KeepPlugin)
-        .add_plugin(nav::NavPlugin)
+        .add_plugin(navigation::NavPlugin)
+        .add_plugin(physics::PhysicsPlugin)
         .add_plugin(water::WaterPlugin)
         .add_plugin(CombatPlugin)
         .add_plugin(orders::OrdersPlugin)
@@ -105,6 +110,7 @@ pub fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut World), p
         .add_plugin(turrets::TurretsPlugin)
         .add_plugin(workshop::WorkshopPlugin)
         .add_plugin(buildings::BuildingsPlugin)
+        .add_plugin(world_edits::WorldEditsPlugin)
         .add_plugin(enemy::EnemyPlugin)
         .add_plugin(military::MilitaryPlugin)
         .add_plugin(stats::StatsPlugin)

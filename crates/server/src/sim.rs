@@ -265,7 +265,7 @@ impl MatchSim {
             .enumerate()
             .map(|(i, (w, idle, s))| format!("p{i} {w} workers ({idle} idle), {s} soldiers, {} jobs", jobs.0.get(i).map_or(0, |j| j.board.len())))
             .collect();
-        let (repairs, rebuilds) = world.resource::<vs_sim::nav::Navigation>().enemy_field_stats();
+        let (repairs, rebuilds) = world.resource::<vs_sim::navigation::Navigation>().enemy_field_stats();
         format!("tick {}: {}; {enemies} enemies; enemy field {repairs} repairs, {rebuilds} rebuilds", self.tick(), players.join("; "))
     }
 
@@ -330,7 +330,7 @@ mod tests {
         let mut server = MatchSim::new(&config, 2);
         let mut ann = vs_game::build_app_as(&config, Player(0));
         let mut bea: Option<App> = None;
-        let ground = |s: &mut MatchSim, x: i32, z: i32| s.world().resource::<vs_sim::nav::Navigation>().surface_at(vs_core::glam::IVec2::new(x, z)).map_or(20, |p| p.y);
+        let ground = |s: &mut MatchSim, x: i32, z: i32| s.world().resource::<vs_sim::navigation::Navigation>().surface_at(vs_core::glam::IVec2::new(x, z)).map_or(20, |p| p.y);
         for turn in 0..600u32 {
             let mut cmds = Vec::new();
             if turn == 5 {

@@ -1,6 +1,6 @@
 //! Workers and their jobs: digging, felling trees, hauling to drop-offs, building blueprints.
 //!
-//! Player designations become jobs on a [`JobBoard`]. Idle workers claim the nearest job they
+//! Player designations (planned in [`crate::world_edits`]) become jobs on a [`JobBoard`]. Idle workers claim the nearest job they
 //! can do, walk there (A*), work, and carry what they gathered to the nearest store with room
 //! (see [`crate::storage`]). Building walls and supplying demands fetch goods from the nearest
 //! store that has them.
@@ -13,12 +13,11 @@ use vs_core::glam::{IVec2, IVec3, Vec2, Vec3};
 use vs_core::{Aabb, App, NetId, NetIds, Plugin, Position, Time};
 use vs_economy::{Cost, ResourceId};
 use vs_jobs::{JobBoard, JobId};
-use vs_physics::{CharacterBody, PhysicsConfig, move_and_slide};
+use vs_physics::{CharacterBody, PhysicsConfig};
 use vs_voxel::{BlockId, BlockRegistry, VoxelWorld};
 use vs_voxel_adapters::VoxelGeometry;
 
 use crate::SimSet;
-use crate::commands::DesignationKind;
 use crate::effects::Effects;
 use crate::orders::Orders;
 use crate::military::{Friendly, Selectable, Soldier};
@@ -26,10 +25,11 @@ use crate::stats::GameStats;
 use crate::keep::Keep;
 use crate::players::{Owner, PerPlayer, PlayerId};
 use crate::storage::{Demand, Store};
-use crate::nav::{Goal, Navigation};
+use crate::navigation::{Goal, Navigation};
 use crate::buildings::{Building, Farm, harvest_yield};
-use crate::resources::{FOOD, STONE, Stockpile, WOOD};
+use crate::resources::{FOOD, STONE, Stockpile};
 use crate::world::{Blocks, Forest};
+use crate::world_edits::{self, supported};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WorkJob {
@@ -59,11 +59,11 @@ pub struct Jobs {
     pub board: JobBoard<WorkJob>,
     /// Lookup only (never iterated), so a HashSet doesn't affect determinism.
     #[serde(skip)]
-    reserved: HashSet<IVec3>,
+    pub(crate) reserved: HashSet<IVec3>,
 }
 
 impl Jobs {
-    pub(crate) fn rebuild_reserved(&mut self, forest: &Forest) {
+    pub fn rebuild_reserved(&mut self, forest: &Forest) {
         self.reserved = self.board.iter().map(|(_, j)| job_key(&j.data, forest)).collect();
     }
 
@@ -72,7 +72,7 @@ impl Jobs {
     }
 }
 
-fn job_key(job: &WorkJob, forest: &Forest) -> IVec3 {
+pub(crate) fn job_key(job: &WorkJob, forest: &Forest) -> IVec3 {
     match *job {
         WorkJob::Dig(p) | WorkJob::Build(p, _) | WorkJob::Construct(p, _) | WorkJob::Harvest(p) => p,
         WorkJob::Chop(i) => forest.trees[i].base,
@@ -81,67 +81,11 @@ fn job_key(job: &WorkJob, forest: &Forest) -> IVec3 {
     }
 }
 
-/// Blueprint cells may hold air, water or foliage; workers build over them.
-fn replaceable(world: &VoxelWorld, reg: &BlockRegistry, blocks: &Blocks, p: IVec3) -> bool {
-    let b = world.get(p);
-    b.is_air() || reg.is_liquid(b) || blocks.is_leaves(b)
-}
-
-/// A block can be placed if something solid is below it or beside it (so roofs can be built
-/// out from their posts).
-fn supported(world: &VoxelWorld, reg: &BlockRegistry, p: IVec3) -> bool {
-    // (From above too: a pier or arch hangs from the bridge deck.)
-    [IVec3::NEG_Y, IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z, IVec3::Y].iter().any(|&d| reg.is_solid(world.get(p + d)))
-}
-
-/// Post construction jobs for a building blueprint.
-pub fn post_construction(world: &mut World, player: PlayerId, label: &str, blocks: &[(IVec3, BlockId)]) {
-    post_construction_in(world, player, None, label, blocks);
-}
-
-/// Post construction jobs into order `group` (made again if it was retired meanwhile), or a
-/// new order.
-pub fn post_construction_in(world: &mut World, player: PlayerId, group: Option<u32>, label: &str, blocks: &[(IVec3, BlockId)]) {
-    let group = match group.filter(|g| *g != 0) {
-        Some(g) => {
-            world.resource_mut::<PerPlayer<Orders>>()[player].ensure(g, label, blocks.len() as u32);
-            g
-        }
-        None => world.resource_mut::<PerPlayer<Orders>>()[player].create(label, blocks.len() as u32),
-    };
-    world.resource_scope(|world, mut all_jobs: Mut<PerPlayer<Jobs>>| {
-        let jobs = &mut all_jobs[player];
-        for &(p, b) in blocks {
-            jobs.board.post_in(group, WorkJob::Construct(p, b), p.as_vec3() + Vec3::splat(0.5));
-        }
-        jobs.rebuild_reserved(world.resource::<Forest>());
-    });
-}
-
 /// Post a harvest job for the farm at `origin`.
 pub fn post_harvest(jobs: &mut Jobs, origin: IVec3, site: Vec3) {
     if jobs.reserved.insert(origin) {
         jobs.board.post_in(crate::orders::HARVEST_ORDER, WorkJob::Harvest(origin), site);
     }
-}
-
-/// Run `f` with a read-only [`Planner`] over the current world.
-pub fn with_planner<R>(world: &mut World, player: PlayerId, f: impl FnOnce(&Planner) -> R) -> R {
-    let docks = crate::buildings::dock_centres(world, player);
-    world.resource_scope(|world, all_jobs: Mut<PerPlayer<Jobs>>| {
-        let jobs = &all_jobs[player];
-        f(&Planner {
-            world: world.resource::<VoxelWorld>(),
-            reg: world.resource::<BlockRegistry>(),
-            blocks: world.resource::<Blocks>(),
-            nav: world.resource::<Navigation>(),
-            forest: world.resource::<Forest>(),
-            keep: &world.resource::<PerPlayer<Keep>>()[player],
-            keeps: &world.resource::<PerPlayer<Keep>>().0,
-            jobs,
-            docks: &docks,
-        })
-    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -251,6 +195,8 @@ const WAIT_IN_ALL: f32 = 90.0;
 const HANDOFF_REACH: f32 = 3.0;
 const SPEED: f32 = 4.2;
 const JUMP_SPEED: f32 = 8.5;
+/// How a worker gets about (see `physics::walk`).
+const GAIT: crate::physics::Gait = crate::physics::Gait::walker(JUMP_SPEED, CLIMB_OUT_SPEED);
 /// Hauling out of the water up a bank two blocks high (as soldiers do).
 const CLIMB_OUT_SPEED: f32 = 12.0;
 const REACH_XZ: f32 = 2.4;
@@ -296,7 +242,6 @@ impl Plugin for WorkersPlugin {
         app.world.insert_resource(PerPlayer::<Jobs>::new(keeps.len()));
         let orders = keeps.0.iter().map(|keep| WorkerOrders { recall: false, keep_column: IVec2::new(keep.base.x, keep.base.z), keep_radius: keep.half + 1 }).collect();
         app.world.insert_resource(PerPlayer::<WorkerOrders>(orders));
-        app.world.init_resource::<PhysicsConfig>();
         // What each player starts with (the lobby's choice in a match).
         let start = app.world.get_resource::<crate::maps::GameConfig>().map(|c| c.start).unwrap_or_default();
         for (player, keep) in keeps.iter() {
@@ -339,34 +284,6 @@ pub fn spawn_worker(world: &mut World, owner: PlayerId, near: Vec3) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Command handlers (called from `commands::apply_commands`)
-// ---------------------------------------------------------------------------------------------
-
-/// Largest side of a designation rectangle or wall line, in blocks (more than the biggest map,
-/// so in practice no limit).
-pub const MAX_AREA: i32 = 1024;
-/// Bridges get a pier about this often (blocks), arches between.
-pub const BRIDGE_SPAN: i32 = 8;
-/// Solid blocks a tunnel keeps between its ceiling and the bed of the water above.
-pub const TUNNEL_ROOF: i32 = 2;
-/// How far a bridge over water arches up in the middle (blocks), so boats fit underneath.
-pub const BRIDGE_ARCH: i32 = 3;
-
-pub fn clamp_rect(min: IVec2, max: IVec2) -> (IVec2, IVec2) {
-    let (lo, hi) = (min.min(max), min.max(max));
-    (lo, hi.min(lo + IVec2::splat(MAX_AREA - 1)))
-}
-
-fn in_rect(c: IVec2, lo: IVec2, hi: IVec2) -> bool {
-    c.cmpge(lo).all() && c.cmple(hi).all()
-}
-
-/// Most blocks one dig order may designate.
-pub const MAX_DIG_BLOCKS: usize = 50_000;
-/// Levelling fills holes at most this deep (a cliff or a lake isn't filled in one go).
-pub const MAX_LEVEL_FILL: i32 = 12;
-
 /// Ticks an idle worker who found no job waits before looking again (scanning every job each
 /// tick is costly with big orders).
 const SEARCH_BACKOFF_TICKS: u64 = 15;
@@ -386,711 +303,6 @@ const SEARCHES_PER_TICK: u32 = 1;
 
 /// Seconds a builder waits for its cell to clear before giving the job back.
 const BLOCKED_GIVE_UP: f32 = 2.0;
-
-/// The result of planning an excavation.
-#[derive(Debug, Clone)]
-pub struct DigPlan {
-    /// Blocks to remove.
-    pub blocks: Vec<IVec3>,
-    /// Per column, the height the ground will end up at (the ramp's steps differ from `floor`).
-    pub floors: Vec<(IVec2, i32)>,
-    pub floor: i32,
-    /// The steps reach the floor (else the pit is too deep for its rim: nobody could climb
-    /// out, and the order is refused).
-    pub steps_ok: bool,
-    /// How deep a pit this size can be and still have steps to its floor (blocks).
-    pub max_depth: i32,
-}
-
-/// Read-only view of what designations need. Shared by the command handlers (which post the
-/// jobs) and the controls (which preview and summarise an order before it is confirmed), so the
-/// two can never disagree.
-pub struct Planner<'a> {
-    pub world: &'a VoxelWorld,
-    pub reg: &'a BlockRegistry,
-    pub blocks: &'a Blocks,
-    pub nav: &'a Navigation,
-    pub forest: &'a Forest,
-    pub keep: &'a Keep,
-    /// Every player's keep (nothing may be built close round any of them).
-    pub keeps: &'a [Keep],
-    pub jobs: &'a Jobs,
-    /// Centres of the player's finished docks (naval turrets go near one).
-    pub docks: &'a [IVec2],
-}
-
-/// Nothing may be built within this many blocks of any keep (its approach stays open).
-pub const KEEP_CLEARANCE: f32 = 4.0;
-
-impl Planner<'_> {
-    /// Is column `c` too close to a keep to build on (see [`KEEP_CLEARANCE`])? Or in one.
-    pub fn near_keep(&self, c: IVec2) -> bool {
-        let p = Vec3::new(c.x as f32 + 0.5, 0.0, c.y as f32 + 0.5);
-        self.keeps.iter().any(|k| k.distance_xz(p) < KEEP_CLEARANCE)
-    }
-
-    /// Is column `c` part of a keep?
-    pub fn in_keep(&self, c: IVec2) -> bool {
-        let p = Vec3::new(c.x as f32 + 0.5, 0.0, c.y as f32 + 0.5);
-        self.keeps.iter().any(|k| k.distance_xz(p) < 0.5)
-    }
-
-    /// Excavate the rectangle down to `floor`: every diggable block at or above that height
-    /// goes, so the whole area ends up level (lower parts of the area are dug too).
-    ///
-    /// Pits deeper than one block keep an earth staircase along the edge nearest the keep
-    /// (one block lower per column), so units can walk in and out.
-    pub fn dig_plan(&self, min: IVec2, max: IVec2, floor: i32) -> DigPlan {
-        let (lo, hi) = clamp_rect(min, max);
-        let mut floors: Vec<(IVec2, i32)> = Vec::new();
-        for z in lo.y..=hi.y {
-            for x in lo.x..=hi.x {
-                floors.push((IVec2::new(x, z), floor));
-            }
-        }
-
-        // Ramp along the edge closest to the keep, descending from one end.
-        let keep = IVec2::new(self.keep.base.x, self.keep.base.z).as_vec2();
-        let edges = [
-            (IVec2::new(lo.x, lo.y), IVec2::X, -IVec2::Y),         // north edge, walks +x, outside is -z
-            (IVec2::new(lo.x, hi.y), IVec2::X, IVec2::Y),          // south
-            (IVec2::new(lo.x, lo.y), IVec2::Y, -IVec2::X),         // west
-            (IVec2::new(hi.x, lo.y), IVec2::Y, IVec2::X),          // east
-        ];
-        let size = hi - lo + IVec2::ONE;
-        let (start, along, outward) = *edges
-            .iter()
-            .min_by(|a, b| {
-                let mid = |e: &(IVec2, IVec2, IVec2)| {
-                    let len = if e.1.x != 0 { size.x } else { size.y };
-                    (e.0.as_vec2() + e.1.as_vec2() * (len as f32 - 1.0) * 0.5).distance_squared(keep)
-                };
-                mid(a).total_cmp(&mid(b))
-            })
-            .unwrap();
-        // The steps start by that edge and, for a pit deeper than the edge is long, carry on round
-        // the pit's rim (one block lower per column) until they reach the floor, so even a deep,
-        // narrow pit has a way out. A pit deeper than its rim is long can't have steps all the
-        // way down: refused.
-        let rim_len = rim_cells(lo, hi).len() as i32;
-        let outside_y = self.nav.surface_at(start + outward).map(|s| s.y);
-        let max_depth = rim_len;
-        let steps_ok = outside_y.is_none_or(|outside| outside - 1 - floor < rim_len);
-        if let Some(outside) = outside_y
-            && outside - floor > 1
-        {
-            // The rim, walked round from `start` heading `along` first.
-            let rim = rim_cells(lo, hi);
-            if let Some(at) = rim.iter().position(|c| *c == start) {
-                let n = rim.len();
-                let forward = n > 1 && rim[(at + 1) % n] == start + along;
-                for i in 0..n {
-                    let c = if forward { rim[(at + i) % n] } else { rim[(at + n - i % n) % n] };
-                    let step = (outside - 1 - i as i32).max(floor);
-                    if let Some(f) = floors.iter_mut().find(|(col, _)| *col == c) {
-                        f.1 = f.1.max(step);
-                    }
-                    if step == floor {
-                        break;
-                    }
-                }
-            }
-        }
-
-        let mut blocks = Vec::new();
-        for &(c, f) in &floors {
-            let Some(top) = self.nav.surface_at(c) else { continue };
-            for y in f..top.y {
-                let p = IVec3::new(c.x, y, c.y);
-                let b = self.world.get(p);
-                let def = self.reg.get(b);
-                let diggable = def.solid && def.hardness > 0 && !self.blocks.is_log(b) && !self.blocks.is_player_built(b);
-                if diggable && !self.jobs.reserved.contains(&p) {
-                    blocks.push(p);
-                }
-            }
-            if blocks.len() >= MAX_DIG_BLOCKS {
-                blocks.truncate(MAX_DIG_BLOCKS);
-                break;
-            }
-        }
-        DigPlan { blocks, floors, floor, steps_ok, max_depth }
-    }
-
-    /// Level the rectangle to standing height `height`: every diggable block at or above it
-    /// goes, and every hole below it is filled with earth (from the real bottom: through water
-    /// too, so a pond's edge can be filled in). Returns (blocks to dig, cells to fill).
-    pub fn level_plan(&self, min: IVec2, max: IVec2, height: i32) -> (Vec<IVec3>, Vec<IVec3>) {
-        let (lo, hi) = clamp_rect(min, max);
-        let (mut dig, mut fill) = (Vec::new(), Vec::new());
-        for z in lo.y..=hi.y {
-            for x in lo.x..=hi.x {
-                let c = IVec2::new(x, z);
-                let Some(top) = self.nav.surface_at(c) else { continue };
-                for y in height..top.y {
-                    let p = IVec3::new(x, y, z);
-                    let b = self.world.get(p);
-                    let def = self.reg.get(b);
-                    if def.solid && def.hardness > 0 && !self.blocks.is_log(b) && !self.blocks.is_player_built(b) && !self.jobs.reserved.contains(&p) {
-                        dig.push(p);
-                    }
-                }
-                // Filling: down through water to the ground, at most this deep.
-                let open = |p: IVec3| {
-                    let b = self.world.get(p);
-                    b.is_air() || self.reg.is_liquid(b) || self.blocks.is_leaves(b)
-                };
-                let mut bottom = top.y;
-                while bottom > height - MAX_LEVEL_FILL && open(IVec3::new(x, bottom - 1, z)) {
-                    bottom -= 1;
-                }
-                for y in bottom..height {
-                    let p = IVec3::new(x, y, z);
-                    if open(p) && !self.jobs.reserved.contains(&p) {
-                        fill.push(p);
-                    }
-                }
-            }
-            if dig.len() + fill.len() >= MAX_DIG_BLOCKS {
-                break;
-            }
-        }
-        (dig, fill)
-    }
-
-    /// Standing trees whose trunk is in the rectangle.
-    pub fn chop_targets(&self, min: IVec2, max: IVec2) -> Vec<usize> {
-        let (lo, hi) = clamp_rect(min, max);
-        (self.forest.trees.iter().enumerate())
-            .filter(|(_, t)| {
-                in_rect(IVec2::new(t.base.x, t.base.z), lo, hi)
-                    && t.standing(self.world, |b| self.blocks.is_log(b))
-                    && !self.jobs.reserved.contains(&t.base)
-            })
-            .map(|(i, _)| i)
-            .collect()
-    }
-
-    /// A bridge along the line, level with the higher bank: a paved deck three blocks wide with
-    /// a parapet along each side (taller posts every few blocks), stone piers down to the
-    /// ground or riverbed every [`BRIDGE_SPAN`] blocks, and arches springing from each pier
-    /// and bank. Can span water and gaps.
-    pub fn bridge_targets(&self, from: IVec2, to: IVec2) -> Vec<(IVec3, BlockId)> {
-        let mut out = Vec::new();
-        let (Some(a), Some(b)) = (self.nav.surface_at(from), self.nav.surface_at(to)) else { return out };
-        // Level with the higher bank, and clear of the water.
-        let deck = (a.y.max(b.y) - 1).max(crate::world::WATER_LEVEL + 1);
-        let cols: Vec<IVec2> = line(from, to).into_iter().take(MAX_AREA as usize).collect();
-        let n = cols.len() as i32;
-        let d = to - from;
-        // Across the bridge.
-        let side = if d.x.abs() >= d.y.abs() { IVec2::Y } else { IVec2::X };
-        let free = |p: IVec3| {
-            let blk = self.world.get(p);
-            (blk.is_air() || self.reg.is_liquid(blk) || self.blocks.is_leaves(blk)) && !self.jobs.reserved.contains(&p)
-        };
-        let (paving, stone) = (self.blocks.stone_bricks, self.blocks.wall);
-        let mut seen = std::collections::BTreeSet::new();
-        let mut put = |p: IVec3, blk: BlockId| {
-            if free(p) && !self.near_keep(IVec2::new(p.x, p.z)) && seen.insert((p.x, p.y, p.z)) {
-                out.push((p, blk));
-            }
-        };
-        let at = |c: IVec2, across: i32, y: i32| {
-            let q = c + side * across;
-            IVec3::new(q.x, y, q.y)
-        };
-        // Piers: evenly spaced, none right at the banks.
-        let piers: Vec<i32> = if n > BRIDGE_SPAN + 2 {
-            let count = (n - 2) / BRIDGE_SPAN;
-            let step = n as f32 / (count + 1) as f32;
-            (1..=count).map(|k| (k as f32 * step).round() as i32).collect()
-        } else {
-            Vec::new()
-        };
-        // Over water the deck arches up between supports (a block per column away from the columns
-        // next to a pier or bank, at most `BRIDGE_ARCH`), leaving headroom for boats. Piers and banks stay at
-        // the base level, where builders can reach down their blocks.
-        let wet = n >= 10 && cols.iter().any(|&c| self.nav.is_water(c));
-        let support_dist = |i: i32| piers.iter().map(|&p| (p - i).abs()).chain([i, n - 1 - i]).min().unwrap_or(0);
-        // (Flat for a column either side of a support, so the pier's blocks stay within a builder's reach.)
-        let rise = |i: i32| if wet { (support_dist(i) - 1).clamp(0, BRIDGE_ARCH) } else { 0 };
-        for (i, &c) in cols.iter().enumerate() {
-            let i = i as i32;
-            let deck = deck + rise(i);
-            for across in -1..=1 {
-                put(at(c, across, deck), paving);
-            }
-            // Parapets on both edges, with a taller post every few blocks and at the ends.
-            let post = i == 0 || i == n - 1 || i % 4 == 0;
-            for across in [-2, 2] {
-                put(at(c, across, deck), paving);
-                put(at(c, across, deck + 1), stone);
-                if post {
-                    put(at(c, across, deck + 2), stone);
-                }
-            }
-            // Supports: the banks (ends) and piers. Each column's distance to the nearest one
-            // shapes the arches under the deck.
-            let to_support = support_dist(i);
-            if piers.contains(&i) {
-                // A pier, as wide as the deck, down to solid ground. In a river it's built down
-                // to the waterline: the stone placed there sinks a foundation to the bed.
-                for across in -2..=2 {
-                    for depth in 1..=32 {
-                        let p = at(c, across, deck - depth);
-                        if !free(p) {
-                            break;
-                        }
-                        put(p, stone);
-                        if self.reg.is_liquid(self.world.get(p)) {
-                            break;
-                        }
-                    }
-                }
-            } else {
-                // (Under a raised deck only the first layer: lower ones are out of a builder's reach.)
-                let arch_depth = if rise(i) > 0 { 1 } else { 3 };
-                let depth_here = if rise(i) > 0 { 1 } else { (3 - to_support).max(0).min(arch_depth) };
-                for depth in 1..=depth_here {
-                    for across in -2..=2 {
-                        let p = at(c, across, deck - depth);
-                        // Arches stop at the water.
-                        if !self.reg.is_liquid(self.world.get(p)) {
-                            put(p, paving);
-                        }
-                    }
-                }
-            }
-        }
-        // A bank lower than the deck gets a ramp of steps up to it (built solid from the ground).
-        let along = if side == IVec2::Y { IVec2::new(d.x.signum(), 0) } else { IVec2::new(0, d.y.signum()) };
-        if n > 0 && along != IVec2::ZERO {
-            for (end, out_dir) in [(cols[0], -along), (cols[n as usize - 1], along)] {
-                for k in 1..=24 {
-                    let c = end + out_dir * k;
-                    let Some(ground) = self.nav.surface_at(c).map(|s| s.y) else { break };
-                    let step = deck - k; // top block of this step
-                    if step < ground {
-                        break;
-                    }
-                    for y in ground..=step {
-                        for across in -1..=1 {
-                            put(at(c, across, y), paving);
-                        }
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    /// A tunnel along the line, deep enough under any water that it never floods: a passage three
-    /// wide and three high, at least [`TUNNEL_ROOF`] solid blocks below the lowest bed it passes
-    /// under, with steps down from the ground at each end (inside the drag). Returns the blocks to
-    /// dig, top first, or why it can't be dug.
-    pub fn tunnel_targets(&self, from: IVec2, to: IVec2) -> Result<Vec<IVec3>, &'static str> {
-        let cols: Vec<IVec2> = line(from, to).into_iter().take(MAX_AREA as usize).collect();
-        let n = cols.len() as i32;
-        if n < 2 {
-            return Err("Drag from one shore to the other");
-        }
-        let d = to - from;
-        let side = if d.x.abs() >= d.y.abs() { IVec2::Y } else { IVec2::X };
-        // Top solid block under each spot (beneath any water), across the tunnel's width.
-        let top_solid = |c: IVec2| -> Option<i32> {
-            let start = self.nav.surface_at(c)?.y.max(crate::world::WATER_LEVEL + 1);
-            (start - 60..=start).rev().find(|&y| self.reg.is_solid(self.world.get(IVec3::new(c.x, y, c.y))))
-        };
-        let mut lowest = i32::MAX;
-        for &c in &cols {
-            for across in -1..=1 {
-                lowest = lowest.min(top_solid(c + side * across).ok_or("The tunnel leaves the map")?);
-            }
-        }
-        // The passage's floor: three high, with the roof between it and the lowest bed.
-        let floor = lowest - TUNNEL_ROOF - 3 + 1;
-        let (Some(s0), Some(s1)) = (self.nav.surface_at(from), self.nav.surface_at(to)) else { return Err("Start and end on dry land") };
-        if self.nav.is_water(from) || self.nav.is_water(to) {
-            return Err("Start and end on dry land");
-        }
-        // Feet height at each column: steps down from each end, the floor in between.
-        let feet = |i: i32| floor.max(s0.y - i).max(s1.y - (n - 1 - i));
-        if (0..n).all(|i| feet(i) > floor) {
-            return Err("Too short to get under the water: drag further onto land at each end");
-        }
-        // Wherever there's water overhead the passage is all the way down (the steps at the
-        // ends are under dry land), so the full roof is between it and the river.
-        if cols.iter().enumerate().any(|(i, &c)| feet(i as i32) > floor && (-1..=1).any(|a| self.nav.is_water(c + side * a))) {
-            return Err("The tunnel must go fully under the water: start and end further inland");
-        }
-        let mut out = Vec::new();
-        let mut cells = std::collections::BTreeSet::new();
-        for (i, &c) in cols.iter().enumerate() {
-            let f = feet(i as i32);
-            for across in -1..=1 {
-                let q = c + side * across;
-                for y in (f..f + 3).rev() {
-                    let p = IVec3::new(q.x, y, q.y);
-                    let b = self.world.get(p);
-                    if self.reg.is_liquid(b) {
-                        return Err("The steps would reach water: drag further onto land at each end");
-                    }
-                    if self.reg.is_solid(b) {
-                        if self.reg.get(b).hardness == 0 || self.blocks.is_player_built(b) {
-                            return Err("Something built is in the way");
-                        }
-                        if !self.jobs.reserved.contains(&p) && cells.insert((p.x, p.y, p.z)) {
-                            out.push(p);
-                        }
-                    }
-                }
-            }
-        }
-        // Nothing dug may open onto water (sideways or from above).
-        for &p in &out {
-            for dir in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z, IVec3::Y] {
-                let q = p + dir;
-                if self.reg.is_liquid(self.world.get(q)) {
-                    return Err("The tunnel would flood here: drag further onto land at each end");
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    /// Empty cells a wall along the line would fill.
-    pub fn wall_targets(&self, from: IVec2, to: IVec2, height: i32) -> Vec<IVec3> {
-        self.shaped_targets(from, to, height, crate::materials::Shape::Solid)
-    }
-
-    /// Empty cells a run of `shape` along the line would fill.
-    pub fn shaped_targets(&self, from: IVec2, to: IVec2, height: i32, shape: crate::materials::Shape) -> Vec<IVec3> {
-        let mut out = Vec::new();
-        let height = height.clamp(1, 8);
-        for (i, c) in line(from, to).into_iter().take(MAX_AREA as usize).enumerate() {
-            let Some(surface) = self.nav.surface_at(c) else { continue };
-            if self.near_keep(c) || self.nav.is_water(c) {
-                continue;
-            }
-            for k in 0..height {
-                let p = surface + IVec3::Y * k;
-                if shape.fills(i as i32, k, height) && self.world.get(p).is_air() && !self.jobs.reserved.contains(&p) {
-                    out.push(p);
-                }
-            }
-        }
-        out
-    }
-
-    /// A doorway along the line: two door blocks with a wall block on top, matching wall height.
-    /// Columns a doorway covers: a single click makes it two wide, along the wall it sits in
-    /// (the direction where the neighbouring columns are taller); a drag covers the line.
-    pub fn door_columns(&self, from: IVec2, to: IVec2) -> Vec<IVec2> {
-        if from != to {
-            return line(from, to).into_iter().take(MAX_AREA as usize).collect();
-        }
-        door_pair(self.nav, from, None).to_vec()
-    }
-
-    pub fn door_targets(&self, from: IVec2, to: IVec2) -> Vec<(IVec3, BlockId)> {
-        let mut out = Vec::new();
-        for c in self.door_columns(from, to) {
-            let Some(surface) = self.nav.surface_at(c) else { continue };
-            if self.near_keep(c) || self.nav.is_water(c) {
-                continue;
-            }
-            for (k, b) in [(0, self.blocks.door), (1, self.blocks.door), (2, self.blocks.wall)] {
-                let p = surface + IVec3::Y * k;
-                if self.world.get(p).is_air() && !self.jobs.reserved.contains(&p) {
-                    out.push((p, b));
-                }
-            }
-        }
-        out
-    }
-
-    /// A staircase climbing one block per column along the line, from the ground at `from` up to
-    /// the top of whatever is at `to` (typically a wall), so units can walk up onto it.
-    pub fn stair_targets(&self, from: IVec2, to: IVec2) -> Vec<IVec3> {
-        let mut out = Vec::new();
-        let (Some(start), Some(end)) = (self.nav.surface_at(from), self.nav.surface_at(to)) else { return out };
-        // Count blueprinted blocks at the target too, so stairs can be planned with a wall that
-        // isn't built yet.
-        let planned = (self.jobs.board.iter())
-            .filter_map(|(_, j)| match j.data {
-                WorkJob::Build(p, _) if p.x == to.x && p.z == to.y => Some(p.y + 1),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(i32::MIN);
-        let top = end.y.max(planned).max(start.y + 1);
-        for (i, c) in line(from, to).into_iter().take(MAX_AREA as usize).enumerate() {
-            let Some(surface) = self.nav.surface_at(c) else { continue };
-            if self.near_keep(c) || self.nav.is_water(c) {
-                continue;
-            }
-            let want = (start.y + i as i32 + 1).min(top);
-            for y in surface.y..want {
-                let p = IVec3::new(c.x, y, c.y);
-                if self.world.get(p).is_air() && !self.jobs.reserved.contains(&p) {
-                    out.push(p);
-                }
-            }
-        }
-        out
-    }
-
-    /// Player-built blocks (walls, buildings, turret mounts) in the rectangle, top first.
-    pub fn deconstruct_targets(&self, min: IVec2, max: IVec2) -> Vec<IVec3> {
-        let (lo, hi) = clamp_rect(min, max);
-        let built = |b: BlockId| self.blocks.is_player_built(b);
-        let mut out = Vec::new();
-        for z in lo.y..=hi.y {
-            for x in lo.x..=hi.x {
-                // (Never a keep: its walls are built blocks too.)
-                if self.in_keep(IVec2::new(x, z)) {
-                    continue;
-                }
-                let Some(top) = self.nav.surface_at(IVec2::new(x, z)) else { continue };
-                // Built blocks sit on the terrain, so they're within a few blocks of the top.
-                for y in (top.y - 12..top.y).rev() {
-                    let p = IVec3::new(x, y, z);
-                    if built(self.world.get(p)) && !self.jobs.reserved.contains(&p) {
-                        out.push(p);
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    /// Jobs (designations and blueprints) in the rectangle.
-    pub fn jobs_in(&self, min: IVec2, max: IVec2) -> usize {
-        let (lo, hi) = clamp_rect(min, max);
-        (self.jobs.board.iter())
-            .filter(|(_, j)| {
-                let k = job_key(&j.data, self.forest);
-                in_rect(IVec2::new(k.x, k.z), lo, hi)
-            })
-            .count()
-    }
-}
-
-/// Plan with a read-only [`Planner`] (which sees the whole job board), then post the jobs it
-/// returned as a new order called `label`. `before` may drop jobs first (e.g. blueprints being
-/// replaced).
-/// Plan jobs and post them as a new order labelled `label`; its id, if there were any jobs.
-fn plan_and_post(world: &mut World, player: PlayerId, label: &str, before: impl FnOnce(&mut JobBoard<WorkJob>), plan: impl FnOnce(&Planner) -> Vec<WorkJob>) -> Option<u32> {
-    let group = world.resource_scope(|world, mut all_jobs: Mut<PerPlayer<Jobs>>| {
-        let jobs = &mut all_jobs[player];
-        before(&mut jobs.board);
-        let forest = world.resource::<Forest>();
-        let new_jobs = plan(&Planner {
-            world: world.resource::<VoxelWorld>(),
-            reg: world.resource::<BlockRegistry>(),
-            blocks: world.resource::<Blocks>(),
-            nav: world.resource::<Navigation>(),
-            forest,
-            keep: &world.resource::<PerPlayer<Keep>>()[player],
-            keeps: &world.resource::<PerPlayer<Keep>>().0,
-            jobs,
-            docks: &[],
-        });
-        let n = new_jobs.len() as u32;
-        let group = (n > 0).then(|| world.resource::<PerPlayer<Orders>>()[player].peek_next());
-        for j in new_jobs {
-            let site = job_key(&j, forest).as_vec3() + Vec3::splat(0.5);
-            jobs.board.post_in(group.unwrap_or(0), j, site);
-        }
-        jobs.rebuild_reserved(forest);
-        group.map(|_| n)
-    });
-    group.map(|n| world.resource_mut::<PerPlayer<Orders>>()[player].create(label, n))
-}
-
-/// Command handler: remove every job of an order.
-pub fn cancel_group(world: &mut World, player: PlayerId, group: u32) {
-    world.resource_scope(|world, mut all_jobs: Mut<PerPlayer<Jobs>>| {
-        let jobs = &mut all_jobs[player];
-        jobs.board.retain_jobs(|j| j.group != group);
-        jobs.rebuild_reserved(world.resource::<Forest>());
-    });
-}
-
-/// Command handler: level the rectangle to standing height `height`: dig what's above, fill
-/// what's below with earth (earth is free: workers bring it from nowhere in particular).
-pub fn level_area(world: &mut World, player: PlayerId, min: IVec2, max: IVec2, height: i32) {
-    plan_and_post(world, player, "Level ground", |_| {}, |p| {
-        let (dig, fill) = p.level_plan(min, max, height);
-        let earth = p.blocks.dirt;
-        dig.into_iter().map(WorkJob::Dig).chain(fill.into_iter().map(|c| WorkJob::Construct(c, earth))).collect()
-    });
-}
-
-/// The columns round the edge of the rectangle `lo..=hi`, in order clockwise from `lo` (each
-/// next to the one before). A single row or column is just its cells in order.
-fn rim_cells(lo: IVec2, hi: IVec2) -> Vec<IVec2> {
-    if lo.x == hi.x || lo.y == hi.y {
-        let mut v = Vec::new();
-        for z in lo.y..=hi.y {
-            for x in lo.x..=hi.x {
-                v.push(IVec2::new(x, z));
-            }
-        }
-        return v;
-    }
-    let mut v = Vec::new();
-    for x in lo.x..=hi.x {
-        v.push(IVec2::new(x, lo.y));
-    }
-    for z in lo.y + 1..=hi.y {
-        v.push(IVec2::new(hi.x, z));
-    }
-    for x in (lo.x..hi.x).rev() {
-        v.push(IVec2::new(x, hi.y));
-    }
-    for z in (lo.y + 1..hi.y).rev() {
-        v.push(IVec2::new(lo.x, z));
-    }
-    v
-}
-
-/// Command handler: excavate the rectangle down to `floor` (with an access ramp).
-pub fn dig_area(world: &mut World, player: PlayerId, min: IVec2, max: IVec2, floor: i32) {
-    // (A pit too deep for steps to its floor is refused: see `DigPlan::steps_ok`.)
-    plan_and_post(world, player, "Dig", |_| {}, |p| {
-        let plan = p.dig_plan(min, max, floor);
-        if plan.steps_ok { plan.blocks.into_iter().map(WorkJob::Dig).collect() } else { Vec::new() }
-    });
-}
-
-pub fn designate(world: &mut World, player: PlayerId, kind: DesignationKind, min: IVec2, max: IVec2) {
-    let (lo, hi) = clamp_rect(min, max);
-    match kind {
-        DesignationKind::Chop => {
-            plan_and_post(world, player, "Chop trees", |_| {}, |p| p.chop_targets(min, max).into_iter().map(WorkJob::Chop).collect());
-        }
-        DesignationKind::Deconstruct => {
-            // The player's buildings in the area: blueprints cancelled (what was paid for and
-            // not built comes back), finished ones taken down. Never a keep (it isn't one).
-            let mut q = world.query::<(&crate::buildings::Building, &NetId, &crate::players::Owner)>();
-            let ours: Vec<NetId> = q
-                .iter(world)
-                .filter(|(b, _, o)| o.0 == player && {
-                    let (a, z) = b.footprint();
-                    a.x <= hi.x && z.x >= lo.x && a.y <= hi.y && z.y >= lo.y
-                })
-                .map(|(_, id, _)| *id)
-                .collect();
-            for id in ours {
-                crate::buildings::destroy(world, id);
-            }
-            plan_and_post(
-                world,
-                player,
-                "Deconstruct",
-                // Unbuilt blocks of other orders (walls, stairs) in the area are simply dropped.
-                |board| board.retain(|j| !matches!(j, WorkJob::Build(b, _) | WorkJob::Construct(b, _) if in_rect(IVec2::new(b.x, b.z), lo, hi))),
-                |p| p.deconstruct_targets(min, max).into_iter().map(WorkJob::Dig).collect(),
-            );
-        }
-    }
-}
-pub fn cancel(world: &mut World, player: PlayerId, min: IVec2, max: IVec2) {
-    let (lo, hi) = clamp_rect(min, max);
-    world.resource_scope(|world, mut all_jobs: Mut<PerPlayer<Jobs>>| {
-        let jobs = &mut all_jobs[player];
-        let forest = world.resource::<Forest>();
-        jobs.board.retain(|j| {
-            let k = job_key(j, forest);
-            !in_rect(IVec2::new(k.x, k.z), lo, hi)
-        });
-        jobs.rebuild_reserved(forest);
-    });
-}
-
-pub fn build_stairs(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
-    let wall = world.resource::<Blocks>().wall;
-    plan_and_post(world, player, "Stairs", |_| {}, |p| p.stair_targets(from, to).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
-}
-
-/// Post dig jobs for specific blocks (e.g. taking a building down).
-pub fn dig_blocks(world: &mut World, player: PlayerId, label: &str, cells: Vec<IVec3>) {
-    plan_and_post(world, player, label, |_| {}, |p| cells.into_iter().filter(|c| !p.jobs.is_reserved(*c)).map(WorkJob::Dig).collect());
-}
-
-/// Drop any build/construct/dig jobs on these cells.
-pub fn cancel_blocks(world: &mut World, player: PlayerId, cells: &[IVec3]) {
-    let set: std::collections::BTreeSet<(i32, i32, i32)> = cells.iter().map(|p| (p.x, p.y, p.z)).collect();
-    plan_and_post(
-        world,
-        player,
-        "",
-        |board| {
-            board.retain(|j| match *j {
-                WorkJob::Build(p, _) | WorkJob::Construct(p, _) | WorkJob::Dig(p) => !set.contains(&(p.x, p.y, p.z)),
-                _ => true,
-            })
-        },
-        |_| Vec::new(),
-    );
-}
-
-pub fn build_bridge(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
-    plan_and_post(world, player, "Bridge", |_| {}, |p| bridge_jobs(p.bridge_targets(from, to)));
-}
-
-/// A bridge's jobs: three blocks in ten come free (placed without fetching stone), so a bridge
-/// costs 30% less than a wall of its size.
-pub fn bridge_jobs(targets: Vec<(IVec3, BlockId)>) -> Vec<WorkJob> {
-    targets.into_iter().enumerate().map(|(i, (t, b))| if matches!(i % 10, 1 | 4 | 7) { WorkJob::Construct(t, b) } else { WorkJob::Build(t, b) }).collect()
-}
-
-/// Stone a bridge of `blocks` blocks costs (see [`bridge_jobs`]).
-pub fn bridge_cost(blocks: usize) -> u32 {
-    (0..blocks).filter(|i| !matches!(i % 10, 1 | 4 | 7)).count() as u32 * wall_cost().1
-}
-
-pub fn build_tunnel(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
-    let order = plan_and_post(world, player, "Tunnel", |_| {}, |p| p.tunnel_targets(from, to).unwrap_or_default().into_iter().map(WorkJob::Dig).collect());
-    // A tunnel is dug from each end inward, not layer by layer across it all: the far end can
-    // only be reached through it.
-    if let Some(id) = order
-        && let Some(o) = world.resource_mut::<PerPlayer<Orders>>()[player].list.iter_mut().find(|o| o.id == id)
-    {
-        o.free_layers = true;
-    }
-}
-
-/// Command handler: a wooden ladder in cell `at`, fixed to the block lying `toward`, from the
-/// floor up that face (`ladders::plan`). Built from the bottom up, each rung by a worker
-/// standing on the ones below.
-pub fn build_ladder(world: &mut World, player: PlayerId, at: IVec3, toward: IVec2) {
-    plan_and_post(world, player, "Ladder", |_| {}, |p| {
-        let block = crate::ladders::block_for(p.blocks, toward);
-        crate::ladders::plan_for(p.nav, p.keep, p.keeps, p.world, p.reg, at, toward).map(|cells| cells.into_iter().map(|c| WorkJob::Build(c, block)).collect()).unwrap_or_default()
-    });
-}
-
-pub fn build_door(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
-    plan_and_post(world, player, "Doorway", |_| {}, |p| p.door_targets(from, to).into_iter().map(|(t, b)| WorkJob::Build(t, b)).collect());
-}
-
-pub fn build_wall(world: &mut World, player: PlayerId, from: IVec2, to: IVec2, height: i32, material: crate::materials::Material) {
-    let wall = material.block(world.resource::<Blocks>());
-    let label = match (height, material) {
-        (1, _) => "Blocks",
-        (_, crate::materials::Material::StoneWall) => "Wall",
-        (_, m) => m.name(),
-    };
-    plan_and_post(world, player, label, |_| {}, |p| p.wall_targets(from, to, height).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
-}
-
-pub fn build_shaped(world: &mut World, player: PlayerId, from: IVec2, to: IVec2, height: i32, material: crate::materials::Material, shape: crate::materials::Shape) {
-    let block = material.block(world.resource::<Blocks>());
-    plan_and_post(world, player, shape.name(), |_| {}, |p| p.shaped_targets(from, to, height, shape).into_iter().map(|t| WorkJob::Build(t, block)).collect());
-}
 
 /// Path search budget for a move order (nodes). A march further than this finds goes in legs (see
 /// `military::Soldier::march`), so no single tick has to search the whole map on every client.
@@ -1138,11 +350,11 @@ pub fn order_move(world: &mut World, player: PlayerId, units: &[NetId], to: IVec
             // the searches at once (see `Navigation::find_paths`).
             let leader = ordered.first().map(|o| o.2);
             let searches: Vec<usize> = (0..ordered.len()).filter(|&k| k == 0 || leader.is_some_and(|l| l.distance(ordered[k].2) > SHARE_RADIUS)).collect();
-            let requests: Vec<crate::nav::PathRequest> = searches
+            let requests: Vec<crate::navigation::PathRequest> = searches
                 .iter()
                 .map(|&k| {
                     let (_, _, pos, target, soldier) = ordered[k];
-                    crate::nav::PathRequest { from: pos, goal: Goal::Near { column: target, radius: 1, level }, budget: if soldier { MOVE_SEARCH } else { MAX_EXPANDED_MOVE } }
+                    crate::navigation::PathRequest { from: pos, goal: Goal::Near { column: target, radius: 1, level }, budget: if soldier { MOVE_SEARCH } else { MAX_EXPANDED_MOVE } }
                 })
                 .collect();
             let mut found_paths: std::collections::BTreeMap<usize, Option<Vec<Vec3>>> = searches.into_iter().zip(nav.find_paths(&requests)).collect();
@@ -1184,7 +396,7 @@ pub fn order_move(world: &mut World, player: PlayerId, units: &[NetId], to: IVec
 
 /// Command handler: train a worker at the keep once its food is there.
 pub fn train(world: &mut World, player: PlayerId) {
-    if !crate::population::of(world, player).has_room() {
+    if !crate::players::population::of(world, player).has_room() {
         log::info!("No room for another worker: build houses");
         return;
     }
@@ -1195,7 +407,7 @@ pub fn train(world: &mut World, player: PlayerId) {
 /// Command handler: train a worker at the town center with this id.
 pub fn train_at(world: &mut World, player: PlayerId, center: NetId) {
     let Some((site, radius)) = crate::buildings::town_center_site(world, center) else { return };
-    if !crate::population::of(world, player).has_room() {
+    if !crate::players::population::of(world, player).has_room() {
         return;
     }
     crate::storage::request(world, player, &train_cost(), site, radius, crate::storage::DemandAction::TrainAt(center.0));
@@ -1218,31 +430,6 @@ pub fn spawn_trained(world: &mut World, player: PlayerId) {
     world.resource_mut::<PerPlayer<GameStats>>()[player].workers_trained += 1;
 }
 
-/// Grid line between two columns (Bresenham).
-pub fn line(a: IVec2, b: IVec2) -> Vec<IVec2> {
-    let mut out = Vec::new();
-    let d = (b - a).abs();
-    let s = (b - a).signum();
-    let mut err = d.x - d.y;
-    let mut p = a;
-    loop {
-        out.push(p);
-        if p == b {
-            break;
-        }
-        let e2 = 2 * err;
-        if e2 > -d.y {
-            err -= d.y;
-            p.x += s.x;
-        }
-        if e2 < d.x {
-            err += d.x;
-            p.y += s.y;
-        }
-    }
-    out
-}
-
 // ---------------------------------------------------------------------------------------------
 // Simulation
 // ---------------------------------------------------------------------------------------------
@@ -1262,9 +449,9 @@ pub struct WorkerContext<'w, 's> {
     /// Town centers: recalled workers shelter in the nearest one (or the keep).
     centers: CenterQuery<'w, 's>,
     /// The flow fields carriers follow home.
-    carry: Res<'w, crate::nav::CarryFields>,
+    carry: Res<'w, crate::navigation::CarryFields>,
     /// Buildings being taken down: their blocks yield nothing when dug.
-    demolish: Query<'w, 's, (&'static crate::buildings::Demolishing, &'static Building)>,
+    demolish: Query<'w, 's, (&'static crate::world_edits::Demolishing, &'static Building)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1373,11 +560,11 @@ pub(crate) fn worker_ai(
     let dig_tops = &cache.as_ref().expect("just filled").1;
     // On a big board, job searches (a scan of every job, then a path) are rationed per tick.
     // (Every few ticks, a few for each path thread: they're searched side by side.)
-    let mut searches_left = SEARCHES_PER_TICK * SEARCH_EVERY_TICKS as u32 * crate::nav::path_threads() as u32;
+    let mut searches_left = SEARCHES_PER_TICK * SEARCH_EVERY_TICKS as u32 * crate::navigation::path_threads() as u32;
     let keep_goal = Goal::Near { column: orders.keep_column, radius: orders.keep_radius, level: None };
     // Path searches for jobs taken and deliveries started this tick, done together after the
     // workers' turns (see `Navigation::find_paths`): who, the search, what it's for.
-    let mut searches: Vec<(NetId, crate::nav::PathRequest, Then)> = Vec::new();
+    let mut searches: Vec<(NetId, crate::navigation::PathRequest, Then)> = Vec::new();
     // Shelter: the keep, or the nearest town center if that's closer.
     let shelter_goal = |at: Vec3| {
         let k = orders.keep_column.as_vec2();
@@ -1435,7 +622,7 @@ pub(crate) fn worker_ai(
         // --- Move along the current path. -------------------------------------------------
         let here = body.position;
         let mut wish = Vec2::ZERO;
-        let laddered = crate::ladders::on_ladder(&world, &reg, &body);
+        let laddered = crate::navigation::ladders::on_ladder(&world, &reg, &body);
         let afloat = crate::water::swimming(&world, &reg, &body);
         // Right over a waypoint but well above it (on the ground over a tunnel): not there, and
         // going nowhere: counts as stuck, so it plans again from where it really is.
@@ -1443,7 +630,7 @@ pub(crate) fn worker_ai(
         while let Some(&wp) = w.path.first() {
             let d = Vec2::new(wp.x - here.x, wp.z - here.z);
             if d.length() < 0.3 || (w.path.len() > 1 && d.length() < 0.6) {
-                if crate::ladders::reached(laddered, afloat || reg.is_liquid(world.get(wp.floor().as_ivec3())) || nav.graph.node_at(vs_core::glam::IVec2::new(wp.x.floor() as i32, wp.z.floor() as i32), wp.y.round() as i32).is_none(), here, wp) {
+                if crate::navigation::ladders::reached(laddered, afloat || reg.is_liquid(world.get(wp.floor().as_ivec3())) || nav.graph.node_at(vs_core::glam::IVec2::new(wp.x.floor() as i32, wp.z.floor() as i32), wp.y.round() as i32).is_none(), here, wp) {
                     w.path.remove(0);
                     continue;
                 }
@@ -1472,27 +659,12 @@ pub(crate) fn worker_ai(
                 wish = push.normalize() * SPEED * 0.35;
             }
         }
-        // In deep water: swim slowly, floating up to the surface.
-        let swimming = crate::water::swimming(&world, &reg, &body);
-        if swimming {
-            wish *= crate::water::SWIM_SPEED;
-        }
-        body.velocity.x = wish.x;
-        body.velocity.z = wish.y;
-        body.velocity += physics.gravity * dt;
-        if swimming {
-            crate::water::float(&mut body, dt);
-        }
-        let climbing = crate::ladders::climb(&world, &reg, &mut body, w.path.first().copied());
         let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
-        let res = {
+        let step = {
             let _p = vs_core::profile::scope("workers: physics");
-            move_and_slide(&mut body, dt, &geo, &mut scratch)
+            crate::physics::walk(&mut body, &mut wish, w.path.first().copied(), &GAIT, &geo, physics.gravity, dt, &mut scratch)
         };
-        if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO && !climbing {
-            // (Out of the water a worker hauls itself up a bank two blocks high.)
-            body.velocity.y = if swimming { CLIMB_OUT_SPEED } else { JUMP_SPEED };
-        }
+        let climbing = step.climbing;
         let moved = Vec2::new(body.position.x - here.x, body.position.z - here.z).length();
         // (Climbing counts as getting somewhere.)
         w.stuck = if hovering || (wish != Vec2::ZERO && moved < SPEED * dt * 0.25 && !climbing) { w.stuck + dt } else { 0.0 };
@@ -1613,7 +785,7 @@ pub(crate) fn worker_ai(
                     continue;
                 }
                 // Nothing to do while on a ladder: get off it (onto the ground or a ledge nearby).
-                if carrying.is_none() && w.idle_ticks > (3.0 * crate::FIXED_HZ) as u32 && crate::ladders::on_ladder(&world, &reg, &body) && !body.grounded {
+                if carrying.is_none() && w.idle_ticks > (3.0 * crate::FIXED_HZ) as u32 && crate::navigation::ladders::on_ladder(&world, &reg, &body) && !body.grounded {
                     let off = nav.find_path(pos, Goal::Near { column: IVec2::new(feet.x, feet.z), radius: 3, level: None });
                     if let Some(path) = off {
                         start(w, Task::Move, path);
@@ -1725,7 +897,7 @@ pub(crate) fn worker_ai(
                     // theirs meanwhile, and given back if there turns out to be no way there.)
                     match task_goal(task, carrying, jobs, &forest, &stores, &sites, &blocks, player, pos) {
                         Some(goal) => {
-                            searches.push((*net_id, crate::nav::PathRequest::new(pos, goal), Then::Claim(id)));
+                            searches.push((*net_id, crate::navigation::PathRequest::new(pos, goal), Then::Claim(id)));
                             let path = Vec::new();
                             jobs.board.claim(id, agent);
                             let group = jobs.board.get(id).map_or(0, |j| j.group);
@@ -1764,7 +936,7 @@ pub(crate) fn worker_ai(
                     if path.is_none()
                         && let Some(goal) = task_goal(Task::Deliver, carrying, jobs, &forest, &stores, &sites, &blocks, player, pos)
                     {
-                        searches.push((*net_id, crate::nav::PathRequest::new(pos, goal), Then::Deliver));
+                        searches.push((*net_id, crate::navigation::PathRequest::new(pos, goal), Then::Deliver));
                     }
                     start(w, Task::Deliver, path.unwrap_or_default());
                 }
@@ -1846,20 +1018,12 @@ pub(crate) fn worker_ai(
                     }
                     match data {
                         WorkJob::Dig(p) => {
-                            let b = world.get(p);
-                            if reg.get(b).solid && reg.get(b).hardness > 0 {
-                                world.set(p, BlockId::AIR);
-                                // (A building being taken down pays its refund itself; of other built
-                                // blocks taken down, three in four give their material back.)
-                                let belongs_to_demolish = ctx.demolish.iter().any(|(_, bldg)| bldg.blocks.iter().any(|(q, _)| *q == p));
-                                if !belongs_to_demolish
-                                    && !(blocks.is_player_built(b) && salvage_lost(p))
-                                    && let Some((r, n)) = blocks.dig_yield(b)
-                                {
-                                    let have = w.carrying.map_or(0, |c| c.1);
-                                    w.carrying = Some((r, have + n));
-                                    stock.record_gathered(r, n);
-                                }
+                            // (A building being taken down pays its refund itself.)
+                            let demolished = || ctx.demolish.iter().any(|(_, bldg)| bldg.blocks.iter().any(|(q, _)| *q == p));
+                            if let Some((r, n)) = world_edits::dig(&mut world, &reg, &blocks, p, demolished) {
+                                let have = w.carrying.map_or(0, |c| c.1);
+                                w.carrying = Some((r, have + n));
+                                stock.record_gathered(r, n);
                             }
                             let group = jobs.board.get(id).map_or(0, |j| j.group);
                             if waiting.contains(&group) {
@@ -1871,16 +1035,16 @@ pub(crate) fn worker_ai(
                             w.task = Task::Idle;
                         }
                         WorkJob::Chop(i) => {
-                            let logs = forest.trees[i].fell(&mut world, |b| blocks.is_log(b), |b| blocks.is_leaves(b));
+                            let (r, n) = world_edits::chop(&mut world, &blocks, &forest.trees[i]);
                             jobs.board.complete(id);
                             jobs.reserved.remove(&forest.trees[i].base);
-                            w.carrying = Some((WOOD, logs * 2));
-                            stock.record_gathered(WOOD, logs * 2);
+                            w.carrying = Some((r, n));
+                            stock.record_gathered(r, n);
                             w.task = Task::Idle;
                         }
                         WorkJob::Build(p, block) => {
                             let cell = Aabb::new(p.as_vec3(), p.as_vec3() + Vec3::ONE);
-                            if !replaceable(&world, &reg, &blocks, p) {
+                            if !world_edits::replaceable(&world, &reg, &blocks, p) {
                                 jobs.board.complete(id);
                                 jobs.reserved.remove(&p);
                                 w.task = Task::Idle; // keeps the material; it gets delivered back
@@ -1894,16 +1058,8 @@ pub(crate) fn worker_ai(
                                     abandon(w, jobs, tick);
                                 }
                             } else {
-                                world.set(p, block);
+                                world_edits::place(&mut world, &reg, &blocks, p, block, |q| jobs.reserved.contains(&q));
                                 w.blocked = 0.0;
-                                // Stone set into a river sinks a foundation down to the bed.
-                                if blocks.stone_building().contains(&block) {
-                                    let mut q = p - IVec3::Y;
-                                    while q.y > p.y - 16 && reg.is_liquid(world.get(q)) && !jobs.reserved.contains(&q) {
-                                        world.set(q, block);
-                                        q -= IVec3::Y;
-                                    }
-                                }
                                 // (What's left of a load stays in hand for the next block.)
                                 let (r, n) = blocks.build_cost(block);
                                 let left = w.carrying.filter(|c| c.0 == r).map_or(0, |c| c.1.saturating_sub(n));
@@ -1929,7 +1085,7 @@ pub(crate) fn worker_ai(
                         }
                         WorkJob::Construct(p, block) => {
                             let cell = Aabb::new(p.as_vec3(), p.as_vec3() + Vec3::ONE);
-                            if !replaceable(&world, &reg, &blocks, p) {
+                            if !world_edits::replaceable(&world, &reg, &blocks, p) {
                                 jobs.board.complete(id);
                                 jobs.reserved.remove(&p);
                                 w.task = Task::Idle;
@@ -2104,7 +1260,7 @@ pub(crate) fn worker_ai(
     }
     // The batched path searches: paths to the jobs taken, or the jobs given back.
     if !searches.is_empty() {
-        let requests: Vec<crate::nav::PathRequest> = searches.iter().map(|s| s.1).collect();
+        let requests: Vec<crate::navigation::PathRequest> = searches.iter().map(|s| s.1).collect();
         let paths = {
             let _p = vs_core::profile::scope("workers: path batch");
             for (.., then) in &searches {
@@ -2173,7 +1329,7 @@ pub(crate) fn worker_ai(
 
 /// A carrier's way home along its field: to the nearest store that takes what it carries, if
 /// that store has room (else `None`: search for the nearest that has).
-fn carry_route(carry: &crate::nav::CarryFields, nav: &Navigation, stores: &StoreQuery, player: PlayerId, carrying: Option<(ResourceId, u32)>, from: Vec3) -> Option<Vec<Vec3>> {
+fn carry_route(carry: &crate::navigation::CarryFields, nav: &Navigation, stores: &StoreQuery, player: PlayerId, carrying: Option<(ResourceId, u32)>, from: Vec3) -> Option<Vec<Vec3>> {
     let (r, _) = carrying?;
     let path = carry.route(nav, player.0, r.0, from)?;
     let end = *path.last()?;
@@ -2417,14 +1573,6 @@ fn task_goal(
     }
 }
 
-/// Of built blocks taken down (walls, stairs: not a building, which refunds by its cost), one in
-/// four gives nothing back: three quarters of their worth returns, as for buildings destroyed.
-/// Which ones by a hash of the cell, the same on every machine.
-fn salvage_lost(p: IVec3) -> bool {
-    let h = (p.x as u32).wrapping_mul(73_856_093) ^ (p.y as u32).wrapping_mul(19_349_663) ^ (p.z as u32).wrapping_mul(83_492_791);
-    (h ^ (h >> 13)).wrapping_mul(0x5bd1_e995) >> 30 == 0
-}
-
 /// What a worker's batched path search was for (see `worker_ai`).
 #[derive(Debug, Clone, Copy)]
 enum Then {
@@ -2621,7 +1769,7 @@ fn validate_jobs(
                 !(d.solid && d.hardness > 0)
             }
             WorkJob::Chop(i) => !forest.trees[i].standing(&world, |b| blocks.is_log(b)),
-            WorkJob::Build(p, _) | WorkJob::Construct(p, _) => !replaceable(&world, &reg, &blocks, p),
+            WorkJob::Build(p, _) | WorkJob::Construct(p, _) => !world_edits::replaceable(&world, &reg, &blocks, p),
             WorkJob::Harvest(origin) => !farms.iter().any(|b| b.origin == origin && b.complete),
             WorkJob::Smith(origin) => !forges.iter().any(|(b, f)| b.origin == origin && b.complete && f.assigned > 0),
             WorkJob::Supply(d, ..) => !demands.iter().any(|id| *id == d),

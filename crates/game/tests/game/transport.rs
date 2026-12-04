@@ -7,7 +7,7 @@ use vs_core::{App, NetId, Position};
 use vs_game::buildings::BuildingKind;
 use vs_game::commands::PlayerCommand;
 use vs_game::keep::KeepBuilding;
-use vs_game::nav::Navigation;
+use vs_game::navigation::Navigation;
 use vs_game::resources::{STONE, WOOD};
 use vs_game::storage::{Demand, Store, add_to_keep};
 use vs_game::transport::{Boat, Cart, Leg};
@@ -100,7 +100,7 @@ fn boats_ferry_goods_between_docks() {
         let from = Vec3::new(from.x, nav.ground(from.x, from.z).unwrap_or(0) as f32, from.z);
         // (Dry ground all round it too, so builders have somewhere to stand.)
         let dry_around = (-1..=1).all(|dz| (-1..=1).all(|dx| !nav.is_water(c + IVec2::new(dx, dz))));
-        dry_around && nav.find_path(from, vs_game::nav::Goal::Near { column: c, radius: 0, level: None }).is_some()
+        dry_around && nav.find_path(from, vs_game::navigation::Goal::Near { column: c, radius: 0, level: None }).is_some()
     };
     let near = shore_spots(&app, IVec2::ZERO);
     let home_spots: Vec<IVec2> = near.iter().copied().filter(|c| reachable(&app, *c)).take(80).collect();
@@ -156,7 +156,7 @@ fn naval_turrets_float_near_a_dock() {
         let from = p0::<vs_game::keep::Keep>(&app.world).spawn_point(0.0);
         let from = Vec3::new(from.x, nav.ground(from.x, from.z).unwrap_or(0) as f32, from.z);
         let dry_around = (-1..=1).all(|dz| (-1..=1).all(|dx| !nav.is_water(c + IVec2::new(dx, dz))));
-        dry_around && nav.find_path(from, vs_game::nav::Goal::Near { column: c, radius: 0, level: None }).is_some()
+        dry_around && nav.find_path(from, vs_game::navigation::Goal::Near { column: c, radius: 0, level: None }).is_some()
     };
     let spots: Vec<IVec2> = shore_spots(&app, IVec2::ZERO).into_iter().filter(|c| reachable(&app, *c)).take(80).collect();
     let dock = place_somewhere(&mut app, BuildingKind::Dock, spots).expect("dock placed");
@@ -212,7 +212,7 @@ fn boats_run_routes_between_docks() {
         let from = p0::<vs_game::keep::Keep>(&app.world).spawn_point(0.0);
         let from = Vec3::new(from.x, nav.ground(from.x, from.z).unwrap_or(0) as f32, from.z);
         let dry_around = (-1..=1).all(|dz| (-1..=1).all(|dx| !nav.is_water(c + IVec2::new(dx, dz))));
-        dry_around && nav.find_path(from, vs_game::nav::Goal::Near { column: c, radius: 0, level: None }).is_some()
+        dry_around && nav.find_path(from, vs_game::navigation::Goal::Near { column: c, radius: 0, level: None }).is_some()
     };
     let near = shore_spots(&app, IVec2::ZERO);
     let spots: Vec<IVec2> = near.iter().copied().filter(|c| reachable(&app, *c)).take(80).collect();

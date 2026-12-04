@@ -69,7 +69,7 @@ pub struct Blocks {
     /// whatever solid block is beside it (only in games from before facing ladders).
     pub ladder: BlockId,
     /// Ladders fixed to the face of the block beside them, by which way that block is
-    /// ([`crate::ladders::FACINGS`]: +x, -x, +z, -z).
+    /// ([`crate::navigation::ladders::FACINGS`]: +x, -x, +z, -z).
     pub ladders: [BlockId; 4],
 }
 

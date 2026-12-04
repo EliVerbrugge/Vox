@@ -56,7 +56,7 @@ fn workers_gather_and_build() {
 
 #[test]
 fn digging_levels_an_area_and_leaves_a_ramp() {
-    use vs_game::nav::{Goal, Navigation};
+    use vs_game::navigation::{Goal, Navigation};
     let mut app = vs_game::build_app();
     run(&mut app, 0.5);
     let (lo, hi) = (IVec2::new(7, -3), IVec2::new(12, 3));
@@ -98,7 +98,7 @@ fn stairs_let_workers_walk_on_walls() {
     run(&mut app, 90.0);
     assert_eq!(p0::<vs_game::workers::Jobs>(&app.world).board.len(), 0, "wall and stairs finished");
 
-    let wall_top = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(6, 2)).unwrap().y;
+    let wall_top = app.world.resource::<vs_game::navigation::Navigation>().surface_at(IVec2::new(6, 2)).unwrap().y;
     let worker = {
         let mut q = app.world.query_filtered::<bevy_ecs::entity::Entity, With<vs_game::workers::Worker>>();
         q.iter(&app.world).next().unwrap()
@@ -150,7 +150,7 @@ fn diggers_do_not_queue_up_behind_the_last_block_of_a_layer() {
     }
     run(&mut app, 0.5);
     let (lo, hi) = (IVec2::new(7, -8), IVec2::new(18, 8));
-    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
+    let ground = app.world.resource::<vs_game::navigation::Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
     send(&mut app, PlayerCommand::DigArea { min: lo, max: hi, floor: ground - 4 });
     run(&mut app, 3.0);
     for _ in 0..40 {
@@ -179,7 +179,7 @@ fn shaped_runs_leave_the_gaps_that_make_pillars_arches_battlements_and_windows()
     }
     run(&mut app, 600.0);
     let wall = app.world.resource::<Blocks>().wall;
-    let nav = app.world.resource::<vs_game::nav::Navigation>();
+    let nav = app.world.resource::<vs_game::navigation::Navigation>();
     let world = app.world.resource::<VoxelWorld>();
     // Count a shape's blocks along its run (any height above the ground).
     let count = |z: i32| -> Vec<usize> {
@@ -211,7 +211,7 @@ fn a_deep_narrow_pit_gets_dug_to_the_bottom_by_a_crowd() {
     }
     run(&mut app, 0.5);
     let (lo, hi) = (IVec2::new(10, -2), IVec2::new(14, 2));
-    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(12, 0)).unwrap().y;
+    let ground = app.world.resource::<vs_game::navigation::Navigation>().surface_at(IVec2::new(12, 0)).unwrap().y;
     let floor = ground - 12;
     send(&mut app, PlayerCommand::DigArea { min: lo, max: hi, floor });
     run(&mut app, 0.2);
@@ -230,15 +230,15 @@ fn a_deep_narrow_pit_gets_dug_to_the_bottom_by_a_crowd() {
         last = now;
     }
     assert_eq!(digs(&app), 0, "dug to the bottom");
-    let nav = app.world.resource::<vs_game::nav::Navigation>();
+    let nav = app.world.resource::<vs_game::navigation::Navigation>();
     let deepest = (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z))).filter_map(|c| nav.surface_at(c)).map(|s| s.y).min().unwrap();
     assert!(deepest <= floor + 1, "the floor reached ({deepest}, wanted {floor})");
     let _ = nav;
     // Nobody is trapped down there: every worker can walk back to the keep.
     let bodies: Vec<vs_core::glam::Vec3> = app.world.query::<(&vs_game::workers::Worker, &vs_physics::CharacterBody)>().iter(&app.world).map(|(_, b)| b.position).collect();
-    let nav = app.world.resource::<vs_game::nav::Navigation>();
+    let nav = app.world.resource::<vs_game::navigation::Navigation>();
     for p in bodies {
-        let path = nav.find_path(p, vs_game::nav::Goal::Near { column: IVec2::new(keep.x as i32, keep.z as i32), radius: 6, level: None });
+        let path = nav.find_path(p, vs_game::navigation::Goal::Near { column: IVec2::new(keep.x as i32, keep.z as i32), radius: 6, level: None });
         assert!(path.is_some(), "a worker at {p} can't get out");
     }
 }
@@ -250,7 +250,7 @@ fn a_pit_too_deep_for_steps_is_refused() {
     use vs_game::commands::{CommandQueue, PlayerCommand};
     let mut app = vs_game::build_app();
     run(&mut app, 0.5);
-    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(12, 0)).unwrap().y;
+    let ground = app.world.resource::<vs_game::navigation::Navigation>().surface_at(IVec2::new(12, 0)).unwrap().y;
     let jobs = |app: &App| p0::<vs_game::workers::Jobs>(&app.world).board.iter().count();
     let before = jobs(&app);
     // 3x3: a rim of 8 columns, so at most 8 deep. 14 deep: refused.
@@ -277,7 +277,7 @@ fn find_idle_workers() {
             vs_game::bench::busy(app);
             vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::WOOD, 400);
             vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 400);
-            let g = |app: &App, c: IVec2| app.world.resource::<vs_game::nav::Navigation>().surface_at(c).map_or(20, |s| s.y);
+            let g = |app: &App, c: IVec2| app.world.resource::<vs_game::navigation::Navigation>().surface_at(c).map_or(20, |s| s.y);
             let (a, b) = (g(app, IVec2::new(30, 20)), g(app, IVec2::new(-30, -24)));
             for c in [
                 PlayerCommand::DigArea { min: IVec2::new(26, 16), max: IVec2::new(34, 24), floor: a - 6 },

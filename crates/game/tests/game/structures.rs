@@ -36,11 +36,11 @@ fn position_of(app: &mut App, id: NetId) -> Vec3 {
 fn a_town_center_trains_units_holds_goods_and_shelters_workers() {
     let mut app = rich_app(vs_game::keep::LOGISTICS_LEVEL, true);
     let me = vs_game::players::PlayerId(0);
-    let cap = vs_game::population::of(&mut app.world, me).cap;
+    let cap = vs_game::players::population::of(&mut app.world, me).cap;
     let center = place_somewhere(&mut app, BuildingKind::TownCenter, ring_spots(22, 40)).expect("town center placed");
     run(&mut app, 240.0);
     assert!(complete(&mut app, center), "town center built");
-    assert_eq!(vs_game::population::of(&mut app.world, me).cap, cap + 10, "room for 10 more");
+    assert_eq!(vs_game::players::population::of(&mut app.world, me).cap, cap + 10, "room for 10 more");
     app.world.resource_mut::<vs_game::controls::Controls>().selected_building = Some(center);
     run_with_frames(&mut app, 0.1);
     let labels: Vec<String> = app.world.resource::<vs_game::hud::HudState>().building.as_ref().expect("card").actions.iter().map(|b| b.label.clone()).collect();
@@ -155,14 +155,14 @@ fn a_shift_click_on_train_trains_five() {
     use vs_core::input::{Input, Key};
     let mut app = rich_app(0, false);
     let me = vs_game::players::PlayerId(0);
-    let before = vs_game::population::of(&mut app.world, me);
+    let before = vs_game::players::population::of(&mut app.world, me);
     // One press of "Train worker" with Shift held.
     run_with_frames(&mut app, 0.1);
     app.world.resource_mut::<Input>().press_key(Key::Shift);
     app.world.resource_mut::<Input>().tap_key(Key::Ui(vs_game::hud::UI_TRAIN_WORKER));
     run_with_frames(&mut app, 0.2);
     app.world.resource_mut::<Input>().release_key(Key::Shift);
-    let after = vs_game::population::of(&mut app.world, me);
+    let after = vs_game::players::population::of(&mut app.world, me);
     // Five, or as many as there's room for.
     let room = before.cap - before.units - before.queued;
     assert_eq!(after.units + after.queued, before.units + before.queued + room.min(5), "{before:?} → {after:?}");
@@ -208,7 +208,7 @@ fn workers_build_a_tall_ladder_climb_it_and_carry_goods_up_it() {
     add_to_keep(&mut app.world, WOOD, 30);
     add_to_keep(&mut app.world, STONE, 10);
     // A wall ten blocks high along x = 16, z -3..=3.
-    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(15, 0)).unwrap().y;
+    let ground = app.world.resource::<vs_game::navigation::Navigation>().surface_at(IVec2::new(15, 0)).unwrap().y;
     let stone = app.world.resource::<vs_game::world::Blocks>().stone;
     {
         let mut vw = app.world.resource_mut::<vs_voxel::VoxelWorld>();
@@ -225,7 +225,7 @@ fn workers_build_a_tall_ladder_climb_it_and_carry_goods_up_it() {
     }
     run(&mut app, 0.2);
     let top = IVec2::new(16, 0);
-    let wall_top = app.world.resource::<vs_game::nav::Navigation>().surface_at(top).unwrap().y;
+    let wall_top = app.world.resource::<vs_game::navigation::Navigation>().surface_at(top).unwrap().y;
     assert_eq!(wall_top, ground + 10);
     let worker = |app: &mut App| app.world.query_filtered::<&vs_core::NetId, bevy_ecs::query::With<vs_game::workers::Worker>>().iter(&app.world).copied().min().unwrap();
     let w = worker(&mut app);
@@ -241,9 +241,9 @@ fn workers_build_a_tall_ladder_climb_it_and_carry_goods_up_it() {
     // to the top from there).
     let (vw, reg) = (app.world.resource::<vs_voxel::VoxelWorld>(), app.world.resource::<vs_voxel::BlockRegistry>());
     let at = vs_core::glam::IVec3::new(15, ground + 5, 0);
-    assert_eq!(vs_game::ladders::plan(vw, reg, at, IVec2::X).map(|c| c.len()), Ok(10), "ground to top");
+    assert_eq!(vs_game::navigation::ladders::plan(vw, reg, at, IVec2::X).map(|c| c.len()), Ok(10), "ground to top");
     send(&mut app, PlayerCommand::BuildLadder { at, toward: IVec2::X });
-    let rungs = |app: &App| app.world.resource::<vs_game::ladders::Ladders>().0.len();
+    let rungs = |app: &App| app.world.resource::<vs_game::navigation::ladders::Ladders>().0.len();
     for _ in 0..150 {
         run(&mut app, 1.0);
         if rungs(&app) == 10 {
@@ -280,7 +280,7 @@ fn workers_build_a_tall_ladder_climb_it_and_carry_goods_up_it() {
 fn workers_bring_a_far_builder_its_goods() {
     use vs_core::glam::IVec3;
     let mut app = rich_app(vs_game::keep::LOGISTICS_LEVEL, false);
-    let nav = app.world.resource::<vs_game::nav::Navigation>();
+    let nav = app.world.resource::<vs_game::navigation::Navigation>();
     // A tower 14 high, 45 blocks out (on level ground cleared round it).
     let (tx, tz) = (45, 0);
     let ground = nav.surface_at(IVec2::new(tx - 1, tz)).unwrap().y;
@@ -300,7 +300,7 @@ fn workers_bring_a_far_builder_its_goods() {
     }
     run(&mut app, 0.5);
     send(&mut app, PlayerCommand::BuildLadder { at: IVec3::new(tx - 1, ground + 3, tz), toward: IVec2::X });
-    let rungs = |app: &App| app.world.resource::<vs_game::ladders::Ladders>().0.len();
+    let rungs = |app: &App| app.world.resource::<vs_game::navigation::ladders::Ladders>().0.len();
     let (mut brought, mut taken) = (false, false);
     for _ in 0..240 {
         run(&mut app, 1.0);
@@ -335,7 +335,7 @@ fn a_cancelled_farm_frees_its_spot() {
     // What was built of it is cleared away.
     run(&mut app, 60.0);
     let column = IVec2::new(at.x + 1, at.z + 1);
-    if let Err(why) = vs_game::workers::with_planner(&mut app.world, vs_game::players::PlayerId(0), |p| vs_game::buildings::plan(BuildingKind::Farm, column, p, &[]).map(|_| ())) {
+    if let Err(why) = vs_game::world_edits::with_planner(&mut app.world, vs_game::players::PlayerId(0), |p| vs_game::buildings::plan(BuildingKind::Farm, column, p, &[]).map(|_| ())) {
         panic!("can't place it again: {why}");
     }
     let again = place_somewhere(&mut app, BuildingKind::Farm, [column]);

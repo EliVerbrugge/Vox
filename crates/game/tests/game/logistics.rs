@@ -316,7 +316,7 @@ fn destroying_refunds_three_quarters() {
     let json = vs_game::save::to_json(&mut app.world);
     assert!(json.contains("demolishing"), "the take-down is saved");
     let mut back = vs_game::save::load_json(&json).expect("loads");
-    let mut q = back.world.query::<&vs_game::buildings::Demolishing>();
+    let mut q = back.world.query::<&vs_game::world_edits::Demolishing>();
     assert_eq!(q.iter(&back.world).count(), 1, "and loads");
     for _ in 0..240 {
         run(&mut app, 1.0);

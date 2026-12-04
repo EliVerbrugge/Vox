@@ -147,7 +147,7 @@ pub fn plan(world: &VoxelWorld, reg: &BlockRegistry, cell: IVec3, toward: IVec2)
 /// [`plan`], refused if workers from `keep` couldn't walk to its foot (e.g. it would stand on a
 /// ledge too high to step onto): they'd put up the rungs they can reach from the ground and no
 /// more, since the rest are put up standing on the ladder.
-pub fn plan_for(nav: &crate::nav::Navigation, keep: &crate::keep::Keep, keeps: &[crate::keep::Keep], world: &VoxelWorld, reg: &BlockRegistry, cell: IVec3, toward: IVec2) -> Result<Vec<IVec3>, &'static str> {
+pub fn plan_for(nav: &crate::navigation::Navigation, keep: &crate::keep::Keep, keeps: &[crate::keep::Keep], world: &VoxelWorld, reg: &BlockRegistry, cell: IVec3, toward: IVec2) -> Result<Vec<IVec3>, &'static str> {
     let cells = plan(world, reg, cell, toward)?;
     let foot = cells[0];
     // (Nothing gets built close round a keep: not up its walls either.)
@@ -160,7 +160,7 @@ pub fn plan_for(nav: &crate::nav::Navigation, keep: &crate::keep::Keep, keeps: &
     }
     let s = keep.spawn_point(0.0);
     let from = Vec3::new(s.x, nav.ground(s.x, s.z).unwrap_or(0) as f32, s.z);
-    let goal = crate::nav::Goal::Near { column: IVec2::new(foot.x, foot.z), radius: 1, level: Some(foot.y) };
+    let goal = crate::navigation::Goal::Near { column: IVec2::new(foot.x, foot.z), radius: 1, level: Some(foot.y) };
     if nav.find_path_within(from, goal, crate::workers::MOVE_SEARCH).is_none() {
         return Err("Workers can't get to the foot of it (a ledge too high to step onto?): put it where they can walk up to");
     }
@@ -168,7 +168,7 @@ pub fn plan_for(nav: &crate::nav::Navigation, keep: &crate::keep::Keep, keeps: &
 }
 
 fn nav_keeps_near(keeps: &[crate::keep::Keep], p: IVec3) -> bool {
-    keeps.iter().any(|k| k.distance_xz(p.as_vec3() + Vec3::splat(0.5)) < crate::workers::KEEP_CLEARANCE)
+    keeps.iter().any(|k| k.distance_xz(p.as_vec3() + Vec3::splat(0.5)) < crate::world_edits::KEEP_CLEARANCE)
 }
 
 /// For a click on the top of a block (the ground): the face to put a ladder on, beside the

@@ -14,7 +14,7 @@ use crate::controls::RtsCamera;
 use crate::enemy::Enemy;
 use crate::keep::Keep;
 use crate::military::Soldier;
-use crate::nav::Navigation;
+use crate::navigation::Navigation;
 use crate::workers::Worker;
 use crate::world::{Blocks, OreDeposits, WorldBounds};
 

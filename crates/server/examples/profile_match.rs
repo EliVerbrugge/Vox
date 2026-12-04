@@ -48,7 +48,7 @@ fn main() {
     let minutes: f64 = arg("--minutes").and_then(|s| s.parse().ok()).unwrap_or(4.0);
     let workers: usize = arg("--workers").and_then(|s| s.parse().ok()).unwrap_or(50);
     let threads = arg("--threads").and_then(|s| s.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, 8));
-    vs_game::nav::set_path_threads(threads);
+    vs_game::navigation::set_path_threads(threads);
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now);
     vs_core::profile::set_clock(|| START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0));
@@ -74,7 +74,7 @@ fn main() {
             vs_game::workers::spawn_worker(world, PlayerId(p), at);
         }
         let c = IVec2::new(k.x as i32, k.z as i32);
-        let ground = world.resource::<vs_game::nav::Navigation>().surface_at(c + IVec2::new(14, 0)).map_or(20, |s| s.y);
+        let ground = world.resource::<vs_game::navigation::Navigation>().surface_at(c + IVec2::new(14, 0)).map_or(20, |s| s.y);
         first.push((p, PlayerCommand::Designate { kind: DesignationKind::Chop, min: c - IVec2::splat(60), max: c + IVec2::splat(60) }));
         first.push((p, PlayerCommand::DigArea { min: c + IVec2::new(10, -6), max: c + IVec2::new(20, 6), floor: ground - 3 }));
         first.push((p, PlayerCommand::DigArea { min: c + IVec2::new(-24, -6), max: c + IVec2::new(-12, 6), floor: ground - 2 }));

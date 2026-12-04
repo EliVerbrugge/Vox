@@ -173,7 +173,7 @@ fn the_wilds_have_neutral_markets() {
 #[test]
 fn trade_carts_bring_gold_home_from_a_market() {
     use vs_game::markets::{NeutralMarkets, Trader, trip_gold};
-    use vs_game::nav::{Goal, Navigation};
+    use vs_game::navigation::{Goal, Navigation};
     use vs_game::resources::GOLD;
     let mut app = creative();
     add_to_keep(&mut app.world, WOOD, 120);

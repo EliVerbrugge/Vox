@@ -13,7 +13,7 @@ use vs_core::glam::{IVec2, IVec3, Vec2, Vec3};
 use vs_core::{Aabb, App, NetId, Plugin, Position, Time};
 use vs_economy::{Cost, ResourceId, Stock};
 use vs_jobs::JobId;
-use vs_physics::{CharacterBody, PhysicsConfig, move_and_slide};
+use vs_physics::{CharacterBody, PhysicsConfig};
 use vs_voxel::{BlockRegistry, VoxelWorld};
 use vs_voxel_adapters::VoxelGeometry;
 
@@ -21,7 +21,7 @@ use crate::SimSet;
 use crate::buildings::Building;
 use crate::keep::Keep;
 use crate::players::{Owner, PerPlayer, PlayerId};
-use crate::nav::{Goal, Navigation};
+use crate::navigation::{Goal, Navigation};
 use crate::resources::{ALL, WOOD};
 use crate::storage::{Demand, DemandAction, Store};
 use crate::workers::{Jobs, WorkJob};
@@ -274,14 +274,8 @@ fn cart_ai(
             wish = d.normalize() * CART_SPEED;
             break;
         }
-        body.velocity.x = wish.x;
-        body.velocity.z = wish.y;
-        body.velocity += physics.gravity * dt;
         let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
-        let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
-        if (res.blocked[0] || res.blocked[2]) && body.grounded && wish != Vec2::ZERO {
-            body.velocity.y = 8.5;
-        }
+        crate::physics::walk(&mut body, &mut wish, None, &crate::physics::Gait::CART, &geo, physics.gravity, dt, &mut scratch);
         let moved = Vec2::new(body.position.x - here.x, body.position.z - here.z).length();
         cart.stuck = if wish != Vec2::ZERO && moved < CART_SPEED * dt * 0.25 { cart.stuck + dt } else { 0.0 };
         position.0 = body.aabb().center();

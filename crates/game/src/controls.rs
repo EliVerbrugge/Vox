@@ -20,11 +20,12 @@ use crate::enemy::{WavePhase, Waves};
 use crate::keep::Keep;
 use crate::materials::Material;
 use crate::menu::Menu;
-use crate::nav::Navigation;
+use crate::navigation::Navigation;
 use crate::resources::{self, Stockpile};
 use crate::buildings::{self, Building, BuildingKind};
 use crate::turrets::TurretKind;
-use crate::workers::{Jobs, MAX_AREA, Planner, clamp_rect, line as grid_line, wall_cost};
+use crate::workers::{Jobs, wall_cost};
+use crate::world_edits::{MAX_AREA, Planner, clamp_rect, line as grid_line};
 use crate::world::{Blocks, Forest};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -584,7 +585,7 @@ fn make_order(
                 }
                 let (r, _) = wall_cost();
                 let cmd = PlayerCommand::BuildBridge { from: a, to: b };
-                (cmd, format!("Build bridge: {} for {} {}?", plural(n, "block", "blocks"), crate::workers::bridge_cost(n), resources::name(r).to_lowercase()), true)
+                (cmd, format!("Build bridge: {} for {} {}?", plural(n, "block", "blocks"), crate::world_edits::bridge_cost(n), resources::name(r).to_lowercase()), true)
             }
             Tool::Door => {
                 let n = planner.door_targets(a, b).len();
@@ -599,7 +600,7 @@ fn make_order(
             Tool::Ladder => {
                 let (at, toward) = hover.and_then(|h| ladder_face(h, planner.world, planner.reg)).unwrap_or((IVec3::new(b.x, start_y + 1, b.y), IVec2::ZERO));
                 let cmd = PlayerCommand::BuildLadder { at, toward };
-                match crate::ladders::plan_for(planner.nav, planner.keep, planner.keeps, planner.world, planner.reg, at, toward) {
+                match crate::navigation::ladders::plan_for(planner.nav, planner.keep, planner.keeps, planner.world, planner.reg, at, toward) {
                     Ok(cells) => {
                         let n = cells.len();
                         (cmd, format!("Build a ladder: {} for {n} wood?", plural(n, "rung", "rungs")), true)
@@ -688,7 +689,7 @@ fn dig_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
     if ramp {
         summary.push_str(" · with ramp");
     }
-    if n >= crate::workers::MAX_DIG_BLOCKS {
+    if n >= crate::world_edits::MAX_DIG_BLOCKS {
         summary.push_str(" (capped)");
     }
     let preview: Vec<IVec2> = plan.floors.iter().map(|&(c, _)| c).collect();
@@ -711,7 +712,7 @@ fn dig_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
 fn level_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
     let height = d.start_y + 2 - d.depth;
     let (dig, fill) = planner.level_plan(d.a, d.b, height);
-    let (lo, hi) = crate::workers::clamp_rect(d.a, d.b);
+    let (lo, hi) = crate::world_edits::clamp_rect(d.a, d.b);
     let floors: Vec<(IVec2, i32)> = (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| (IVec2::new(x, z), height))).collect();
     let offset = 1 - d.depth;
     let at = match offset {
@@ -1228,7 +1229,7 @@ fn ladder_face(h: RayHit, world: &VoxelWorld, reg: &BlockRegistry) -> Option<(IV
         Some((h.voxel + h.normal, IVec2::new(-h.normal.x, -h.normal.z)))
     } else if h.normal.y > 0 {
         let cell = h.voxel + IVec3::Y;
-        crate::ladders::face_from_ground(world, reg, cell).map(|d| (cell, d))
+        crate::navigation::ladders::face_from_ground(world, reg, cell).map(|d| (cell, d))
     } else {
         None
     }

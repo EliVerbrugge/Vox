@@ -156,7 +156,7 @@ fn busy_game_spikes() {
     for (name, st) in vs_core::profile::take() {
         println!("   {name:<28} {} times, mean {:.3} ms, max {:.3} ms", st.count, st.total_ms / st.count.max(1) as f64, st.max_ms);
     }
-    let (repairs, rebuilds) = app.world.resource::<vs_game::nav::Navigation>().enemy_field_stats();
+    let (repairs, rebuilds) = app.world.resource::<vs_game::navigation::Navigation>().enemy_field_stats();
     println!("enemy field: {repairs} repairs, {rebuilds} rebuilds");
     ticks.report("fixed tick", 30);
     frames.report("frame", 60);
@@ -208,7 +208,7 @@ fn huge_orders() {
         app.run_tick();
     }
     drain();
-    let floor = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(40, 40)).unwrap().y - 3;
+    let floor = app.world.resource::<vs_game::navigation::Navigation>().surface_at(IVec2::new(40, 40)).unwrap().y - 3;
     let send = |app: &mut vs_core::App, c| app.world.resource_mut::<CommandQueue>().push(c);
     send(&mut app, PlayerCommand::DigArea { min: IVec2::new(-380, -380), max: IVec2::new(380, 380), floor });
     send(&mut app, PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-380, -380), max: IVec2::new(380, 380) });

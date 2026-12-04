@@ -5,7 +5,7 @@ use crate::support::*;
 use vs_core::App;
 use vs_core::glam::{IVec2, IVec3};
 use vs_game::keep::Keep;
-use vs_game::nav::Navigation;
+use vs_game::navigation::Navigation;
 use vs_game::world::{Blocks, WATER_LEVEL};
 use vs_voxel::{BlockId, VoxelWorld};
 
@@ -161,7 +161,7 @@ fn bridges_have_a_deck_parapets_and_piers_and_get_built() {
     let mid = IVec2::new((near.x + far.x) / 2, near.y);
     // The span arches up between its piers (for boats): the deck at the middle is some way above the banks'.
     let top = nav.surface_at(mid).map(|s| s.y).unwrap();
-    assert!((deck + 1..=deck + 1 + vs_game::workers::BRIDGE_ARCH).contains(&top), "the middle is at most one arch above the banks' deck ({top} vs {deck})");
+    assert!((deck + 1..=deck + 1 + vs_game::world_edits::BRIDGE_ARCH).contains(&top), "the middle is at most one arch above the banks' deck ({top} vs {deck})");
     let deck = top - 1;
     assert_eq!(nav.surface_at(mid).map(|s| s.y), Some(deck + 1), "you can walk across the middle");
     for across in [-1, 0, 1] {
@@ -196,7 +196,7 @@ fn a_tunnel_under_the_river_gets_dug_stays_dry_and_leads_across() {
     let walk_across = |app: &App| {
         let nav = app.world.resource::<Navigation>();
         let from = nav.surface_at(near).unwrap().as_vec3() + vs_core::glam::Vec3::new(0.5, 0.0, 0.5);
-        nav.find_path_within(from, vs_game::nav::Goal::Near { column: far, radius: 1, level: None }, 400_000).is_some()
+        nav.find_path_within(from, vs_game::navigation::Goal::Near { column: far, radius: 1, level: None }, 400_000).is_some()
     };
     assert!(!walk_across(&app), "no way across on foot to start with");
     let water_before = {
@@ -250,7 +250,7 @@ fn a_tunnel_under_the_river_gets_dug_stays_dry_and_leads_across() {
 #[test]
 fn a_waypoint_under_the_ground_walked_on_is_not_reached_from_above_it() {
     use vs_core::glam::Vec3;
-    use vs_game::ladders::reached;
+    use vs_game::navigation::ladders::reached;
     let wp = Vec3::new(172.5, 16.0, 70.5);
     assert!(!reached(false, false, Vec3::new(172.5, 24.0, 70.5), wp), "eight blocks over it");
     assert!(!reached(false, false, Vec3::new(172.5, 18.0, 70.5), wp), "two over it");
@@ -329,7 +329,7 @@ fn crossing_sweep() {
             let across = {
                 let nav = app.world.resource::<Navigation>();
                 let start = nav.surface_at(from).map(|s| s.as_vec3() + vs_core::glam::Vec3::new(0.5, 0.0, 0.5));
-                start.is_some_and(|s| nav.find_path_within(s, vs_game::nav::Goal::Near { column: to, radius: 1, level: None }, 400_000).is_some())
+                start.is_some_and(|s| nav.find_path_within(s, vs_game::navigation::Goal::Near { column: to, radius: 1, level: None }, 400_000).is_some())
             };
             let line = format!("{kind:<20} row {row:>4}: {planned} blocks, {} left after {secs} s; most swimming {swam}, most idle with work {stalled}; way across {across}", left(&app));
             println!("{line}");

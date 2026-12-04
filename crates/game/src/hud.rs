@@ -349,7 +349,7 @@ fn update_hud(
         value: format!("{:.0}/{:.0}", extra.power.of(me.0 as u32).supply, extra.power.of(me.0 as u32).demand),
         warn: extra.power.of(me.0 as u32).unmet > 0.0,
     });
-    let pop = crate::population::count(
+    let pop = crate::players::population::count(
         workers.len() + soldiers,
         buildings.iter().filter(|(.., o)| mine(*o)).map(|(b, ..)| b),
         extra.demands.iter().filter(|(_, o)| mine(*o)).map(|(d, _)| d),

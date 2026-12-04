@@ -245,9 +245,6 @@ pub fn refund(world: &mut World, player: PlayerId, at: Vec3, r: ResourceId, n: u
     }
 }
 
-/// Share of a finished building's cost (and of its upgrade) given back when it's destroyed.
-pub const DESTROY_REFUND_PERCENT: u32 = 75;
-
 /// Add goods straight into a player's keep cellar, ignoring its capacity (starting stock, tests).
 pub fn add_to_keep_of(world: &mut World, player: PlayerId, r: ResourceId, n: u32) {
     let mut q = world.query_filtered::<(&mut Store, &Owner), With<crate::keep::KeepBuilding>>();

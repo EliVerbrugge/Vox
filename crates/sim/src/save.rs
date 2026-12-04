@@ -501,7 +501,7 @@ struct SavedBuilding {
     guns: Vec<u32>,
     /// Being taken down, and what's been refunded of it so far (0.15.0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    demolishing: Option<crate::buildings::Demolishing>,
+    demolishing: Option<crate::world_edits::Demolishing>,
 }
 
 fn p3(p: IVec3) -> P3 {
@@ -602,7 +602,7 @@ pub fn save(world: &mut World) -> SaveGame {
         save.charges = charges;
     }
     save.enemies = q.iter(world).map(|(id, body, h, e, w)| SavedUnit { archer: e.ranged, brute: e.big, owner: w.map_or(0, |w| w.0.0), ..unit(id, body, h, None) }).collect();
-    let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>, Has<crate::turrets::Ruin>, Option<&crate::forge::Forge>, Option<&Owner>, Option<&crate::routes::Route>, Option<&crate::buildings::Demolishing>)>();
+    let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>, Has<crate::turrets::Ruin>, Option<&crate::forge::Forge>, Option<&Owner>, Option<&crate::routes::Route>, Option<&crate::world_edits::Demolishing>)>();
     save.buildings = q
         .iter(world)
         .map(|(id, b, farm, store, ruined, forge, o, route, demolishing)| SavedBuilding {

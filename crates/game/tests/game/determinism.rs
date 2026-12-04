@@ -57,9 +57,9 @@ fn ten_minutes_match_the_golden_hashes() {
 #[test]
 fn path_searches_on_several_threads_change_nothing() {
     let run = |threads: usize| {
-        vs_game::nav::set_path_threads(threads);
+        vs_game::navigation::set_path_threads(threads);
         let h = scripted_session(&check_config(), 3 * 1800, CHECK_EVERY, 0);
-        vs_game::nav::set_path_threads(1);
+        vs_game::navigation::set_path_threads(1);
         h
     };
     let one = run(1);

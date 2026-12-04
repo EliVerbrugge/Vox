@@ -37,7 +37,7 @@ fn every_player_gets_a_keep_on_dry_ground_round_a_ring() {
         }
     }
     // Each keep stands on its own flattened, dry patch, with its owner's cellar.
-    let nav = app.world.resource::<vs_game::nav::Navigation>();
+    let nav = app.world.resource::<vs_game::navigation::Navigation>();
     for k in &keeps {
         for d in [IVec2::new(6, 0), IVec2::new(-6, 0), IVec2::new(0, 6), IVec2::new(0, -6)] {
             let c = IVec2::new(k.base.x, k.base.z) + d;
@@ -195,8 +195,8 @@ fn when_a_keep_falls_its_attackers_go_for_the_next_nearest() {
     let k = keeps(&app);
     // Follow the enemies' field from beside player 1's keep.
     let walk = |app: &mut App| {
-        app.world.resource_mut::<vs_game::nav::Navigation>().ensure_field();
-        let nav = app.world.resource::<vs_game::nav::Navigation>();
+        app.world.resource_mut::<vs_game::navigation::Navigation>().ensure_field();
+        let nav = app.world.resource::<vs_game::navigation::Navigation>();
         let start = vs_core::glam::Vec3::new(k[1].base.x as f32 + 12.5, 0.0, k[1].base.z as f32 + 0.5);
         let mut at = vs_core::glam::Vec3::new(start.x, nav.ground(start.x, start.z).unwrap_or(0) as f32 + 1.0, start.z);
         for _ in 0..300 {
@@ -243,7 +243,7 @@ fn raid_with(mode: vs_game::maps::MatchMode, teams: Vec<u8>) -> (App, f32) {
     // (They'd march there; here they start close, so the test doesn't depend on the map between.)
     let k0 = keeps(&app)[0].clone();
     let near = IVec2::new(k0.base.x + k0.half + 6, k0.base.z);
-    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(near).unwrap().as_vec3() + vs_core::glam::Vec3::new(0.5, 0.05, 0.5);
+    let ground = app.world.resource::<vs_game::navigation::Navigation>().surface_at(near).unwrap().as_vec3() + vs_core::glam::Vec3::new(0.5, 0.05, 0.5);
     {
         let mut q = app.world.query_filtered::<(&mut vs_physics::CharacterBody, &Owner), bevy_ecs::query::With<vs_game::military::Soldier>>();
         for (mut b, o) in q.iter_mut(&mut app.world) {
@@ -368,7 +368,7 @@ fn on_a_map_of_islands_every_player_starts_on_enough_land_with_iron_gold_and_woo
         let config = GameConfig { map: archipelago.clone(), players, world: WorldSettings::for_players(players), creative: true, mode: vs_game::maps::MatchMode::LastKeepStanding, ..Default::default() };
         let mut app = vs_game::build_app_with(&config);
         let keeps = keeps(&app);
-        let nav = app.world.resource::<vs_game::nav::Navigation>();
+        let nav = app.world.resource::<vs_game::navigation::Navigation>();
         for (i, k) in keeps.iter().enumerate() {
             let at = IVec2::new(k.base.x, k.base.z);
             // Land that can be walked to round the keep, counted in 4×4 cells.
@@ -456,7 +456,7 @@ fn raiders(app: &mut App, off: IVec2) -> Vec<NetId> {
     run(app, 5.0);
     let k0 = keeps(app)[0].clone();
     let at = IVec2::new(k0.base.x, k0.base.z) + off;
-    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(at).unwrap().as_vec3() + vs_core::glam::Vec3::new(0.5, 0.05, 0.5);
+    let ground = app.world.resource::<vs_game::navigation::Navigation>().surface_at(at).unwrap().as_vec3() + vs_core::glam::Vec3::new(0.5, 0.05, 0.5);
     let mut q = app.world.query_filtered::<(&NetId, &mut vs_physics::CharacterBody, &Owner), bevy_ecs::query::With<vs_game::military::Soldier>>();
     let mut out = Vec::new();
     for (n, mut b, o) in q.iter_mut(&mut app.world) {
@@ -507,7 +507,7 @@ fn soldiers_break_through_a_rival_wall_to_its_keep() {
     // A ring of stone wall three high, four blocks out from the keep.
     let r = k0.half + 4;
     let bricks = app.world.resource::<vs_game::world::Blocks>().stone_bricks;
-    let ground = |app: &App, c: IVec2| app.world.resource::<vs_game::nav::Navigation>().surface_at(c).unwrap().y;
+    let ground = |app: &App, c: IVec2| app.world.resource::<vs_game::navigation::Navigation>().surface_at(c).unwrap().y;
     let ring: Vec<IVec2> = (-r..=r).flat_map(|i| [IVec2::new(i, -r), IVec2::new(i, r), IVec2::new(-r, i), IVec2::new(r, i)]).map(|o| IVec2::new(k0.base.x, k0.base.z) + o).collect();
     let heights: Vec<i32> = ring.iter().map(|&c| ground(&app, c)).collect();
     {
@@ -548,7 +548,7 @@ fn archers_shoot_from_range_and_stay_archers_in_a_save() {
     let k0 = keeps(&app)[0].clone();
     // Ten blocks out from the keep's wall, ordered to stay there.
     let spot = IVec2::new(k0.base.x + k0.half + 10, k0.base.z);
-    let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(spot).unwrap().as_vec3() + vs_core::glam::Vec3::new(0.5, 0.05, 0.5);
+    let ground = app.world.resource::<vs_game::navigation::Navigation>().surface_at(spot).unwrap().as_vec3() + vs_core::glam::Vec3::new(0.5, 0.05, 0.5);
     {
         let mut q = app.world.query::<(&vs_game::military::Soldier, &mut vs_physics::CharacterBody, &Owner)>();
         for (s, mut b, o) in q.iter_mut(&mut app.world) {
@@ -595,7 +595,7 @@ fn towers_shoot_through_rival_walls_only_by_breaking_them() {
     let mut app = vs_game::build_app_with(&GameConfig { players: 2, world: WorldSettings::for_players(2), creative: true, mode: vs_game::maps::MatchMode::LastKeepStanding, ..Default::default() });
     run(&mut app, 0.5);
     let k1 = keeps(&app)[1].clone();
-    let nav = app.world.resource::<vs_game::nav::Navigation>();
+    let nav = app.world.resource::<vs_game::navigation::Navigation>();
     let ground = |c: IVec2| nav.surface_at(c).unwrap();
     // Player 1's soldier 8 blocks out from their keep, their wall 3 further on, player 0's
     // sniper tower 12 beyond that.

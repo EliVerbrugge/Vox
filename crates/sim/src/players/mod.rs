@@ -2,7 +2,22 @@
 //! one of (their keep, stockpile, job board, waves, …) lives in a [`PerPlayer`] list indexed by
 //! [`PlayerId`]. A single-player game is player 0 alone.
 
+pub mod population;
+
 use bevy_ecs::prelude::*;
+use vs_core::{App, Plugin};
+
+/// Installs the player roster resources (who is local, names, who is connected). Whatever the
+/// host already put in (a client's own player) stays.
+pub struct PlayersPlugin;
+
+impl Plugin for PlayersPlugin {
+    fn build(&self, app: &mut App) {
+        app.world.init_resource::<LocalPlayer>();
+        app.world.init_resource::<PlayerNames>();
+        app.world.init_resource::<PlayerPresence>();
+    }
+}
 
 /// Most players in a match.
 pub const MAX_PLAYERS: usize = 8;

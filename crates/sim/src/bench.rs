@@ -19,7 +19,7 @@ pub fn busy(app: &mut App) {
     }
     crate::storage::add_to_keep(&mut app.world, crate::resources::FOOD, 600);
     crate::storage::add_to_keep(&mut app.world, crate::resources::STONE, 200);
-    let ground = app.world.resource::<crate::nav::Navigation>().surface_at(IVec2::new(14, 0)).map_or(20, |s| s.y);
+    let ground = app.world.resource::<crate::navigation::Navigation>().surface_at(IVec2::new(14, 0)).map_or(20, |s| s.y);
     let mut q = app.world.resource_mut::<CommandQueue>();
     for _ in 0..30 {
         q.push(PlayerCommand::TrainWorker);

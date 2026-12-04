@@ -9,7 +9,7 @@ use vs_core::{App, SimControl};
 use vs_game::commands::PlayerCommand;
 use vs_game::hud::HudState;
 use vs_game::keep::Keep;
-use vs_game::nav::{Goal, Navigation};
+use vs_game::navigation::{Goal, Navigation};
 use vs_game::resources::{STONE, Stockpile};
 use vs_game::stats::GameStats;
 use vs_game::workers::Worker;
@@ -752,7 +752,7 @@ fn the_keep_houses_ten_and_houses_make_room_for_more() {
     vs_game::storage::add_to_keep(&mut app.world, WOOD, 40);
     vs_game::storage::add_to_keep(&mut app.world, STONE, 20);
     run(&mut app, 0.5);
-    let pop = |app: &mut App| vs_game::population::of(&mut app.world, vs_game::players::PlayerId(0));
+    let pop = |app: &mut App| vs_game::players::population::of(&mut app.world, vs_game::players::PlayerId(0));
     assert_eq!(pop(&mut app).cap, 10, "the keep has room for 10");
     // Asking for six more than the six there are: only four fit.
     for _ in 0..6 {
@@ -842,7 +842,7 @@ fn houses_and_windmills_upgrade_at_keep_level_three() {
     let mill = place_somewhere(&mut app, BuildingKind::Windmill, [IVec2::new(10, -2), IVec2::new(-11, 0), IVec2::new(0, 11), IVec2::new(0, -12)]).expect("windmill placed");
     run(&mut app, 60.0);
     assert!(complete(&mut app, house) && complete(&mut app, mill));
-    let cap = vs_game::population::of(&mut app.world, vs_game::players::PlayerId(0)).cap;
+    let cap = vs_game::players::population::of(&mut app.world, vs_game::players::PlayerId(0)).cap;
 
     // Not before keep level 3.
     send(&mut app, PlayerCommand::UpgradeBuilding { id: house });
@@ -862,7 +862,7 @@ fn houses_and_windmills_upgrade_at_keep_level_three() {
     let blocks = *app.world.resource::<Blocks>();
     let state: Vec<_> = [&h, &m].iter().map(|b| (b.upgraded, b.upgrading, b.upgrade_blocks(&blocks).iter().map(|(p, blk)| (*p, world.get(*p), *blk)).collect::<Vec<_>>())).collect();
     assert!(h.upgraded && !h.upgrading && m.upgraded, "both upgraded: {state:?} jobs {jobs:?} orders {:?}", p0::<vs_game::orders::Orders>(&app.world).list);
-    assert_eq!(vs_game::population::of(&mut app.world, vs_game::players::PlayerId(0)).cap, cap + vs_game::population::HOUSE_ROOM, "an upgraded house holds 5 more");
+    assert_eq!(vs_game::players::population::of(&mut app.world, vs_game::players::PlayerId(0)).cap, cap + vs_game::players::population::HOUSE_ROOM, "an upgraded house holds 5 more");
     let power = {
         let mut q = app.world.query::<(&vs_core::NetId, &vs_power::PowerNode)>();
         q.iter(&app.world).find(|(n, _)| **n == mill).map(|(_, p)| p.produce).unwrap()

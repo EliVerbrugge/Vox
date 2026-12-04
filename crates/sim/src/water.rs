@@ -49,7 +49,7 @@ impl Plugin for WaterPlugin {
     fn build(&self, app: &mut App) {
         app.world.init_resource::<WaterSim>();
         // Before navigation drains the block edits.
-        app.fixed.add_systems(flow.in_set(SimSet::Cleanup).before(crate::nav::update_navigation));
+        app.fixed.add_systems(flow.in_set(SimSet::Cleanup).before(crate::navigation::update_navigation));
     }
 }
 

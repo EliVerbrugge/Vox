@@ -150,7 +150,7 @@ fn the_worker_meshes_every_chunk_then_just_the_ones_edits_touch() {
     // An edit: only its chunk (and neighbours whose faces it borders) again.
     {
         let app = core.app.as_mut().unwrap();
-        let surface = app.world.resource::<vs_game::nav::Navigation>().surface_at(vs_core::glam::IVec2::new(9, 9)).unwrap();
+        let surface = app.world.resource::<vs_game::navigation::Navigation>().surface_at(vs_core::glam::IVec2::new(9, 9)).unwrap();
         app.world.resource_mut::<vs_voxel::VoxelWorld>().set(surface - IVec3::Y, vs_voxel::BlockId::AIR);
     }
     let again = core.mesh_chunks(|| true);

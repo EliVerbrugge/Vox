@@ -159,7 +159,7 @@ fn place_lights(
     day: Res<AlwaysDay>,
     mesh: Res<crate::draw::UnitMesh>,
     keeps: Option<Res<crate::players::PerPlayer<crate::keep::Keep>>>,
-    nav: Option<Res<crate::nav::Navigation>>,
+    nav: Option<Res<crate::navigation::Navigation>>,
     lamps: Query<(&crate::buildings::Building, &vs_power::Powered)>,
     mut rq: ResMut<RenderQueue>,
 ) {

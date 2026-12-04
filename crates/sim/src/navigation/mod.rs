@@ -1,3 +1,5 @@
+pub mod ladders;
+
 use std::collections::BTreeSet;
 
 use bevy_ecs::prelude::*;
@@ -691,7 +693,7 @@ impl Plugin for NavPlugin {
         // (The enemy flow field builds a slice per tick from the start, see `ensure_field`.)
         app.world.insert_resource(nav);
         app.world.init_resource::<Doors>();
-        app.world.init_resource::<crate::ladders::Ladders>();
+        app.world.init_resource::<crate::navigation::ladders::Ladders>();
         app.world.init_resource::<CarryFields>();
         app.fixed.add_systems(update_navigation.in_set(SimSet::Cleanup));
         if !mirror {
@@ -710,7 +712,7 @@ pub(crate) fn update_navigation(
     blocks: Res<crate::world::Blocks>,
     mut nav: ResMut<Navigation>,
     mut doors: ResMut<Doors>,
-    mut ladders: ResMut<crate::ladders::Ladders>,
+    mut ladders: ResMut<crate::navigation::ladders::Ladders>,
 ) {
     let _profile = vs_core::profile::scope("update_navigation");
     apply_edits(&mut world, &reg, &blocks, &mut nav, &mut doors, &mut ladders);
@@ -719,7 +721,7 @@ pub(crate) fn update_navigation(
 
 /// Bring the walking graphs and door list up to date with the block edits since last time.
 /// Returns whether there were any.
-fn apply_edits(world: &mut VoxelWorld, reg: &BlockRegistry, blocks: &crate::world::Blocks, nav: &mut Navigation, doors: &mut Doors, ladders: &mut crate::ladders::Ladders) -> bool {
+fn apply_edits(world: &mut VoxelWorld, reg: &BlockRegistry, blocks: &crate::world::Blocks, nav: &mut Navigation, doors: &mut Doors, ladders: &mut crate::navigation::ladders::Ladders) -> bool {
     let edits = world.take_edits();
     for e in &edits {
         let key = (e.x, e.y, e.z);
@@ -762,7 +764,7 @@ pub(crate) fn mirror_edits(world: &mut World) {
     world.resource_scope(|world, mut vw: Mut<VoxelWorld>| {
         world.resource_scope(|world, mut nav: Mut<Navigation>| {
             world.resource_scope(|world, mut doors: Mut<Doors>| {
-                world.resource_scope(|world, mut ladders: Mut<crate::ladders::Ladders>| {
+                world.resource_scope(|world, mut ladders: Mut<crate::navigation::ladders::Ladders>| {
                     apply_edits(&mut vw, world.resource::<BlockRegistry>(), world.resource::<crate::world::Blocks>(), &mut nav, &mut doors, &mut ladders);
                 });
             });

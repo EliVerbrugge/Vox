@@ -7,14 +7,14 @@ use bevy_ecs::prelude::*;
 use vs_combat::{Health, Hostile, Status};
 use vs_core::glam::{IVec2, IVec3, Vec2, Vec3};
 use vs_core::{Aabb, App, NetId, Plugin, Position, Time, dmath};
-use vs_physics::{CharacterBody, PhysicsConfig, move_and_slide};
+use vs_physics::{CharacterBody, PhysicsConfig};
 use vs_voxel::{BlockId, BlockRegistry, VoxelWorld};
 use vs_voxel_adapters::VoxelGeometry;
 
 use crate::SimSet;
 use crate::keep::Keep;
 use crate::players::{PerPlayer, PlayerId};
-use crate::nav::Navigation;
+use crate::navigation::Navigation;
 use crate::effects::Effects;
 use crate::maps::GameConfig;
 use crate::rng::Rng;
@@ -73,6 +73,9 @@ impl BlockDamage {
 }
 
 const JUMP_SPEED: f32 = 8.5;
+/// How an enemy gets about (see `physics::walk`): out of the water up a bank two blocks high,
+/// as the walking graph allows.
+const GAIT: crate::physics::Gait = crate::physics::Gait::walker(JUMP_SPEED, 12.0);
 pub const ENEMY_HALF: Vec3 = Vec3::new(0.35, 0.8, 0.35);
 /// Brutes stand twice as tall and a little wider.
 pub const BRUTE_HALF: Vec3 = Vec3::new(0.45, 1.5, 0.45);
@@ -424,24 +427,9 @@ fn enemy_ai(
         }
 
         let before = body.position;
-        // In deep water: swim (slowly), floating up to the surface.
-        let swimming = crate::water::swimming(&world, &registry, &body);
-        if swimming {
-            wish *= crate::water::SWIM_SPEED;
-        }
-        body.velocity.x = wish.x;
-        body.velocity.z = wish.y;
-        body.velocity += physics.gravity * dt;
-        if swimming {
-            crate::water::float(&mut body, dt);
-        }
-        let climbing = crate::ladders::climb(&world, &registry, &mut body, climb_to);
         let geo = VoxelGeometry { world: &world, registry: &registry, passable: &[] };
-        let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
-        if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO && !climbing {
-            // (Out of the water up a bank two blocks high, as the walking graph allows.)
-            body.velocity.y = if swimming { 12.0 } else { JUMP_SPEED };
-        }
+        let step = crate::physics::walk(&mut body, &mut wish, climb_to, &GAIT, &geo, physics.gravity, dt, &mut scratch);
+        let climbing = step.climbing;
         let progress = Vec2::new(body.position.x - before.x, body.position.z - before.z).length();
         let expected = wish.length() * dt;
         // (Climbing a ladder isn't being stuck: no digging into the wall beside it.)

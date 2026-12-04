@@ -6,7 +6,7 @@ use vs_combat::Health;
 use vs_core::glam::{Vec2, Vec3};
 use vs_core::{Aabb, App, Plugin, Position, Time};
 use vs_economy::Cost;
-use vs_physics::{CharacterBody, PhysicsConfig, move_and_slide};
+use vs_physics::{CharacterBody, PhysicsConfig};
 use vs_voxel::{BlockRegistry, VoxelWorld};
 use vs_voxel_adapters::VoxelGeometry;
 
@@ -15,7 +15,7 @@ use crate::effects::Effects;
 use crate::enemy::Enemy;
 use crate::keep::Keep;
 use crate::players::{Owner, PerPlayer, PlayerId};
-use crate::nav::Navigation;
+use crate::navigation::Navigation;
 use crate::resources::{FOOD, IRON, WOOD};
 use crate::stats::GameStats;
 use crate::world::Blocks;
@@ -98,6 +98,8 @@ const SPEED: f32 = 4.6;
 const JUMP_SPEED: f32 = 8.5;
 /// The kick a swimming soldier gives to get up a bank.
 const CLIMB_OUT_SPEED: f32 = 12.0;
+/// How a soldier gets about (see `physics::walk`).
+const GAIT: crate::physics::Gait = crate::physics::Gait::walker(JUMP_SPEED, CLIMB_OUT_SPEED);
 const DAMAGE: f32 = 2.5;
 const ATTACK_INTERVAL: f32 = 0.7;
 const MELEE_RANGE: f32 = 1.7;
@@ -137,7 +139,7 @@ impl Plugin for MilitaryPlugin {
 /// Command handler: recruit a soldier at the keep if affordable. The soldier appears once the
 /// goods are at the keep (at once if they're in its cellar).
 pub fn recruit(world: &mut World, player: PlayerId) {
-    if !crate::population::of(world, player).has_room() {
+    if !crate::players::population::of(world, player).has_room() {
         log::info!("No room for another soldier: build houses");
         return;
     }
@@ -148,7 +150,7 @@ pub fn recruit(world: &mut World, player: PlayerId) {
 /// Command handler: recruit a soldier at the town center with this id.
 pub fn recruit_at(world: &mut World, player: PlayerId, center: vs_core::NetId) {
     let Some((site, radius)) = crate::buildings::town_center_site(world, center) else { return };
-    if !crate::population::of(world, player).has_room() {
+    if !crate::players::population::of(world, player).has_room() {
         return;
     }
     crate::storage::request(world, player, &recruit_cost(), site, radius, crate::storage::DemandAction::RecruitAt(center.0));
@@ -167,7 +169,7 @@ pub fn spawn_recruit_at(world: &mut World, player: PlayerId, center: vs_core::Ne
 
 /// Command handler: recruit an archer at the keep, or at the town center `at`.
 pub fn recruit_archer(world: &mut World, player: PlayerId, at: Option<vs_core::NetId>) {
-    if !crate::population::of(world, player).has_room() {
+    if !crate::players::population::of(world, player).has_room() {
         return;
     }
     let site = match at {
@@ -344,7 +346,7 @@ fn soldier_ai(
     let crowd: std::collections::BTreeMap<u64, Vec3> = set.p0().iter().map(|(.., b, _, _, id, _)| (id.0 as u64, b.position)).collect();
     // Marches' next legs to search, all at once after the soldiers have moved: (who, the
     // search, straight there if it finds nothing).
-    let mut legs: Vec<(vs_core::NetId, crate::nav::PathRequest, Vec3)> = Vec::new();
+    let mut legs: Vec<(vs_core::NetId, crate::navigation::PathRequest, Vec3)> = Vec::new();
     for (me, mut s, mut body, mut position, mut health, my_id, my_team) in set.p0().iter_mut() {
         let my_team = my_team.copied();
         let archer = s.archer;
@@ -492,14 +494,14 @@ fn soldier_ai(
                         // (Searched with everyone else's legs after this loop: see below.)
                         let y = nav.surface_at(goal).map_or(here.y, |p| p.y as f32);
                         let straight = Vec3::new(goal.x as f32 + 0.5, y, goal.y as f32 + 0.5);
-                        legs.push((*my_id, crate::nav::PathRequest { from: here, goal: crate::nav::Goal::Near { column: goal, radius: if last { 1 } else { 4 }, level: None }, budget: LEG_SEARCH }, straight));
+                        legs.push((*my_id, crate::navigation::PathRequest { from: here, goal: crate::navigation::Goal::Near { column: goal, radius: if last { 1 } else { 4 }, level: None }, budget: LEG_SEARCH }, straight));
                     }
                 }
-                let laddered = crate::ladders::on_ladder(&world, &reg, &body);
+                let laddered = crate::navigation::ladders::on_ladder(&world, &reg, &body);
                 let afloat = crate::water::swimming(&world, &reg, &body);
                 while let Some(&wp) = s.path.first() {
                     let d = Vec2::new(wp.x - here.x, wp.z - here.z);
-                    if (d.length() < 0.3 || (s.path.len() > 1 && d.length() < 0.6)) && crate::ladders::reached(laddered, afloat || reg.is_liquid(world.get(wp.floor().as_ivec3())) || nav.graph.node_at(vs_core::glam::IVec2::new(wp.x.floor() as i32, wp.z.floor() as i32), wp.y.round() as i32).is_none(), here, wp) {
+                    if (d.length() < 0.3 || (s.path.len() > 1 && d.length() < 0.6)) && crate::navigation::ladders::reached(laddered, afloat || reg.is_liquid(world.get(wp.floor().as_ivec3())) || nav.graph.node_at(vs_core::glam::IVec2::new(wp.x.floor() as i32, wp.z.floor() as i32), wp.y.round() as i32).is_none(), here, wp) {
                         s.path.remove(0);
                         continue;
                     }
@@ -526,24 +528,8 @@ fn soldier_ai(
                 wish = push.normalize() * SPEED * 0.35;
             }
         }
-        // In deep water: swim slowly, floating up to the surface.
-        let swimming = crate::water::swimming(&world, &reg, &body);
-        if swimming {
-            wish *= crate::water::SWIM_SPEED;
-        }
-        body.velocity.x = wish.x;
-        body.velocity.z = wish.y;
-        body.velocity += physics.gravity * dt;
-        if swimming {
-            crate::water::float(&mut body, dt);
-        }
-        let climbing = crate::ladders::climb(&world, &reg, &mut body, s.path.first().copied());
         let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
-        let res = move_and_slide(&mut body, dt, &geo, &mut scratch);
-        if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && wish != Vec2::ZERO && !climbing {
-            // (Out of the water a soldier hauls itself up a bank two blocks high.)
-            body.velocity.y = if swimming { CLIMB_OUT_SPEED } else { JUMP_SPEED };
-        }
+        let climbing = crate::physics::walk(&mut body, &mut wish, s.path.first().copied(), &GAIT, &geo, physics.gravity, dt, &mut scratch).climbing;
         let moved = Vec2::new(body.position.x - here.x, body.position.z - here.z).length();
         // (Climbing counts as getting somewhere.)
         s.stuck = if wish != Vec2::ZERO && moved < SPEED * dt * 0.25 && !climbing { s.stuck + dt } else { 0.0 };
@@ -583,7 +569,7 @@ fn soldier_ai(
     }
     // The marches' legs (see `Navigation::find_paths`).
     if !legs.is_empty() {
-        let requests: Vec<crate::nav::PathRequest> = legs.iter().map(|l| l.1).collect();
+        let requests: Vec<crate::navigation::PathRequest> = legs.iter().map(|l| l.1).collect();
         let _p = vs_core::profile::scope("soldiers: march legs");
         let mut found: std::collections::BTreeMap<vs_core::NetId, Vec<Vec3>> =
             legs.iter().zip(nav.find_paths(&requests)).map(|((id, _, straight), p)| (*id, p.unwrap_or_else(|| vec![*straight]))).collect();

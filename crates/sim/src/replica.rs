@@ -290,7 +290,7 @@ impl Mirror {
             for &(p, b) in &frame.edits {
                 vw.set(p, BlockId(b));
             }
-            crate::nav::mirror_edits(world);
+            crate::navigation::mirror_edits(world);
         }
         if frame.full {
             // Everything the simulation has is listed: whatever else the mirror has (units its
@@ -372,9 +372,9 @@ pub struct WorldSnapshot {
     deposits: crate::world::OreDeposits,
     #[serde(default)]
     markets: crate::markets::NeutralMarkets,
-    pub doors: crate::nav::Doors,
+    pub doors: crate::navigation::Doors,
     #[serde(default)]
-    pub ladders: crate::ladders::Ladders,
+    pub ladders: crate::navigation::ladders::Ladders,
     pub keep: PerPlayer<crate::keep::Keep>,
     /// The player the drawing side controls.
     #[serde(default)]
@@ -400,8 +400,8 @@ impl WorldSnapshot {
             forest: world.resource::<crate::world::Forest>().clone(),
             deposits: world.resource::<crate::world::OreDeposits>().clone(),
             markets: world.resource::<crate::markets::NeutralMarkets>().clone(),
-            doors: world.resource::<crate::nav::Doors>().clone(),
-            ladders: world.get_resource::<crate::ladders::Ladders>().cloned().unwrap_or_default(),
+            doors: world.resource::<crate::navigation::Doors>().clone(),
+            ladders: world.get_resource::<crate::navigation::ladders::Ladders>().cloned().unwrap_or_default(),
             keep: world.resource::<PerPlayer<crate::keep::Keep>>().clone(),
             local: world.get_resource::<crate::players::LocalPlayer>().map_or_else(Default::default, |l| l.0),
         }

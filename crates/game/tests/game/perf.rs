@@ -226,7 +226,7 @@ fn carriers() {
     for fields in [false, true] {
         let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { creative: true, ..Default::default() });
         // (Off by default: this is how that was decided.)
-        app.world.resource_mut::<vs_game::nav::CarryFields>().enabled = fields;
+        app.world.resource_mut::<vs_game::navigation::CarryFields>().enabled = fields;
         for _ in 0..30 {
             app.run_tick();
         }
@@ -239,7 +239,7 @@ fn carriers() {
             let at = keep + vs_core::glam::Vec3::new((i % 20) as f32 - 10.0, 0.0, (i / 20) as f32 + 8.0);
             vs_game::workers::spawn_worker(&mut app.world, vs_game::players::PlayerId(0), at);
         }
-        let ground = app.world.resource::<vs_game::nav::Navigation>().surface_at(IVec2::new(30, 0)).map_or(20, |s| s.y);
+        let ground = app.world.resource::<vs_game::navigation::Navigation>().surface_at(IVec2::new(30, 0)).map_or(20, |s| s.y);
         for c in [
             PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-120, -120), max: IVec2::new(120, 120) },
             PlayerCommand::DigArea { min: IVec2::new(24, -8), max: IVec2::new(40, 8), floor: ground - 3 },
@@ -259,7 +259,7 @@ fn carriers() {
             worst = worst.max(t.elapsed());
         }
         let wood = app.world.resource::<vs_game::players::PerPlayer<vs_game::resources::Stockpile>>()[vs_game::players::PlayerId(0)].0.get(vs_game::resources::WOOD);
-        let ready = app.world.resource::<vs_game::nav::CarryFields>().fields();
+        let ready = app.world.resource::<vs_game::navigation::CarryFields>().fields();
         println!("fields {fields}: {:.2} ms a tick, worst {:.1} ms; wood {wood}; fields {ready:?}", start.elapsed().as_secs_f64() * 1000.0 / ticks as f64, worst.as_secs_f64() * 1000.0);
     }
 }
@@ -285,7 +285,7 @@ fn enemy_field_phases() {
     let app = vs_game::build_app();
     let start = Instant::now();
     let clock = || start.elapsed().as_secs_f64() * 1000.0;
-    let nav = app.world.resource::<vs_game::nav::Navigation>();
+    let nav = app.world.resource::<vs_game::navigation::Navigation>();
     let (phases, slices) = nav.time_enemy_field(40_000, &clock);
     println!("{} nodes; {slices} slices of 40k; {phases:?}", nav.graph.node_count());
 }
