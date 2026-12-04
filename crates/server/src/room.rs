@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use vs_game::commands::PlayerCommand;
-use vs_game::maps::{ConfigWire, MatchMode};
+use vs_sim::commands::PlayerCommand;
+use vs_sim::maps::{ConfigWire, MatchMode};
 use vs_net_protocol::{ClientMsg, LobbyInfo, LobbyView, MAX_PLAYERS, PlayerId, ServerMsg, TURN_TICKS, min_players};
 
 /// One connection, as the server numbers them.
@@ -91,7 +91,7 @@ pub struct Room {
     /// The host's own map (name, digits) instead of a preset.
     custom_map: Option<(String, String)>,
     /// What everyone starts with.
-    start: vs_game::maps::StartSettings,
+    start: vs_sim::maps::StartSettings,
     /// Picking now: the match's config, turns of the clock left, each player's pick.
     picking: Option<(ConfigWire, u32, Vec<Option<[i32; 2]>>)>,
     /// The server simulates the match (else the clients do, in lockstep).
@@ -262,8 +262,8 @@ impl Room {
         if self.members.first().map(|m| m.conn) != Some(conn) {
             return Err("only the host picks the map".into());
         }
-        self.map = Some(map.min(vs_game::maps::presets().len().saturating_sub(1) as u8));
-        self.difficulty = Some(difficulty.min(vs_game::maps::EnemySettings::presets().len().saturating_sub(1) as u8));
+        self.map = Some(map.min(vs_sim::maps::presets().len().saturating_sub(1) as u8));
+        self.difficulty = Some(difficulty.min(vs_sim::maps::EnemySettings::presets().len().saturating_sub(1) as u8));
         self.creative = creative;
         self.pick_starts = pick_starts;
         Ok(self.announce())
@@ -271,13 +271,13 @@ impl Room {
 
     /// The host's own map (or none: the preset) and what everyone starts with. (Announced with
     /// the rest of the settings.)
-    pub fn more_settings(&mut self, conn: ConnId, custom_map: Option<(String, String)>, start: vs_game::maps::StartSettings) -> Result<Vec<Out>, String> {
+    pub fn more_settings(&mut self, conn: ConnId, custom_map: Option<(String, String)>, start: vs_sim::maps::StartSettings) -> Result<Vec<Out>, String> {
         if self.members.first().map(|m| m.conn) != Some(conn) || self.started {
             return Err("only the host picks the map".into());
         }
         self.custom_map = match custom_map {
             Some((name, digits)) => {
-                if digits.len() > 20_000 || vs_game::maps::painted_from_digits(&digits).is_none() {
+                if digits.len() > 20_000 || vs_sim::maps::painted_from_digits(&digits).is_none() {
                     return Err("that map couldn't be read".into());
                 }
                 Some((clean_name(&name, "Custom map"), digits))
@@ -365,22 +365,22 @@ impl Room {
         let mut config = self.config.clone();
         config.players = players;
         // The host's map and difficulty.
-        if let Some(p) = self.map.and_then(|m| vs_game::maps::presets().into_iter().nth(m as usize)) {
+        if let Some(p) = self.map.and_then(|m| vs_sim::maps::presets().into_iter().nth(m as usize)) {
             config.map = match p.map {
-                vs_game::maps::MapChoice::RiverValley => vs_game::maps::MapWire::RiverValley,
-                vs_game::maps::MapChoice::Painted(m) => vs_game::maps::MapWire::Painted(m.to_digits()),
+                vs_sim::maps::MapChoice::RiverValley => vs_sim::maps::MapWire::RiverValley,
+                vs_sim::maps::MapChoice::Painted(m) => vs_sim::maps::MapWire::Painted(m.to_digits()),
             };
         }
-        if let Some((_, e)) = self.difficulty.and_then(|d| vs_game::maps::EnemySettings::presets().get(d as usize).copied()) {
+        if let Some((_, e)) = self.difficulty.and_then(|d| vs_sim::maps::EnemySettings::presets().get(d as usize).copied()) {
             config.enemies = e;
         }
         if let Some((_, digits)) = &self.custom_map {
-            config.map = vs_game::maps::MapWire::Painted(digits.clone());
+            config.map = vs_sim::maps::MapWire::Painted(digits.clone());
         }
         config.start = self.start;
         config.creative = self.creative;
-        if config.world == vs_game::maps::WorldSettings::default() {
-            config.world = vs_game::maps::WorldSettings::for_players(players);
+        if config.world == vs_sim::maps::WorldSettings::default() {
+            config.world = vs_sim::maps::WorldSettings::for_players(players);
         }
         config.teams = if config.mode == MatchMode::LastKeepStanding { self.members.iter().map(|m| m.team).collect() } else { Vec::new() };
         for m in &mut self.members {
@@ -681,7 +681,7 @@ mod tests {
     use super::*;
 
     fn base() -> ConfigWire {
-        (&vs_game::maps::GameConfig::default()).into()
+        (&vs_sim::maps::GameConfig::default()).into()
     }
 
     fn room(max: u8, mode: MatchMode) -> Room {
@@ -711,7 +711,7 @@ mod tests {
         let seats = seats(&room.start(1, &mut tokens()).unwrap());
         assert_eq!(seats.iter().map(|s| (s.0, s.1)).collect::<Vec<_>>(), [(1, 0), (2, 1), (3, 2)]);
         let config = &seats[0].2;
-        assert_eq!((config.players, config.mode, config.world), (3, MatchMode::Coop { waves: 10 }, vs_game::maps::WorldSettings::for_players(3)));
+        assert_eq!((config.players, config.mode, config.world), (3, MatchMode::Coop { waves: 10 }, vs_sim::maps::WorldSettings::for_players(3)));
         assert!(room.join(4, "Late").is_err(), "no joining mid-game");
         assert!(room.start(1, &mut tokens()).is_err(), "only once");
     }
@@ -909,8 +909,8 @@ mod tests {
         room.settings(1, 1, 2, true, false).unwrap();
         let seats = seats(&room.start(1, &mut tokens()).unwrap());
         let config = seats[0].2.to_config().unwrap();
-        assert!(matches!(config.map, vs_game::maps::MapChoice::Painted(_)), "the second preset is a painted map");
-        assert_eq!((config.enemies, config.creative), (vs_game::maps::EnemySettings::presets()[2].1, true));
+        assert!(matches!(config.map, vs_sim::maps::MapChoice::Painted(_)), "the second preset is a painted map");
+        assert_eq!((config.enemies, config.creative), (vs_sim::maps::EnemySettings::presets()[2].1, true));
         for _ in 0..5 {
             room.next_turn();
         }
@@ -977,14 +977,14 @@ mod tests {
     fn the_host_s_own_map_and_starting_units_and_goods_reach_the_match() {
         let mut room = room(2, MatchMode::LastKeepStanding);
         room.join(2, "Bea").unwrap();
-        let digits = vs_game::maps::blank_map().to_digits();
-        let start = vs_game::maps::StartSettings { workers: 10, soldiers: 4, goods_times: 5 };
+        let digits = vs_sim::maps::blank_map().to_digits();
+        let start = vs_sim::maps::StartSettings { workers: 10, soldiers: 4, goods_times: 5 };
         assert!(room.more_settings(2, Some(("Mine".into(), digits.clone())), start).is_err(), "only the host");
         assert!(room.more_settings(1, Some(("Bad".into(), "xyz".into())), start).is_err(), "a map that can't be read");
         let out = room.more_settings(1, Some(("Mine".into(), digits.clone())), start).unwrap();
         assert!(out.iter().any(|o| matches!(&o.msg, ServerMsg::Lobby(v) if v.custom_map.as_deref() == Some("Mine") && v.start == start)), "everyone sees it");
         let seats = seats(&room.start(1, &mut tokens()).unwrap());
-        assert_eq!(seats[0].2.map, vs_game::maps::MapWire::Painted(digits));
+        assert_eq!(seats[0].2.map, vs_sim::maps::MapWire::Painted(digits));
         assert_eq!(seats[0].2.start, start);
     }
 

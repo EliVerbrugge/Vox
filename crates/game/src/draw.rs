@@ -32,7 +32,7 @@ impl Plugin for DrawPlugin {
         let mesh = rq.alloc_mesh();
         rq.upload(mesh, MeshData::cube([255, 255, 255, 255]));
         app.world.insert_resource(UnitMesh(mesh));
-        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_ladders, draw_keep_colours, draw_selection, draw_pallets, draw_slabs, draw_vehicles, draw_blueprints, draw_charges).in_set(FrameSet::Draw));
+        app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_ladders, draw_keep_colours, draw_effects, draw_selection, draw_pallets, draw_slabs, draw_vehicles, draw_blueprints, draw_charges).in_set(FrameSet::Draw));
     }
 }
 
@@ -692,6 +692,35 @@ fn draw_slabs(
             }
             let [r, g, bl] = reg.get(id).color;
             cube(&mut rq, m, p.as_vec3() + Vec3::new(0.5, 0.25, 0.5), Vec3::new(1.0, 0.5, 1.0), Quat::IDENTITY, [r, g, bl, 1.0]);
+        }
+    }
+}
+
+/// Short-lived effects the simulation started: arrows in flight, puffs of smoke.
+fn draw_effects(time: Res<vs_core::FrameTime>, mut fx: ResMut<crate::effects::Effects>, mut rq: ResMut<RenderQueue>, mesh: Res<UnitMesh>) {
+    use crate::effects::{ARROW_SECS, POOF_SECS};
+    fx.advance(time.frame_dt);
+    for (from, to, age) in fx.arrows() {
+        let d = to - from;
+        let len = d.length();
+        if len < 1e-3 {
+            continue;
+        }
+        let dir = d / len;
+        let t = age / ARROW_SECS;
+        // A slight arc, highest halfway.
+        let pos = from + d * t + Vec3::Y * (len * 0.08 * 4.0 * t * (1.0 - t));
+        let rot = Quat::from_rotation_arc(Vec3::Z, dir);
+        cube(&mut rq, mesh.0, pos, Vec3::new(0.07, 0.07, 0.9), rot, [0.35, 0.25, 0.15, 1.0]);
+    }
+    for (at, age, color) in fx.poofs() {
+        let t = age / POOF_SECS;
+        let size = 0.45 * (1.0 - t) + 0.05;
+        for i in 0..10 {
+            let a = i as f32 * std::f32::consts::TAU / 10.0;
+            let dir = Vec3::new(a.cos(), 0.35 + 0.25 * ((i % 3) as f32), a.sin());
+            let pos = at + dir * (0.3 + 1.6 * t);
+            cube(&mut rq, mesh.0, pos, Vec3::splat(size), Quat::from_rotation_y(a + t * 3.0), color);
         }
     }
 }

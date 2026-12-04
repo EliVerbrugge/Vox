@@ -6,7 +6,7 @@
 
 fn main() {
     let start = std::time::Instant::now();
-    let result = vs_game::determinism::run_check();
+    let result = vs_sim::determinism::run_check();
     let secs = start.elapsed().as_secs_f32();
     match result {
         Ok(line) => {

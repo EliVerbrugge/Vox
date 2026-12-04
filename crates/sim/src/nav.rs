@@ -376,6 +376,7 @@ pub fn path_threads() -> usize {
 }
 
 /// A batched search's result and how long it took (ms, if measuring).
+#[cfg(not(target_arch = "wasm32"))]
 type Searched = (Option<Vec<Vec3>>, Option<f64>);
 
 /// One path search in a batch: from a body's feet to a goal, with a search budget (nodes).

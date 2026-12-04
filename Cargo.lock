@@ -2181,6 +2181,7 @@ dependencies = [
  "vs-physics",
  "vs-power",
  "vs-render",
+ "vs-sim",
  "vs-voxel",
  "vs-voxel-adapters",
 ]
@@ -2215,7 +2216,7 @@ dependencies = [
  "serde",
  "serde_json",
  "vs-core",
- "vs-game",
+ "vs-sim",
 ]
 
 [[package]]
@@ -2261,7 +2262,30 @@ dependencies = [
  "vs-core",
  "vs-game",
  "vs-net-protocol",
+ "vs-sim",
  "vs-voxel",
+]
+
+[[package]]
+name = "vs-sim"
+version = "0.15.0"
+dependencies = [
+ "bevy_ecs",
+ "log",
+ "postcard",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+ "vs-combat",
+ "vs-core",
+ "vs-economy",
+ "vs-jobs",
+ "vs-nav",
+ "vs-physics",
+ "vs-power",
+ "vs-voxel",
+ "vs-voxel-adapters",
 ]
 
 [[package]]

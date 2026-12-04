@@ -770,17 +770,28 @@ pub fn parse(json: &str) -> Result<SaveGame, String> {
     serde_json::from_value(upgrade(raw)?).map_err(|e| format!("damaged save file ({e})"))
 }
 
-/// Build a game from a save file's JSON.
+/// Build a game (the simulation alone) from a save file's JSON.
 pub fn load_json(json: &str) -> Result<App, String> {
     load(&parse(json)?)
 }
 
-/// Build a game from a save already in the current format (see [`parse`]).
+/// [`load_json`], into an app `build` makes from the save's config (e.g. the whole game, with
+/// drawing and controls: `vs_game::save::load_json`).
+pub fn load_json_with(json: &str, build: impl FnOnce(&GameConfig) -> App) -> Result<App, String> {
+    load_with(&parse(json)?, build)
+}
+
+/// Build a game (the simulation alone) from a save already in the current format (see [`parse`]).
 pub fn load(save: &SaveGame) -> Result<App, String> {
+    load_with(save, crate::build_app_with)
+}
+
+/// [`load`], into an app `build` makes from the save's config.
+pub fn load_with(save: &SaveGame, build: impl FnOnce(&GameConfig) -> App) -> Result<App, String> {
     if save.version != VERSION {
         return Err(format!("save is version {}, expected {VERSION} (use save::parse to upgrade it)", save.version));
     }
-    let mut app = crate::build_app_with(&config_of(save)?);
+    let mut app = build(&config_of(save)?);
     let world = &mut app.world;
 
     // Start from an empty roster: the fresh game's starting workers go.

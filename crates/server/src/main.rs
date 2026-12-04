@@ -53,14 +53,14 @@ async fn main() {
             other => panic!("unknown argument {other} (see the doc comment in main.rs)"),
         }
     }
-    vs_game::nav::set_path_threads(path_threads);
+    vs_sim::nav::set_path_threads(path_threads);
     // Matches log their load every minute (see `sim::Load`).
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now);
     vs_core::profile::set_clock(|| START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0));
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.expect("bind the port");
     log::info!("{} server on port {port}: up to {max_lobbies} lobbies, a turn every {turn_ms} ms, path searches on {path_threads} threads{}", if lockstep { "lockstep" } else { "game" }, if creative { ", creative" } else { "" });
-    let config = (&vs_game::maps::GameConfig { creative, ..Default::default() }).into();
+    let config = (&vs_sim::maps::GameConfig { creative, ..Default::default() }).into();
     let mut options = vs_server::Options::new(config);
     (options.turn_ms, options.static_dir, options.max_lobbies, options.lockstep) = (turn_ms, static_dir, max_lobbies, lockstep);
     vs_server::serve(listener, options).await.expect("server");

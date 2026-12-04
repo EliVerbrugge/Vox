@@ -23,7 +23,7 @@ use axum::response::Response;
 use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot};
-use vs_game::maps::ConfigWire;
+use vs_sim::maps::ConfigWire;
 use vs_net_protocol::{ClientMsg, PROTOCOL, ServerMsg, decode, encode};
 
 use lobbies::Lobbies;

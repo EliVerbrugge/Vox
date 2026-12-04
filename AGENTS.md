@@ -19,7 +19,7 @@ Lockstep multiplayer, replays and saves depend on it. Background: `docs/multipla
 - Refer to units across the wire and in job claims by `NetId`, never `Entity`; break ties by `NetId`.
 - Every player action is a `PlayerCommand` sent to the simulation, never a direct mutation from
   input or UI code.
-- `crates/game/src/golden_hashes.txt` is the expected hash stream of a scripted session, checked
+- `crates/sim/src/golden_hashes.txt` is the expected hash stream of a scripted session, checked
   natively (`cargo tg determinism`) and in the browser (`?mode=hashcheck`, must say PASS). After an
   intended behaviour change: `UPDATE_GOLDEN_HASHES=1 cargo tg determinism`.
 
@@ -52,9 +52,10 @@ meshes, cost grids and spatial queries, and the voxel world connects only throug
 | `combat` | Health, status effects, turrets, projectiles, AoE | `core` |
 | `power` | Power networks: producers and consumers share supply by range | `core` |
 | `voxel-adapters` | Implements `mesh`/`physics`/`nav` traits for the voxel world | `core`, `voxel`, those interfaces |
-| `game` | Gameplay, commands, controls, HUD; installs the modules | anything |
-| `net-protocol` | Lockstep messages and client turn driver | `core`, `game` |
-| `server` | `vs-server`: lobby, turn clock, desync detection | `game`, `net-protocol` |
+| `sim` | The simulation: gameplay, commands, saves, replication; installs the modules. No drawing, HUD or controls (what the server runs) | everything but `render`'s GPU backend |
+| `game` | What the player sees and controls: drawing, HUD, controls, menus, chunk meshes, on top of `sim` (re-exports its modules) | anything |
+| `net-protocol` | Lockstep messages and client turn driver | `core`, `sim` |
+| `server` | `vs-server`: lobby, turn clock, runs matches, desync detection | `sim`, `net-protocol` |
 | `web` | WASM entry, canvas, simulation worker, HTML UI bridge | `game` and what it wires up |
 
 ## Commands

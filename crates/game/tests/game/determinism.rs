@@ -42,7 +42,7 @@ fn ten_minutes_match_the_golden_hashes() {
     assert_eq!(unique.len(), hashes.len(), "the world keeps changing for all ten minutes");
     println!("HASHES {line}\n({:.1}s for {CHECK_TICKS} ticks)", start.elapsed().as_secs_f32());
     if std::env::var_os("UPDATE_GOLDEN_HASHES").is_some() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/golden_hashes.txt");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../sim/src/golden_hashes.txt");
         let text = format!("# regenerate: UPDATE_GOLDEN_HASHES=1 cargo tg determinism\n{}\n", line.replace(' ', "\n"));
         std::fs::write(path, text).unwrap();
         return;

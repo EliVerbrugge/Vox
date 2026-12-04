@@ -12,6 +12,7 @@ members = [
     "crates/combat",
     "crates/power",
     "crates/voxel-adapters",
+    "crates/sim",
     "crates/game",
     "crates/net-protocol",
     "crates/server",
@@ -37,6 +38,7 @@ vs-combat = { path = "crates/combat" }
 vs-power = { path = "crates/power" }
 vs-voxel-adapters = { path = "crates/voxel-adapters" }
 vs-game = { path = "crates/game" }
+vs-sim = { path = "crates/sim" }
 vs-net-protocol = { path = "crates/net-protocol" }
 
 # External

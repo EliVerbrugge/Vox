@@ -1,0 +1,29 @@
+[package]
+name = "vs-sim"
+description = "The game's simulation: world, keeps, workers, jobs, buildings, turrets, enemies, soldiers, saves and replication. No drawing, HUD or controls: what the server runs, and what vs-game draws."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vs-core.workspace = true
+bevy_ecs.workspace = true
+vs-voxel.workspace = true
+vs-physics.workspace = true
+vs-nav.workspace = true
+vs-jobs.workspace = true
+vs-economy.workspace = true
+vs-combat.workspace = true
+vs-power.workspace = true
+vs-voxel-adapters.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+postcard.workspace = true
+
+# Per-system timings for the `stutter` benchmark (vs-game's tests/stutter.rs).
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"], optional = true }
+
+[features]
+profile = ["dep:tracing", "dep:tracing-subscriber", "bevy_ecs/trace", "bevy_ecs/debug"]

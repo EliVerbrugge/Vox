@@ -61,7 +61,7 @@ Keep tests lean:
 
 | Change | Do |
 |---|---|
-| Simulation behaviour changed on purpose (rules, defaults, AI) | `UPDATE_GOLDEN_HASHES=1 cargo tg determinism`, commit `crates/game/src/golden_hashes.txt` |
+| Simulation behaviour changed on purpose (rules, defaults, AI) | `UPDATE_GOLDEN_HASHES=1 cargo tg determinism`, commit `crates/sim/src/golden_hashes.txt` |
 | Save format changed | Follow AGENTS.md "Save games": bump the minor version, add a migration, then `cargo tg -- --ignored saves::write_fixture`. Never regenerate a released fixture. |
 | Additive optional save field (`#[serde(default)]`) | No bump needed; old fixtures must still load |
 | World generation changed | New generation number in `WorldSettings`, plus a new fingerprint in `worldgen_compat.rs`. Never change an existing fingerprint. |

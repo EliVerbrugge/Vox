@@ -9,9 +9,9 @@
 //! frame, and the frames after it apply on top.
 
 use vs_core::App;
-use vs_game::commands::{CommandQueue, PlayerCommand};
-use vs_game::players::PlayerId as Player;
-use vs_game::replica::{Frame, Replicator};
+use vs_sim::commands::{CommandQueue, PlayerCommand};
+use vs_sim::players::PlayerId as Player;
+use vs_sim::replica::{Frame, Replicator};
 
 /// The orders in a turn, counted by kind ("MoveUnits x3, BuildWall"), for the slow-turn log.
 fn orders_summary(cmds: &[(u8, PlayerCommand)]) -> String {
@@ -134,7 +134,7 @@ pub struct SimHandle {
 }
 
 impl SimHandle {
-    pub fn spawn(code: String, config: vs_game::maps::GameConfig, turn_ticks: u32, sink: SimSink) -> Self {
+    pub fn spawn(code: String, config: vs_sim::maps::GameConfig, turn_ticks: u32, sink: SimSink) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let name = format!("match {code}");
         let spawned = std::thread::Builder::new().name(name).spawn(move || {
@@ -191,10 +191,10 @@ pub struct MatchSim {
 
 impl MatchSim {
     /// The match `config` describes, as every client builds it.
-    pub fn new(config: &vs_game::maps::GameConfig, turn_ticks: u32) -> Self {
-        let mut app = vs_game::build_app_with(config);
+    pub fn new(config: &vs_sim::maps::GameConfig, turn_ticks: u32) -> Self {
+        let mut app = vs_sim::build_app_with(config);
         let replicator = Replicator::new(&mut app.world);
-        Self { app, replicator, turn_ticks: turn_ticks.max(1), players: vs_game::players::count_in(config) }
+        Self { app, replicator, turn_ticks: turn_ticks.max(1), players: vs_sim::players::count_in(config) }
     }
 
     /// One turn: these orders (each for the player who sent it), then the turn's ticks. What
@@ -236,36 +236,36 @@ impl MatchSim {
     /// For someone joining now: a save of the game and a frame listing everything, then the
     /// frames of the turns after this one.
     pub fn join(&mut self) -> (String, Frame) {
-        (vs_game::save::to_json(&mut self.app.world), Replicator::full_frame(&mut self.app.world))
+        (vs_sim::save::to_json(&mut self.app.world), Replicator::full_frame(&mut self.app.world))
     }
 
     /// Who has what (for the load logs): per player their workers (idle ones), soldiers and
     /// jobs waiting; the enemies; and the enemy field's repairs and rebuilds so far.
     pub fn census(&mut self) -> String {
-        use vs_game::players::Owner;
+        use vs_sim::players::Owner;
         let world = &mut self.app.world;
         let mut per = vec![(0u32, 0u32, 0u32); self.players.max(1)];
-        let mut q = world.query::<(&vs_game::workers::Worker, &Owner)>();
+        let mut q = world.query::<(&vs_sim::workers::Worker, &Owner)>();
         for (w, o) in q.iter(world) {
             if let Some(p) = per.get_mut(o.0.index()) {
                 p.0 += 1;
-                p.1 += u32::from(w.task == vs_game::workers::Task::Idle);
+                p.1 += u32::from(w.task == vs_sim::workers::Task::Idle);
             }
         }
-        let mut q = world.query::<(&vs_game::military::Soldier, &Owner)>();
+        let mut q = world.query::<(&vs_sim::military::Soldier, &Owner)>();
         for (_, o) in q.iter(world) {
             if let Some(p) = per.get_mut(o.0.index()) {
                 p.2 += 1;
             }
         }
-        let enemies = world.query_filtered::<(), bevy_ecs::query::With<vs_game::enemy::Enemy>>().iter(world).count();
-        let jobs = world.resource::<vs_game::players::PerPlayer<vs_game::workers::Jobs>>();
+        let enemies = world.query_filtered::<(), bevy_ecs::query::With<vs_sim::enemy::Enemy>>().iter(world).count();
+        let jobs = world.resource::<vs_sim::players::PerPlayer<vs_sim::workers::Jobs>>();
         let players: Vec<String> = per
             .iter()
             .enumerate()
             .map(|(i, (w, idle, s))| format!("p{i} {w} workers ({idle} idle), {s} soldiers, {} jobs", jobs.0.get(i).map_or(0, |j| j.board.len())))
             .collect();
-        let (repairs, rebuilds) = world.resource::<vs_game::nav::Navigation>().enemy_field_stats();
+        let (repairs, rebuilds) = world.resource::<vs_sim::nav::Navigation>().enemy_field_stats();
         format!("tick {}: {}; {enemies} enemies; enemy field {repairs} repairs, {rebuilds} rebuilds", self.tick(), players.join("; "))
     }
 
@@ -281,7 +281,7 @@ impl MatchSim {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vs_game::replica::{Mirror, fingerprint};
+    use vs_sim::replica::{Mirror, fingerprint};
 
     #[test]
     fn a_match_logs_slow_turns_at_once_and_its_load_once_a_minute() {
@@ -301,10 +301,10 @@ mod tests {
         assert!(load.report(census).is_none(), "and then another minute");
     }
 
-    fn config() -> vs_game::maps::GameConfig {
-        vs_game::maps::GameConfig {
+    fn config() -> vs_sim::maps::GameConfig {
+        vs_sim::maps::GameConfig {
             players: 2,
-            world: vs_game::maps::WorldSettings { half_chunks: 6, river_x: 60.0, river_amplitude: 18.0, river_wavelength: 240.0, spawn_radius: 100.0, extra_rivers: 1, ..Default::default() },
+            world: vs_sim::maps::WorldSettings { half_chunks: 6, river_x: 60.0, river_amplitude: 18.0, river_wavelength: 240.0, spawn_radius: 100.0, extra_rivers: 1, ..Default::default() },
             ..Default::default()
         }
     }
@@ -330,12 +330,12 @@ mod tests {
         let mut server = MatchSim::new(&config, 2);
         let mut ann = vs_game::build_app_as(&config, Player(0));
         let mut bea: Option<App> = None;
-        let ground = |s: &mut MatchSim, x: i32, z: i32| s.world().resource::<vs_game::nav::Navigation>().surface_at(vs_core::glam::IVec2::new(x, z)).map_or(20, |p| p.y);
+        let ground = |s: &mut MatchSim, x: i32, z: i32| s.world().resource::<vs_sim::nav::Navigation>().surface_at(vs_core::glam::IVec2::new(x, z)).map_or(20, |p| p.y);
         for turn in 0..600u32 {
             let mut cmds = Vec::new();
             if turn == 5 {
                 // A small pit beside Ann's keep.
-                let c = server.world().resource::<vs_game::players::PerPlayer<vs_game::keep::Keep>>()[Player(0)].center();
+                let c = server.world().resource::<vs_sim::players::PerPlayer<vs_sim::keep::Keep>>()[Player(0)].center();
                 let at = vs_core::glam::IVec2::new(c.x as i32 + 10, c.z as i32);
                 let g = ground(&mut server, at.x, at.y);
                 cmds.push((0, PlayerCommand::TrainWorker));
@@ -346,7 +346,7 @@ mod tests {
                 // Bea joins: the game as a save, then everything as it is.
                 let (save, full) = server.join();
                 let mut app = vs_game::save::load_json(&save).expect("the save loads");
-                vs_game::players::set_local(&mut app.world, Player(1));
+                vs_sim::players::set_local(&mut app.world, Player(1));
                 Mirror::apply(&mut app.world, &Frame::decode(&full.encode()).unwrap()).unwrap();
                 bea = Some(app);
             }
@@ -364,7 +364,7 @@ mod tests {
         assert!(server.tick() >= 1200);
         // (Something happened worth mirroring: the dig changed blocks, the workers were trained.)
         let dug = server.world().resource::<vs_voxel::VoxelWorld>().changes().count();
-        let workers = server.world().query::<&vs_game::workers::Worker>().iter(server.world()).count();
+        let workers = server.world().query::<&vs_sim::workers::Worker>().iter(server.world()).count();
         assert!(dug > 10 && workers >= 14, "{dug} blocks dug, {workers} workers");
     }
 }

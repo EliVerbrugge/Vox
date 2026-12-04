@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use vs_game::maps::ConfigWire;
+use vs_sim::maps::ConfigWire;
 use vs_net_protocol::{ClientMsg, LobbyInfo, ServerMsg};
 
 use crate::room::{ConnId, Out, Room};
@@ -217,12 +217,12 @@ impl Lobbies {
 
 #[cfg(test)]
 mod tests {
-    use vs_game::maps::MatchMode;
+    use vs_sim::maps::MatchMode;
 
     use super::*;
 
     fn lobbies(max: usize) -> Lobbies {
-        Lobbies::new((&vs_game::maps::GameConfig::default()).into(), max, 42)
+        Lobbies::new((&vs_sim::maps::GameConfig::default()).into(), max, 42)
     }
 
     fn create(l: &mut Lobbies, conn: ConnId, private: bool, mode: MatchMode) -> String {

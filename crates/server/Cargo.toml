@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-vs-game.workspace = true
+vs-sim.workspace = true
 vs-net-protocol.workspace = true
 vs-core.workspace = true
 bevy_ecs.workspace = true
@@ -17,5 +17,7 @@ tower-http.workspace = true
 log.workspace = true
 
 [dev-dependencies]
+# (A client of the matches the tests run: the game the player sees, mirroring them.)
+vs-game.workspace = true
 vs-voxel.workspace = true
 tokio-tungstenite.workspace = true

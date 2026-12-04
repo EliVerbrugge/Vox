@@ -7,6 +7,6 @@ license.workspace = true
 
 [dependencies]
 vs-core.workspace = true
-vs-game.workspace = true
+vs-sim.workspace = true
 serde.workspace = true
 serde_json.workspace = true

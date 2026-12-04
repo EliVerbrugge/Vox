@@ -20,8 +20,8 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 use vs_core::App;
-use vs_game::commands::{CommandQueue, PlayerCommand};
-use vs_game::maps::ConfigWire;
+use vs_sim::commands::{CommandQueue, PlayerCommand};
+use vs_sim::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
 pub const PROTOCOL: u32 = 14;
@@ -43,9 +43,9 @@ pub const MAX_NAME: usize = 24;
 pub type PlayerId = u8;
 
 /// Fewest players a match can start with: a last-keep-standing game needs someone to beat.
-pub fn min_players(mode: vs_game::maps::MatchMode) -> u8 {
+pub fn min_players(mode: vs_sim::maps::MatchMode) -> u8 {
     match mode {
-        vs_game::maps::MatchMode::LastKeepStanding => 2,
+        vs_sim::maps::MatchMode::LastKeepStanding => 2,
         _ => 1,
     }
 }
@@ -60,7 +60,7 @@ pub enum ClientMsg {
     /// Ask for the open public lobbies (answered with [`ServerMsg::Lobbies`]).
     ListLobbies,
     /// Open a lobby and become its host. `private`: only joinable by its code.
-    CreateLobby { name: String, player: String, max_players: u8, mode: vs_game::maps::MatchMode, private: bool },
+    CreateLobby { name: String, player: String, max_players: u8, mode: vs_sim::maps::MatchMode, private: bool },
     /// Join a lobby by its code.
     JoinLobby { code: String, player: String },
     /// Leave the lobby (or the match). The next player in the lobby becomes host.
@@ -69,7 +69,7 @@ pub enum ClientMsg {
     StartGame,
     /// In the lobby: play on this team (1 and up) in a last-keep-standing match, or alone (0).
     SetTeam(u8),
-    /// The host picks the map (`vs_game::maps::presets` index, or a map of their own: name and
+    /// The host picks the map (`vs_sim::maps::presets` index, or a map of their own: name and
     /// `BiomeMap::to_digits`), difficulty (`EnemySettings::presets` index), whether enemies
     /// come at all, and what everyone starts with.
     LobbySettings {
@@ -80,7 +80,7 @@ pub enum ClientMsg {
         #[serde(default)]
         custom_map: Option<(String, String)>,
         #[serde(default)]
-        start: vs_game::maps::StartSettings,
+        start: vs_sim::maps::StartSettings,
     },
     /// The host ends the match and brings everyone still here back to the lobby (a rematch).
     EndMatch,
@@ -98,7 +98,7 @@ pub enum ClientMsg {
     Rejoin { code: String, token: String },
     /// Say something to everyone in the lobby or match.
     Chat(String),
-    /// The game as a save (`vs_game::save`), asked for with [`ServerMsg::SnapshotRequest`]:
+    /// The game as a save (`vs_sim::save`), asked for with [`ServerMsg::SnapshotRequest`]:
     /// `turn` is the next turn this client would run.
     Snapshot { turn: u32, data: String },
 }
@@ -114,7 +114,7 @@ pub struct LobbyInfo {
     pub host: String,
     pub players: u8,
     pub max_players: u8,
-    pub mode: vs_game::maps::MatchMode,
+    pub mode: vs_sim::maps::MatchMode,
 }
 
 /// The lobby you are in, as you see it.
@@ -123,7 +123,7 @@ pub struct LobbyView {
     pub code: String,
     pub name: String,
     pub private: bool,
-    pub mode: vs_game::maps::MatchMode,
+    pub mode: vs_sim::maps::MatchMode,
     pub max_players: u8,
     /// Names, in join order; the first is the host.
     pub players: Vec<String>,
@@ -150,7 +150,7 @@ pub struct LobbyView {
     pub custom_map: Option<String>,
     /// What everyone starts with.
     #[serde(default)]
-    pub start: vs_game::maps::StartSettings,
+    pub start: vs_sim::maps::StartSettings,
     /// The match can start with this many players.
     pub min_to_start: u8,
 }
@@ -236,7 +236,7 @@ pub enum ServerMsg {
     /// In a server-run match `turns` is empty and a [`ServerMsg::Frame`] listing everything
     /// follows; frames before this message are for the game being thrown away.
     Resync { turn: u32, player: PlayerId, turn_ticks: u32, names: Vec<String>, snapshot: String, turns: Turns, #[serde(default)] server_run: bool },
-    /// A server-run match's frame (`vs_game::replica::Frame`, encoded): what changed. Sent as a
+    /// A server-run match's frame (`vs_sim::replica::Frame`, encoded): what changed. Sent as a
     /// binary message, not JSON.
     #[serde(skip)]
     Frame(Vec<u8>),
@@ -273,9 +273,9 @@ pub fn decode<T: for<'de> Deserialize<'de>>(text: &str) -> Result<T, String> {
 /// Order delay (turns) until the server has measured everyone's round trip.
 pub const DEFAULT_DELAY: u32 = 2;
 
-/// The game version clients must match (save-format semver; see `vs_game::save`).
+/// The game version clients must match (save-format semver; see `vs_sim::save`).
 pub fn version() -> String {
-    vs_game::save::VERSION.to_string()
+    vs_sim::save::VERSION.to_string()
 }
 
 /// Client side of lockstep: queues turns from the server and runs them on the game.
@@ -365,13 +365,13 @@ impl Lockstep {
         while ran < max_turns {
             let Some((_, cmds)) = self.turns.pop_front() else { break };
             {
-                let players = vs_game::players::count_in(app.world.resource::<vs_game::maps::GameConfig>());
+                let players = vs_sim::players::count_in(app.world.resource::<vs_sim::maps::GameConfig>());
                 let mut queue = app.world.resource_mut::<CommandQueue>();
                 // Each command acts for the player who sent it (a number past the game's players
                 // would be a server bug: ignored).
                 for (p, c) in cmds {
                     if (p as usize) < players {
-                        queue.push_as(vs_game::players::PlayerId(p), c);
+                        queue.push_as(vs_sim::players::PlayerId(p), c);
                     }
                 }
             }
@@ -379,7 +379,7 @@ impl Lockstep {
                 app.run_tick();
                 let tick = app.world.resource::<vs_core::Time>().tick;
                 if tick.is_multiple_of(HASH_EVERY) {
-                    let hash = vs_game::determinism::sim_hash(&mut app.world);
+                    let hash = vs_sim::determinism::sim_hash(&mut app.world);
                     self.hashes.push(ClientMsg::Hash { tick, hash });
                 }
             }
@@ -397,14 +397,14 @@ impl Lockstep {
 
 /// The game as a snapshot for [`ClientMsg::Snapshot`].
 pub fn snapshot(app: &mut App, lock: &Lockstep) -> ClientMsg {
-    ClientMsg::Snapshot { turn: lock.next_turn(), data: vs_game::save::to_json(&mut app.world) }
+    ClientMsg::Snapshot { turn: lock.next_turn(), data: vs_sim::save::to_json(&mut app.world) }
 }
 
 /// The game to continue with after a [`ServerMsg::Resync`]: the snapshot, played as `player`.
 pub fn resync_app(snapshot: &str, player: PlayerId, names: Vec<String>) -> Result<App, String> {
-    let mut app = vs_game::save::load_json(snapshot)?;
-    vs_game::players::set_local(&mut app.world, vs_game::players::PlayerId(player));
-    app.world.insert_resource(vs_game::players::PlayerNames(names));
+    let mut app = vs_sim::save::load_json(snapshot)?;
+    vs_sim::players::set_local(&mut app.world, vs_sim::players::PlayerId(player));
+    app.world.insert_resource(vs_sim::players::PlayerNames(names));
     Ok(app)
 }
 
