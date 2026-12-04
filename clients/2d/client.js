@@ -78,6 +78,7 @@ function handle(kind, body) {
       names = body.names;
       $("lobby").hidden = true;
       $("tools").hidden = false;
+      trainButtons(body.config.rules);
       say({ Watch: "Tiles" });
       say({ Watch: "State" });
       break;
@@ -138,6 +139,24 @@ function showLobby() {
   if (!lobby) return;
   const host = lobby.you === 0;
   div.innerHTML = `<b>${escape(lobby.name)}</b> <span class="dim">(code ${lobby.code})</span><br>${lobby.players.map(escape).join(", ")}<br>`;
+  // The rules: the host picks a preset; everyone sees what differs from standard.
+  const rules = document.createElement("div");
+  rules.className = "row";
+  if (host) {
+    const pick = document.createElement("select");
+    for (const name of lobby.rule_presets) pick.append(new Option(`Rules: ${name}`, name, false, name === lobby.rules));
+    pick.onchange = () => say({ LobbyRules: { Preset: pick.value } });
+    rules.append(pick);
+  } else {
+    rules.textContent = `Rules: ${lobby.rules}`;
+  }
+  div.append(rules);
+  if (lobby.rule_changes.length) {
+    const changes = document.createElement("div");
+    changes.className = "dim";
+    changes.textContent = lobby.rule_changes.join(" · ");
+    div.append(changes);
+  }
   if (host) {
     const b = document.createElement("button");
     b.textContent = "Start the match";
@@ -146,6 +165,20 @@ function showLobby() {
     div.append(b);
   } else {
     div.append("Waiting for the host to start…");
+  }
+}
+
+// A button for each kind of unit players train under the match's rules (from `Start`).
+function trainButtons(rules) {
+  const span = $("train");
+  span.replaceChildren();
+  for (const u of rules.units.filter((u) => u.side === "Player")) {
+    const b = document.createElement("button");
+    const cost = u.cost.map(([r, n]) => `${n} ${r}`).join(", ");
+    b.textContent = `Train ${u.id.replace(/_/g, " ")}`;
+    b.title = cost ? `Costs ${cost}` : "";
+    b.onclick = () => act({ Train: { unit: u.id, at: null } });
+    span.append(b, " ");
   }
 }
 
@@ -225,12 +258,12 @@ function draw() {
       if (s >= 8) label(variant(t.kind) + (stage === "Building" ? ` ${t.stage.Building}%` : ""), (x0 + x1) / 2, y0 - 3);
     } else if (t.type === "Unit") {
       const [x, y] = toScreen(t.pos[0], t.pos[2]);
-      const r = Math.max(2, s * (t.kind === "Brute" ? 0.7 : 0.4));
+      const r = Math.max(2, s * (t.kind === "brute" ? 0.7 : 0.4));
       ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fillStyle = variant(t.state) === "Sheltered" ? "#666" : color;
       ctx.fill();
-      if (t.kind === "Soldier" || t.kind === "Archer") {
+      if (t.kind === "soldier" || t.kind === "archer") {
         ctx.strokeStyle = "#fff";
         ctx.stroke();
       }
@@ -296,7 +329,7 @@ function updateHud() {
   const stock = p.stock.map(([r, n]) => `${r} <b>${n}</b>`).join(" · ");
   const wave = p.wave.seconds_left != null ? `wave ${p.wave.number + 1} in <b>${p.wave.seconds_left}s</b>` : `wave <b>${p.wave.number}</b>: ${p.wave.phase}`;
   const mine = game.list("Unit", me);
-  const workers = mine.filter((u) => u.kind === "Worker");
+  const workers = mine.filter((u) => u.kind === "worker");
   const busy = workers.filter((u) => variant(u.state) !== "Idle").length;
   $("hud").innerHTML = [
     `<span>${escape(names[me] ?? "")} <span class="dim">(player ${me})</span></span>`,
@@ -403,8 +436,6 @@ for (const b of document.querySelectorAll("[data-tool]")) b.onclick = () => setT
 for (const b of document.querySelectorAll("[data-act]")) {
   b.onclick = () => {
     const a = b.dataset.act;
-    if (a === "worker") act({ Train: { unit: "Worker", at: null } });
-    if (a === "soldier") act({ Train: { unit: "Soldier", at: null } });
     if (a === "wave") act("CallWave");
     if (a === "home" && game.player) home();
   };

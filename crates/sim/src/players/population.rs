@@ -46,7 +46,7 @@ pub fn count<'a>(units: usize, buildings: impl Iterator<Item = &'a Building>, de
             _ => 0,
         })
         .sum();
-    let queued = demands.filter(|d| matches!(d.action, DemandAction::TrainWorker | DemandAction::RecruitSoldier | DemandAction::TrainAt(_) | DemandAction::RecruitAt(_) | DemandAction::RecruitArcher(_))).count();
+    let queued = demands.filter(|d| matches!(d.action, DemandAction::TrainWorker | DemandAction::RecruitSoldier | DemandAction::TrainAt(_) | DemandAction::RecruitAt(_) | DemandAction::RecruitArcher(_) | DemandAction::Train { .. })).count();
     Population { units: units as u32, queued: queued as u32, cap: cap(houses) }
 }
 

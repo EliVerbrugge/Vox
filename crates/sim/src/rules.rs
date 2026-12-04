@@ -8,9 +8,11 @@
 //! make the simulation do unbounded work. At the start of a game the rules are resolved into a
 //! [`RuleBook`] resource, which the systems read.
 //!
-//! This first version (R1) gives the numbers of the game's own kinds: workers, soldiers,
-//! archers, enemies, enemy archers, brutes, and the five turrets. Their ids must all be there;
-//! kinds of your own come with R2.
+//! A rule set has the game's own kinds (workers, soldiers, archers, enemies, enemy archers,
+//! brutes, and the five turrets: their ids must all be there, with numbers of the host's
+//! choosing) and any kinds of units of its own: a kind uses one of the simulation's behaviours
+//! (its role) with its own numbers and attacks. Players train their side's kinds; the waves are
+//! made of the enemy side's (see [`WaveRules`]).
 
 use bevy_ecs::prelude::*;
 use vs_core::{App, Plugin};
@@ -27,6 +29,41 @@ pub struct Rules {
     pub units: Vec<UnitKind>,
     /// Every kind of structure, by id (in this version: the turrets).
     pub structures: Vec<StructureKind>,
+    /// What each wave is made of (`None`: as the difficulty says, with its archers and brutes).
+    #[serde(default)]
+    pub waves: Option<WaveRules>,
+}
+
+/// What the enemy waves are made of. Each wave's size comes from the difficulty; each of its
+/// enemies is the first kind in `mix` that picks it, else `base`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WaveRules {
+    /// The kind most of a wave is (an enemy-side kind).
+    pub base: String,
+    pub mix: Vec<WaveMix>,
+}
+
+/// Some enemies of a wave being another kind.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WaveMix {
+    /// An enemy-side kind.
+    pub kind: String,
+    /// From this wave on (1 is the first).
+    pub from: u32,
+    pub pick: Pick,
+}
+
+/// Which enemies of a wave a [`WaveMix`] takes.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Pick {
+    /// Every `n`th one (the `n`th, the `2n`th, …).
+    EveryNth { n: u32 },
+    /// The last `count` of the wave, and one more every `more_every` waves after `from` (0:
+    /// never more). These come before any `EveryNth`.
+    Last { count: u32, more_every: u32 },
 }
 
 /// Which side a unit fights for.
@@ -39,6 +76,24 @@ pub enum Side {
     Enemy,
 }
 
+/// The simulation's behaviour a kind of unit uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Role {
+    /// Gathers, carries, digs and builds (player side only); doesn't fight.
+    Worker,
+    /// Fights with its attacks: hand to hand if its first attack is melee, else at range.
+    Fighter,
+}
+
+/// How clients may draw a kind they don't know.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Look {
+    /// Body colour, red, green and blue from 0 to 1.
+    pub colour: [f32; 3],
+}
+
 /// A kind of unit.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -46,6 +101,13 @@ pub struct UnitKind {
     /// "worker", "soldier", "archer", "enemy", "enemy_archer", "brute".
     pub id: String,
     pub side: Side,
+    pub role: Role,
+    /// Moves about (false: stays where it stands, fighting what comes in reach).
+    pub mobile: bool,
+    /// What training or recruiting one costs (player side).
+    pub cost: Vec<(crate::actions::Resource, u32)>,
+    /// How clients draw it (`None`: as the game's own kind it's most like).
+    pub look: Option<Look>,
     /// Walking speed, blocks a second. For enemies: a multiple of their wave's speed (the
     /// difficulty's).
     pub speed: f32,
@@ -56,7 +118,7 @@ pub struct UnitKind {
     pub size: [f32; 2],
     /// Heals when left alone (player units).
     pub heal: Option<Heal>,
-    /// What it attacks with: in this version the first attack is used (none: it doesn't fight).
+    /// What it attacks with: its first attack is used (a fighter needs one).
     pub attacks: Vec<Attack>,
 }
 
@@ -194,6 +256,10 @@ impl Rules {
             UnitKind {
                 id: "worker".into(),
                 side: Side::Player,
+                role: Role::Worker,
+                mobile: true,
+                cost: amounts(&workers::train_cost()),
+                look: None,
                 speed: workers::SPEED,
                 health: workers::WORKER_HP,
                 size: [workers::WORKER_HALF.x, workers::WORKER_HALF.y],
@@ -203,6 +269,10 @@ impl Rules {
             UnitKind {
                 id: "soldier".into(),
                 side: Side::Player,
+                role: Role::Fighter,
+                mobile: true,
+                cost: amounts(&military::recruit_cost()),
+                look: None,
                 speed: military::SPEED,
                 health: military::SOLDIER_HP,
                 size: [military::SOLDIER_HALF.x, military::SOLDIER_HALF.y],
@@ -212,6 +282,10 @@ impl Rules {
             UnitKind {
                 id: "archer".into(),
                 side: Side::Player,
+                role: Role::Fighter,
+                mobile: true,
+                cost: amounts(&military::archer_cost()),
+                look: None,
                 speed: military::SPEED,
                 health: military::ARCHER_HP,
                 size: [military::SOLDIER_HALF.x, military::SOLDIER_HALF.y],
@@ -221,6 +295,10 @@ impl Rules {
             UnitKind {
                 id: "enemy".into(),
                 side: Side::Enemy,
+                role: Role::Fighter,
+                mobile: true,
+                cost: Vec::new(),
+                look: None,
                 speed: 1.0,
                 health: 1.0,
                 size: [enemy::ENEMY_HALF.x, enemy::ENEMY_HALF.y],
@@ -230,6 +308,10 @@ impl Rules {
             UnitKind {
                 id: "enemy_archer".into(),
                 side: Side::Enemy,
+                role: Role::Fighter,
+                mobile: true,
+                cost: Vec::new(),
+                look: None,
                 speed: 1.0,
                 health: enemy::ARCHER_HEALTH,
                 size: [enemy::ENEMY_HALF.x, enemy::ENEMY_HALF.y],
@@ -239,6 +321,10 @@ impl Rules {
             UnitKind {
                 id: "brute".into(),
                 side: Side::Enemy,
+                role: Role::Fighter,
+                mobile: true,
+                cost: Vec::new(),
+                look: None,
                 speed: enemy::BRUTE_SPEED,
                 health: 1.0,
                 size: [enemy::BRUTE_HALF.x, enemy::BRUTE_HALF.y],
@@ -263,7 +349,7 @@ impl Rules {
                 StructureKind { id: turret_id(k).into(), attacks: vec![attack], power: k.power_need() }
             })
             .collect();
-        Rules { name: "standard".into(), units, structures }
+        Rules { name: "standard".into(), units, structures, waves: None }
     }
 
     /// Named rule sets for the lobby.
@@ -291,7 +377,49 @@ impl Rules {
                 a.range = (a.range * 1.5).min(RANGE.hi);
             }
         }
-        vec![standard, glass, long]
+        vec![standard, glass, long, Self::skirmish()]
+    }
+
+    /// Standard, plus kinds of its own: spearmen (reach further, hit slower), sentries (archers
+    /// that hold their ground) and runners (fast, frail enemies in every wave).
+    fn skirmish() -> Rules {
+        let mut r = Rules::standard();
+        r.name = "skirmish".into();
+        let soldier = r.unit("soldier").expect("standard").clone();
+        let archer = r.unit("archer").expect("standard").clone();
+        let enemy = r.unit("enemy").expect("standard").clone();
+        let mut spear = soldier.clone();
+        spear.id = "spearman".into();
+        spear.health = 30.0;
+        spear.speed = 4.0;
+        spear.cost = vec![(crate::actions::Resource::Wood, 6), (crate::actions::Resource::Iron, 2), (crate::actions::Resource::Food, 15)];
+        spear.look = Some(Look { colour: [0.2, 0.55, 0.55] });
+        spear.attacks[0].range = 2.6;
+        spear.attacks[0].damage = 2.0;
+        spear.attacks[0].interval = 0.9;
+        let mut sentry = archer.clone();
+        sentry.id = "sentry".into();
+        sentry.mobile = false;
+        sentry.health = 20.0;
+        sentry.cost = vec![(crate::actions::Resource::Wood, 10), (crate::actions::Resource::Food, 10)];
+        sentry.look = Some(Look { colour: [0.55, 0.5, 0.2] });
+        sentry.attacks[0].range = 16.0;
+        let mut runner = enemy.clone();
+        runner.id = "runner".into();
+        runner.speed = 1.6;
+        runner.health = 0.5;
+        runner.look = Some(Look { colour: [0.9, 0.75, 0.15] });
+        runner.attacks[0].damage = 0.6;
+        r.units.extend([spear, sentry, runner]);
+        r.waves = Some(WaveRules {
+            base: "enemy".into(),
+            mix: vec![
+                WaveMix { kind: "brute".into(), from: 8, pick: Pick::Last { count: 1, more_every: 5 } },
+                WaveMix { kind: "runner".into(), from: 1, pick: Pick::EveryNth { n: 2 } },
+                WaveMix { kind: "enemy_archer".into(), from: 3, pick: Pick::EveryNth { n: 3 } },
+            ],
+        });
+        r
     }
 
     /// The preset with this name.
@@ -337,9 +465,47 @@ impl Rules {
                 within(&w("heal rate"), h.rate, RATE)?;
             }
             check_attacks(&u.id, &u.attacks)?;
-            let fights = !matches!(u.id.as_str(), "worker");
-            if fights && u.attacks.is_empty() {
+            if u.role == Role::Fighter && u.attacks.is_empty() {
                 return Err(format!("{}: needs an attack", u.id));
+            }
+            if u.role == Role::Worker && u.side != Side::Player {
+                return Err(format!("{}: only a player's units can be workers", u.id));
+            }
+            if u.cost.len() > 6 || u.cost.iter().any(|&(_, n)| n > 10_000) {
+                return Err(format!("{}: a cost of at most 10000 of each good", u.id));
+            }
+            if let Some(l) = u.look
+                && l.colour.iter().any(|c| !c.is_finite() || !(0.0..=1.0).contains(c))
+            {
+                return Err(format!("{}: colours go from 0 to 1", u.id));
+            }
+        }
+        // The game's own kinds keep their side and role (the game relies on them).
+        for (id, side, role) in [("worker", Side::Player, Role::Worker), ("soldier", Side::Player, Role::Fighter), ("archer", Side::Player, Role::Fighter), ("enemy", Side::Enemy, Role::Fighter), ("enemy_archer", Side::Enemy, Role::Fighter), ("brute", Side::Enemy, Role::Fighter)] {
+            let u = self.unit(id).expect("checked above");
+            if u.side != side || u.role != role {
+                return Err(format!("{id}: the game's own kind keeps its side ({side:?}) and role ({role:?})"));
+            }
+        }
+        if let Some(w) = &self.waves {
+            let enemy_kind = |id: &str| self.unit(id).is_some_and(|u| u.side == Side::Enemy);
+            if !enemy_kind(&w.base) {
+                return Err(format!("Waves: \"{}\" isn't an enemy kind", w.base));
+            }
+            if w.mix.len() > 16 {
+                return Err("Waves: at most 16 kinds mixed in".into());
+            }
+            for m in &w.mix {
+                if !enemy_kind(&m.kind) {
+                    return Err(format!("Waves: \"{}\" isn't an enemy kind", m.kind));
+                }
+                let ok = match m.pick {
+                    Pick::EveryNth { n } => (1..=100).contains(&n),
+                    Pick::Last { count, more_every } => count <= 100 && more_every <= 100,
+                };
+                if !ok || m.from > 1000 {
+                    return Err(format!("Waves: {}: every 1 to 100th, the last 0 to 100 (one more every 0 to 100 waves), from wave 0 to 1000", m.kind));
+                }
             }
         }
         for s in &self.structures {
@@ -395,6 +561,11 @@ impl Rules {
         }
         out
     }
+}
+
+/// A cost as a rule set lists it.
+fn amounts(c: &vs_economy::Cost) -> Vec<(crate::actions::Resource, u32)> {
+    c.0.iter().filter_map(|&(r, n)| crate::actions::Resource::of(r).map(|r| (r, n))).collect()
 }
 
 impl Default for Rules {
@@ -457,6 +628,14 @@ impl Effect {
 /// A unit kind's numbers as the systems read them.
 #[derive(Debug, Clone)]
 pub struct UnitStats {
+    pub id: String,
+    pub side: Side,
+    pub role: Role,
+    pub mobile: bool,
+    /// Its first attack is ranged or area (it shoots rather than closing in).
+    pub ranged: bool,
+    pub cost: vs_economy::Cost,
+    pub look: Option<Look>,
     pub speed: f32,
     pub health: f32,
     pub half: vs_core::glam::Vec3,
@@ -467,7 +646,20 @@ pub struct UnitStats {
 
 impl UnitStats {
     fn of(u: &UnitKind) -> Self {
-        Self { speed: u.speed, health: u.health, half: vs_core::glam::Vec3::new(u.size[0], u.size[1], u.size[0]), heal: u.heal, attack: u.attacks.first().cloned() }
+        Self {
+            id: u.id.clone(),
+            side: u.side,
+            role: u.role,
+            mobile: u.mobile,
+            ranged: u.attacks.first().is_some_and(|a| a.kind != AttackKind::Melee),
+            cost: vs_economy::Cost(u.cost.iter().map(|&(r, n)| (r.id(), n)).collect()),
+            look: u.look,
+            speed: u.speed,
+            health: u.health,
+            half: vs_core::glam::Vec3::new(u.size[0], u.size[1], u.size[0]),
+            heal: u.heal,
+            attack: u.attacks.first().cloned(),
+        }
     }
 
     /// Its attack (the systems only ask kinds that have one: `check` sees to it).
@@ -480,6 +672,11 @@ impl UnitStats {
 /// numbers, ready to read.
 #[derive(Resource, Debug, Clone)]
 pub struct RuleBook {
+    /// Every kind of unit, in the rules' order: a unit's [`Kind`] is its place here.
+    pub kinds: Vec<UnitStats>,
+    /// Where the game's own kinds are in `kinds`.
+    pub ids: OwnKinds,
+    waves: Option<WaveRules>,
     pub worker: UnitStats,
     pub soldier: UnitStats,
     pub archer: UnitStats,
@@ -507,7 +704,13 @@ impl RuleBook {
             };
             (stats, s.power)
         };
+        let kinds: Vec<UnitStats> = rules.units.iter().map(UnitStats::of).collect();
+        let at = |id: &str| kinds.iter().position(|k| k.id == id).map_or(0, |i| i as u16);
+        let ids = OwnKinds { worker: at("worker"), soldier: at("soldier"), archer: at("archer"), enemy: at("enemy"), enemy_archer: at("enemy_archer"), brute: at("brute") };
         Self {
+            kinds,
+            ids,
+            waves: rules.waves.clone(),
             worker: unit("worker"),
             soldier: unit("soldier"),
             archer: unit("archer"),
@@ -516,6 +719,54 @@ impl RuleBook {
             brute: unit("brute"),
             turrets: TurretKind::ALL.map(turret),
         }
+    }
+
+    /// The kind at place `k` (out of range: an ordinary enemy's, never expected).
+    pub fn kind(&self, k: Kind) -> &UnitStats {
+        self.kinds.get(k.0 as usize).unwrap_or(&self.enemy)
+    }
+
+    /// The kind with this id.
+    pub fn find(&self, id: &str) -> Option<Kind> {
+        self.kinds.iter().position(|k| k.id == id).map(|i| Kind(i as u16))
+    }
+
+    /// What the `nth` enemy (from 0) of wave `wave` is: by the rules' wave table, or without
+    /// one by the difficulty (`settings`: every third an archer from `archers_from`, brutes
+    /// last from `brutes_from`).
+    pub fn wave_kind(&self, settings: &crate::maps::EnemySettings, wave: u32, nth: u32) -> Kind {
+        let Some(w) = &self.waves else {
+            let big = settings.is_brute(wave, nth);
+            return Kind(if big {
+                self.ids.brute
+            } else if settings.is_archer(wave, nth) {
+                self.ids.enemy_archer
+            } else {
+                self.ids.enemy
+            });
+        };
+        let id = |s: &str| self.find(s).unwrap_or(Kind(self.ids.enemy));
+        let size = settings.wave_size(wave);
+        let mut from_end = 0u32;
+        for m in w.mix.iter().filter(|m| wave >= m.from) {
+            if let Pick::Last { count, more_every } = m.pick {
+                let more = (wave - m.from).checked_div(more_every).unwrap_or(0);
+                let n = count + more;
+                if nth + from_end + n >= size && nth + from_end < size {
+                    return id(&m.kind);
+                }
+                from_end += n;
+            }
+        }
+        for m in w.mix.iter().filter(|m| wave >= m.from) {
+            if let Pick::EveryNth { n } = m.pick
+                && n > 0
+                && nth % n == n - 1
+            {
+                return id(&m.kind);
+            }
+        }
+        id(&w.base)
     }
 
     /// A turret kind's stats (before upgrades).
@@ -532,6 +783,22 @@ impl RuleBook {
         TurretKind::ALL.iter().position(|&k| k == kind).expect("every kind is in ALL")
     }
 }
+
+/// Where the game's own kinds of unit are in [`RuleBook::kinds`].
+#[derive(Debug, Clone, Copy)]
+pub struct OwnKinds {
+    pub worker: u16,
+    pub soldier: u16,
+    pub archer: u16,
+    pub enemy: u16,
+    pub enemy_archer: u16,
+    pub brute: u16,
+}
+
+/// A unit's kind: its place in the rules' list of kinds ([`RuleBook::kinds`]). The same in
+/// every copy of a game (the rules travel with it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, serde::Serialize, serde::Deserialize)]
+pub struct Kind(pub u16);
 
 impl Default for RuleBook {
     fn default() -> Self {
@@ -560,6 +827,39 @@ mod tests {
             assert_eq!(r.check(), Ok(()), "{}", r.name);
         }
         assert!(Rules::standard().differences().is_empty());
+    }
+
+    #[test]
+    fn without_a_wave_table_waves_are_made_as_the_difficulty_says_and_with_one_by_it() {
+        let settings = crate::maps::EnemySettings::default();
+        let std = RuleBook::default();
+        for wave in 1..30 {
+            for nth in 0..settings.wave_size(wave) {
+                let k = std.wave_kind(&settings, wave, nth);
+                let want = if settings.is_brute(wave, nth) { std.ids.brute } else if settings.is_archer(wave, nth) { std.ids.enemy_archer } else { std.ids.enemy };
+                assert_eq!(k.0, want, "wave {wave}, enemy {nth}");
+            }
+        }
+        // The same schedule as a table gives the same waves.
+        let mut table = Rules::standard();
+        table.waves = Some(WaveRules {
+            base: "enemy".into(),
+            mix: vec![
+                WaveMix { kind: "brute".into(), from: settings.brutes_from, pick: Pick::Last { count: 1, more_every: 5 } },
+                WaveMix { kind: "enemy_archer".into(), from: settings.archers_from, pick: Pick::EveryNth { n: 3 } },
+            ],
+        });
+        let book = RuleBook::new(&table);
+        for wave in 1..30 {
+            for nth in 0..settings.wave_size(wave) {
+                assert_eq!(book.wave_kind(&settings, wave, nth), std.wave_kind(&settings, wave, nth), "wave {wave}, enemy {nth}");
+            }
+        }
+        // Skirmish: runners every other one from the first wave.
+        let sk = RuleBook::new(&Rules::preset("skirmish").unwrap());
+        let runner = sk.find("runner").unwrap();
+        assert_eq!(sk.wave_kind(&settings, 1, 1), runner);
+        assert_ne!(sk.wave_kind(&settings, 1, 0), runner);
     }
 
     #[test]

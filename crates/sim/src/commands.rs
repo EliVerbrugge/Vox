@@ -134,6 +134,9 @@ pub enum PlayerCommand {
     BuildLadder { at: IVec3, toward: IVec2 },
     /// Recruit an archer at the keep, or at this town center of the player's.
     RecruitArcher { at: Option<NetId> },
+    /// Train or recruit a unit of the rules' kind `kind` (by id) at the keep, or at this town
+    /// center of the player's (the game's own kinds have their commands above).
+    Train { kind: String, at: Option<NetId> },
     /// Set an order's priority (its place in the list, 0 at the top), the workers assigned to it
     /// and its most workers (`Some(None)`: no max). Fields left `None` stay as they are.
     SetOrder { order: u32, priority: Option<u32>, workers: Option<u32>, max: Option<Option<u32>> },
@@ -371,6 +374,12 @@ fn apply(world: &mut World, p: PlayerId, cmd: PlayerCommand) -> Outcome {
                 own(world, p, b)?;
             }
             crate::military::recruit_archer(world, p, at)
+        }
+        PlayerCommand::Train { kind, at } => {
+            if let Some(b) = at {
+                own(world, p, b)?;
+            }
+            crate::military::train_kind(world, p, &kind, at)
         }
         PlayerCommand::BuildDoor { from, to } => crate::world_edits::build_door(world, p, from, to),
         PlayerCommand::BuildBridge { from, to } => crate::world_edits::build_bridge(world, p, from, to),

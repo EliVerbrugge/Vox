@@ -30,9 +30,13 @@ pub struct Enemy {
     attack_cooldown: f32,
     /// An archer: shoots from range instead of fighting hand to hand.
     pub ranged: bool,
-    /// A brute (from `brutes_from`): much bigger, tougher and harder-hitting.
+    /// A brute (from `brutes_from`): much bigger, tougher and harder-hitting. (For kinds of the
+    /// rules' own: a big body, drawn like a brute.)
     #[serde(default)]
     pub big: bool,
+    /// Its kind (`rules::RuleBook::kinds`): its numbers and attack.
+    #[serde(default)]
+    pub kind: crate::rules::Kind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -114,18 +118,13 @@ pub struct EnemyPlugin;
 impl Enemy {
     /// Its kind's numbers (the game's rules).
     fn kind<'a>(&self, book: &'a crate::rules::RuleBook) -> &'a crate::rules::UnitStats {
-        if self.big {
-            &book.brute
-        } else if self.ranged {
-            &book.enemy_archer
-        } else {
-            &book.enemy
-        }
+        book.kind(self.kind)
     }
 
-    /// Its hand-to-hand attack: an archer fights like an ordinary enemy up close.
+    /// Its hand-to-hand attack: a kind that shoots fights like an ordinary enemy up close.
     fn melee<'a>(&self, book: &'a crate::rules::RuleBook) -> &'a crate::rules::Attack {
-        if self.big { book.brute.attack() } else { book.enemy.attack() }
+        let k = self.kind(book);
+        if k.ranged { book.enemy.attack() } else { k.attack() }
     }
 }
 
@@ -221,12 +220,12 @@ fn wave_director(
                 // each wave), so its enemies arrive bunched up rather than from every side.
                 let corner = spawn_points(&bounds, &keeps, player)[((waves.wave + left % 2) % 4) as usize];
                 let nth = settings.wave_size(waves.wave).saturating_sub(left);
-                let big = settings.is_brute(waves.wave, nth);
-                let archer = !big && settings.is_archer(waves.wave, nth);
-                let kind = if archer { &book.enemy_archer } else if big { &book.brute } else { &book.enemy };
-                let hp = settings.wave_hp(waves.wave) * if big { settings.brute_health * kind.health } else { kind.health };
+                let k = book.wave_kind(settings, waves.wave, nth);
+                let brute = k.0 == book.ids.brute;
+                let kind = book.kind(k);
+                let hp = settings.wave_hp(waves.wave) * if brute { settings.brute_health * kind.health } else { kind.health };
                 nav.ensure_field();
-                spawn_enemy(&mut commands, keep, &nav, &mut rng, hp, (archer, big), kind.half, corner, config.world.spawn_radius, &mut fx, ids.allocate(), player);
+                spawn_enemy(&mut commands, keep, &nav, &mut rng, hp, enemy_looks(&book, k), k, kind.half, corner, config.world.spawn_radius, &mut fx, ids.allocate(), player);
                 WavePhase::Spawning { left: left - 1, timer: 0.5 }
             }
             WavePhase::Spawning { left, timer } => WavePhase::Spawning { left, timer: timer - dt },
@@ -269,7 +268,7 @@ pub fn spawn_points(bounds: &crate::world::WorldBounds, keeps: &PerPlayer<Keep>,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, (archer, big): (bool, bool), half: Vec3, corner: Vec2, radius: f32, fx: &mut Effects, id: NetId, wave_of: PlayerId) {
+fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, (archer, big): (bool, bool), kind: crate::rules::Kind, half: Vec3, corner: Vec2, radius: f32, fx: &mut Effects, id: NetId, wave_of: PlayerId) {
     // A reachable spot near the corner (right at the corner may be water or a mountain), widening
     // the search a little each try.
     let mut spots: Vec<Vec2> = (0..24)
@@ -286,16 +285,22 @@ fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut
     }));
     for p in spots {
         let Some(pos) = nav.enemy_spawn(IVec2::new(p.x.floor() as i32, p.y.floor() as i32)) else { continue };
-        commands.spawn(enemy_bundle(id, pos, Health::new(hp), (archer, big), half, wave_of));
+        commands.spawn(enemy_bundle(id, pos, Health::new(hp), (archer, big), kind, half, wave_of));
         fx.poof(pos + Vec3::Y * 0.8, [0.55, 0.45, 0.5, 1.0]);
         return;
     }
 }
 
 /// Everything an enemy entity consists of (also used when loading a save game).
-pub(crate) fn enemy_bundle(id: NetId, pos: Vec3, health: Health, (ranged, big): (bool, bool), half: Vec3, wave_of: PlayerId) -> impl Bundle {
+/// Whether an enemy of kind `k` shoots, and is drawn big (a brute, or a kind with a big body).
+pub(crate) fn enemy_looks(book: &crate::rules::RuleBook, k: crate::rules::Kind) -> (bool, bool) {
+    let kind = book.kind(k);
+    (kind.ranged, k.0 == book.ids.brute || kind.half.y >= 1.2)
+}
+
+pub(crate) fn enemy_bundle(id: NetId, pos: Vec3, health: Health, (ranged, big): (bool, bool), kind: crate::rules::Kind, half: Vec3, wave_of: PlayerId) -> impl Bundle {
     (
-        Enemy { stuck: 0.0, attack_cooldown: 0.0, ranged, big },
+        Enemy { stuck: 0.0, attack_cooldown: 0.0, ranged, big, kind },
         id,
         Hostile,
         health,
@@ -361,7 +366,7 @@ fn enemy_ai(
                 keep.hp = (keep.hp - settings.damage * melee.damage * melee.against.keep).max(0.0);
                 enemy.attack_cooldown = melee.interval;
             }
-        } else if enemy.ranged && archer_shoots(&mut enemy, &body, &world, &registry, keep, &mut workers, &pillars, &mut digs, &mut fx, settings, book.enemy_archer.attack()) {
+        } else if enemy.ranged && archer_shoots(&mut enemy, &body, &world, &registry, keep, &mut workers, &pillars, &mut digs, &mut fx, settings, kind.attack()) {
             // Standing still and shooting.
         } else {
             // Hit a worker in reach, otherwise march.
@@ -446,6 +451,11 @@ fn enemy_ai(
             }
         }
 
+        // A kind that doesn't move stays put (shooting, or striking what comes in reach).
+        if !kind.mobile {
+            wish = Vec2::ZERO;
+            climb_to = None;
+        }
         let before = body.position;
         let geo = VoxelGeometry { world: &world, registry: &registry, passable: &[] };
         let step = crate::physics::walk(&mut body, &mut wish, climb_to, &GAIT, &geo, physics.gravity, dt, &mut scratch);

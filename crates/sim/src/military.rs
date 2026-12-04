@@ -46,6 +46,10 @@ pub struct Soldier {
     pub archer: bool,
     /// Defending this spot: fight anything within [`DEFEND_RADIUS`] of it, then return.
     pub guard: Option<Vec3>,
+    /// Its kind (`rules::RuleBook::kinds`): its numbers and attack. (`archer` says whether
+    /// that attack is ranged.)
+    #[serde(default)]
+    pub kind: crate::rules::Kind,
     /// Marching somewhere too far to plan in one go: the destination column. Each time the path
     /// runs out the next leg (about [`LEG`] blocks) is planned.
     #[serde(skip)]
@@ -142,14 +146,14 @@ impl Plugin for MilitaryPlugin {
 pub fn recruit(world: &mut World, player: PlayerId) -> crate::commands::Outcome {
     crate::players::population::room(world, player)?;
     let (site, radius) = crate::storage::keep_site(world, player);
-    crate::storage::request_or_refuse(world, player, &recruit_cost(), site, radius, crate::storage::DemandAction::RecruitSoldier)
+    crate::storage::request_or_refuse(world, player, &crate::workers::own_cost(world, |ids| ids.soldier), site, radius, crate::storage::DemandAction::RecruitSoldier)
 }
 
 /// Command handler: recruit a soldier at the town center with this id.
 pub fn recruit_at(world: &mut World, player: PlayerId, center: vs_core::NetId) -> crate::commands::Outcome {
     let Some((site, radius)) = crate::buildings::town_center_site(world, center) else { return crate::commands::refuse(crate::commands::RefusalCode::Busy, "The town center isn't finished") };
     crate::players::population::room(world, player)?;
-    crate::storage::request_or_refuse(world, player, &recruit_cost(), site, radius, crate::storage::DemandAction::RecruitAt(center.0))
+    crate::storage::request_or_refuse(world, player, &crate::workers::own_cost(world, |ids| ids.soldier), site, radius, crate::storage::DemandAction::RecruitAt(center.0))
 }
 
 /// A recruit's goods have arrived at a town center: the soldier steps out of its doorway.
@@ -172,7 +176,7 @@ pub fn recruit_archer(world: &mut World, player: PlayerId, at: Option<vs_core::N
         None => Some(crate::storage::keep_site(world, player)),
     };
     let Some((site, radius)) = site else { return crate::commands::refuse(crate::commands::RefusalCode::Busy, "The town center isn't finished") };
-    crate::storage::request_or_refuse(world, player, &archer_cost(), site, radius, crate::storage::DemandAction::RecruitArcher(at.map_or(0, |c| c.0)))
+    crate::storage::request_or_refuse(world, player, &crate::workers::own_cost(world, |ids| ids.archer), site, radius, crate::storage::DemandAction::RecruitArcher(at.map_or(0, |c| c.0)))
 }
 
 /// An archer's goods have arrived: it steps out of the keep (`center` 0) or that town center.
@@ -191,6 +195,54 @@ pub fn spawn_archer(world: &mut World, player: PlayerId, center: u32) {
     let hp = world.resource::<crate::rules::RuleBook>().archer.health;
     spawn_unit(world, player, id, pos, hp, true);
     world.resource_mut::<Effects>().poof(pos + Vec3::Y * 0.8, [0.75, 0.9, 0.7, 1.0]);
+    world.resource_mut::<PerPlayer<GameStats>>()[player].soldiers_recruited += 1;
+}
+
+/// Command handler: train or recruit a unit of the kind with id `kind` (a player-side kind of
+/// the game's rules) at the keep, or at the town center `at`.
+pub fn train_kind(world: &mut World, player: PlayerId, kind: &str, at: Option<vs_core::NetId>) -> crate::commands::Outcome {
+    use crate::commands::{RefusalCode, refuse};
+    let book = world.resource::<crate::rules::RuleBook>();
+    let Some(k) = book.find(kind) else { return refuse(RefusalCode::NotFound, format!("There's no kind of unit called \"{kind}\"")) };
+    if book.kind(k).side != crate::rules::Side::Player {
+        return refuse(RefusalCode::Invalid, format!("{kind} isn't a kind players train"));
+    }
+    let cost = book.kind(k).cost.clone();
+    crate::players::population::room(world, player)?;
+    let site = match at {
+        Some(center) => crate::buildings::town_center_site(world, center),
+        None => Some(crate::storage::keep_site(world, player)),
+    };
+    let Some((site, radius)) = site else { return refuse(RefusalCode::Busy, "The town center isn't finished") };
+    crate::storage::request_or_refuse(world, player, &cost, site, radius, crate::storage::DemandAction::Train { kind: k.0, at: at.map_or(0, |c| c.0) })
+}
+
+/// A trainee's goods have arrived: a unit of kind `kind` steps out of the keep (`at` 0) or that
+/// town center.
+pub fn spawn_trained_kind(world: &mut World, player: PlayerId, kind: u16, at: u32) {
+    let pos = match (at != 0).then(|| crate::buildings::town_center_door(world, vs_core::NetId(at))).flatten() {
+        Some(near) => near,
+        None => {
+            let keep = world.resource::<PerPlayer<Keep>>()[player].clone();
+            let a = (world.resource::<Time>().tick % 360) as f32 * 0.53 + 1.0;
+            keep.spawn_point(a)
+        }
+    };
+    let kind = crate::rules::Kind(kind);
+    let (role, health) = {
+        let k = world.resource::<crate::rules::RuleBook>().kind(kind);
+        (k.role, k.health)
+    };
+    if role == crate::rules::Role::Worker {
+        crate::workers::spawn_worker_kind(world, player, pos, kind);
+        world.resource_mut::<PerPlayer<GameStats>>()[player].workers_trained += 1;
+        return;
+    }
+    let ground = world.resource::<Navigation>().ground(pos.x, pos.z).unwrap_or(pos.y as i32) as f32;
+    let pos = Vec3::new(pos.x, ground + 0.05, pos.z);
+    let id = world.resource_mut::<vs_core::NetIds>().allocate();
+    spawn_fighter(world, player, id, pos, health, kind);
+    world.resource_mut::<Effects>().poof(pos + Vec3::Y * 0.8, [0.75, 0.8, 0.95, 1.0]);
     world.resource_mut::<PerPlayer<GameStats>>()[player].soldiers_recruited += 1;
 }
 
@@ -216,13 +268,19 @@ pub(crate) fn spawn_soldier(world: &mut World, owner: PlayerId, id: vs_core::Net
 
 /// A swordsman or (`archer`) an archer standing at `pos`.
 pub(crate) fn spawn_unit(world: &mut World, owner: PlayerId, id: vs_core::NetId, pos: Vec3, hp: f32, archer: bool) {
-    let book = world.resource::<crate::rules::RuleBook>();
-    let kind = if archer { &book.archer } else { &book.soldier };
-    let (max, half) = (kind.health, kind.half);
+    let ids = world.resource::<crate::rules::RuleBook>().ids;
+    spawn_fighter(world, owner, id, pos, hp, crate::rules::Kind(if archer { ids.archer } else { ids.soldier }));
+}
+
+/// A fighter of kind `kind` (a player-side fighting kind) standing at `pos`, with `hp` (at most
+/// its kind's health).
+pub(crate) fn spawn_fighter(world: &mut World, owner: PlayerId, id: vs_core::NetId, pos: Vec3, hp: f32, kind: crate::rules::Kind) {
+    let k = world.resource::<crate::rules::RuleBook>().kind(kind);
+    let (max, half, archer) = (k.health, k.half, k.ranged);
     let mut health = Health::new(max);
     health.hp = hp.min(max);
     world.spawn((
-        Soldier { last_hp: health.hp, archer, ..Default::default() },
+        Soldier { last_hp: health.hp, archer, kind, ..Default::default() },
         id,
         Owner(owner),
         Friendly,
@@ -351,7 +409,7 @@ fn soldier_ai(
         let my_team = my_team.copied();
         let archer = s.archer;
         // Its kind's numbers (the game's rules).
-        let kind = if archer { &book.archer } else { &book.soldier };
+        let kind = book.kind(s.kind);
         let (atk, speed) = (kind.attack(), kind.speed);
         s.calm = if health.hp < s.last_hp { 0.0 } else { s.calm + dt };
         if let Some(heal) = kind.heal
@@ -532,6 +590,12 @@ fn soldier_ai(
             if push.length() > 0.02 {
                 wish = push.normalize() * speed * 0.35;
             }
+        }
+        // A kind that doesn't move stays where it stands (it still fights what comes in reach).
+        if !kind.mobile {
+            wish = Vec2::ZERO;
+            s.path.clear();
+            s.march = None;
         }
         let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
         let climbing = crate::physics::walk(&mut body, &mut wish, s.path.first().copied(), &GAIT, &geo, physics.gravity, dt, &mut scratch).climbing;

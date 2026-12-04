@@ -125,6 +125,9 @@ pub enum DemandAction {
     TrainWorker,
     RecruitSoldier,
     UpgradeKeep,
+    /// A unit of the rules' kind `kind` (its place in `rules::RuleBook::kinds`), at the keep
+    /// (`at` 0) or the town center with id `at`.
+    Train { kind: u16, at: u32 },
     /// A cart at the depot with this id.
     BuildCart(u32),
     /// A boat at the dock with this id.
@@ -164,6 +167,7 @@ impl DemandAction {
             DemandAction::RecruitAt(_) => "Recruit soldier",
             DemandAction::ArmCharge(_) => "Dynamite",
             DemandAction::RecruitArcher(_) => "Recruit archer",
+            DemandAction::Train { .. } => "Train unit",
         }
     }
 }
@@ -299,7 +303,7 @@ pub fn request_in(world: &mut World, player: PlayerId, cost: &Cost, site: IVec3,
     }
     let mut needs = Stock::default();
     needs.add_cost(cost);
-    let at_keep = matches!(action, DemandAction::TrainWorker | DemandAction::RecruitSoldier | DemandAction::UpgradeKeep | DemandAction::RecruitArcher(0));
+    let at_keep = matches!(action, DemandAction::TrainWorker | DemandAction::RecruitSoldier | DemandAction::UpgradeKeep | DemandAction::RecruitArcher(0) | DemandAction::Train { at: 0, .. });
     if at_keep {
         // Goods already in the keep don't need carrying.
         let mut q = world.query_filtered::<(&mut Store, &Owner), With<crate::keep::KeepBuilding>>();
@@ -395,6 +399,7 @@ fn fulfil_demands(world: &mut World) {
             DemandAction::TrainAt(id) => crate::workers::spawn_trained_at(world, p, NetId(id)),
             DemandAction::RecruitAt(id) => crate::military::spawn_recruit_at(world, p, NetId(id)),
             DemandAction::RecruitArcher(center) => crate::military::spawn_archer(world, p, center),
+            DemandAction::Train { kind, at } => crate::military::spawn_trained_kind(world, p, kind, at),
         }
     }
 }

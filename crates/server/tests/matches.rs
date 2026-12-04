@@ -7,7 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 use vs_core::App;
 use vs_core::glam::IVec2;
-use vs_game::actions::{Action, Plan, Unit, UpgradeTarget};
+use vs_game::actions::{Action, Plan, UpgradeTarget};
 use vs_game::commands::{Answer, RefusalCode};
 use vs_game::maps::MatchMode;
 use vs_game::players::{PerPlayer, PlayerId};
@@ -183,7 +183,7 @@ impl Play for Script {
 }
 
 fn train_two(until: u64) -> Script {
-    Script { at: 30, cmds: vec![Action::Train { unit: Unit::Worker, at: None }, Action::Train { unit: Unit::Worker, at: None }], until }
+    Script { at: 30, cmds: vec![Action::Train { unit: "worker".into(), at: None }, Action::Train { unit: "worker".into(), at: None }], until }
 }
 
 fn workers(app: &mut App, p: u8) -> u32 {
@@ -309,7 +309,7 @@ async fn each_player_hears_what_came_of_their_commands() {
     let url = start_server(10, creative()).await;
     // 1: train a worker (done). 2: upgrade the keep without the goods (not enough). 3: a
     // building nobody has (not found).
-    let cmds = vec![Action::Train { unit: Unit::Worker, at: None }, Action::Upgrade { target: UpgradeTarget::Keep }, Action::Destroy { id: 999_999 }];
+    let cmds = vec![Action::Train { unit: "worker".into(), at: None }, Action::Upgrade { target: UpgradeTarget::Keep }, Action::Destroy { id: 999_999 }];
     let ann = tokio::spawn(answered_client(url.clone(), Role::Host { players: 2, mode: MatchMode::Coop { waves: 5 } }, "Ann", Script { at: 30, cmds, until: 400 }, None));
     tokio::time::sleep(Duration::from_millis(100)).await;
     let bea = tokio::spawn(answered_client(url, Role::Guest, "Bea", Script { at: u64::MAX, cmds: Vec::new(), until: 400 }, None));
@@ -343,7 +343,7 @@ async fn plans_come_back_without_anything_being_done() {
                 }
                 ServerMsg::Start { .. } if !asked => {
                     asked = true;
-                    say(&mut ws, &ClientMsg::Plan { seq: 1, action: Action::Train { unit: Unit::Worker, at: None } }).await;
+                    say(&mut ws, &ClientMsg::Plan { seq: 1, action: Action::Train { unit: "worker".into(), at: None } }).await;
                     let far = Action::Place { kind: vs_game::buildings::BuildingKind::House, tiles: vec![[100_000, 100_000]] };
                     say(&mut ws, &ClientMsg::Plan { seq: 2, action: far }).await;
                 }
@@ -426,7 +426,7 @@ async fn a_client_sees_the_world_as_tiles_and_its_digging_in_them() {
 /// its workers and keep, trains a worker and sees it appear.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_sees_the_game_as_records_and_its_new_worker_in_them() {
-    use vs_game::view::{Thing, UnitKind};
+    use vs_game::view::Thing;
     let url = start_server(10, creative()).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
     say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: false }).await;
@@ -434,7 +434,7 @@ async fn a_client_sees_the_game_as_records_and_its_new_worker_in_them() {
     let mut things: std::collections::BTreeMap<u32, Thing> = Default::default();
     let mut started = false;
     let mut start_workers = None;
-    let workers = |things: &std::collections::BTreeMap<u32, Thing>| things.values().filter(|t| matches!(t, Thing::Unit(u) if u.kind == UnitKind::Worker && u.owner == Some(0))).count();
+    let workers = |things: &std::collections::BTreeMap<u32, Thing>| things.values().filter(|t| matches!(t, Thing::Unit(u) if u.kind == "worker" && u.owner == Some(0))).count();
     tokio::time::timeout(Duration::from_secs(90), async {
         loop {
             let Some(Ok(msg)) = ws.next().await else { panic!("connection closed") };
@@ -460,7 +460,7 @@ async fn a_client_sees_the_game_as_records_and_its_new_worker_in_them() {
                     {
                         start_workers = Some(workers(&things));
                         assert!(p.keep.id.is_some() && !p.keep.fallen, "{:?}", p.keep);
-                        say(&mut ws, &ClientMsg::Actions(vec![(1, Action::Train { unit: Unit::Worker, at: None })])).await;
+                        say(&mut ws, &ClientMsg::Actions(vec![(1, Action::Train { unit: "worker".into(), at: None })])).await;
                     }
                     if start_workers.is_some_and(|n| workers(&things) > n) {
                         break;

@@ -115,7 +115,7 @@
           ]
         },
         {
-          "description": "Train a worker or recruit a soldier or archer, at the keep or at this town center.",
+          "description": "Train or recruit a unit of this kind (its id in the game's rules: \"worker\", \"soldier\",\n\"archer\", or a kind of the rules' own), at the keep or at this town center.",
           "type": "object",
           "properties": {
             "Train": {
@@ -130,7 +130,7 @@
                   "minimum": 0
                 },
                 "unit": {
-                  "$ref": "#/$defs/Trainable"
+                  "type": "string"
                 }
               },
               "required": [
@@ -1839,12 +1839,21 @@
             "units": [
               {
                 "attacks": [],
+                "cost": [
+                  [
+                    "Food",
+                    20
+                  ]
+                ],
                 "heal": {
                   "delay": 6.0,
                   "rate": 0.5
                 },
                 "health": 10.0,
                 "id": "worker",
+                "look": null,
+                "mobile": true,
+                "role": "Worker",
                 "side": "Player",
                 "size": [
                   0.30000001192092896,
@@ -1869,12 +1878,25 @@
                     "range": 1.7000000476837158
                   }
                 ],
+                "cost": [
+                  [
+                    "Iron",
+                    3
+                  ],
+                  [
+                    "Food",
+                    15
+                  ]
+                ],
                 "heal": {
                   "delay": 8.0,
                   "rate": 0.5
                 },
                 "health": 25.0,
                 "id": "soldier",
+                "look": null,
+                "mobile": true,
+                "role": "Fighter",
                 "side": "Player",
                 "size": [
                   0.3499999940395355,
@@ -1899,12 +1921,25 @@
                     "range": 13.0
                   }
                 ],
+                "cost": [
+                  [
+                    "Wood",
+                    8
+                  ],
+                  [
+                    "Food",
+                    15
+                  ]
+                ],
                 "heal": {
                   "delay": 8.0,
                   "rate": 0.5
                 },
                 "health": 15.0,
                 "id": "archer",
+                "look": null,
+                "mobile": true,
+                "role": "Fighter",
                 "side": "Player",
                 "size": [
                   0.3499999940395355,
@@ -1929,9 +1964,13 @@
                     "range": 1.600000023841858
                   }
                 ],
+                "cost": [],
                 "heal": null,
                 "health": 1.0,
                 "id": "enemy",
+                "look": null,
+                "mobile": true,
+                "role": "Fighter",
                 "side": "Enemy",
                 "size": [
                   0.3499999940395355,
@@ -1956,9 +1995,13 @@
                     "range": 20.0
                   }
                 ],
+                "cost": [],
                 "heal": null,
                 "health": 0.699999988079071,
                 "id": "enemy_archer",
+                "look": null,
+                "mobile": true,
+                "role": "Fighter",
                 "side": "Enemy",
                 "size": [
                   0.3499999940395355,
@@ -1983,9 +2026,13 @@
                     "range": 1.600000023841858
                   }
                 ],
+                "cost": [],
                 "heal": null,
                 "health": 1.0,
                 "id": "brute",
+                "look": null,
+                "mobile": true,
+                "role": "Fighter",
                 "side": "Enemy",
                 "size": [
                   0.44999998807907104,
@@ -1993,7 +2040,8 @@
                 ],
                 "speed": 0.75
               }
-            ]
+            ],
+            "waves": null
           }
         },
         "start": {
@@ -2802,6 +2850,25 @@
         "min_to_start"
       ]
     },
+    "Look": {
+      "description": "How clients may draw a kind they don't know.",
+      "type": "object",
+      "properties": {
+        "colour": {
+          "description": "Body colour, red, green and blue from 0 to 1.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        }
+      },
+      "required": [
+        "colour"
+      ]
+    },
     "Map": {
       "description": "The whole map (or the part a client may see), sent once when a client starts watching the\ntiles: square regions of [`REGION`] tiles a side, each a palette of the different tiles in it\nand runs over the palette.",
       "type": "object",
@@ -3104,6 +3171,63 @@
         "ground",
         "water",
         "feature"
+      ]
+    },
+    "Pick": {
+      "description": "Which enemies of a wave a [`WaveMix`] takes.",
+      "oneOf": [
+        {
+          "description": "Every `n`th one (the `n`th, the `2n`th, …).",
+          "type": "object",
+          "properties": {
+            "EveryNth": {
+              "type": "object",
+              "properties": {
+                "n": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "n"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "EveryNth"
+          ]
+        },
+        {
+          "description": "The last `count` of the wave, and one more every `more_every` waves after `from` (0:\nnever more). These come before any `EveryNth`.",
+          "type": "object",
+          "properties": {
+            "Last": {
+              "type": "object",
+              "properties": {
+                "count": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "more_every": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "count",
+                "more_every"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Last"
+          ]
+        }
       ]
     },
     "Picking": {
@@ -3474,6 +3598,21 @@
         "Bars"
       ]
     },
+    "Role": {
+      "description": "The simulation's behaviour a kind of unit uses.",
+      "oneOf": [
+        {
+          "description": "Gathers, carries, digs and builds (player side only); doesn't fight.",
+          "type": "string",
+          "const": "Worker"
+        },
+        {
+          "description": "Fights with its attacks: hand to hand if its first attack is melee, else at range.",
+          "type": "string",
+          "const": "Fighter"
+        }
+      ]
+    },
     "Rules": {
       "description": "A rule set.",
       "type": "object",
@@ -3495,6 +3634,18 @@
           "items": {
             "$ref": "#/$defs/UnitKind"
           }
+        },
+        "waves": {
+          "description": "What each wave is made of (`None`: as the difficulty says, with its archers and brutes).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaveRules"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -4220,15 +4371,6 @@
         "tiles"
       ]
     },
-    "Trainable": {
-      "description": "Someone to train or recruit. (`Trainable` in the JSON Schema, apart from the unit records\nof `view`.)",
-      "type": "string",
-      "enum": [
-        "Worker",
-        "Soldier",
-        "Archer"
-      ]
-    },
     "TurretKind": {
       "oneOf": [
         {
@@ -4291,7 +4433,8 @@
           "minimum": 0
         },
         "kind": {
-          "$ref": "#/$defs/UnitType"
+          "description": "Its kind's id in the game's rules (\"worker\", \"soldier\", \"archer\", \"enemy\",\n\"enemy_archer\", \"brute\", or a kind of the rules' own: see `LobbyView`'s rules).",
+          "type": "string"
         },
         "max_hp": {
           "type": "number",
@@ -4334,10 +4477,29 @@
       "type": "object",
       "properties": {
         "attacks": {
-          "description": "What it attacks with: in this version the first attack is used (none: it doesn't fight).",
+          "description": "What it attacks with: its first attack is used (a fighter needs one).",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Attack"
+          }
+        },
+        "cost": {
+          "description": "What training or recruiting one costs (player side).",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/Resource"
+              },
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
           }
         },
         "heal": {
@@ -4359,6 +4521,24 @@
         "id": {
           "description": "\"worker\", \"soldier\", \"archer\", \"enemy\", \"enemy_archer\", \"brute\".",
           "type": "string"
+        },
+        "look": {
+          "description": "How clients draw it (`None`: as the game's own kind it's most like).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Look"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mobile": {
+          "description": "Moves about (false: stays where it stands, fighting what comes in reach).",
+          "type": "boolean"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
         },
         "side": {
           "$ref": "#/$defs/Side"
@@ -4382,6 +4562,9 @@
       "required": [
         "id",
         "side",
+        "role",
+        "mobile",
+        "cost",
         "speed",
         "health",
         "size",
@@ -4425,30 +4608,6 @@
           "description": "Inside the keep (or a town center): hidden and safe.",
           "type": "string",
           "const": "Sheltered"
-        }
-      ]
-    },
-    "UnitType": {
-      "description": "(`UnitType` in the JSON Schema, apart from the rules' `UnitKind`.)",
-      "oneOf": [
-        {
-          "type": "string",
-          "enum": [
-            "Worker",
-            "Soldier",
-            "Archer",
-            "Enemy"
-          ]
-        },
-        {
-          "description": "An enemy that shoots from range.",
-          "type": "string",
-          "const": "EnemyArcher"
-        },
-        {
-          "description": "A big, tough enemy.",
-          "type": "string",
-          "const": "Brute"
         }
       ]
     },
@@ -4596,6 +4755,30 @@
         "phase"
       ]
     },
+    "WaveMix": {
+      "description": "Some enemies of a wave being another kind.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "description": "From this wave on (1 is the first).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "kind": {
+          "description": "An enemy-side kind.",
+          "type": "string"
+        },
+        "pick": {
+          "$ref": "#/$defs/Pick"
+        }
+      },
+      "required": [
+        "kind",
+        "from",
+        "pick"
+      ]
+    },
     "WavePhase": {
       "oneOf": [
         {
@@ -4615,6 +4798,26 @@
           "type": "string",
           "const": "Arriving"
         }
+      ]
+    },
+    "WaveRules": {
+      "description": "What the enemy waves are made of. Each wave's size comes from the difficulty; each of its\nenemies is the first kind in `mix` that picks it, else `base`.",
+      "type": "object",
+      "properties": {
+        "base": {
+          "description": "The kind most of a wave is (an enemy-side kind).",
+          "type": "string"
+        },
+        "mix": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WaveMix"
+          }
+        }
+      },
+      "required": [
+        "base",
+        "mix"
       ]
     },
     "WorldSettings": {

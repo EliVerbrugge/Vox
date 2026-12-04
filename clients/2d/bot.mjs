@@ -21,7 +21,7 @@ const fail = (why) => {
 };
 setTimeout(() => fail("not done within a minute"), 60_000);
 
-const workers = () => game.list("Unit", game.player?.player).filter((u) => u.kind === "Worker").length;
+const workers = () => game.list("Unit", game.player?.player).filter((u) => u.kind === "worker").length;
 
 ws.onopen = () => {
   say({ Hello: { protocol: PROTOCOL } });
@@ -81,7 +81,7 @@ function order() {
   const floor = Math.min(...pit.map((p) => p[2])) - 1;
   say({
     Actions: [
-      [1, { Train: { unit: "Worker", at: null } }],
+      [1, { Train: { unit: "worker", at: null } }],
       [2, { Dig: { area: { min: [c[0] - 1, c[1] - 1], max: [c[0] + 1, c[1] + 1] }, floor } }],
     ],
   });

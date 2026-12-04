@@ -15,7 +15,7 @@ use vs_render::RenderQueue;
 use vs_voxel::{BlockRegistry, RayHit, VoxelWorld, raycast};
 
 use crate::FrameSet;
-use crate::actions::{Action, ActionQueue, Dir, LineKind, Rect, Resource, Unit, UpgradeTarget};
+use crate::actions::{Action, ActionQueue, Dir, LineKind, Rect, Resource, UpgradeTarget};
 use crate::enemy::{WavePhase, Waves};
 use crate::keep::Keep;
 use crate::materials::Material;
@@ -943,17 +943,17 @@ pub fn tool_input(
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_CENTER_TRAIN)) {
             for _ in 0..batch {
-                queue.push(Action::Train { unit: Unit::Worker, at: Some(id.0) });
+                queue.push(Action::Train { unit: "worker".into(), at: Some(id.0) });
             }
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_CENTER_RECRUIT)) {
             for _ in 0..batch {
-                queue.push(Action::Train { unit: Unit::Soldier, at: Some(id.0) });
+                queue.push(Action::Train { unit: "soldier".into(), at: Some(id.0) });
             }
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_CENTER_ARCHER)) {
             for _ in 0..batch {
-                queue.push(Action::Train { unit: Unit::Archer, at: Some(id.0) });
+                queue.push(Action::Train { unit: "archer".into(), at: Some(id.0) });
             }
         }
         if b.kind == BuildingKind::Workshop {
@@ -1026,17 +1026,17 @@ pub fn tool_input(
     }
     if input.key_pressed(Key::Char('T')) || input.key_pressed(Key::Ui(crate::hud::UI_TRAIN_WORKER)) {
         for _ in 0..batch {
-            queue.push(Action::Train { unit: Unit::Worker, at: None });
+            queue.push(Action::Train { unit: "worker".into(), at: None });
         }
     }
     if input.key_pressed(Key::Char('Y')) || input.key_pressed(Key::Ui(crate::hud::UI_RECRUIT_SOLDIER)) {
         for _ in 0..batch {
-            queue.push(Action::Train { unit: Unit::Soldier, at: None });
+            queue.push(Action::Train { unit: "soldier".into(), at: None });
         }
     }
     if input.key_pressed(Key::Char('U')) || input.key_pressed(Key::Ui(crate::hud::UI_RECRUIT_ARCHER)) {
         for _ in 0..batch {
-            queue.push(Action::Train { unit: Unit::Archer, at: None });
+            queue.push(Action::Train { unit: "archer".into(), at: None });
         }
     }
     if input.key_pressed(Key::Char('R')) {

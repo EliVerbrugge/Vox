@@ -7,7 +7,7 @@ use vs_core::App;
 use vs_game::buildings::BuildingKind;
 use vs_game::commands::PlayerCommand;
 use vs_game::players::PlayerId;
-use vs_game::view::{Event, Stage, State, Thing, UnitKind, Viewer};
+use vs_game::view::{Event, Stage, State, Thing, Viewer};
 
 /// What a client keeps from the records it's told.
 #[derive(Default)]
@@ -58,7 +58,7 @@ fn play(app: &mut App, viewer: &mut Viewer, client: &mut Client, secs: f32) {
 fn the_full_state_lists_the_player_s_units_keep_stock_and_orders() {
     let mut app = vs_game::build_app();
     let s = vs_game::view::full(&mut app.world, PlayerId(0));
-    let workers = s.spawned.iter().filter(|t| matches!(t, Thing::Unit(u) if u.kind == UnitKind::Worker && u.owner == Some(0))).count();
+    let workers = s.spawned.iter().filter(|t| matches!(t, Thing::Unit(u) if u.kind == "worker" && u.owner == Some(0))).count();
     assert_eq!(workers, vs_game::maps::StartSettings::default().workers as usize);
     let p = s.player.expect("the player's state");
     assert!(p.keep.id.is_some() && p.keep.level == 1 && !p.keep.fallen, "{:?}", p.keep);
@@ -103,7 +103,7 @@ fn a_client_told_only_the_changes_has_what_the_game_has() {
     assert!(differ.is_empty(), "the client's records differ from the game's: {differ:?}");
     assert_eq!(client.player, full.player);
     assert_eq!(Some(client.orders), full.orders);
-    let workers = now.values().filter(|t| matches!(t, Thing::Unit(u) if u.kind == UnitKind::Worker)).count();
+    let workers = now.values().filter(|t| matches!(t, Thing::Unit(u) if u.kind == "worker")).count();
     assert_eq!(workers, vs_game::maps::StartSettings::default().workers as usize + 1, "and the trained worker");
 }
 

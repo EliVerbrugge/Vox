@@ -99,7 +99,7 @@ fn plans_show_what_an_action_would_do_without_doing_it() {
     assert!(!p.cells.is_empty() && p.problem.is_none(), "{p:?}");
 
     // Training: its food; upgrading the keep: more than the start's goods.
-    assert_eq!(plan(&mut app.world, me, &Action::Train { unit: vs_game::actions::Unit::Worker, at: None }).cost, vec![(Resource::Food, 20)]);
+    assert_eq!(plan(&mut app.world, me, &Action::Train { unit: "worker".into(), at: None }).cost, vec![(Resource::Food, 20)]);
     let p = plan(&mut app.world, me, &Action::Upgrade { target: vs_game::actions::UpgradeTarget::Keep });
     assert_eq!(p.problem.map(|r| r.code), Some(RefusalCode::NotEnough));
 
@@ -110,11 +110,11 @@ fn plans_show_what_an_action_would_do_without_doing_it() {
 
 #[test]
 fn actions_given_on_this_side_are_answered_like_commands() {
-    use vs_game::actions::{Action, ActionQueue, Unit, UpgradeTarget};
+    use vs_game::actions::{Action, ActionQueue, UpgradeTarget};
     let mut app = vs_game::build_app();
     let (train, upgrade) = {
         let mut q = app.world.resource_mut::<ActionQueue>();
-        (q.push(Action::Train { unit: Unit::Worker, at: None }), q.push(Action::Upgrade { target: UpgradeTarget::Keep }))
+        (q.push(Action::Train { unit: "worker".into(), at: None }), q.push(Action::Upgrade { target: UpgradeTarget::Keep }))
     };
     app.run_tick();
     let answers: Vec<Answer> = app.world.resource_mut::<CommandAnswers>().take().into_iter().map(|(_, a)| a).collect();

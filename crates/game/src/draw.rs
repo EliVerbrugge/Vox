@@ -78,6 +78,7 @@ fn resource_color(r: vs_economy::ResourceId) -> [f32; 4] {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_units(
     mesh: Res<UnitMesh>,
     controls: Res<Controls>,
@@ -87,8 +88,17 @@ fn draw_units(
     soldiers: Query<(Entity, &crate::military::Soldier, &CharacterBody, &Health, Option<&crate::players::Owner>)>,
     enemies: Query<(&CharacterBody, &Health, &Status, &Enemy)>,
     keeps: Res<crate::players::PerPlayer<crate::keep::Keep>>,
+    book: Option<Res<crate::rules::RuleBook>>,
 ) {
     let m = mesh.0;
+    // A kind of the rules' own is drawn in its colour (paler when hurt), else as the game's
+    // own kind it's most like.
+    let look = |k: crate::rules::Kind, hurt: f32| {
+        book.as_ref().and_then(|b| b.kind(k).look).map(|l| {
+            let [r, g, b] = l.colour;
+            [r + (1.0 - r) * 0.5 * (1.0 - hurt), g * (0.6 + 0.4 * hurt), b * (0.6 + 0.4 * hurt), 1.0]
+        })
+    };
     // In a match everyone's workers and soldiers wear a hat in their player's colour.
     let multiplayer = keeps.len() > 1;
     let hat = |rq: &mut RenderQueue, c: Vec3, top: f32, owner: Option<&crate::players::Owner>| {
@@ -101,7 +111,7 @@ fn draw_units(
     for (e, w, body, h, owner) in workers.iter().filter(|(_, w, ..)| !w.sheltered) {
         let c = body.aabb().center();
         let hurt = h.hp / h.max;
-        let tint = [1.0, 0.82 * hurt + 0.1, 0.30 * hurt, 1.0];
+        let tint = look(w.kind, hurt).unwrap_or([1.0, 0.82 * hurt + 0.1, 0.30 * hurt, 1.0]);
         cube(&mut rq, m, c, body.half_extents * 2.0, Quat::IDENTITY, tint);
         hat(&mut rq, c, body.half_extents.y, owner);
         if let Some((r, _)) = w.carrying {
@@ -117,11 +127,11 @@ fn draw_units(
         let c = body.aabb().center();
         let hurt = (h.hp / h.max).clamp(0.0, 1.0);
         // (Archers in green with a leather cap; swordsmen in blue with a steel helmet.)
-        let tint = if s.archer {
+        let tint = look(s.kind, hurt).unwrap_or(if s.archer {
             [0.25 + 0.5 * (1.0 - hurt), 0.55 * hurt + 0.1, 0.25 * hurt + 0.08, 1.0]
         } else {
             [0.30 + 0.5 * (1.0 - hurt), 0.42 * hurt + 0.1, 0.85 * hurt + 0.1, 1.0]
-        };
+        });
         cube(&mut rq, m, c, body.half_extents * 2.0, Quat::IDENTITY, tint);
         let helmet = c + Vec3::Y * (body.half_extents.y + 0.12);
         let cap = if s.archer { [0.5, 0.33, 0.18, 1.0] } else { [0.75, 0.78, 0.85, 1.0] };
@@ -158,7 +168,13 @@ fn draw_units(
     for (body, h, s, enemy) in &enemies {
         let hurt = (h.hp / h.max).clamp(0.0, 1.0);
         // Archers are purple; the rest red.
-        let mut tint = if enemy.big { [0.5, 0.1 + 0.2 * (1.0 - hurt), 0.1, 1.0] } else if enemy.ranged { [0.55, 0.16 + 0.2 * (1.0 - hurt), 0.7, 1.0] } else { [0.85, 0.18 + 0.2 * (1.0 - hurt), 0.15, 1.0] };
+        let mut tint = look(enemy.kind, hurt).unwrap_or(if enemy.big {
+            [0.5, 0.1 + 0.2 * (1.0 - hurt), 0.1, 1.0]
+        } else if enemy.ranged {
+            [0.55, 0.16 + 0.2 * (1.0 - hurt), 0.7, 1.0]
+        } else {
+            [0.85, 0.18 + 0.2 * (1.0 - hurt), 0.15, 1.0]
+        });
         if s.slowed() {
             tint = [0.45, 0.55, 1.0, 1.0];
         }

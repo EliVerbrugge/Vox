@@ -17,7 +17,7 @@ a client only shows it. Clients can be written in any language: nothing here nee
 ## Connecting
 
 ```json
-{"Hello": {"protocol": 21}}
+{"Hello": {"protocol": 22}}
 ```
 
 `protocol` must be the server's (`vs_net_protocol::PROTOCOL`), or the server answers
@@ -135,7 +135,7 @@ something, what changed (`{"Unwatch": "State"}` stops them; after rejoining, ask
 
 ```json
 {"State": {"tick": 124, "full": false,
-           "spawned": [{"Unit": {"id": 51, "kind": "Worker", "owner": 0, "pos": [3.5, 27.0, -2.5],
+           "spawned": [{"Unit": {"id": 51, "kind": "worker", "owner": 0, "pos": [3.5, 27.0, -2.5],
                                  "hp": 20.0, "max_hp": 20.0, "state": "Idle", "carrying": null}}],
            "changed": [{"Building": {"id": 40, "kind": "House", "owner": 0,
                                      "area": {"min": [9, -1], "max": [11, 1]}, "floor": 27,
@@ -149,6 +149,9 @@ something, what changed (`{"Unwatch": "State"}` stops them; after rejoining, ask
 - **Things** are `Unit`, `Building`, `Vehicle` (carts, boats, trade carts) and `Charge`, each with
   an `id`. `spawned` are new, `changed` are sent whole, `gone` are ids to forget. A `full`
   update lists every thing: forget any it doesn't list.
+- A unit's `kind` is its kind's id in the match's rules ("worker", "soldier", "archer", "enemy",
+  "enemy_archer", "brute", or a kind of the rules' own; the rules come in `Start`'s config).
+  Train one with `{"Train": {"unit": "spearman", "at": null}}`.
 - A unit's `state`: `Idle`, `Moving`, `{"Working": job}` (`Dig`, `Chop`, `Build`, `Construct`,
   `Harvest`, `Supply`, `Smith`, `Bring`), `Fetching`, `Carrying`, `Fighting`, `Sheltered`.
   Enemies have no `owner`.

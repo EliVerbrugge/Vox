@@ -134,6 +134,9 @@ pub struct Worker {
     dead_ends: u32,
     /// Inside the keep: hidden, safe, not working.
     pub sheltered: bool,
+    /// Its kind (`rules::RuleBook::kinds`, a worker kind): its speed, health and size.
+    #[serde(default)]
+    pub kind: crate::rules::Kind,
     /// Seconds since this worker last took damage (for healing).
     #[serde(skip)]
     calm: f32,
@@ -164,6 +167,7 @@ impl Worker {
             blocked: 0.0,
             dead_ends: 0,
             sheltered: false,
+            kind: crate::rules::Kind::default(),
             calm: 0.0,
             last_hp: WORKER_HP,
             last_order: 0,
@@ -268,12 +272,22 @@ impl Plugin for WorkersPlugin {
 
 /// (Public for tests and tools that need more hands than the keep starts with.)
 pub fn spawn_worker(world: &mut World, owner: PlayerId, near: Vec3) {
+    let kind = crate::rules::Kind(world.resource::<crate::rules::RuleBook>().ids.worker);
+    spawn_worker_kind(world, owner, near, kind);
+}
+
+/// A worker of kind `kind` (a worker kind of the rules) near `near`.
+pub fn spawn_worker_kind(world: &mut World, owner: PlayerId, near: Vec3, kind: crate::rules::Kind) {
     let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
     let pos = Vec3::new(near.x, ground + 0.05, near.z);
     let id = world.resource_mut::<NetIds>().allocate();
-    let (hp, half) = { let w = &world.resource::<crate::rules::RuleBook>().worker; (w.health, w.half) };
+    let (hp, half) = {
+        let w = world.resource::<crate::rules::RuleBook>().kind(kind);
+        (w.health, w.half)
+    };
     let mut worker = Worker::new();
     worker.last_hp = hp;
+    worker.kind = kind;
     world.spawn((worker, id, Owner(owner), Friendly, Selectable, CharacterBody::new(pos, half), Position(pos), Health::new(hp)));
     if let Some(mut fx) = world.get_resource_mut::<Effects>() {
         fx.poof(pos + Vec3::Y * 0.6, [0.95, 0.92, 0.8, 1.0]);
@@ -390,18 +404,24 @@ pub fn order_move(world: &mut World, player: PlayerId, units: &[NetId], to: IVec
     });
 }
 
+/// What training one of the game's own kinds costs under the game's rules (`which` picks it).
+pub(crate) fn own_cost(world: &World, which: impl Fn(&crate::rules::OwnKinds) -> u16) -> vs_economy::Cost {
+    let book = world.resource::<crate::rules::RuleBook>();
+    book.kind(crate::rules::Kind(which(&book.ids))).cost.clone()
+}
+
 /// Command handler: train a worker at the keep once its food is there.
 pub fn train(world: &mut World, player: PlayerId) -> Outcome {
     crate::players::population::room(world, player)?;
     let (site, radius) = crate::storage::keep_site(world, player);
-    crate::storage::request_or_refuse(world, player, &train_cost(), site, radius, crate::storage::DemandAction::TrainWorker)
+    crate::storage::request_or_refuse(world, player, &own_cost(world, |ids| ids.worker), site, radius, crate::storage::DemandAction::TrainWorker)
 }
 
 /// Command handler: train a worker at the town center with this id.
 pub fn train_at(world: &mut World, player: PlayerId, center: NetId) -> Outcome {
     let Some((site, radius)) = crate::buildings::town_center_site(world, center) else { return refuse(RefusalCode::Busy, "The town center isn't finished") };
     crate::players::population::room(world, player)?;
-    crate::storage::request_or_refuse(world, player, &train_cost(), site, radius, crate::storage::DemandAction::TrainAt(center.0))
+    crate::storage::request_or_refuse(world, player, &own_cost(world, |ids| ids.worker), site, radius, crate::storage::DemandAction::TrainAt(center.0))
 }
 
 /// A trainee's food has arrived at a town center: the worker steps out of its doorway.
@@ -468,8 +488,6 @@ pub(crate) fn worker_ai(
 ) {
     let _profile = vs_core::profile::scope("worker_ai");
     let dt = time.fixed_dt;
-    // A worker's numbers (the game's rules).
-    let (speed, heal, half) = (ctx.book.worker.speed, ctx.book.worker.heal, ctx.book.worker.half);
     let tick = time.tick;
     // Where goods go: demands' sites, and workers (by their id: deliveries to builders).
     let mut sites: std::collections::BTreeMap<NetId, (IVec3, i32)> = ctx.demands.iter().map(|(d, id)| (*id, (d.site, d.radius))).collect();
@@ -584,6 +602,11 @@ pub(crate) fn worker_ai(
         }
         let agent = net_id.0 as u64;
         let w = &mut *w;
+        // Its kind's numbers (the game's rules).
+        let (speed, heal, half) = {
+            let k = ctx.book.kind(w.kind);
+            (k.speed, k.heal, k.half)
+        };
 
         // --- Healing: after a while without taking damage (faster inside the keep). ---------
         w.calm = if health.hp < w.last_hp { 0.0 } else { w.calm + dt };

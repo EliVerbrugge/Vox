@@ -92,16 +92,6 @@ impl Resource {
     }
 }
 
-/// Someone to train or recruit. (`Trainable` in the JSON Schema, apart from the unit records
-/// of `view`.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema), schemars(rename = "Trainable"))]
-pub enum Unit {
-    Worker,
-    Soldier,
-    Archer,
-}
-
 /// What a [`Action::BuildLine`] builds along its line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -140,8 +130,9 @@ pub enum Action {
     Defend { units: Vec<u32>, at: Tile },
     /// Every worker into the keep (true), or back out to work (false).
     Shelter { on: bool },
-    /// Train a worker or recruit a soldier or archer, at the keep or at this town center.
-    Train { unit: Unit, at: Option<u32> },
+    /// Train or recruit a unit of this kind (its id in the game's rules: "worker", "soldier",
+    /// "archer", or a kind of the rules' own), at the keep or at this town center.
+    Train { unit: String, at: Option<u32> },
     /// Build a cart at this depot, or a boat at this dock.
     BuildVehicle { at: u32 },
 
@@ -232,11 +223,14 @@ impl Action {
             Action::Move { units, to } => C::MoveUnits { units: ids(&units), to: tile(to) },
             Action::Defend { units, at } => C::DefendSpot { units: ids(&units), at: tile(at) },
             Action::Shelter { on } => C::SetRecall(on),
-            Action::Train { unit: Unit::Worker, at: None } => C::TrainWorker,
-            Action::Train { unit: Unit::Worker, at: Some(b) } => C::TrainAt { building: NetId(b) },
-            Action::Train { unit: Unit::Soldier, at: None } => C::RecruitSoldier,
-            Action::Train { unit: Unit::Soldier, at: Some(b) } => C::RecruitAt { building: NetId(b) },
-            Action::Train { unit: Unit::Archer, at } => C::RecruitArcher { at: at.map(NetId) },
+            Action::Train { unit, at } => match (unit.as_str(), at) {
+                ("worker", None) => C::TrainWorker,
+                ("worker", Some(b)) => C::TrainAt { building: NetId(b) },
+                ("soldier", None) => C::RecruitSoldier,
+                ("soldier", Some(b)) => C::RecruitAt { building: NetId(b) },
+                ("archer", at) => C::RecruitArcher { at: at.map(NetId) },
+                (kind, at) => C::Train { kind: kind.to_string(), at: at.map(NetId) },
+            },
             Action::BuildVehicle { at } => C::BuildVehicle { at: NetId(at) },
             Action::Place { kind, tiles } if tiles.len() == 1 => C::PlaceBuilding { kind, column: tile(tiles[0]) },
             Action::Place { kind, tiles } => C::PlaceMany { kind, columns: tiles.into_iter().map(tile).collect() },
@@ -420,11 +414,14 @@ pub fn plan(world: &mut World, player: PlayerId, action: &Action) -> Plan {
             }
         }
         Action::PlaceCharge { at, height } => Plan::of_cells([cell(*at, *height)]).costing(&crate::dynamite::charge_cost()),
-        Action::Train { unit, .. } => Plan::default().costing(&match unit {
-            Unit::Worker => crate::workers::train_cost(),
-            Unit::Soldier => crate::military::recruit_cost(),
-            Unit::Archer => crate::military::archer_cost(),
-        }),
+        Action::Train { unit, .. } => {
+            let book = world.resource::<crate::rules::RuleBook>();
+            match book.find(unit).map(|k| book.kind(k)) {
+                Some(k) if k.side == crate::rules::Side::Player => Plan::default().costing(&k.cost),
+                Some(_) => Plan::default().problem(RefusalCode::Invalid, format!("{unit} isn't a kind players train")),
+                None => Plan::default().problem(RefusalCode::NotFound, format!("There's no kind of unit called \"{unit}\"")),
+            }
+        }
         Action::Upgrade { target: UpgradeTarget::Keep } => match world.resource::<crate::players::PerPlayer<crate::keep::Keep>>()[player].next_upgrade() {
             Some((cost, _)) => Plan::default().costing(&cost),
             None => Plan::default().problem(RefusalCode::Busy, "The keep is fully upgraded"),
@@ -486,8 +483,8 @@ mod tests {
     fn actions_become_the_commands_they_name() {
         let wall = Action::BuildLine { kind: LineKind::Wall, from: [1, 2], to: [5, 2], height: Some(3), material: None };
         assert_eq!(wall.command(), PlayerCommand::BuildWall { from: IVec2::new(1, 2), to: IVec2::new(5, 2), height: 3, material: Material::StoneWall });
-        assert_eq!(Action::Train { unit: Unit::Soldier, at: Some(7) }.command(), PlayerCommand::RecruitAt { building: NetId(7) });
-        assert_eq!(Action::Train { unit: Unit::Archer, at: None }.command(), PlayerCommand::RecruitArcher { at: None });
+        assert_eq!(Action::Train { unit: "soldier".into(), at: Some(7) }.command(), PlayerCommand::RecruitAt { building: NetId(7) });
+        assert_eq!(Action::Train { unit: "archer".into(), at: None }.command(), PlayerCommand::RecruitArcher { at: None });
         // One tile: any building; several: a row of one-block ones.
         assert_eq!(Action::Place { kind: BuildingKind::House, tiles: vec![[3, 4]] }.command(), PlayerCommand::PlaceBuilding { kind: BuildingKind::House, column: IVec2::new(3, 4) });
         assert!(matches!(Action::Place { kind: BuildingKind::Pallet, tiles: vec![[0, 0], [1, 0]] }.command(), PlayerCommand::PlaceMany { .. }));

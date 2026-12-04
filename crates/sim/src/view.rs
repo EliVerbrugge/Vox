@@ -55,7 +55,9 @@ impl Thing {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Unit {
     pub id: u32,
-    pub kind: UnitKind,
+    /// Its kind's id in the game's rules ("worker", "soldier", "archer", "enemy",
+    /// "enemy_archer", "brute", or a kind of the rules' own: see `LobbyView`'s rules).
+    pub kind: String,
     /// The player it belongs to (`None`: an enemy).
     pub owner: Option<u8>,
     pub pos: Pos,
@@ -64,20 +66,6 @@ pub struct Unit {
     pub state: UnitState,
     /// What a worker is carrying.
     pub carrying: Option<Amount>,
-}
-
-/// (`UnitType` in the JSON Schema, apart from the rules' `UnitKind`.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema), schemars(rename = "UnitType"))]
-pub enum UnitKind {
-    Worker,
-    Soldier,
-    Archer,
-    Enemy,
-    /// An enemy that shoots from range.
-    EnemyArcher,
-    /// A big, tough enemy.
-    Brute,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -374,6 +362,8 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
 
     let mut q = world.query::<(&NetId, &Position, &crate::workers::Worker, &Owner, Option<&vs_combat::Health>)>();
     let jobs = world.resource::<PerPlayer<crate::workers::Jobs>>();
+    let ids: Vec<String> = world.resource::<crate::rules::RuleBook>().kinds.iter().map(|k| k.id.clone()).collect();
+    let kind_id = |k: crate::rules::Kind| ids.get(k.0 as usize).cloned().unwrap_or_default();
     for (id, p, w, o, h) in q.iter(world) {
         let state = match w.task {
             _ if w.sheltered => UnitState::Sheltered,
@@ -384,7 +374,7 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
             Task::Deliver => UnitState::Carrying,
         };
         let (hp, max_hp) = hp(h);
-        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind: UnitKind::Worker, owner: Some(o.0.0), pos: pos(p.0), hp, max_hp, state, carrying: w.carrying.and_then(amount) }));
+        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind: kind_id(w.kind), owner: Some(o.0.0), pos: pos(p.0), hp, max_hp, state, carrying: w.carrying.and_then(amount) }));
     }
     let mut q = world.query::<(&NetId, &Position, &crate::military::Soldier, &Owner, Option<&vs_combat::Health>, Option<&vs_physics::CharacterBody>)>();
     for (id, p, s, o, h, b) in q.iter(world) {
@@ -396,18 +386,11 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
             UnitState::Idle
         };
         let (hp, max_hp) = hp(h);
-        let kind = if s.archer { UnitKind::Archer } else { UnitKind::Soldier };
-        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind, owner: Some(o.0.0), pos: pos(p.0), hp, max_hp, state, carrying: None }));
+        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind: kind_id(s.kind), owner: Some(o.0.0), pos: pos(p.0), hp, max_hp, state, carrying: None }));
     }
     let mut q = world.query::<(&NetId, &Position, &crate::enemy::Enemy, Option<&vs_combat::Health>, Option<&vs_physics::CharacterBody>)>();
     for (id, p, e, h, b) in q.iter(world) {
-        let kind = if e.big {
-            UnitKind::Brute
-        } else if e.ranged {
-            UnitKind::EnemyArcher
-        } else {
-            UnitKind::Enemy
-        };
+        let kind = kind_id(e.kind);
         let (hp, max_hp) = hp(h);
         let state = if moving(b) { UnitState::Moving } else { UnitState::Idle };
         out.insert(id.0, Thing::Unit(Unit { id: id.0, kind, owner: None, pos: pos(p.0), hp, max_hp, state, carrying: None }));

@@ -75,7 +75,26 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 /// Upgrades, oldest first: each one turns any older file into the format of its version.
 /// Never edit or remove an entry once released; add a new one instead.
 pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
-    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0), ((0, 14, 0), migrate_to_0_14_0), ((0, 15, 0), migrate_to_0_15_0), ((0, 16, 0), migrate_to_0_16_0)];
+    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0), ((0, 14, 0), migrate_to_0_14_0), ((0, 15, 0), migrate_to_0_15_0), ((0, 16, 0), migrate_to_0_16_0), ((0, 17, 0), migrate_to_0_17_0)];
+
+/// 0.17.0: kinds of units of the rules' own. A unit kind in the rules has a role, mobility, a
+/// training cost and a look, and the rules can say what waves are made of; units save their
+/// kind when it isn't the game's own. 0.16.0 rule sets had only the game's own kinds, which
+/// get the standard role, mobility, cost and look (what they had); no wave table (as before).
+fn migrate_to_0_17_0(save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    let Some(units) = save.get_mut("rules").and_then(|r| r.get_mut("units")).and_then(|u| u.as_array_mut()) else { return Ok(()) };
+    let standard = serde_json::to_value(crate::rules::Rules::standard()).map_err(|e| e.to_string())?;
+    let std_units = standard["units"].as_array().cloned().unwrap_or_default();
+    for u in units {
+        let Some(obj) = u.as_object_mut() else { continue };
+        let id = obj.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
+        let Some(std) = std_units.iter().find(|s| s["id"] == id.as_str()) else { return Err(format!("unit kind {id} in a 0.16 rule set")) };
+        for field in ["role", "mobile", "cost", "look"] {
+            obj.entry(field).or_insert_with(|| std[field].clone());
+        }
+    }
+    Ok(())
+}
 
 /// 0.16.0: game rules (`rules`: the kinds of units and structures and their numbers, the
 /// host's choice). Older games played the standard rules, which is what a save without them
@@ -476,6 +495,10 @@ struct SavedUnit {
     /// The player it belongs to (0.7.0; older saves: player 0).
     #[serde(default, skip_serializing_if = "is_zero")]
     owner: u8,
+    /// Its kind's id in the game's rules (0.17.0), when it isn't the game's own kind its other
+    /// fields say (a worker; a soldier or archer; an enemy, archer or brute).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -601,13 +624,20 @@ pub fn save(world: &mut World) -> SaveGame {
         archer: false,
         brute: false,
         owner: owner_of(o),
+        kind: None,
     };
+    // A unit's kind id, unless it's `own` (the game's own kind its other fields say).
+    let book = world.resource::<crate::rules::RuleBook>().clone();
+    let kind_id = |k: crate::rules::Kind, own: u16| (k.0 != own).then(|| book.kind(k).id.clone());
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Worker, Option<&Owner>)>();
     for (id, body, h, w, o) in q.iter(world) {
-        save.workers.push(SavedUnit { carrying: w.carrying.map(|(r, n)| (r.0, n)), sheltered: w.sheltered, ..unit(id, body, h, o) });
+        save.workers.push(SavedUnit { carrying: w.carrying.map(|(r, n)| (r.0, n)), sheltered: w.sheltered, kind: kind_id(w.kind, book.ids.worker), ..unit(id, body, h, o) });
     }
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Soldier, Option<&Owner>)>();
-    save.soldiers = q.iter(world).map(|(id, body, h, s, o)| SavedUnit { guard: s.guard.map(f3), archer: s.archer, ..unit(id, body, h, o) }).collect();
+    save.soldiers = q
+        .iter(world)
+        .map(|(id, body, h, s, o)| SavedUnit { guard: s.guard.map(f3), archer: s.archer, kind: kind_id(s.kind, if s.archer { book.ids.archer } else { book.ids.soldier }), ..unit(id, body, h, o) })
+        .collect();
     // (An enemy's `owner` is whose wave it came in.)
     let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Enemy, Option<&crate::enemy::WaveOf>)>();
     {
@@ -616,7 +646,13 @@ pub fn save(world: &mut World) -> SaveGame {
         charges.sort_by_key(|c| c.id);
         save.charges = charges;
     }
-    save.enemies = q.iter(world).map(|(id, body, h, e, w)| SavedUnit { archer: e.ranged, brute: e.big, owner: w.map_or(0, |w| w.0.0), ..unit(id, body, h, None) }).collect();
+    save.enemies = q
+        .iter(world)
+        .map(|(id, body, h, e, w)| {
+            let own = if e.big { book.ids.brute } else if e.ranged { book.ids.enemy_archer } else { book.ids.enemy };
+            SavedUnit { archer: e.ranged, brute: e.big, owner: w.map_or(0, |w| w.0.0), kind: kind_id(e.kind, own), ..unit(id, body, h, None) }
+        })
+        .collect();
     let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>, Has<crate::turrets::Ruin>, Option<&crate::forge::Forge>, Option<&Owner>, Option<&crate::routes::Route>, Option<&crate::world_edits::Demolishing>)>();
     save.buildings = q
         .iter(world)
@@ -857,18 +893,23 @@ pub fn load_with(save: &SaveGame, build: impl FnOnce(&GameConfig) -> App) -> Res
     // (Player 0's jobs: kept apart above so the list isn't copied.)
     load_jobs(world, PlayerId(0), &save.jobs);
 
+    let book = world.resource::<crate::rules::RuleBook>().clone();
+    // A saved unit's kind: by its id, else the game's own kind `own`.
+    let kind_of = |u: &SavedUnit, own: u16| u.kind.as_deref().and_then(|id| book.find(id)).unwrap_or(crate::rules::Kind(own));
     for u in &save.workers {
         let pos = v3(u.pos);
         let mut w = Worker::new();
         w.carrying = u.carrying.map(|(r, n)| (ResourceId(r as _), n));
         w.sheltered = u.sheltered;
-        let (max, half) = { let k = &world.resource::<crate::rules::RuleBook>().worker; (k.health, k.half) };
+        w.kind = kind_of(u, book.ids.worker);
+        let (max, half) = (book.kind(w.kind).health, book.kind(w.kind).half);
         let mut health = Health::new(max);
         health.hp = u.hp.min(max);
         world.spawn((w, NetId(u.id), Owner(PlayerId(u.owner)), Friendly, Selectable, CharacterBody::new(pos, half), Position(pos), health));
     }
     for u in &save.soldiers {
-        crate::military::spawn_unit(world, PlayerId(u.owner), NetId(u.id), v3(u.pos), u.hp, u.archer);
+        let kind = kind_of(u, if u.archer { book.ids.archer } else { book.ids.soldier });
+        crate::military::spawn_fighter(world, PlayerId(u.owner), NetId(u.id), v3(u.pos), u.hp, kind);
         if let Some(post) = u.guard {
             let mut q = world.query::<(&NetId, &mut Soldier)>();
             if let Some((_, mut s)) = q.iter_mut(world).find(|(id, _)| id.0 == u.id) {
@@ -880,9 +921,9 @@ pub fn load_with(save: &SaveGame, build: impl FnOnce(&GameConfig) -> App) -> Res
         crate::dynamite::spawn_charge(world, PlayerId(c.owner), NetId(c.id), crate::dynamite::Charge { at: IVec3::from_array(c.at), fuse: c.fuse, armed: c.armed });
     }
     for u in &save.enemies {
-        let book = world.resource::<crate::rules::RuleBook>();
-        let half = if u.brute { book.brute.half } else if u.archer { book.enemy_archer.half } else { book.enemy.half };
-        world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), Health { hp: u.hp, max: u.max_hp }, (u.archer, u.brute), half, PlayerId(u.owner)));
+        let kind = kind_of(u, if u.brute { book.ids.brute } else if u.archer { book.ids.enemy_archer } else { book.ids.enemy });
+        let looks = if u.kind.is_some() { crate::enemy::enemy_looks(&book, kind) } else { (u.archer, u.brute) };
+        world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), Health { hp: u.hp, max: u.max_hp }, looks, kind, book.kind(kind).half, PlayerId(u.owner)));
     }
     for s in &save.buildings {
         let b = Building {

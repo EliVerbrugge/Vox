@@ -100,10 +100,15 @@ unchanged) until a step says otherwise.
   still sets those); an enemy archer fights hand to hand like an ordinary enemy. Kinds use their
   first attack. Not yet in the rules: costs, building numbers and footprints (R4, R5), wave
   make-up (R2). Clients don't offer a rules picker yet (the protocol does).
-- **R2. Units by kind.** Units carry their kind; spawning, fighting and healing go by its
-  numbers and attacks. Waves are made of kinds (a table per wave instead of `archers_from` and
-  `brutes_from`). Players train any kind of their side (`Train { unit: kind id }`). The view's
-  `UnitKind` becomes the kind id; our 3D client draws unknown kinds from `look`.
+- **R2. Units by kind (done).** Units carry their kind; spawning, fighting, healing and moving
+  go by its numbers and attack. A kind has a role (worker or fighter: the simulation's
+  behaviours), mobility, a training cost and a look (a colour our client draws it in). Players
+  train any kind of their side (`Train { unit: kind id }`; the game's own kinds keep their own
+  commands). The rules can say what waves are made of (`WaveRules`: a base kind, kinds mixed
+  in every nth or last from a wave on); without a table the difficulty's archers and brutes
+  come as before. The view's unit kind is the kind id. Save format 0.17.0, protocol 22. The
+  `skirmish` preset shows it: spearmen, sentries (archers that hold their ground) and runners.
+  As built: the game's own kinds keep their side and role; a kind uses its first attack.
 - **R3. Neutrals.** Camps, guarding, roamers, rewards (§3).
 - **R4. Footprints.** Layouts generated to fit a footprint for each building role (walls, roof
   and doorway for houses and camps, plots for farms, a deck for docks, …); placement, supply,
