@@ -54,7 +54,8 @@ impl TurretKind {
         }
     }
 
-    pub fn stats(self) -> TurretStats {
+    /// The standard rules' numbers (the game reads a match's from its `rules::RuleBook`).
+    pub fn base_stats(self) -> TurretStats {
         match self {
             TurretKind::Frost => TurretStats {
                 range: 14.0,
@@ -105,6 +106,7 @@ impl TurretKind {
     }
 
     /// Power the turret needs to fire (0 = none). Only the bolt turret runs without.
+    /// Power it needs in the standard rules (the game reads a match's from its `rules::RuleBook`).
     pub fn power_need(self) -> f32 {
         match self {
             TurretKind::Bolt | TurretKind::Naval => 0.0,
@@ -127,9 +129,10 @@ impl TurretKind {
 /// The guns on a fortress's four towers, in corner order.
 pub const FORTRESS_GUNS: [TurretKind; 4] = [TurretKind::Bolt, TurretKind::Frost, TurretKind::Blast, TurretKind::Sniper];
 
-/// A fortress gun: a heavier version of a turret kind (before workshop upgrades).
-pub fn fortress_stats(kind: TurretKind) -> TurretStats {
-    let mut s = kind.stats();
+/// A fortress gun: a heavier version of a turret kind's stats `base` (before workshop
+/// upgrades).
+pub fn fortress_stats(base: TurretStats) -> TurretStats {
+    let mut s = base;
     s.damage *= 1.75;
     s.range *= 1.25;
     s.fire_interval *= 0.75;

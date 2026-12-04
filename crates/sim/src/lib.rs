@@ -32,6 +32,7 @@ pub mod orders;
 pub mod physics;
 pub mod players;
 pub mod replica;
+pub mod rules;
 pub mod resources;
 pub mod rng;
 pub mod routes;
@@ -92,6 +93,7 @@ pub fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut World), p
     app.world.insert_resource(config.clone());
     prepare(&mut app.world);
     app.add_plugin(players::PlayersPlugin);
+    app.add_plugin(rules::RulesPlugin);
     // A mirror given its world skips what generating one needs (finding the start sites is
     // seconds of work with several players, and it would be on the page's thread).
     let world = if app.world.contains_resource::<replica::ProvidedWorld>() { world::WorldPlugin::provided(config) } else { world::WorldPlugin::for_config(config) };

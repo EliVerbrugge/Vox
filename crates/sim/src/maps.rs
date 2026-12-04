@@ -45,6 +45,10 @@ pub struct GameConfig {
     /// What each player starts with (a multiplayer lobby's choice; single player: the usual).
     #[serde(default)]
     pub start: StartSettings,
+    /// The game's rules: its kinds of units and structures and their numbers (standard unless
+    /// the host chose others; see `rules`).
+    #[serde(default)]
+    pub rules: crate::rules::Rules,
 }
 
 /// What each player starts the game with: workers, soldiers, and the starting goods so many
@@ -528,6 +532,9 @@ pub struct ConfigWire {
     pub start_seed: u32,
     #[serde(default)]
     pub start: StartSettings,
+    /// The game's rules (missing: standard).
+    #[serde(default)]
+    pub rules: crate::rules::Rules,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -543,17 +550,19 @@ impl From<&GameConfig> for ConfigWire {
             MapChoice::RiverValley => MapWire::RiverValley,
             MapChoice::Painted(m) => MapWire::Painted(m.to_digits()),
         };
-        Self { map, enemies: c.enemies, world: c.world, players: c.players, creative: c.creative, mode: c.mode, teams: c.teams.clone(), starts: c.starts.clone(), start_seed: c.start_seed, start: c.start }
+        Self { map, enemies: c.enemies, world: c.world, players: c.players, creative: c.creative, mode: c.mode, teams: c.teams.clone(), starts: c.starts.clone(), start_seed: c.start_seed, start: c.start, rules: c.rules.clone() }
     }
 }
 
 impl ConfigWire {
-    /// Back to a config (settings clamped to sane values; a damaged map is an error).
+    /// Back to a config (settings clamped to sane values; a damaged map or rules the game can't
+    /// run are an error).
     pub fn to_config(&self) -> Result<GameConfig, String> {
+        self.rules.check().map_err(|why| format!("rules: {why}"))?;
         let map = match &self.map {
             MapWire::RiverValley => MapChoice::RiverValley,
             MapWire::Painted(d) => MapChoice::Painted(painted_from_digits(d).ok_or("damaged painted map")?),
         };
-        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized(), players: self.players.min(8), creative: self.creative, mode: self.mode, teams: self.teams.iter().take(8).map(|t| (*t).min(8)).collect(), starts: self.starts.iter().take(8).copied().collect(), start_seed: self.start_seed, start: self.start.sanitized() })
+        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized(), players: self.players.min(8), creative: self.creative, mode: self.mode, teams: self.teams.iter().take(8).map(|t| (*t).min(8)).collect(), starts: self.starts.iter().take(8).copied().collect(), start_seed: self.start_seed, start: self.start.sanitized(), rules: self.rules.clone() })
     }
 }

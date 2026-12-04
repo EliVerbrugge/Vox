@@ -131,9 +131,9 @@ fn sniper_towers_outrange_archers() {
     use vs_core::glam::IVec2;
     use vs_game::buildings::Building;
     use vs_game::turrets::TurretKind;
-    assert!(TurretKind::Sniper.stats().range > vs_game::enemy::ARCHER_RANGE + 10.0);
+    assert!(TurretKind::Sniper.base_stats().range > vs_game::enemy::ARCHER_RANGE + 10.0);
     for t in [TurretKind::Bolt, TurretKind::Frost, TurretKind::Blast] {
-        assert!(t.stats().range < vs_game::enemy::ARCHER_RANGE, "archers outrange {t:?} turrets");
+        assert!(t.base_stats().range < vs_game::enemy::ARCHER_RANGE, "archers outrange {t:?} turrets");
     }
     let enemies = EnemySettings { first_wave: 6, archers_from: 1, damage: 0.0, ..Default::default() };
     let mut app = vs_game::build_app_with(&GameConfig { enemies, ..Default::default() });

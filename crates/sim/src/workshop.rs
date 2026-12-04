@@ -89,9 +89,9 @@ impl TurretUpgrades {
         }
     }
 
-    /// A turret kind's stats with these upgrades.
-    pub fn stats(&self, kind: TurretKind) -> TurretStats {
-        self.apply(kind.stats())
+    /// A turret kind's stats with these upgrades, under the game's rules.
+    pub fn stats(&self, book: &crate::rules::RuleBook, kind: TurretKind) -> TurretStats {
+        self.apply(book.turret(kind))
     }
 
     /// `base` stats with these upgrades.
@@ -119,15 +119,15 @@ impl Plugin for WorkshopPlugin {
 
 /// Keep every turret's stats in line with the upgrades (new turrets, and all of them after a
 /// purchase).
-fn upgrade_turrets(upgrades: Res<PerPlayer<TurretUpgrades>>, mut q: Query<(&mut Turret, &TurretMount, &Owner)>, mut guns: Query<(&mut Turret, &crate::turrets::FortressGun, &Owner), Without<TurretMount>>) {
-    let all = upgrades.is_changed();
+fn upgrade_turrets(upgrades: Res<PerPlayer<TurretUpgrades>>, book: Res<crate::rules::RuleBook>, mut q: Query<(&mut Turret, &TurretMount, &Owner)>, mut guns: Query<(&mut Turret, &crate::turrets::FortressGun, &Owner), Without<TurretMount>>) {
+    let all = upgrades.is_changed() || book.is_changed();
     // Fortress guns: their own heavier stats, upgraded the same way.
     for (mut t, g, owner) in &mut guns {
         if !all && !t.is_added() {
             continue;
         }
         let Some(u) = upgrades.get(owner.0) else { continue };
-        let want = u.apply(crate::turrets::fortress_stats(g.kind));
+        let want = u.apply(crate::turrets::fortress_stats(book.turret(g.kind)));
         if t.stats != want {
             t.stats = want;
         }
@@ -137,7 +137,7 @@ fn upgrade_turrets(upgrades: Res<PerPlayer<TurretUpgrades>>, mut q: Query<(&mut 
             continue;
         }
         let Some(u) = upgrades.get(owner.0) else { continue };
-        let want = u.stats(m.kind);
+        let want = u.stats(&book, m.kind);
         if t.stats != want {
             t.stats = want;
         }
@@ -184,7 +184,8 @@ mod tests {
     fn upgrades_stack_on_every_turret_kind() {
         let u = TurretUpgrades { damage: 2, range: 1, fire_rate: 3 };
         for k in TurretKind::ALL {
-            let (base, up) = (k.stats(), u.stats(k));
+            let book = crate::rules::RuleBook::default();
+            let (base, up) = (book.turret(k), u.stats(&book, k));
             assert!((up.damage - base.damage * 1.5).abs() < 1e-4);
             assert!((up.range - base.range * 1.1).abs() < 1e-4);
             assert!(up.fire_interval < base.fire_interval * 0.7);

@@ -68,6 +68,8 @@ pub struct Room {
     custom_map: Option<(String, String)>,
     /// What everyone starts with.
     start: vs_sim::maps::StartSettings,
+    /// The rules the match will be played by (checked).
+    rules: vs_sim::rules::Rules,
     /// Picking now: the match's config, turns of the clock left, each player's pick.
     picking: Option<(ConfigWire, u32, Vec<Option<[i32; 2]>>)>,
     /// Where a server-run match's thread sends its frames.
@@ -111,6 +113,7 @@ impl Room {
             pick_starts: false,
             custom_map: None,
             start: Default::default(),
+            rules: vs_sim::rules::Rules::standard(),
             picking: None,
         }
     }
@@ -160,6 +163,9 @@ impl Room {
                 picks: picks.clone(),
             }),
             min_to_start: min_players(self.config.mode),
+            rules: self.rules.name.clone(),
+            rule_changes: self.rules.differences(),
+            rule_presets: vs_sim::rules::Rules::presets().into_iter().map(|r| r.name).collect(),
         }
     }
 
@@ -238,6 +244,21 @@ impl Room {
             None => None,
         };
         self.start = start.sanitized();
+        Ok(self.announce())
+    }
+
+    /// The host picks the rules (before the start): a preset or a rule set of their own, which
+    /// has to pass the game's checks.
+    pub fn set_rules(&mut self, conn: ConnId, choice: vs_net_protocol::RulesChoice) -> Result<Vec<Out>, String> {
+        if self.members.first().map(|m| m.conn) != Some(conn) || self.started || self.picking.is_some() {
+            return Err("only the host picks the rules, before the start".into());
+        }
+        let rules = match choice {
+            vs_net_protocol::RulesChoice::Preset(name) => vs_sim::rules::Rules::preset(&name).ok_or_else(|| format!("no rules called \"{name}\""))?,
+            vs_net_protocol::RulesChoice::Custom(rules) => rules,
+        };
+        rules.check().map_err(|why| format!("those rules can't be played: {why}"))?;
+        self.rules = rules;
         Ok(self.announce())
     }
 
@@ -325,6 +346,7 @@ impl Room {
             config.map = vs_sim::maps::MapWire::Painted(digits.clone());
         }
         config.start = self.start;
+        config.rules = self.rules.clone();
         config.creative = self.creative;
         if config.world == vs_sim::maps::WorldSettings::default() {
             config.world = vs_sim::maps::WorldSettings::for_players(players);
@@ -854,6 +876,26 @@ mod tests {
         room.message(1, ClientMsg::Unwatch(Feed::State));
         let out = room.sim_out(crate::sim::SimOut::State(vec![state(1), state(2)]));
         assert!(matches!(out.as_slice(), [Out { to, .. }] if to == &[2]), "{out:?}");
+    }
+
+    #[test]
+    fn the_host_picks_rules_that_pass_the_checks_and_the_match_gets_them() {
+        use vs_net_protocol::RulesChoice;
+        let mut room = room(2, MatchMode::Coop { waves: 5 });
+        room.join(2, "Bea").unwrap();
+        assert!(room.set_rules(2, RulesChoice::Preset("glass cannons".into())).is_err(), "only the host");
+        assert!(room.set_rules(1, RulesChoice::Preset("no such rules".into())).unwrap_err().contains("no rules called"));
+        let mut broken = vs_sim::rules::Rules::standard();
+        broken.units.retain(|u| u.id != "soldier");
+        assert!(room.set_rules(1, RulesChoice::Custom(broken)).unwrap_err().contains("soldier"), "refused, saying why");
+        let out = room.set_rules(1, RulesChoice::Preset("glass cannons".into())).unwrap();
+        let view = out.iter().find_map(|o| if let ServerMsg::Lobby(v) = &o.msg { Some(v.clone()) } else { None }).expect("everyone sees it");
+        assert_eq!(view.rules, "glass cannons");
+        assert!(view.rule_changes.iter().any(|c| c.starts_with("soldier: health")), "{:?}", view.rule_changes);
+        assert!(view.rule_presets.contains(&"standard".to_string()));
+        let seats = seats(&room.start(1, &mut tokens()).unwrap());
+        assert_eq!(seats[0].2.rules.name, "glass cannons", "the match is played by them");
+        assert!(room.set_rules(1, RulesChoice::Preset("standard".into())).is_err(), "not once it's started");
     }
 
     #[test]

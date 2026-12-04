@@ -194,7 +194,7 @@ const WAIT_UNTAKEN: f32 = 20.0;
 const WAIT_IN_ALL: f32 = 90.0;
 /// How close (blocks, feet to feet) a worker must be to hand goods over.
 const HANDOFF_REACH: f32 = 3.0;
-const SPEED: f32 = 4.2;
+pub(crate) const SPEED: f32 = 4.2;
 const JUMP_SPEED: f32 = 8.5;
 /// How a worker gets about (see `physics::walk`).
 const GAIT: crate::physics::Gait = crate::physics::Gait::walker(JUMP_SPEED, CLIMB_OUT_SPEED);
@@ -221,8 +221,8 @@ const PATIENCE_TICKS: u32 = 150;
 pub const WORKER_HP: f32 = 10.0;
 pub const WORKER_HALF: Vec3 = Vec3::new(0.3, 0.6, 0.3);
 /// Seconds without damage before a worker starts healing, and the rates (hp per second).
-const HEAL_DELAY: f32 = 6.0;
-const HEAL_RATE: f32 = 0.5;
+pub(crate) const HEAL_DELAY: f32 = 6.0;
+pub(crate) const HEAL_RATE: f32 = 0.5;
 const SHELTER_HEAL_RATE: f32 = 2.0;
 /// Ticks to wait before offering a job again after a worker couldn't reach it.
 const RETRY_TICKS: u64 = 150;
@@ -257,7 +257,8 @@ impl Plugin for WorkersPlugin {
                 let near = keep.spawn_point(a);
                 let ground = app.world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
                 let id = app.world.resource_mut::<NetIds>().allocate();
-                crate::military::spawn_soldier(&mut app.world, player, id, Vec3::new(near.x, ground + 0.05, near.z), crate::military::SOLDIER_HP);
+                let hp = app.world.resource::<crate::rules::RuleBook>().soldier.health;
+                crate::military::spawn_soldier(&mut app.world, player, id, Vec3::new(near.x, ground + 0.05, near.z), hp);
             }
         }
         app.fixed.add_systems(worker_ai.in_set(SimSet::Act));
@@ -270,16 +271,10 @@ pub fn spawn_worker(world: &mut World, owner: PlayerId, near: Vec3) {
     let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
     let pos = Vec3::new(near.x, ground + 0.05, near.z);
     let id = world.resource_mut::<NetIds>().allocate();
-    world.spawn((
-        Worker::new(),
-        id,
-        Owner(owner),
-        Friendly,
-        Selectable,
-        CharacterBody::new(pos, WORKER_HALF),
-        Position(pos),
-        Health::new(WORKER_HP),
-    ));
+    let (hp, half) = { let w = &world.resource::<crate::rules::RuleBook>().worker; (w.health, w.half) };
+    let mut worker = Worker::new();
+    worker.last_hp = hp;
+    world.spawn((worker, id, Owner(owner), Friendly, Selectable, CharacterBody::new(pos, half), Position(pos), Health::new(hp)));
     if let Some(mut fx) = world.get_resource_mut::<Effects>() {
         fx.poof(pos + Vec3::Y * 0.6, [0.95, 0.92, 0.8, 1.0]);
     }
@@ -448,6 +443,8 @@ pub struct WorkerContext<'w, 's> {
     carry: Res<'w, crate::navigation::CarryFields>,
     /// Buildings being taken down: their blocks yield nothing when dug.
     demolish: Query<'w, 's, (&'static crate::world_edits::Demolishing, &'static Building)>,
+    /// The game's rules (a worker's numbers).
+    book: Res<'w, crate::rules::RuleBook>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -471,6 +468,8 @@ pub(crate) fn worker_ai(
 ) {
     let _profile = vs_core::profile::scope("worker_ai");
     let dt = time.fixed_dt;
+    // A worker's numbers (the game's rules).
+    let (speed, heal, half) = (ctx.book.worker.speed, ctx.book.worker.heal, ctx.book.worker.half);
     let tick = time.tick;
     // Where goods go: demands' sites, and workers (by their id: deliveries to builders).
     let mut sites: std::collections::BTreeMap<NetId, (IVec3, i32)> = ctx.demands.iter().map(|(d, id)| (*id, (d.site, d.radius))).collect();
@@ -588,9 +587,12 @@ pub(crate) fn worker_ai(
 
         // --- Healing: after a while without taking damage (faster inside the keep). ---------
         w.calm = if health.hp < w.last_hp { 0.0 } else { w.calm + dt };
-        if w.calm > HEAL_DELAY || w.sheltered {
-            let rate = if w.sheltered { SHELTER_HEAL_RATE } else { HEAL_RATE };
-            health.hp = (health.hp + rate * dt).min(health.max);
+        if w.sheltered {
+            health.hp = (health.hp + SHELTER_HEAL_RATE * dt).min(health.max);
+        } else if let Some(heal) = heal
+            && w.calm > heal.delay
+        {
+            health.hp = (health.hp + heal.rate * dt).min(health.max);
         }
         w.last_hp = health.hp;
 
@@ -637,14 +639,14 @@ pub(crate) fn worker_ai(
                     let column = IVec3::new(wp.x.floor() as i32, 0, wp.z.floor() as i32);
                     let open = (wp.y.round() as i32..here.y.floor() as i32).all(|y| !reg.is_solid(world.get(IVec3::new(column.x, y, column.z))));
                     if open {
-                        wish = (d * 6.0).clamp_length_max(SPEED);
+                        wish = (d * 6.0).clamp_length_max(speed);
                     } else {
                         hovering = true;
                     }
                     break;
                 }
             }
-            wish = d.normalize_or_zero() * SPEED;
+            wish = d.normalize_or_zero() * speed;
             break;
         }
         // Arrived somewhere (a move order) or waiting for work: don't stand on top of another
@@ -652,7 +654,7 @@ pub(crate) fn worker_ai(
         if wish == Vec2::ZERO && !w.sheltered && matches!(w.task, Task::Idle | Task::Move) {
             let push = safe_push(&nav, here, personal_space(net_id.0 as u64, here, &positions));
             if push.length() > 0.02 {
-                wish = push.normalize() * SPEED * 0.35;
+                wish = push.normalize() * speed * 0.35;
             }
         }
         let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
@@ -663,7 +665,7 @@ pub(crate) fn worker_ai(
         let climbing = step.climbing;
         let moved = Vec2::new(body.position.x - here.x, body.position.z - here.z).length();
         // (Climbing counts as getting somewhere.)
-        w.stuck = if hovering || (wish != Vec2::ZERO && moved < SPEED * dt * 0.25 && !climbing) { w.stuck + dt } else { 0.0 };
+        w.stuck = if hovering || (wish != Vec2::ZERO && moved < speed * dt * 0.25 && !climbing) { w.stuck + dt } else { 0.0 };
         position.0 = body.aabb().center();
         let pos = body.position;
 
@@ -704,7 +706,7 @@ pub(crate) fn worker_ai(
                 // ever place it.
                 let feet = pos.floor().as_ivec3();
                 // Any cell the body overlaps (standing at a column's edge reaches into the next).
-                let (lo, hi) = ((pos - WORKER_HALF).floor().as_ivec3(), (pos + WORKER_HALF).floor().as_ivec3());
+                let (lo, hi) = ((pos - half).floor().as_ivec3(), (pos + half).floor().as_ivec3());
                 let in_the_way = (lo.x..=hi.x).any(|x| (lo.z..=hi.z).any(|z| (0..=1).any(|dy| jobs.is_reserved(IVec3::new(x, feet.y + dy, z)))));
                 if in_the_way {
                     // (Measured from the ground it stands on, not its feet: mid-jump they're higher.)
@@ -828,13 +830,13 @@ pub(crate) fn worker_ai(
                         // check: it scans the board, and with that much work everyone is wanted.
                         let haul = |site: Vec3| {
                             let d = stores.iter().filter(|(.., o)| o.0 == player).map(|(_, p, ..)| p.0.distance(site)).fold(f32::MAX, f32::min);
-                            if d == f32::MAX { 0.0 } else { 2.0 * d / SPEED }
+                            if d == f32::MAX { 0.0 } else { 2.0 * d / speed }
                         };
                         let pick = |accept: &dyn Fn(&vs_jobs::Job<WorkJob>) -> bool, costed: bool| -> Option<JobId> {
                             let mut declined: Vec<JobId> = Vec::new();
                             loop {
                                 let id = jobs.board.find_nearest_with_id(pos, tick, |id, j| !declined.contains(&id) && accept(j))?;
-                                if !costed || !patient || big_board || worth_sending(&jobs.board, id, pos, &idle_at, tick, &world, &reg, &haul) {
+                                if !costed || !patient || big_board || worth_sending(&jobs.board, id, pos, &idle_at, tick, &world, &reg, &haul, speed) {
                                     return Some(id);
                                 }
                                 declined.push(id);
@@ -1481,12 +1483,12 @@ fn job_ready(job: &WorkJob, group: u32, world: &VoxelWorld, reg: &BlockRegistry,
 /// near the job there is nothing to weigh, and the worker goes. (Before that, the job goes to
 /// whichever idle worker is nearest: see `idle` below.)
 #[allow(clippy::too_many_arguments)]
-fn worth_sending(board: &vs_jobs::JobBoard<WorkJob>, id: JobId, from: Vec3, idle: &[Vec3], tick: u64, world: &VoxelWorld, reg: &BlockRegistry, haul: &dyn Fn(Vec3) -> f32) -> bool {
+fn worth_sending(board: &vs_jobs::JobBoard<WorkJob>, id: JobId, from: Vec3, idle: &[Vec3], tick: u64, world: &VoxelWorld, reg: &BlockRegistry, haul: &dyn Fn(Vec3) -> f32, speed: f32) -> bool {
     let Some(job) = board.get(id) else { return false };
     // Another worker with nothing to do who is clearly nearer gets it: whichever idle worker the
     // loop reaches first must not walk across the map for a job someone is standing beside.
-    let travel = from.distance(job.site) / SPEED;
-    if idle.iter().any(|p| p.distance(job.site) / SPEED + DISPATCH_MARGIN < travel) {
+    let travel = from.distance(job.site) / speed;
+    if idle.iter().any(|p| p.distance(job.site) / speed + DISPATCH_MARGIN < travel) {
         return false;
     }
     // (Hauling and smithing are about trips, not about who is already standing there.)
@@ -1875,7 +1877,7 @@ mod tests {
     }
 
     fn worth(b: &JobBoard<WorkJob>, id: JobId, from_x: f32, idle: &[Vec3]) -> bool {
-        worth_sending(b, id, Vec3::new(from_x, 0.0, 0.0), idle, 0, &VoxelWorld::new(), &BlockRegistry::new(), &|_| 0.0)
+        worth_sending(b, id, Vec3::new(from_x, 0.0, 0.0), idle, 0, &VoxelWorld::new(), &BlockRegistry::new(), &|_| 0.0, SPEED)
     }
 
     #[test]

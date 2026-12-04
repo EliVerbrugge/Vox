@@ -903,6 +903,7 @@ fn update_buildings(
     mut stats: ResMut<PerPlayer<crate::stats::GameStats>>,
     mut ids: ResMut<vs_core::NetIds>,
     blocks: Res<Blocks>,
+    book: Res<crate::rules::RuleBook>,
     mut q: BuildingsQuery,
     demands: Query<&crate::storage::Demand>,
 ) {
@@ -937,7 +938,7 @@ fn update_buildings(
                 b.upgraded = true;
                 b.upgrading = false;
                 b.blocks.extend(extra);
-                activate(&mut commands, e, &b, owner);
+                activate(&mut commands, e, &b, owner, &book);
                 continue;
             }
             let waiting = demands.iter().any(|d| d.action == crate::storage::DemandAction::UpgradeBuilding(id.0));
@@ -972,7 +973,7 @@ fn update_buildings(
             if b.kind == BuildingKind::Fortress && b.guns.is_empty() {
                 b.guns = (0..crate::turrets::FORTRESS_GUNS.len()).map(|_| ids.allocate()).collect();
             }
-            activate(&mut commands, e, &b, owner);
+            activate(&mut commands, e, &b, owner, &book);
             continue;
         }
         // Blueprint cancelled (its jobs are gone): refund what wasn't built.
@@ -1021,7 +1022,7 @@ fn update_buildings(
     }
 }
 
-pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building, owner: PlayerId) {
+pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building, owner: PlayerId, book: &crate::rules::RuleBook) {
     let center = b.center() + Vec3::Y * 1.0;
     let half = (b.kind.footprint().max_element() as f32) * 0.5;
     let mut ent = commands.entity(e);
@@ -1057,7 +1058,7 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building, owner: 
             let corners = [IVec3::new(0, 6, 0), IVec3::new(6, 6, 0), IVec3::new(6, 6, 6), IVec3::new(0, 6, 6)];
             for ((&kind, corner), id) in crate::turrets::FORTRESS_GUNS.iter().zip(corners).zip(&b.guns) {
                 let head = (b.origin + corner).as_vec3() + Vec3::new(0.5, 0.6, 0.5);
-                commands.spawn((Turret::new(crate::turrets::fortress_stats(kind)), crate::turrets::FortressGun { kind }, Position(head), *id, Owner(owner)));
+                commands.spawn((Turret::new(crate::turrets::fortress_stats(book.turret(kind))), crate::turrets::FortressGun { kind }, Position(head), *id, Owner(owner)));
             }
         }
         // Trading and upgrades happen through commands (see `trade.rs`, `workshop.rs`).
@@ -1072,8 +1073,8 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building, owner: 
         BuildingKind::Turret(kind) => {
             let base = b.origin;
             let head = base.as_vec3() + Vec3::new(0.5, 2.5, 0.5);
-            let mut turret = Turret::new(kind.stats());
-            let need = kind.power_need();
+            let mut turret = Turret::new(book.turret(kind));
+            let need = book.turret_power(kind);
             turret.enabled = need <= 0.0;
             ent.insert((turret, TurretMount { kind, blocks: [base, base + IVec3::Y] }, Position(head)));
             if need > 0.0 {

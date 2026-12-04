@@ -622,7 +622,7 @@ fn towers_shoot_through_rival_walls_only_by_breaking_them() {
         }
     }
     let config = app.world.resource::<GameConfig>().clone();
-    app.world.spawn((vs_combat::Turret::new(vs_game::turrets::TurretKind::Sniper.stats()), vs_core::Position(gt.as_vec3() + Vec3::new(0.5, 2.5, 0.5)), vs_game::military::team_of(&config, PlayerId(0)), id));
+    app.world.spawn((vs_combat::Turret::new(vs_game::turrets::TurretKind::Sniper.base_stats()), vs_core::Position(gt.as_vec3() + Vec3::new(0.5, 2.5, 0.5)), vs_game::military::team_of(&config, PlayerId(0)), id));
     run(&mut app, 8.0);
     let hp = {
         let mut q = app.world.query::<(&vs_combat::Health, &Owner, &vs_game::military::Soldier)>();

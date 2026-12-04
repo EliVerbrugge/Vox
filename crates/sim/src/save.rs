@@ -27,7 +27,7 @@ use crate::resources::Stockpile;
 use crate::storage::Store;
 use crate::rng::Rng;
 use crate::stats::GameStats;
-use crate::workers::{Jobs, WORKER_HALF, WORKER_HP, WorkJob, Worker, WorkerOrders};
+use crate::workers::{Jobs, WorkJob, Worker, WorkerOrders};
 use crate::world::Forest;
 
 /// The game version that writes save files (semver, from the `vs-game` crate version).
@@ -75,7 +75,14 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 /// Upgrades, oldest first: each one turns any older file into the format of its version.
 /// Never edit or remove an entry once released; add a new one instead.
 pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
-    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0), ((0, 14, 0), migrate_to_0_14_0), ((0, 15, 0), migrate_to_0_15_0)];
+    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0), ((0, 14, 0), migrate_to_0_14_0), ((0, 15, 0), migrate_to_0_15_0), ((0, 16, 0), migrate_to_0_16_0)];
+
+/// 0.16.0: game rules (`rules`: the kinds of units and structures and their numbers, the
+/// host's choice). Older games played the standard rules, which is what a save without them
+/// gets: nothing to change.
+fn migrate_to_0_16_0(_save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    Ok(())
+}
 
 /// 0.15.0: refunds. Buildings destroyed are taken down by workers and refund three quarters of
 /// their cost as they go (a building being taken down saves that, `demolishing`); built blocks
@@ -259,6 +266,9 @@ pub struct SaveGame {
     /// Open trade offers between players, with the goods they hold (0.10.0).
     #[serde(default, skip_serializing_if = "offers_empty")]
     offers: crate::exchange::Offers,
+    /// The game's rules (0.16.0; left out when standard, which older games played).
+    #[serde(default, skip_serializing_if = "is_standard_rules")]
+    rules: crate::rules::Rules,
     keep_level: u8,
     #[serde(default)]
     keep_upgrading: Option<f32>,
@@ -329,6 +339,10 @@ struct SavedPlayer {
 
 fn is_zero_u32(n: &u32) -> bool {
     *n == 0
+}
+
+fn is_standard_rules(r: &crate::rules::Rules) -> bool {
+    *r == crate::rules::Rules::standard()
 }
 
 fn offers_empty(o: &crate::exchange::Offers) -> bool {
@@ -542,6 +556,7 @@ pub fn save(world: &mut World) -> SaveGame {
         starts: world.resource::<GameConfig>().starts.clone(),
         start_seed: world.resource::<GameConfig>().start_seed,
         offers: world.resource::<crate::exchange::Offers>().clone(),
+        rules: world.resource::<GameConfig>().rules.clone(),
         world: world.resource::<GameConfig>().world,
         keep_level: first.keep_level,
         keep_upgrading: first.keep_upgrading,
@@ -756,12 +771,13 @@ pub fn to_json(world: &mut World) -> String {
 
 /// The map a save file was played on, without loading it.
 pub fn config_of(save: &SaveGame) -> Result<GameConfig, String> {
+    save.rules.check().map_err(|why| format!("this save's rules can't be played: {why}"))?;
     let map = match &save.map {
         SavedMap::RiverValley => MapChoice::RiverValley,
         SavedMap::Painted(d) => MapChoice::Painted(crate::maps::painted_from_digits(d).ok_or("damaged map in save file")?),
     };
     let players = (1 + save.other_players.len()).min(crate::players::MAX_PLAYERS) as u8;
-    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized(), world: save.world.sanitized(), players, creative: save.creative, mode: save.mode, teams: save.teams.clone(), starts: save.starts.clone(), start_seed: save.start_seed, start: Default::default() })
+    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized(), world: save.world.sanitized(), players, creative: save.creative, mode: save.mode, teams: save.teams.clone(), starts: save.starts.clone(), start_seed: save.start_seed, start: Default::default(), rules: save.rules.clone() })
 }
 
 /// Read a save file's JSON, upgrading it from older versions of the game.
@@ -846,9 +862,10 @@ pub fn load_with(save: &SaveGame, build: impl FnOnce(&GameConfig) -> App) -> Res
         let mut w = Worker::new();
         w.carrying = u.carrying.map(|(r, n)| (ResourceId(r as _), n));
         w.sheltered = u.sheltered;
-        let mut health = Health::new(WORKER_HP);
-        health.hp = u.hp.min(WORKER_HP);
-        world.spawn((w, NetId(u.id), Owner(PlayerId(u.owner)), Friendly, Selectable, CharacterBody::new(pos, WORKER_HALF), Position(pos), health));
+        let (max, half) = { let k = &world.resource::<crate::rules::RuleBook>().worker; (k.health, k.half) };
+        let mut health = Health::new(max);
+        health.hp = u.hp.min(max);
+        world.spawn((w, NetId(u.id), Owner(PlayerId(u.owner)), Friendly, Selectable, CharacterBody::new(pos, half), Position(pos), health));
     }
     for u in &save.soldiers {
         crate::military::spawn_unit(world, PlayerId(u.owner), NetId(u.id), v3(u.pos), u.hp, u.archer);
@@ -863,7 +880,9 @@ pub fn load_with(save: &SaveGame, build: impl FnOnce(&GameConfig) -> App) -> Res
         crate::dynamite::spawn_charge(world, PlayerId(c.owner), NetId(c.id), crate::dynamite::Charge { at: IVec3::from_array(c.at), fuse: c.fuse, armed: c.armed });
     }
     for u in &save.enemies {
-        world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), Health { hp: u.hp, max: u.max_hp }, (u.archer, u.brute), PlayerId(u.owner)));
+        let book = world.resource::<crate::rules::RuleBook>();
+        let half = if u.brute { book.brute.half } else if u.archer { book.enemy_archer.half } else { book.enemy.half };
+        world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), Health { hp: u.hp, max: u.max_hp }, (u.archer, u.brute), half, PlayerId(u.owner)));
     }
     for s in &save.buildings {
         let b = Building {
@@ -885,7 +904,8 @@ pub fn load_with(save: &SaveGame, build: impl FnOnce(&GameConfig) -> App) -> Res
         }
         if b.complete {
             let mut queue = bevy_ecs::world::CommandQueue::default();
-            crate::buildings::activate(&mut Commands::new(&mut queue, world), e, &b, PlayerId(s.owner));
+            let book = world.resource::<crate::rules::RuleBook>().clone();
+            crate::buildings::activate(&mut Commands::new(&mut queue, world), e, &b, PlayerId(s.owner), &book);
             queue.apply(world);
         }
         if let (Some((growth, harvest_posted)), Some(mut farm)) = (s.farm, world.get_mut::<Farm>(e)) {

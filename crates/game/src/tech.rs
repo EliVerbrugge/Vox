@@ -29,7 +29,7 @@ pub struct Unlock {
 }
 
 /// Every level of the keep, in order, with its unlocks.
-pub fn tiers() -> Vec<Tier> {
+pub fn tiers(book: &crate::rules::RuleBook) -> Vec<Tier> {
     let names = [(1, "Founding", "The keep: workers, digging, walls, farms, camps and bolt turrets"), (2, "Electricity", ""), (3, "Logistics", ""), (4, "Industry", "")];
     names
         .iter()
@@ -38,7 +38,7 @@ pub fn tiers() -> Vec<Tier> {
             let mut unlocks: Vec<Unlock> = Tool::ALL
                 .iter()
                 .filter(|t| tool_level(**t) == level && **t != Tool::Select)
-                .map(|&t| Unlock { icon: t.icon(), name: t.name().to_string(), detail: tool_detail(t), group: t.group() })
+                .map(|&t| Unlock { icon: t.icon(), name: t.name().to_string(), detail: tool_detail(t, book), group: t.group() })
                 .collect();
             if level == 1 {
                 for (icon, name, cost, what) in [
@@ -89,10 +89,10 @@ fn tool_level(t: Tool) -> u8 {
     }
 }
 
-fn tool_detail(t: Tool) -> String {
+fn tool_detail(t: Tool, book: &crate::rules::RuleBook) -> String {
     match t {
         Tool::Building(BuildingKind::Turret(k)) => {
-            let s = k.stats();
+            let s = book.turret(k);
             format!("{} · {} · range {:.0}", cost_text(&k.cost()), BuildingKind::Turret(k).description(), s.range)
         }
         Tool::Building(k) => format!("{} · {}", cost_text(&k.cost()), k.description()),

@@ -80,12 +80,14 @@ pub const ENEMY_HALF: Vec3 = Vec3::new(0.35, 0.8, 0.35);
 /// Brutes stand twice as tall and a little wider.
 pub const BRUTE_HALF: Vec3 = Vec3::new(0.45, 1.5, 0.45);
 /// Its blows (against units, the keep and structures) count for this many ordinary ones.
-const BRUTE_DAMAGE: f32 = 3.0;
+pub(crate) const BRUTE_DAMAGE: f32 = 3.0;
 /// And it walks at this fraction of the usual speed.
-const BRUTE_SPEED: f32 = 0.75;
-const ATTACK_INTERVAL: f32 = 0.8;
+pub(crate) const BRUTE_SPEED: f32 = 0.75;
+pub(crate) const ATTACK_INTERVAL: f32 = 0.8;
+/// How close (blocks) a unit must be for an enemy to hit it.
+pub(crate) const MELEE_REACH: f32 = 1.6;
 /// The keep takes this much more than units per hit.
-const KEEP_DAMAGE_FACTOR: f32 = 1.5;
+pub(crate) const KEEP_DAMAGE_FACTOR: f32 = 1.5;
 /// Enemies passing this close to a turret's pillar stop and smash it.
 const TURRET_REACH: f32 = 1.8;
 /// Enemies this close (horizontally) to a turret leave their path and go for it.
@@ -103,17 +105,33 @@ const SEPARATION_RADIUS: f32 = 0.75;
 /// How far archers shoot: further than frost and blast turrets reach, not as far as snipers.
 pub const ARCHER_RANGE: f32 = 20.0;
 /// Seconds between arrows.
-const ARCHER_INTERVAL: f32 = 2.0;
+pub(crate) const ARCHER_INTERVAL: f32 = 2.0;
 /// Archers are frailer than other enemies of the same wave.
-const ARCHER_HEALTH: f32 = 0.7;
+pub(crate) const ARCHER_HEALTH: f32 = 0.7;
 
 pub struct EnemyPlugin;
 
 impl Enemy {
-    /// How hard it hits compared with an ordinary enemy.
-    fn damage_factor(&self) -> f32 {
-        if self.big { BRUTE_DAMAGE } else { 1.0 }
+    /// Its kind's numbers (the game's rules).
+    fn kind<'a>(&self, book: &'a crate::rules::RuleBook) -> &'a crate::rules::UnitStats {
+        if self.big {
+            &book.brute
+        } else if self.ranged {
+            &book.enemy_archer
+        } else {
+            &book.enemy
+        }
     }
+
+    /// Its hand-to-hand attack: an archer fights like an ordinary enemy up close.
+    fn melee<'a>(&self, book: &'a crate::rules::RuleBook) -> &'a crate::rules::Attack {
+        if self.big { book.brute.attack() } else { book.enemy.attack() }
+    }
+}
+
+/// Strikes a blow at a structure counts as (an attack's multiplier against structures).
+fn strikes(a: &crate::rules::Attack) -> u32 {
+    a.against.structures.round().max(0.0) as u32
 }
 
 impl Plugin for EnemyPlugin {
@@ -162,6 +180,7 @@ fn wave_director(
     mut fx: ResMut<Effects>,
     mut ids: ResMut<vs_core::NetIds>,
     config: Res<GameConfig>,
+    book: Res<crate::rules::RuleBook>,
     bounds: Res<crate::world::WorldBounds>,
     enemies: Query<&WaveOf, With<Enemy>>,
 ) {
@@ -204,9 +223,10 @@ fn wave_director(
                 let nth = settings.wave_size(waves.wave).saturating_sub(left);
                 let big = settings.is_brute(waves.wave, nth);
                 let archer = !big && settings.is_archer(waves.wave, nth);
-                let hp = settings.wave_hp(waves.wave) * if archer { ARCHER_HEALTH } else if big { settings.brute_health } else { 1.0 };
+                let kind = if archer { &book.enemy_archer } else if big { &book.brute } else { &book.enemy };
+                let hp = settings.wave_hp(waves.wave) * if big { settings.brute_health * kind.health } else { kind.health };
                 nav.ensure_field();
-                spawn_enemy(&mut commands, keep, &nav, &mut rng, hp, (archer, big), corner, config.world.spawn_radius, &mut fx, ids.allocate(), player);
+                spawn_enemy(&mut commands, keep, &nav, &mut rng, hp, (archer, big), kind.half, corner, config.world.spawn_radius, &mut fx, ids.allocate(), player);
                 WavePhase::Spawning { left: left - 1, timer: 0.5 }
             }
             WavePhase::Spawning { left, timer } => WavePhase::Spawning { left, timer: timer - dt },
@@ -249,7 +269,7 @@ pub fn spawn_points(bounds: &crate::world::WorldBounds, keeps: &PerPlayer<Keep>,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, (archer, big): (bool, bool), corner: Vec2, radius: f32, fx: &mut Effects, id: NetId, wave_of: PlayerId) {
+fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut Rng, hp: f32, (archer, big): (bool, bool), half: Vec3, corner: Vec2, radius: f32, fx: &mut Effects, id: NetId, wave_of: PlayerId) {
     // A reachable spot near the corner (right at the corner may be water or a mountain), widening
     // the search a little each try.
     let mut spots: Vec<Vec2> = (0..24)
@@ -266,21 +286,21 @@ fn spawn_enemy(commands: &mut Commands, keep: &Keep, nav: &Navigation, rng: &mut
     }));
     for p in spots {
         let Some(pos) = nav.enemy_spawn(IVec2::new(p.x.floor() as i32, p.y.floor() as i32)) else { continue };
-        commands.spawn(enemy_bundle(id, pos, Health::new(hp), (archer, big), wave_of));
+        commands.spawn(enemy_bundle(id, pos, Health::new(hp), (archer, big), half, wave_of));
         fx.poof(pos + Vec3::Y * 0.8, [0.55, 0.45, 0.5, 1.0]);
         return;
     }
 }
 
 /// Everything an enemy entity consists of (also used when loading a save game).
-pub(crate) fn enemy_bundle(id: NetId, pos: Vec3, health: Health, (ranged, big): (bool, bool), wave_of: PlayerId) -> impl Bundle {
+pub(crate) fn enemy_bundle(id: NetId, pos: Vec3, health: Health, (ranged, big): (bool, bool), half: Vec3, wave_of: PlayerId) -> impl Bundle {
     (
         Enemy { stuck: 0.0, attack_cooldown: 0.0, ranged, big },
         id,
         Hostile,
         health,
         Status::default(),
-        CharacterBody::new(pos, if big { BRUTE_HALF } else { ENEMY_HALF }),
+        CharacterBody::new(pos, half),
         Position(pos),
         WaveOf(wave_of),
     )
@@ -299,6 +319,7 @@ fn enemy_ai(
     mut workers: Friendlies,
     turrets: Query<(&TurretMount, &NetId)>,
     config: Res<GameConfig>,
+    book: Res<crate::rules::RuleBook>,
     mut fx: ResMut<Effects>,
     mut scratch: Local<Vec<Aabb>>,
     mut buckets: Local<HashMap<IVec2, Vec<(NetId, Vec2)>>>,
@@ -329,6 +350,7 @@ fn enemy_ai(
         let target = target_keep(&keeps, body.position);
         let keep = &mut keeps[target];
         enemy.attack_cooldown -= dt;
+        let (kind, melee) = (enemy.kind(&book), enemy.melee(&book));
         let mut wish = Vec2::ZERO;
 
         // Where it's heading next, if up or down a ladder.
@@ -336,10 +358,10 @@ fn enemy_ai(
         let at_keep = keep.distance_xz(body.position) < 1.2 && (body.position.y - keep.base.y as f32).abs() < 3.0;
         if at_keep {
             if enemy.attack_cooldown <= 0.0 && !keep.destroyed() {
-                keep.hp = (keep.hp - settings.damage * enemy.damage_factor() * KEEP_DAMAGE_FACTOR).max(0.0);
-                enemy.attack_cooldown = ATTACK_INTERVAL;
+                keep.hp = (keep.hp - settings.damage * melee.damage * melee.against.keep).max(0.0);
+                enemy.attack_cooldown = melee.interval;
             }
-        } else if enemy.ranged && archer_shoots(&mut enemy, &body, &world, &registry, keep, &mut workers, &pillars, &mut digs, &mut fx, settings) {
+        } else if enemy.ranged && archer_shoots(&mut enemy, &body, &world, &registry, keep, &mut workers, &pillars, &mut digs, &mut fx, settings, book.enemy_archer.attack()) {
             // Standing still and shooting.
         } else {
             // Hit a worker in reach, otherwise march.
@@ -347,7 +369,7 @@ fn enemy_ai(
             // Nearest friendly in reach; ties go to the lowest NetId.
             let victim = workers
                 .iter_mut()
-                .filter(|(p, h, w, _)| !w.is_some_and(|w| w.sheltered) && !h.dead() && p.0.distance_squared(center) < 1.6 * 1.6)
+                .filter(|(p, h, w, _)| !w.is_some_and(|w| w.sheltered) && !h.dead() && p.0.distance_squared(center) < melee.range * melee.range)
                 .min_by(|a, b| a.0.0.distance_squared(center).total_cmp(&b.0.0.distance_squared(center)).then(a.3.cmp(b.3)));
             // A turret pillar close by: smash it (the turret falls when its pillar breaks).
             let pillar = standing.iter().copied().find(|b| b.distance_squared(center) < TURRET_REACH * TURRET_REACH);
@@ -362,16 +384,15 @@ fn enemy_ai(
                 .map(|(_, b)| b);
             if let Some((_, mut h, _, _)) = victim {
                 if enemy.attack_cooldown <= 0.0 {
-                    h.damage(settings.damage * enemy.damage_factor());
-                    enemy.attack_cooldown = ATTACK_INTERVAL;
+                    h.damage(settings.damage * melee.damage * melee.against.units);
+                    enemy.attack_cooldown = melee.interval;
                 }
             } else if let Some(b) = pillar {
                 if enemy.attack_cooldown <= 0.0 {
-                    digs.push(b.floor().as_ivec3());
-                    if enemy.big {
+                    for _ in 0..strikes(melee) {
                         digs.push(b.floor().as_ivec3());
                     }
-                    enemy.attack_cooldown = ATTACK_INTERVAL;
+                    enemy.attack_cooldown = melee.interval;
                 }
             } else {
                 // Where the flow field says to go next (its height tells us whether to climb).
@@ -398,7 +419,7 @@ fn enemy_ai(
                         }
                     }
                 }
-                wish = (dir + push * 1.1).normalize_or_zero() * settings.speed * status.speed_multiplier() * if enemy.big { BRUTE_SPEED } else { 1.0 };
+                wish = (dir + push * 1.1).normalize_or_zero() * settings.speed * status.speed_multiplier() * kind.speed;
 
                 // Stuck against a wall: dig through whatever is in the way.
                 if enemy.stuck > 0.7 && enemy.attack_cooldown <= 0.0 {
@@ -416,11 +437,10 @@ fn enemy_ai(
                         &[ahead, ahead + IVec3::Y]
                     };
                     if let Some(&v) = order.iter().find(|&&v| registry.is_solid(world.get(v))) {
-                        digs.push(v);
-                        if enemy.big {
+                        for _ in 0..strikes(melee) {
                             digs.push(v);
                         }
-                        enemy.attack_cooldown = ATTACK_INTERVAL;
+                        enemy.attack_cooldown = melee.interval;
                     }
                 }
             }
@@ -469,9 +489,10 @@ fn archer_shoots(
     digs: &mut Vec<IVec3>,
     fx: &mut Effects,
     settings: &crate::maps::EnemySettings,
+    atk: &crate::rules::Attack,
 ) -> bool {
     let eye = body.aabb().center() + Vec3::Y * 0.5;
-    let range2 = ARCHER_RANGE * ARCHER_RANGE;
+    let range2 = atk.range * atk.range;
     let ready = enemy.attack_cooldown <= 0.0;
     let clear = |to: Vec3| line_clear(world, registry, eye, to);
 
@@ -482,9 +503,9 @@ fn archer_shoots(
         .min_by(|a, b| a.0.0.distance_squared(eye).total_cmp(&b.0.0.distance_squared(eye)).then(a.3.cmp(b.3)));
     if let Some((p, mut h, _, _)) = victim {
         if ready {
-            h.damage(settings.damage);
+            h.damage(settings.damage * atk.damage * atk.against.units);
             fx.arrow(eye, p.0);
-            enemy.attack_cooldown = ARCHER_INTERVAL;
+            enemy.attack_cooldown = atk.interval;
         }
         return true;
     }
@@ -498,18 +519,20 @@ fn archer_shoots(
         .min_by(|a, b| a.distance_squared(eye).total_cmp(&b.distance_squared(eye)));
     if let Some(b) = pillar {
         if ready {
-            digs.push(b.floor().as_ivec3());
+            for _ in 0..strikes(atk) {
+                digs.push(b.floor().as_ivec3());
+            }
             fx.arrow(eye, b);
-            enemy.attack_cooldown = ARCHER_INTERVAL;
+            enemy.attack_cooldown = atk.interval;
         }
         return true;
     }
 
-    if !keep.destroyed() && keep.distance_xz(body.position) < ARCHER_RANGE && (body.position.y - keep.base.y as f32).abs() < 10.0 {
+    if !keep.destroyed() && keep.distance_xz(body.position) < atk.range && (body.position.y - keep.base.y as f32).abs() < 10.0 {
         if ready {
-            keep.hp = (keep.hp - settings.damage * KEEP_DAMAGE_FACTOR).max(0.0);
+            keep.hp = (keep.hp - settings.damage * atk.damage * atk.against.keep).max(0.0);
             fx.arrow(eye, keep.center());
-            enemy.attack_cooldown = ARCHER_INTERVAL;
+            enemy.attack_cooldown = atk.interval;
         }
         return true;
     }

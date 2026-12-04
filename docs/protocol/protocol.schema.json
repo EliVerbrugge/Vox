@@ -945,6 +945,32 @@
         }
       ]
     },
+    "Against": {
+      "description": "Damage multipliers by target.",
+      "type": "object",
+      "properties": {
+        "keep": {
+          "description": "A keep.",
+          "type": "number",
+          "format": "float"
+        },
+        "structures": {
+          "description": "Structures (a turret's pillar, walls): for enemies, how many strikes a blow counts as.",
+          "type": "number",
+          "format": "float"
+        },
+        "units": {
+          "description": "Units.",
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "required": [
+        "units",
+        "structures",
+        "keep"
+      ]
+    },
     "Answer": {
       "description": "The answer to the command with sequence number `seq`.",
       "oneOf": [
@@ -995,6 +1021,80 @@
           "required": [
             "Refused"
           ]
+        }
+      ]
+    },
+    "Attack": {
+      "description": "One way of attacking.",
+      "type": "object",
+      "properties": {
+        "against": {
+          "description": "How hard it hits each kind of target, as multiples of `damage`.",
+          "$ref": "#/$defs/Against"
+        },
+        "damage": {
+          "description": "Damage a hit. For enemies: a multiple of their wave's (the difficulty's).",
+          "type": "number",
+          "format": "float"
+        },
+        "effects": {
+          "description": "What a hit does besides damage.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Effect"
+          }
+        },
+        "interval": {
+          "description": "Seconds between hits.",
+          "type": "number",
+          "format": "float"
+        },
+        "kind": {
+          "$ref": "#/$defs/AttackKind"
+        },
+        "projectile_speed": {
+          "description": "Ranged and area attacks: how fast the shot flies, blocks a second (turrets).",
+          "type": "number",
+          "format": "float"
+        },
+        "radius": {
+          "description": "Area attacks: everything within this many blocks of the impact is hit.",
+          "type": "number",
+          "format": "float"
+        },
+        "range": {
+          "description": "How far it reaches, blocks.",
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "required": [
+        "kind",
+        "damage",
+        "range",
+        "interval",
+        "projectile_speed",
+        "radius",
+        "effects",
+        "against"
+      ]
+    },
+    "AttackKind": {
+      "oneOf": [
+        {
+          "description": "Hand to hand.",
+          "type": "string",
+          "const": "Melee"
+        },
+        {
+          "description": "A shot at one target.",
+          "type": "string",
+          "const": "Ranged"
+        },
+        {
+          "description": "A shot that hits everything round where it lands.",
+          "type": "string",
+          "const": "Area"
         }
       ]
     },
@@ -1418,6 +1518,19 @@
           ]
         },
         {
+          "description": "The host picks the game's rules (before the start): a preset by name\n([`LobbyView::rule_presets`]) or a whole rule set. Refused with a [`ServerMsg::Notice`]\nsaying what's wrong if the game can't run it.",
+          "type": "object",
+          "properties": {
+            "LobbyRules": {
+              "$ref": "#/$defs/RulesChoice"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "LobbyRules"
+          ]
+        },
+        {
           "description": "The host ends the match and brings everyone still here back to the lobby (a rematch).",
           "type": "string",
           "const": "EndMatch"
@@ -1602,6 +1715,287 @@
           "maximum": 255,
           "minimum": 0
         },
+        "rules": {
+          "description": "The game's rules (missing: standard).",
+          "$ref": "#/$defs/Rules",
+          "default": {
+            "name": "standard",
+            "structures": [
+              {
+                "attacks": [
+                  {
+                    "against": {
+                      "keep": 1.0,
+                      "structures": 1.0,
+                      "units": 1.0
+                    },
+                    "damage": 1.5,
+                    "effects": [],
+                    "interval": 1.600000023841858,
+                    "kind": "Ranged",
+                    "projectile_speed": 36.0,
+                    "radius": 0.0,
+                    "range": 13.0
+                  }
+                ],
+                "id": "bolt_turret",
+                "power": 0.0
+              },
+              {
+                "attacks": [
+                  {
+                    "against": {
+                      "keep": 1.0,
+                      "structures": 1.0,
+                      "units": 1.0
+                    },
+                    "damage": 1.0,
+                    "effects": [
+                      {
+                        "Slow": {
+                          "factor": 0.44999998807907104,
+                          "secs": 2.0
+                        }
+                      }
+                    ],
+                    "interval": 0.6000000238418579,
+                    "kind": "Ranged",
+                    "projectile_speed": 40.0,
+                    "radius": 0.0,
+                    "range": 14.0
+                  }
+                ],
+                "id": "frost_turret",
+                "power": 2.0
+              },
+              {
+                "attacks": [
+                  {
+                    "against": {
+                      "keep": 1.0,
+                      "structures": 1.0,
+                      "units": 1.0
+                    },
+                    "damage": 2.0,
+                    "effects": [
+                      {
+                        "Poison": {
+                          "dps": 0.6000000238418579,
+                          "secs": 3.0
+                        }
+                      }
+                    ],
+                    "interval": 2.200000047683716,
+                    "kind": "Area",
+                    "projectile_speed": 22.0,
+                    "radius": 3.0,
+                    "range": 18.0
+                  }
+                ],
+                "id": "blast_turret",
+                "power": 3.0
+              },
+              {
+                "attacks": [
+                  {
+                    "against": {
+                      "keep": 1.0,
+                      "structures": 1.0,
+                      "units": 1.0
+                    },
+                    "damage": 9.0,
+                    "effects": [],
+                    "interval": 4.5,
+                    "kind": "Ranged",
+                    "projectile_speed": 90.0,
+                    "radius": 0.0,
+                    "range": 50.0
+                  }
+                ],
+                "id": "sniper_tower",
+                "power": 3.0
+              },
+              {
+                "attacks": [
+                  {
+                    "against": {
+                      "keep": 1.0,
+                      "structures": 1.0,
+                      "units": 1.0
+                    },
+                    "damage": 2.200000047683716,
+                    "effects": [],
+                    "interval": 1.399999976158142,
+                    "kind": "Area",
+                    "projectile_speed": 30.0,
+                    "radius": 1.5,
+                    "range": 17.0
+                  }
+                ],
+                "id": "naval_turret",
+                "power": 0.0
+              }
+            ],
+            "units": [
+              {
+                "attacks": [],
+                "heal": {
+                  "delay": 6.0,
+                  "rate": 0.5
+                },
+                "health": 10.0,
+                "id": "worker",
+                "side": "Player",
+                "size": [
+                  0.30000001192092896,
+                  0.6000000238418579
+                ],
+                "speed": 4.199999809265137
+              },
+              {
+                "attacks": [
+                  {
+                    "against": {
+                      "keep": 1.0,
+                      "structures": 1.0,
+                      "units": 1.0
+                    },
+                    "damage": 2.5,
+                    "effects": [],
+                    "interval": 0.699999988079071,
+                    "kind": "Melee",
+                    "projectile_speed": 0.0,
+                    "radius": 0.0,
+                    "range": 1.7000000476837158
+                  }
+                ],
+                "heal": {
+                  "delay": 8.0,
+                  "rate": 0.5
+                },
+                "health": 25.0,
+                "id": "soldier",
+                "side": "Player",
+                "size": [
+                  0.3499999940395355,
+                  0.800000011920929
+                ],
+                "speed": 4.599999904632568
+              },
+              {
+                "attacks": [
+                  {
+                    "against": {
+                      "keep": 0.5,
+                      "structures": 1.0,
+                      "units": 1.0
+                    },
+                    "damage": 2.0,
+                    "effects": [],
+                    "interval": 1.100000023841858,
+                    "kind": "Ranged",
+                    "projectile_speed": 0.0,
+                    "radius": 0.0,
+                    "range": 13.0
+                  }
+                ],
+                "heal": {
+                  "delay": 8.0,
+                  "rate": 0.5
+                },
+                "health": 15.0,
+                "id": "archer",
+                "side": "Player",
+                "size": [
+                  0.3499999940395355,
+                  0.800000011920929
+                ],
+                "speed": 4.599999904632568
+              },
+              {
+                "attacks": [
+                  {
+                    "against": {
+                      "keep": 1.5,
+                      "structures": 1.0,
+                      "units": 1.0
+                    },
+                    "damage": 1.0,
+                    "effects": [],
+                    "interval": 0.800000011920929,
+                    "kind": "Melee",
+                    "projectile_speed": 0.0,
+                    "radius": 0.0,
+                    "range": 1.600000023841858
+                  }
+                ],
+                "heal": null,
+                "health": 1.0,
+                "id": "enemy",
+                "side": "Enemy",
+                "size": [
+                  0.3499999940395355,
+                  0.800000011920929
+                ],
+                "speed": 1.0
+              },
+              {
+                "attacks": [
+                  {
+                    "against": {
+                      "keep": 1.5,
+                      "structures": 1.0,
+                      "units": 1.0
+                    },
+                    "damage": 1.0,
+                    "effects": [],
+                    "interval": 2.0,
+                    "kind": "Ranged",
+                    "projectile_speed": 0.0,
+                    "radius": 0.0,
+                    "range": 20.0
+                  }
+                ],
+                "heal": null,
+                "health": 0.699999988079071,
+                "id": "enemy_archer",
+                "side": "Enemy",
+                "size": [
+                  0.3499999940395355,
+                  0.800000011920929
+                ],
+                "speed": 1.0
+              },
+              {
+                "attacks": [
+                  {
+                    "against": {
+                      "keep": 1.5,
+                      "structures": 2.0,
+                      "units": 1.0
+                    },
+                    "damage": 3.0,
+                    "effects": [],
+                    "interval": 0.800000011920929,
+                    "kind": "Melee",
+                    "projectile_speed": 0.0,
+                    "radius": 0.0,
+                    "range": 1.600000023841858
+                  }
+                ],
+                "heal": null,
+                "health": 1.0,
+                "id": "brute",
+                "side": "Enemy",
+                "size": [
+                  0.44999998807907104,
+                  1.5
+                ],
+                "speed": 0.75
+              }
+            ]
+          }
+        },
         "start": {
           "$ref": "#/$defs/StartSettings",
           "default": {
@@ -1660,6 +2054,65 @@
         "E",
         "S",
         "W"
+      ]
+    },
+    "Effect": {
+      "description": "Something a hit does besides damage.",
+      "oneOf": [
+        {
+          "description": "Movement slowed to `factor` (0 to 1) of its speed for `secs`.",
+          "type": "object",
+          "properties": {
+            "Slow": {
+              "type": "object",
+              "properties": {
+                "factor": {
+                  "type": "number",
+                  "format": "float"
+                },
+                "secs": {
+                  "type": "number",
+                  "format": "float"
+                }
+              },
+              "required": [
+                "factor",
+                "secs"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Slow"
+          ]
+        },
+        {
+          "description": "`dps` damage a second for `secs`.",
+          "type": "object",
+          "properties": {
+            "Poison": {
+              "type": "object",
+              "properties": {
+                "dps": {
+                  "type": "number",
+                  "format": "float"
+                },
+                "secs": {
+                  "type": "number",
+                  "format": "float"
+                }
+              },
+              "required": [
+                "dps",
+                "secs"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Poison"
+          ]
+        }
       ]
     },
     "EnemySettings": {
@@ -2014,6 +2467,26 @@
         }
       ]
     },
+    "Heal": {
+      "description": "Healing after a while out of harm's way.",
+      "type": "object",
+      "properties": {
+        "delay": {
+          "description": "Seconds without being hurt before healing starts.",
+          "type": "number",
+          "format": "float"
+        },
+        "rate": {
+          "description": "Hit points a second.",
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "required": [
+        "delay",
+        "rate"
+      ]
+    },
     "JobKind": {
       "description": "What a worker's job is.",
       "oneOf": [
@@ -2269,6 +2742,26 @@
         },
         "private": {
           "type": "boolean"
+        },
+        "rule_changes": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "rule_presets": {
+          "description": "The presets the host can pick by name.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "rules": {
+          "description": "The rules the match will be played by (their name), and what differs from the standard\nrules (\"soldier: health 25 → 50\").",
+          "type": "string",
+          "default": ""
         },
         "start": {
           "description": "What everyone starts with.",
@@ -2981,6 +3474,66 @@
         "Bars"
       ]
     },
+    "Rules": {
+      "description": "A rule set.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "What to call it in the lobby (\"standard\", or the host's own).",
+          "type": "string"
+        },
+        "structures": {
+          "description": "Every kind of structure, by id (in this version: the turrets).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StructureKind"
+          }
+        },
+        "units": {
+          "description": "Every kind of unit, by id.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnitKind"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "units",
+        "structures"
+      ]
+    },
+    "RulesChoice": {
+      "description": "The rules a host picks for a lobby.",
+      "oneOf": [
+        {
+          "description": "One of [`LobbyView::rule_presets`], by name.",
+          "type": "object",
+          "properties": {
+            "Preset": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Preset"
+          ]
+        },
+        {
+          "description": "A rule set of the host's own (`vs_sim::rules`; checked against the game's limits).",
+          "type": "object",
+          "properties": {
+            "Custom": {
+              "$ref": "#/$defs/Rules"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Custom"
+          ]
+        }
+      ]
+    },
     "ServerMsg": {
       "oneOf": [
         {
@@ -3335,6 +3888,21 @@
         }
       ]
     },
+    "Side": {
+      "description": "Which side a unit fights for.",
+      "oneOf": [
+        {
+          "description": "A player's (trained or recruited).",
+          "type": "string",
+          "const": "Player"
+        },
+        {
+          "description": "Comes in the waves.",
+          "type": "string",
+          "const": "Enemy"
+        }
+      ]
+    },
     "Stage": {
       "oneOf": [
         {
@@ -3477,6 +4045,33 @@
         "changed",
         "gone",
         "events"
+      ]
+    },
+    "StructureKind": {
+      "description": "A kind of structure (in this version: a turret).",
+      "type": "object",
+      "properties": {
+        "attacks": {
+          "description": "What it fires (a turret's first attack).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Attack"
+          }
+        },
+        "id": {
+          "description": "\"bolt_turret\", \"frost_turret\", \"blast_turret\", \"sniper_tower\", \"naval_turret\".",
+          "type": "string"
+        },
+        "power": {
+          "description": "Power it needs to fire (0: none).",
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "required": [
+        "id",
+        "attacks",
+        "power"
       ]
     },
     "Thing": {
@@ -3696,7 +4291,7 @@
           "minimum": 0
         },
         "kind": {
-          "$ref": "#/$defs/UnitKind"
+          "$ref": "#/$defs/UnitType"
         },
         "max_hp": {
           "type": "number",
@@ -3735,26 +4330,62 @@
       ]
     },
     "UnitKind": {
-      "oneOf": [
-        {
-          "type": "string",
-          "enum": [
-            "Worker",
-            "Soldier",
-            "Archer",
-            "Enemy"
+      "description": "A kind of unit.",
+      "type": "object",
+      "properties": {
+        "attacks": {
+          "description": "What it attacks with: in this version the first attack is used (none: it doesn't fight).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Attack"
+          }
+        },
+        "heal": {
+          "description": "Heals when left alone (player units).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Heal"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
-        {
-          "description": "An enemy that shoots from range.",
-          "type": "string",
-          "const": "EnemyArcher"
+        "health": {
+          "description": "Hit points. For enemies: a multiple of their wave's (the difficulty's; a brute's also of\nthe difficulty's brute toughness).",
+          "type": "number",
+          "format": "float"
         },
-        {
-          "description": "A big, tough enemy.",
-          "type": "string",
-          "const": "Brute"
+        "id": {
+          "description": "\"worker\", \"soldier\", \"archer\", \"enemy\", \"enemy_archer\", \"brute\".",
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/$defs/Side"
+        },
+        "size": {
+          "description": "Body size, blocks: half its width and half its height.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "speed": {
+          "description": "Walking speed, blocks a second. For enemies: a multiple of their wave's speed (the\ndifficulty's).",
+          "type": "number",
+          "format": "float"
         }
+      },
+      "required": [
+        "id",
+        "side",
+        "speed",
+        "health",
+        "size",
+        "attacks"
       ]
     },
     "UnitState": {
@@ -3794,6 +4425,30 @@
           "description": "Inside the keep (or a town center): hidden and safe.",
           "type": "string",
           "const": "Sheltered"
+        }
+      ]
+    },
+    "UnitType": {
+      "description": "(`UnitType` in the JSON Schema, apart from the rules' `UnitKind`.)",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Worker",
+            "Soldier",
+            "Archer",
+            "Enemy"
+          ]
+        },
+        {
+          "description": "An enemy that shoots from range.",
+          "type": "string",
+          "const": "EnemyArcher"
+        },
+        {
+          "description": "A big, tough enemy.",
+          "type": "string",
+          "const": "Brute"
         }
       ]
     },

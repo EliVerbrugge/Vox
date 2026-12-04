@@ -1,0 +1,119 @@
+# Game rules plan
+
+Goal: the host of a lobby sends a **rule set** with the match settings, and the server runs the
+match by it: what kinds of units there are and what they can do, the structures and their
+sizes, and whether neutral enemies roam the map. Today's game is the `standard` rule set, so a
+match with standard rules plays exactly as now.
+
+## 1. Where we are
+
+The numbers are scattered through the simulation as constants:
+
+- **Units** are fixed kinds with their own components and systems: workers (`workers.rs`,
+  `WORKER_HP`, `SPEED`), soldiers and archers (`military.rs`: `SOLDIER_HP`, `DAMAGE`,
+  `ATTACK_INTERVAL`, `ARCHER_RANGE`, `ARROW_DAMAGE`, …), enemies (`enemy.rs`: ranged and brute
+  flags, `BRUTE_DAMAGE`, `ARCHER_RANGE`, …).
+- **Turrets** already have a data record (`vs_combat::TurretStats`: range, fire interval, damage,
+  projectile speed, area, effects such as slow and poison), filled in by `TurretKind::stats()`.
+- **Enemy waves** have a host-chosen record already (`EnemySettings` in `GameConfig`: health and
+  its growth, speed, wave sizes, damage, when archers and brutes start), sent in the lobby,
+  saved, migrated. The rules follow the same path.
+- **Buildings** have fixed footprints (`BuildingKind::footprint`) and hand-made block layouts
+  (`BuildingKind::layout`), costs, capacities, power and ranges as constants.
+- **Neutral enemies** don't exist.
+
+## 2. The rule set
+
+One serde type, `vs_sim::rules::Rules`, in `GameConfig` (and `ConfigWire`), saved with the game.
+Every number is validated against limits when the host sends it (`Rules::check`: a refusal
+naming the field and the limit), so a rule set can't make the server do unbounded work.
+
+```
+Rules {
+  name: String                        // "standard", or the host's
+  units: [UnitKind]                   // every kind of unit, by id
+  structures: [StructureKind]         // buildings and turrets
+  waves: WaveRules                    // what each player's waves are made of
+  neutrals: NeutralRules              // camps and roamers (none in standard)
+}
+
+UnitKind {
+  id: String                          // "worker", "soldier", "archer", "enemy", "brute", …
+  side: player | enemy | neutral
+  role: worker | fighter              // the behaviour it uses (the simulation's own)
+  mobile: bool                        // false: stays where it's put (a guard post)
+  speed, health, size: [w, h]         // blocks per second, hit points, body size
+  heal: { delay, rate }?
+  attacks: [Attack]                   // tried in order: the first that reaches
+  cost?: [resource, n], trained_at?: keep | town_center | both
+  look: { colour, shape }             // for clients: draw an unknown kind
+}
+
+Attack {
+  kind: melee | ranged | area
+  damage, range, interval             // per hit, blocks, seconds
+  projectile_speed?, radius?          // ranged, area
+  effects: [slow(factor, secs) | poison(dps, secs)]
+  against: { units, structures, keep } // damage multipliers (1: as is, 0: can't hurt it)
+}
+
+StructureKind {
+  id: String                          // "house", "bolt_turret", …
+  footprint: [x, z]                   // within limits per kind; layouts are made to fit (stage R4)
+  cost, health, build_time?
+  role-specific: capacity, room, power (made or needed), power range, attacks (turrets)
+}
+```
+
+- **Ids are names, not numbers**, so a rule set reads well and a client can show it. The
+  simulation turns them into indices once at the start.
+- **Roles are the simulation's behaviours.** A kind picks one and the numbers; it can't
+  define new behaviour. (A scripting language is out of scope: hard to keep deterministic
+  and bounded on the server.)
+- **Presets**: `standard` (today's numbers) and a few others; the host picks one or sends a
+  whole rule set. The lobby shows everyone the rule set's name and what differs from standard.
+
+## 3. Neutrals
+
+Units of the `neutral` side fight every player and are fought by everyone (their own team).
+
+- **Camps**: groups of neutral units at map sites, either fixed points in the rules or a count
+  spread by the world generator (away from keeps and each other). They guard: anyone within
+  `alert` blocks is attacked, chased to `leash` blocks, then they go back.
+- **Roamers**: every `interval` seconds (from `start`), a group spawns at a camp or the map's
+  edge and raids the nearest keep (the enemies' flow field), separate from each player's waves.
+- **Rewards**: clearing a camp gives its goods to the player whose units finished it.
+
+## 4. Steps
+
+Each step is shippable on its own and keeps `standard` playing exactly as today (golden hashes
+unchanged) until a step says otherwise.
+
+- **R1. The rule set, read by today's kinds (done).** `rules.rs` with the types, `standard()`, limits
+  and `check`. Rules go in `GameConfig`/`ConfigWire`, into saves (minor version bump, migration
+  fills in `standard`), and into the lobby: `ClientMsg::LobbyRules` (a preset or a whole rule
+  set), refused with a reason if it fails the checks, shown in `LobbyView`. Workers, soldiers,
+  archers, enemies, brutes and turrets read their numbers from the rules instead of constants.
+  In the JSON Schema. As built: save format 0.16.0, protocol 21; presets `standard`, `glass
+  cannons` (half health, double damage) and `long bows` (ranged attacks reach half as far
+  again). Enemy kinds' health, speed and damage are multiples of their wave's (the difficulty
+  still sets those); an enemy archer fights hand to hand like an ordinary enemy. Kinds use their
+  first attack. Not yet in the rules: costs, building numbers and footprints (R4, R5), wave
+  make-up (R2). Clients don't offer a rules picker yet (the protocol does).
+- **R2. Units by kind.** Units carry their kind; spawning, fighting and healing go by its
+  numbers and attacks. Waves are made of kinds (a table per wave instead of `archers_from` and
+  `brutes_from`). Players train any kind of their side (`Train { unit: kind id }`). The view's
+  `UnitKind` becomes the kind id; our 3D client draws unknown kinds from `look`.
+- **R3. Neutrals.** Camps, guarding, roamers, rewards (§3).
+- **R4. Footprints.** Layouts generated to fit a footprint for each building role (walls, roof
+  and doorway for houses and camps, plots for farms, a deck for docks, …); placement, supply,
+  navigation and upgrades follow the footprint.
+- **R5. Structures by kind.** New structure kinds from the rules (another house, another
+  turret), like R2 for units.
+
+## 5. Decisions
+
+- **Data-defined kinds** over the simulation's own behaviours; no scripting.
+- **Neutral camps, roamers and rewards.**
+- **Footprints are rules too**, with generated layouts (R4).
+- **Host-sent, server-checked**: limits on every number, refusals with reasons.

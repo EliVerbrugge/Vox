@@ -184,7 +184,7 @@ impl State {
         let keep = vs_game::players::mine::<vs_game::keep::Keep>(world);
         let stock = vs_game::players::mine::<vs_game::resources::Stockpile>(world);
         let mut html = String::from(r#"<div class="tech-tiers">"#);
-        for (i, t) in vs_game::tech::tiers().iter().enumerate() {
+        for (i, t) in vs_game::tech::tiers(world.resource::<vs_game::rules::RuleBook>()).iter().enumerate() {
             if i > 0 {
                 html.push_str(r#"<div class="tier-arrow">➜</div>"#);
             }

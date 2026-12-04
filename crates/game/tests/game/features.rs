@@ -467,7 +467,7 @@ fn every_map_has_iron_and_gold_deposits() {
 #[test]
 fn sniper_towers_reach_far_but_fire_slowly() {
     use vs_game::turrets::TurretKind;
-    let (sniper, frost, blast) = (TurretKind::Sniper.stats(), TurretKind::Frost.stats(), TurretKind::Blast.stats());
+    let (sniper, frost, blast) = (TurretKind::Sniper.base_stats(), TurretKind::Frost.base_stats(), TurretKind::Blast.base_stats());
     assert!(sniper.range >= 2.0 * blast.range.max(frost.range), "much larger range");
     assert!(sniper.fire_interval >= 2.0 * blast.fire_interval.max(frost.fire_interval), "much slower fire");
     // In play: a tower out at the edge of the keep's clearing picks off enemies long before
@@ -784,7 +784,7 @@ fn the_keep_houses_ten_and_houses_make_room_for_more() {
 #[test]
 fn the_tech_tree_lists_every_unlock_once_at_its_keep_level() {
     use vs_game::controls::Tool;
-    let tiers = vs_game::tech::tiers();
+    let tiers = vs_game::tech::tiers(&vs_game::rules::RuleBook::default());
     assert_eq!(tiers.iter().map(|t| t.level).collect::<Vec<_>>(), [1, 2, 3, 4]);
     assert!(tiers[0].cost.is_none() && tiers[1..].iter().all(|t| t.cost.is_some()), "upgrades cost something");
     for t in Tool::ALL.iter().filter(|t| **t != Tool::Select) {

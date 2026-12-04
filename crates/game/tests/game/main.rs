@@ -17,6 +17,7 @@ mod meshing;
 mod perf;
 mod players;
 mod replica;
+mod rules;
 mod saves;
 mod smoke;
 mod structures;

@@ -95,21 +95,21 @@ pub fn order_defend(world: &mut World, player: PlayerId, units: &[vs_core::NetId
 
 pub const SOLDIER_HP: f32 = 25.0;
 pub const SOLDIER_HALF: Vec3 = Vec3::new(0.35, 0.8, 0.35);
-const SPEED: f32 = 4.6;
+pub(crate) const SPEED: f32 = 4.6;
 const JUMP_SPEED: f32 = 8.5;
 /// The kick a swimming soldier gives to get up a bank.
 const CLIMB_OUT_SPEED: f32 = 12.0;
 /// How a soldier gets about (see `physics::walk`).
 const GAIT: crate::physics::Gait = crate::physics::Gait::walker(JUMP_SPEED, CLIMB_OUT_SPEED);
-const DAMAGE: f32 = 2.5;
-const ATTACK_INTERVAL: f32 = 0.7;
-const MELEE_RANGE: f32 = 1.7;
+pub(crate) const DAMAGE: f32 = 2.5;
+pub(crate) const ATTACK_INTERVAL: f32 = 0.7;
+pub(crate) const MELEE_RANGE: f32 = 1.7;
 const AGGRO_RANGE: f32 = 10.0;
-const HEAL_DELAY: f32 = 8.0;
+pub(crate) const HEAL_DELAY: f32 = 8.0;
 /// A leg of a long march (blocks), and the search budget for planning one.
 const LEG: f32 = 48.0;
 const LEG_SEARCH: usize = 20_000;
-const HEAL_RATE: f32 = 0.5;
+pub(crate) const HEAL_RATE: f32 = 0.5;
 
 pub fn recruit_cost() -> Cost {
     Cost::of(&[(IRON, 3), (FOOD, 15)])
@@ -123,10 +123,10 @@ pub fn archer_cost() -> Cost {
 pub const ARCHER_HP: f32 = 15.0;
 /// How far an archer shoots (blocks), and needs a clear line to its target.
 pub const ARCHER_RANGE: f32 = 13.0;
-const ARROW_DAMAGE: f32 = 2.0;
-const ARCHER_INTERVAL: f32 = 1.1;
+pub(crate) const ARROW_DAMAGE: f32 = 2.0;
+pub(crate) const ARCHER_INTERVAL: f32 = 1.1;
 /// An arrow does this much of a sword blow's damage to a keep.
-const ARROW_KEEP_FACTOR: f32 = 0.4;
+pub(crate) const ARROW_KEEP_FACTOR: f32 = 0.4;
 
 pub struct MilitaryPlugin;
 
@@ -158,7 +158,8 @@ pub fn spawn_recruit_at(world: &mut World, player: PlayerId, center: vs_core::Ne
     let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
     let pos = Vec3::new(near.x, ground + 0.05, near.z);
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
-    spawn_soldier(world, player, id, pos, SOLDIER_HP);
+    let hp = world.resource::<crate::rules::RuleBook>().soldier.health;
+    spawn_soldier(world, player, id, pos, hp);
     world.resource_mut::<Effects>().poof(pos + Vec3::Y * 0.8, [0.75, 0.8, 0.95, 1.0]);
     world.resource_mut::<PerPlayer<GameStats>>()[player].soldiers_recruited += 1;
 }
@@ -187,7 +188,8 @@ pub fn spawn_archer(world: &mut World, player: PlayerId, center: u32) {
     let ground = world.resource::<Navigation>().ground(pos.x, pos.z).unwrap_or(pos.y as i32) as f32;
     let pos = Vec3::new(pos.x, ground + 0.05, pos.z);
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
-    spawn_unit(world, player, id, pos, ARCHER_HP, true);
+    let hp = world.resource::<crate::rules::RuleBook>().archer.health;
+    spawn_unit(world, player, id, pos, hp, true);
     world.resource_mut::<Effects>().poof(pos + Vec3::Y * 0.8, [0.75, 0.9, 0.7, 1.0]);
     world.resource_mut::<PerPlayer<GameStats>>()[player].soldiers_recruited += 1;
 }
@@ -201,7 +203,8 @@ pub fn spawn_recruit(world: &mut World, player: PlayerId) {
     let ground = world.resource::<Navigation>().ground(near.x, near.z).unwrap_or(near.y as i32) as f32;
     let pos = Vec3::new(near.x, ground + 0.05, near.z);
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
-    spawn_soldier(world, player, id, pos, SOLDIER_HP);
+    let hp = world.resource::<crate::rules::RuleBook>().soldier.health;
+    spawn_soldier(world, player, id, pos, hp);
     world.resource_mut::<Effects>().poof(pos + Vec3::Y * 0.8, [0.75, 0.8, 0.95, 1.0]);
     world.resource_mut::<PerPlayer<GameStats>>()[player].soldiers_recruited += 1;
 }
@@ -213,7 +216,9 @@ pub(crate) fn spawn_soldier(world: &mut World, owner: PlayerId, id: vs_core::Net
 
 /// A swordsman or (`archer`) an archer standing at `pos`.
 pub(crate) fn spawn_unit(world: &mut World, owner: PlayerId, id: vs_core::NetId, pos: Vec3, hp: f32, archer: bool) {
-    let max = if archer { ARCHER_HP } else { SOLDIER_HP };
+    let book = world.resource::<crate::rules::RuleBook>();
+    let kind = if archer { &book.archer } else { &book.soldier };
+    let (max, half) = (kind.health, kind.half);
     let mut health = Health::new(max);
     health.hp = hp.min(max);
     world.spawn((
@@ -222,7 +227,7 @@ pub(crate) fn spawn_unit(world: &mut World, owner: PlayerId, id: vs_core::NetId,
         Owner(owner),
         Friendly,
         Selectable,
-        CharacterBody::new(pos, SOLDIER_HALF),
+        CharacterBody::new(pos, half),
         Position(pos),
         health,
     ));
@@ -256,7 +261,7 @@ fn assign_teams(
 }
 
 /// Damage a soldier deals to a keep per blow.
-const KEEP_DAMAGE: f32 = 2.5;
+pub(crate) const KEEP_DAMAGE: f32 = 2.5;
 /// A soldier this close (horizontally) to a rival keep's wall hits it.
 const KEEP_REACH: f32 = 1.5;
 /// Hits a soldier's blow does to a rival turret's pillar block (or a rival's building or wall).
@@ -297,6 +302,7 @@ fn soldier_ai(
     mut keeps: ResMut<PerPlayer<Keep>>,
     mut damage: ResMut<crate::enemy::BlockDamage>,
     config: Res<crate::maps::GameConfig>,
+    book: Res<crate::rules::RuleBook>,
     mut set: ParamSet<(
         Query<(Entity, &mut Soldier, &mut CharacterBody, &mut Position, &mut Health, &vs_core::NetId, Option<&vs_combat::Team>), Without<Enemy>>,
         Query<(Entity, &Position, &Health, &vs_core::NetId, Option<&vs_combat::Team>, Has<Enemy>), Or<(With<Enemy>, With<vs_combat::Team>)>>,
@@ -344,9 +350,14 @@ fn soldier_ai(
     for (me, mut s, mut body, mut position, mut health, my_id, my_team) in set.p0().iter_mut() {
         let my_team = my_team.copied();
         let archer = s.archer;
+        // Its kind's numbers (the game's rules).
+        let kind = if archer { &book.archer } else { &book.soldier };
+        let (atk, speed) = (kind.attack(), kind.speed);
         s.calm = if health.hp < s.last_hp { 0.0 } else { s.calm + dt };
-        if s.calm > HEAL_DELAY {
-            health.hp = (health.hp + HEAL_RATE * dt).min(health.max);
+        if let Some(heal) = kind.heal
+            && s.calm > heal.delay
+        {
+            health.hp = (health.hp + heal.rate * dt).min(health.max);
         }
         s.last_hp = health.hp;
         s.attack_cooldown -= dt;
@@ -378,7 +389,7 @@ fn soldier_ai(
             .filter(|(_, team, fallen)| !fallen && rival(Some(*team)))
             .map(|(p, ..)| (*p, keeps[*p].distance_xz(center), keeps[*p].center()))
             // (Archers: whenever it's in bowshot.)
-            .filter(|(_, d, at)| *d < AGGRO_RANGE && near(*at) || *d < KEEP_REACH || archer && *d < ARCHER_RANGE - 2.0)
+            .filter(|(_, d, at)| *d < AGGRO_RANGE && near(*at) || *d < KEEP_REACH || archer && *d < atk.range - 2.0)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(p, d, at)| (d, Aim::Keep(p, at)));
         // A rival's building: its nearest block within reach of the ground it stands on (low
@@ -410,61 +421,61 @@ fn soldier_ai(
         let mut struck = false;
         // An archer shoots from where it stands at anything in range it can see.
         let eye = center + Vec3::Y * 0.5;
-        let in_sight = |at: Vec3| at.distance(eye) < ARCHER_RANGE && crate::enemy::line_clear(&world, &reg, eye, at);
+        let in_sight = |at: Vec3| at.distance(eye) < atk.range && crate::enemy::line_clear(&world, &reg, eye, at);
         match aim {
             Some(Aim::Unit(target, at)) if s.archer => {
                 if in_sight(at) {
                     if ready {
                         let id = foes.iter().find(|f| f.entity == target).map_or(vs_core::NetId(u32::MAX), |f| f.id);
-                        hits.push((id, *my_id, target, ARROW_DAMAGE));
+                        hits.push((id, *my_id, target, atk.damage * atk.against.units));
                         fx.arrow(eye, at);
                         struck = true;
                     }
                 } else {
-                    wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * SPEED;
+                    wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * speed;
                 }
             }
             Some(Aim::Keep(p, at)) if s.archer => {
-                if keeps[p].distance_xz(center) < ARCHER_RANGE - 2.0 {
+                if keeps[p].distance_xz(center) < atk.range - 2.0 {
                     if ready {
-                        keep_hits.push((p, KEEP_DAMAGE * ARROW_KEEP_FACTOR));
+                        keep_hits.push((p, atk.damage * atk.against.keep));
                         fx.arrow(eye, at + Vec3::Y * 2.0);
                         struck = true;
                     }
                 } else {
-                    wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * SPEED;
+                    wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * speed;
                 }
             }
             Some(Aim::Unit(target, at)) => {
-                if at.distance(center) < MELEE_RANGE {
+                if at.distance(center) < atk.range {
                     if ready {
                         let id = foes.iter().find(|f| f.entity == target).map_or(vs_core::NetId(u32::MAX), |f| f.id);
-                        hits.push((id, *my_id, target, DAMAGE));
+                        hits.push((id, *my_id, target, atk.damage * atk.against.units));
                         struck = true;
                     }
                 } else {
-                    wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * SPEED;
+                    wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * speed;
                 }
             }
             Some(Aim::Pillar(b)) => {
                 let at = b.as_vec3() + Vec3::splat(0.5);
-                if Vec2::new(at.x - center.x, at.z - center.z).length() < MELEE_RANGE + 0.3 {
+                if Vec2::new(at.x - center.x, at.z - center.z).length() < atk.range + 0.3 {
                     if ready {
                         digs.push(b);
                         struck = true;
                     }
                 } else {
-                    wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * SPEED;
+                    wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * speed;
                 }
             }
             Some(Aim::Keep(p, at)) => {
                 if keeps[p].distance_xz(center) < KEEP_REACH {
                     if ready {
-                        keep_hits.push((p, KEEP_DAMAGE));
+                        keep_hits.push((p, atk.damage * atk.against.keep));
                         struck = true;
                     }
                 } else {
-                    wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * SPEED;
+                    wish = Vec2::new(at.x - here.x, at.z - here.z).normalize_or_zero() * speed;
                 }
             }
             None => {
@@ -499,34 +510,34 @@ fn soldier_ai(
                         s.path.remove(0);
                         continue;
                     }
-                    wish = d.normalize_or_zero() * SPEED;
+                    wish = d.normalize_or_zero() * speed;
                     break;
                 }
                 // Back to the post after a fight (straight there: fights stay close to it).
                 if let (true, Some(post)) = (s.path.is_empty(), guard) {
                     let d = Vec2::new(post.x - here.x, post.z - here.z);
                     if d.length() > 1.0 {
-                        wish = d.normalize() * SPEED;
+                        wish = d.normalize() * speed;
                     }
                 }
             }
         }
         if struck {
-            s.attack_cooldown = if s.archer { ARCHER_INTERVAL } else { ATTACK_INTERVAL };
+            s.attack_cooldown = atk.interval;
         }
 
         // Standing still: don't stand on top of another soldier.
         if wish == Vec2::ZERO {
             let push = crate::workers::safe_push(&nav, body.position, crate::workers::personal_space(my_id.0 as u64, body.position, &crowd));
             if push.length() > 0.02 {
-                wish = push.normalize() * SPEED * 0.35;
+                wish = push.normalize() * speed * 0.35;
             }
         }
         let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
         let climbing = crate::physics::walk(&mut body, &mut wish, s.path.first().copied(), &GAIT, &geo, physics.gravity, dt, &mut scratch).climbing;
         let moved = Vec2::new(body.position.x - here.x, body.position.z - here.z).length();
         // (Climbing counts as getting somewhere.)
-        s.stuck = if wish != Vec2::ZERO && moved < SPEED * dt * 0.25 && !climbing { s.stuck + dt } else { 0.0 };
+        s.stuck = if wish != Vec2::ZERO && moved < speed * dt * 0.25 && !climbing { s.stuck + dt } else { 0.0 };
         // Held up on the way (to a march's end, or a foe behind it) by a wall a player built
         // nearer a rival's keep than its own side's: break through it (the block ahead, or the
         // one above it to climb over).
@@ -547,7 +558,8 @@ fn soldier_ai(
             };
             if let Some(b) = [ahead, ahead + vs_core::glam::IVec3::Y].into_iter().find(|&b| theirs(b)) {
                 digs.push(b);
-                s.attack_cooldown = ATTACK_INTERVAL;
+                // (Breaking through goes at a swordsman's pace, archers too.)
+                s.attack_cooldown = book.soldier.attack().interval;
                 s.stuck = BREACH_AFTER * 0.5;
             }
         }
@@ -556,7 +568,7 @@ fn soldier_ai(
             s.stuck = 0.0;
             s.detours = s.detours.wrapping_add(1);
             s.path.clear();
-        } else if moved > SPEED * dt * 0.5 && s.path.is_empty() {
+        } else if moved > speed * dt * 0.5 && s.path.is_empty() {
             s.detours = 0;
         }
         position.0 = body.aabb().center();

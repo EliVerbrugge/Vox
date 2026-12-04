@@ -66,8 +66,9 @@ pub struct Unit {
     pub carrying: Option<Amount>,
 }
 
+/// (`UnitType` in the JSON Schema, apart from the rules' `UnitKind`.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema), schemars(rename = "UnitType"))]
 pub enum UnitKind {
     Worker,
     Soldier,

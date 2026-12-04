@@ -17,7 +17,7 @@ a client only shows it. Clients can be written in any language: nothing here nee
 ## Connecting
 
 ```json
-{"Hello": {"protocol": 20}}
+{"Hello": {"protocol": 21}}
 ```
 
 `protocol` must be the server's (`vs_net_protocol::PROTOCOL`), or the server answers
@@ -26,6 +26,11 @@ a client only shows it. Clients can be written in any language: nothing here nee
 - `"ListLobbies"`, `{"CreateLobby": {"name": "", "player": "Ann", "max_players": 2, "mode": {"Coop": {"waves": 10}}, "private": false}}`,
   `{"JoinLobby": {"code": "AB12", "player": "Bea"}}`; the server sends `{"Lobby": …}` whenever
   the lobby changes. The host sends `"StartGame"`.
+- The host can pick the rules before starting: `{"LobbyRules": {"Preset": "glass cannons"}}` (the
+  names are in the lobby's `rule_presets`) or `{"LobbyRules": {"Custom": {…a whole rule set…}}}`
+  (`Rules` in the schema; see `../rules-plan.md`). Rules the game can't run are refused with a
+  `Notice` saying what's wrong. The lobby shows everyone the rules' name (`rules`) and what
+  differs from the standard ones (`rule_changes`).
 - `{"Start": {"player": 0, "players": 2, "names": [...], …}}`: the match runs, you are `player`.
   Ask for the feeds you want (below).
 - Answer `{"Ping": {"seq": 7, …}}` with `{"Pong": 7}`.

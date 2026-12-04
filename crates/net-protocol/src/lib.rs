@@ -27,7 +27,7 @@ use vs_sim::commands::Answer;
 use vs_sim::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 20;
+pub const PROTOCOL: u32 = 21;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -93,6 +93,10 @@ pub enum ClientMsg {
         #[serde(default)]
         start: vs_sim::maps::StartSettings,
     },
+    /// The host picks the game's rules (before the start): a preset by name
+    /// ([`LobbyView::rule_presets`]) or a whole rule set. Refused with a [`ServerMsg::Notice`]
+    /// saying what's wrong if the game can't run it.
+    LobbyRules(RulesChoice),
     /// The host ends the match and brings everyone still here back to the lobby (a rematch).
     EndMatch,
     /// While players pick their starts: this spot (x, z) is mine.
@@ -112,6 +116,15 @@ pub enum ClientMsg {
     Rejoin { code: String, token: String },
     /// Say something to everyone in the lobby or match.
     Chat(String),
+}
+
+/// The rules a host picks for a lobby.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum RulesChoice {
+    /// One of [`LobbyView::rule_presets`], by name.
+    Preset(String),
+    /// A rule set of the host's own (`vs_sim::rules`; checked against the game's limits).
+    Custom(vs_sim::rules::Rules),
 }
 
 /// What a client can ask to get as the match goes on, beyond the frames everyone gets. Feeds
@@ -173,6 +186,15 @@ pub struct LobbyView {
     pub start: vs_sim::maps::StartSettings,
     /// The match can start with this many players.
     pub min_to_start: u8,
+    /// The rules the match will be played by (their name), and what differs from the standard
+    /// rules ("soldier: health 25 → 50").
+    #[serde(default)]
+    pub rules: String,
+    #[serde(default)]
+    pub rule_changes: Vec<String>,
+    /// The presets the host can pick by name.
+    #[serde(default)]
+    pub rule_presets: Vec<String>,
 }
 
 /// The start-picking phase: the match's config (to draw its map), seconds left, and each

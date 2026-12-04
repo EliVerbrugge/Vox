@@ -83,8 +83,8 @@ fn a_fortress_has_four_heavy_guns_that_go_with_it() {
     for kind in TurretKind::ALL.into_iter().filter(|k| *k != TurretKind::Naval) {
         let (_, t) = guns.iter().find(|(g, _)| g.kind == kind).expect("one of each kind");
         assert!(t.enabled, "no power needed");
-        assert_eq!(t.stats, fortress_stats(kind));
-        assert!(t.stats.damage > kind.stats().damage && t.stats.range > kind.stats().range, "heavier than the turret");
+        assert_eq!(t.stats, fortress_stats(kind.base_stats()));
+        assert!(t.stats.damage > kind.base_stats().damage && t.stats.range > kind.base_stats().range, "heavier than the turret");
     }
     // Saved and loaded: the same guns.
     let json = vs_game::save::to_json(&mut app.world);
