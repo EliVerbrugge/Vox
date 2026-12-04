@@ -195,3 +195,156 @@ fn hold_off_waves_here(app: &mut App) {
         w.phase = vs_game::enemy::WavePhase::Intermission { remaining: 1e9 };
     }
 }
+
+/// Everything a player has: in stores, in workers' hands, and delivered to demands so far.
+fn all_goods(app: &mut App, r: vs_economy::ResourceId) -> u32 {
+    let mut q = app.world.query::<&Store>();
+    let stored: u32 = q.iter(&app.world).map(|s| s.items.get(r)).sum();
+    let mut q = app.world.query::<&Worker>();
+    let carried: u32 = q.iter(&app.world).filter_map(|w| w.carrying).filter(|c| c.0 == r).map(|c| c.1).sum();
+    let mut q = app.world.query::<&Demand>();
+    let delivered: u32 = q.iter(&app.world).map(|d| d.total.get(r).saturating_sub(d.needs.get(r))).sum();
+    stored + carried + delivered
+}
+
+/// Cancelled before it's done (goods still on their way), a recruit or a building blueprint
+/// gives every bit of its goods back.
+#[test]
+fn cancelling_a_recruit_or_a_blueprint_before_it_s_done_refunds_it() {
+    let mut app = vs_game::build_app();
+    hold_off_waves_here(&mut app);
+    run(&mut app, 0.5);
+    send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Pallet, column: IVec2::new(16, 0) });
+    for _ in 0..60 {
+        run(&mut app, 1.0);
+        if pallets(&mut app).len() == 1 {
+            break;
+        }
+    }
+    // The goods out on the pallet, so they have to be carried.
+    {
+        let mut q = app.world.query::<(&mut Store, Option<&KeepBuilding>)>();
+        let (mut food, mut wood) = (0, 0);
+        for (mut s, keep) in q.iter_mut(&mut app.world) {
+            if keep.is_some() {
+                food += s.take(FOOD, u32::MAX);
+                wood += s.take(WOOD, u32::MAX);
+            }
+        }
+        for (mut s, keep) in q.iter_mut(&mut app.world) {
+            if keep.is_none() {
+                s.put(FOOD, food + 60);
+                let _ = wood;
+            }
+        }
+        // (And wood and stone in the keep for the houses: within its cellar's room, so what's
+        // carried back has somewhere to go.)
+        for (mut s, keep) in q.iter_mut(&mut app.world) {
+            if keep.is_some() {
+                s.items.add(WOOD, 60);
+                s.items.add(STONE, 40);
+            }
+        }
+    }
+    run(&mut app, 0.5);
+    let food0 = all_goods(&mut app, FOOD);
+    for _ in 0..2 {
+        send(&mut app, PlayerCommand::TrainWorker);
+    }
+    run(&mut app, 4.0);
+    let orders: Vec<u32> = p0::<vs_game::orders::Orders>(&app.world).list.iter().filter(|o| o.label.contains("Train")).map(|o| o.id).collect();
+    assert!(!orders.is_empty(), "the recruits are under way");
+    for order in orders {
+        send(&mut app, PlayerCommand::CancelOrder { order });
+    }
+    run(&mut app, 40.0);
+    assert_eq!(all_goods(&mut app, FOOD), food0, "every bit of the food is back");
+
+    // A house: cancelled while its materials are on their way, and (another) once it's going up.
+    for building in [false, true] {
+        let wait = if building { 0.0 } else { 3.0 };
+        let (wood0, stone0) = (all_goods(&mut app, WOOD), all_goods(&mut app, STONE));
+        let spots: Vec<IVec2> = (0..20).map(|i| IVec2::new(-12 - i * 3, 12)).collect();
+        let house = place_somewhere(&mut app, BuildingKind::House, spots).expect("a house");
+        run(&mut app, wait);
+        // (Or once its first blocks are up.)
+        let up = |app: &mut App| {
+            buildings(app, BuildingKind::House).iter().find(|(n, _)| *n == house).map_or(0, |(_, b)| {
+                let vw = app.world.resource::<vs_voxel::VoxelWorld>();
+                b.blocks.iter().filter(|(p, blk)| vw.get(*p) == *blk).count()
+            })
+        };
+        while building && up(&mut app) < 3 {
+            run(&mut app, 0.5);
+        }
+        let order = p0::<vs_game::orders::Orders>(&app.world).list.iter().filter(|o| o.label.contains("House") || o.label.contains("materials")).map(|o| o.id).max().expect("its order");
+        let built = buildings(&mut app, BuildingKind::House).iter().find(|(n, _)| *n == house).map(|(_, b)| {
+            let vw = app.world.resource::<vs_voxel::VoxelWorld>();
+            b.blocks.iter().filter(|(p, blk)| vw.get(*p) == *blk).count()
+        });
+        send(&mut app, PlayerCommand::CancelOrder { order });
+        run(&mut app, 90.0);
+        println!("house cancelled after {wait} s ({built:?} blocks up): wood {} -> {}, stone {} -> {}", wood0, all_goods(&mut app, WOOD), stone0, all_goods(&mut app, STONE));
+        assert!(buildings(&mut app, BuildingKind::House).iter().all(|(n, _)| *n != house), "the blueprint is gone");
+        assert_eq!((all_goods(&mut app, WOOD), all_goods(&mut app, STONE)), (wood0, stone0), "all its materials are back");
+    }
+}
+
+/// Destroying: a finished house is taken down by workers and three quarters of what it cost
+/// comes back (its blocks themselves yield nothing); a wall taken down gives three blocks in
+/// four back.
+#[test]
+fn destroying_refunds_three_quarters() {
+    let mut app = vs_game::build_app();
+    hold_off_waves_here(&mut app);
+    vs_game::storage::add_to_keep(&mut app.world, WOOD, 100);
+    vs_game::storage::add_to_keep(&mut app.world, STONE, 100);
+    run(&mut app, 0.5);
+    let spots: Vec<IVec2> = (0..20).map(|i| IVec2::new(-12 - i * 3, 12)).collect();
+    let house = place_somewhere(&mut app, BuildingKind::House, spots).expect("a house");
+    for _ in 0..180 {
+        run(&mut app, 1.0);
+        if buildings(&mut app, BuildingKind::House).iter().any(|(n, b)| *n == house && b.complete) {
+            break;
+        }
+    }
+    assert!(buildings(&mut app, BuildingKind::House).iter().any(|(n, b)| *n == house && b.complete), "the house got built");
+    let (wood0, stone0) = (all_goods(&mut app, WOOD), all_goods(&mut app, STONE));
+    send(&mut app, PlayerCommand::DestroyBuilding { id: house });
+    run(&mut app, 1.0);
+    // Saved partway: it's still being taken down after a load.
+    let json = vs_game::save::to_json(&mut app.world);
+    assert!(json.contains("demolishing"), "the take-down is saved");
+    let mut back = vs_game::save::load_json(&json).expect("loads");
+    let mut q = back.world.query::<&vs_game::buildings::Demolishing>();
+    assert_eq!(q.iter(&back.world).count(), 1, "and loads");
+    for _ in 0..240 {
+        run(&mut app, 1.0);
+        if buildings(&mut app, BuildingKind::House).is_empty() {
+            break;
+        }
+    }
+    assert!(buildings(&mut app, BuildingKind::House).is_empty(), "taken down");
+    run(&mut app, 30.0); // (the last loads carried home)
+    let cost = BuildingKind::House.cost();
+    let get = |r| cost.0.iter().find(|(c, _)| *c == r).map_or(0, |(_, n)| *n);
+    assert_eq!(all_goods(&mut app, WOOD), wood0 + get(WOOD) * 3 / 4, "three quarters of the wood back");
+    assert_eq!(all_goods(&mut app, STONE), stone0 + get(STONE) * 3 / 4, "and of the stone");
+
+    // A wall: about three blocks in four come back.
+    send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(10, -8), to: IVec2::new(10, 8), height: 3, material: vs_game::materials::Material::StoneWall });
+    run(&mut app, 150.0);
+    let wall = app.world.resource::<vs_game::world::Blocks>().wall;
+    let count = |app: &App| {
+        let vw = app.world.resource::<vs_voxel::VoxelWorld>();
+        (-8..=8).flat_map(|z| (0..80).map(move |y| vs_core::glam::IVec3::new(10, y, z))).filter(|p| vw.get(*p) == wall).count() as u32
+    };
+    let built = count(&app);
+    assert!(built >= 40, "the wall went up: {built}");
+    let stone1 = all_goods(&mut app, STONE);
+    send(&mut app, PlayerCommand::Designate { kind: DesignationKind::Deconstruct, min: IVec2::new(10, -8), max: IVec2::new(10, 8) });
+    run(&mut app, 150.0);
+    assert_eq!(count(&app), 0, "taken down");
+    let back = all_goods(&mut app, STONE) - stone1;
+    assert!(back * 100 >= built * 60 && back * 100 <= built * 90, "about three quarters back: {back} of {built}");
+}

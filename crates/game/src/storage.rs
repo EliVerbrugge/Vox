@@ -236,6 +236,18 @@ pub fn deposit_near(world: &mut World, player: PlayerId, at: Vec3, r: ResourceId
     n
 }
 
+/// Give goods back to `player` (a refund): into the stores near `at` with room, and whatever
+/// doesn't fit into their keep's cellar regardless of its capacity, so a refund never vanishes.
+pub fn refund(world: &mut World, player: PlayerId, at: Vec3, r: ResourceId, n: u32) {
+    let left = deposit_near(world, player, at, r, n);
+    if left > 0 {
+        add_to_keep_of(world, player, r, left);
+    }
+}
+
+/// Share of a finished building's cost (and of its upgrade) given back when it's destroyed.
+pub const DESTROY_REFUND_PERCENT: u32 = 75;
+
 /// Add goods straight into a player's keep cellar, ignoring its capacity (starting stock, tests).
 pub fn add_to_keep_of(world: &mut World, player: PlayerId, r: ResourceId, n: u32) {
     let mut q = world.query_filtered::<(&mut Store, &Owner), With<crate::keep::KeepBuilding>>();
@@ -330,7 +342,7 @@ pub fn cancel_demand(world: &mut World, id: NetId) {
     for (r, _) in ALL {
         let delivered = d.total.get(r).saturating_sub(d.needs.get(r));
         if delivered > 0 {
-            deposit_near(world, owner, at, r, delivered);
+            refund(world, owner, at, r, delivered);
         }
     }
 }

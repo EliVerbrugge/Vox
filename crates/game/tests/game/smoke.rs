@@ -49,7 +49,9 @@ fn workers_gather_and_build() {
         .filter(|&p| world.get(p) == wall)
         .count();
     assert_eq!(left, 0, "wall fully deconstructed");
-    assert!(stock(&app, STONE) >= stone_before + built as u32, "deconstruction refunds stone");
+    // (Three blocks in four give their stone back.)
+    let back = stock(&app, STONE).saturating_sub(stone_before);
+    assert!(back * 100 >= built as u32 * 55, "deconstruction refunds about three quarters of the stone: {back} of {built}");
 }
 
 #[test]

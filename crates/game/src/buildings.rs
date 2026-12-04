@@ -10,7 +10,7 @@ use bevy_ecs::prelude::*;
 use vs_combat::Turret;
 use vs_core::glam::{IVec2, IVec3, Vec3};
 use vs_core::{App, NetId, Plugin, Position, Time};
-use vs_economy::{Cost, ResourceId};
+use vs_economy::{Cost, ResourceId, Stock};
 use vs_power::{PowerNode, PowerSet, Powered};
 use vs_voxel::{BlockId, VoxelWorld};
 
@@ -21,6 +21,19 @@ use crate::resources::{BARS, FOOD, GOLD, IRON, STONE, Stockpile, WOOD};
 use crate::turrets::{TurretKind, TurretMount};
 use crate::workers::{Jobs, Planner, WorkJob};
 use crate::world::Blocks;
+
+/// A building being taken down: its blocks are dug out (yielding nothing) and what it's worth
+/// comes back as they go: three quarters of what it cost when it's destroyed (its upgrade too;
+/// of a ruin, of the share still standing), all of what was built when a blueprint is cancelled.
+#[derive(Component, Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Demolishing {
+    /// 75% of the cost, scaled by the standing share.
+    pub basis: Stock,
+    /// Standing blocks when the job started.
+    pub total: u32,
+    /// Already refunded.
+    pub paid: Stock,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum BuildingKind {
@@ -835,7 +848,7 @@ pub fn destroy(world: &mut World, id: NetId) {
         if b.complete {
             let (site, _) = supply_site(world, owner, b.kind, b.origin);
             for &(r, n) in &b.kind.cost().0 {
-                crate::storage::deposit_near(world, owner, site.as_vec3(), r, n);
+                crate::storage::refund(world, owner, site.as_vec3(), r, n * crate::storage::DESTROY_REFUND_PERCENT / 100);
             }
         }
         return;
@@ -852,15 +865,30 @@ pub fn destroy(world: &mut World, id: NetId) {
         }
     }
     let ruined = world.get::<crate::turrets::Ruin>(e).is_some();
-    if ruined {
-        world.despawn(e);
-    }
     if b.complete || ruined {
-        let built: Vec<IVec3> = {
-            let (vw, blocks) = (world.resource::<VoxelWorld>(), world.resource::<Blocks>());
-            b.blocks.iter().map(|(p, _)| *p).filter(|p| blocks.is_player_built(vw.get(*p))).collect()
+        // Taken down by workers: its built blocks dug out (they give nothing back of their own);
+        // three quarters of what it cost (its upgrade too; of a ruin, of the share of it still
+        // standing) comes back as they go (see `Demolishing`).
+        let blocks = *world.resource::<Blocks>();
+        let total = b.blocks.len().max(1) as u32;
+        let standing: Vec<IVec3> = {
+            let vw = world.resource::<VoxelWorld>();
+            b.blocks.iter().filter(|(p, blk)| vw.get(*p) == *blk && blocks.is_player_built(*blk)).map(|(p, _)| *p).collect()
         };
-        crate::workers::dig_blocks(world, owner, &format!("Take down {}", b.kind.name()), built);
+        let mut cost = vs_economy::Stock::default();
+        cost.add_cost(&b.kind.cost());
+        if b.upgraded
+            && let Some(up) = b.kind.upgrade_cost()
+        {
+            cost.add_cost(&up);
+        }
+        let part = if ruined { standing.len() as u32 } else { total };
+        let mut basis = vs_economy::Stock::default();
+        for (r, _) in crate::resources::ALL {
+            basis.add(r, cost.get(r) * crate::storage::DESTROY_REFUND_PERCENT / 100 * part / total);
+        }
+        world.entity_mut(e).insert(Demolishing { basis, total: standing.len() as u32, paid: vs_economy::Stock::default() });
+        crate::workers::dig_blocks(world, owner, &format!("Take down {}", b.kind.name()), standing);
     }
 }
 
@@ -895,11 +923,76 @@ pub fn relocate(world: &mut World, id: NetId, column: IVec2) {
         // Couldn't fit there after all: its materials go back into storage.
         Err(_) => {
             for &(r, n) in &b.kind.cost().0 {
-                crate::storage::deposit_near(world, owner, b.center(), r, n);
+                crate::storage::refund(world, owner, b.center(), r, n);
             }
         }
     }
 }
+
+/// Pays the demolition refund out a little as each block comes out (the blocks themselves yield
+/// nothing, so workers don't carry the material home), then, once its blocks are all gone,
+/// returns what was stored in it and despawns it. If the take-down is called off (its order
+/// cancelled) it stays as it is, keeping what was paid.
+fn demolish_system(
+    mut commands: Commands,
+    world: Res<VoxelWorld>,
+    blocks: Res<Blocks>,
+    jobs: Res<PerPlayer<Jobs>>,
+    mut q: Query<(Entity, &mut Demolishing, &Building, &Owner, Option<&crate::storage::Store>)>,
+) {
+    for (e, mut d, b, owner, store) in &mut q {
+        let vw = &world;
+        let remaining = b
+            .blocks
+            .iter()
+            .filter(|(p, blk)| vw.get(*p) == *blk && blocks.is_player_built(*blk))
+            .count() as u32;
+        let dug = d.total.saturating_sub(remaining);
+        let owner = owner.0;
+        let mut refund: Vec<(ResourceId, u32)> = Vec::new();
+        for &(r, _) in &crate::resources::ALL {
+            let target = d.basis.get(r) * dug / d.total.max(1);
+            let delta = target.saturating_sub(d.paid.get(r));
+            if delta > 0 {
+                refund.push((r, delta));
+            }
+        }
+        if !refund.is_empty() {
+            let at = b.center();
+            for &(r, n) in &refund {
+                d.paid.add(r, n);
+            }
+            commands.queue(move |world: &mut World| {
+                for (r, n) in refund {
+                    crate::storage::refund(world, owner, at, r, n);
+                }
+            });
+        }
+        if remaining == 0 {
+            commands.entity(e).despawn();
+            if let Some(items) = store.map(|s| s.items.clone()) {
+                let at = b.center();
+                commands.queue(move |world: &mut World| {
+                    for (r, _) in crate::resources::ALL {
+                        let n = items.get(r);
+                        if n > 0 {
+                            crate::storage::refund(world, owner, at, r, n);
+                        }
+                    }
+                });
+            }
+        } else {
+            let cells: std::collections::BTreeSet<(i32, i32, i32)> = b.blocks.iter().map(|(p, _)| (p.x, p.y, p.z)).collect();
+            let digging = jobs[owner].board.contains_where(|j| matches!(j, WorkJob::Dig(p) if cells.contains(&(p.x, p.y, p.z))));
+            if !digging {
+                commands.entity(e).remove::<Demolishing>();
+            }
+        }
+    }
+}
+
+/// Every building, whether it's a ruin and whether it's being taken down, and whose.
+type BuildingsQuery<'w, 's> = Query<'w, 's, (Entity, &'static mut Building, &'static NetId, Has<crate::turrets::Ruin>, Has<Demolishing>, &'static Owner)>;
 
 pub struct BuildingsPlugin;
 
@@ -910,6 +1003,7 @@ impl Plugin for BuildingsPlugin {
         app.fixed.add_systems(grow_farms.in_set(SimSet::Act));
         app.fixed.add_systems(power_turrets.after(PowerSet).before(vs_combat::CombatSet));
         app.fixed.add_systems(update_buildings.in_set(SimSet::Cleanup));
+        app.fixed.add_systems(demolish_system.in_set(SimSet::Cleanup));
     }
 }
 
@@ -923,17 +1017,22 @@ fn update_buildings(
     mut stats: ResMut<PerPlayer<crate::stats::GameStats>>,
     mut ids: ResMut<vs_core::NetIds>,
     blocks: Res<Blocks>,
-    mut q: Query<(Entity, &mut Building, &NetId, Has<crate::turrets::Ruin>, &Owner)>,
+    mut q: BuildingsQuery,
     demands: Query<&crate::storage::Demand>,
 ) {
     let _profile = vs_core::profile::scope("update_buildings");
     if !time.tick.is_multiple_of(10) {
         return;
     }
-    for (e, mut b, id, ruined, owner) in &mut q {
+    for (e, mut b, id, ruined, demolishing, owner) in &mut q {
         let owner = owner.0;
         // A ruined turret waits for the player to rebuild or clear it.
         if ruined {
+            continue;
+        }
+        // A building being taken down is left alone: its blocks are dug by workers and its refund
+        // is paid out by `Demolishing` as they come out.
+        if demolishing {
             continue;
         }
         if !b.complete && !b.supplied {
@@ -967,7 +1066,7 @@ fn update_buildings(
                 let at = b.center();
                 commands.queue(move |world: &mut World| {
                     for (r, n) in refund {
-                        crate::storage::deposit_near(world, owner, at, r, n);
+                        crate::storage::refund(world, owner, at, r, n);
                     }
                 });
             }
@@ -1004,9 +1103,20 @@ fn update_buildings(
             let refund: Vec<(ResourceId, u32)> = b.kind.cost().0.iter().map(|&(r, n)| (r, n * missing / b.blocks.len() as u32)).collect();
             let at = b.center();
             let label = format!("Clear {}", b.kind.name());
+            // What was built is taken down by workers and paid back in full as it comes out (it
+            // wasn't finished: nothing is lost); the blueprint stays until it's cleared.
+            let nothing_to_clear = solid.is_empty();
+            if !solid.is_empty() {
+                // (The rest of the cost: with the unbuilt share it comes to all of it, exactly.)
+                let mut basis = Stock::default();
+                for &(r, n) in &b.kind.cost().0 {
+                    basis.add(r, n - n * missing / b.blocks.len() as u32);
+                }
+                commands.entity(e).insert(Demolishing { basis, total: solid.len() as u32, paid: Stock::default() });
+            }
             commands.queue(move |world: &mut World| {
                 for (r, n) in refund {
-                    crate::storage::deposit_near(world, owner, at, r, n);
+                    crate::storage::refund(world, owner, at, r, n);
                 }
                 {
                     let mut vw = world.resource_mut::<VoxelWorld>();
@@ -1018,7 +1128,9 @@ fn update_buildings(
                     crate::workers::dig_blocks(world, owner, &label, solid.into_iter().map(|(p, _)| p).collect());
                 }
             });
-            commands.entity(e).despawn();
+            if nothing_to_clear {
+                commands.entity(e).despawn();
+            }
         }
     }
 }

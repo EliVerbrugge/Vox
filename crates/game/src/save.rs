@@ -75,7 +75,15 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 /// Upgrades, oldest first: each one turns any older file into the format of its version.
 /// Never edit or remove an entry once released; add a new one instead.
 pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
-    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0), ((0, 14, 0), migrate_to_0_14_0)];
+    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0), ((0, 14, 0), migrate_to_0_14_0), ((0, 15, 0), migrate_to_0_15_0)];
+
+/// 0.15.0: refunds. Buildings destroyed are taken down by workers and refund three quarters of
+/// their cost as they go (a building being taken down saves that, `demolishing`); built blocks
+/// taken down give three in four back. Older games had nobody taking anything down that way
+/// (their take-down digs simply carry on, yielding as they did): nothing to change.
+fn migrate_to_0_15_0(_save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    Ok(())
+}
 
 /// 0.14.0: archers (soldiers with `archer` set; older builds would load them as swordsmen).
 /// Older games had none: nothing to change.
@@ -491,6 +499,9 @@ struct SavedBuilding {
     /// A fortress's gun ids (0.9.0).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     guns: Vec<u32>,
+    /// Being taken down, and what's been refunded of it so far (0.15.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    demolishing: Option<crate::buildings::Demolishing>,
 }
 
 fn p3(p: IVec3) -> P3 {
@@ -591,10 +602,11 @@ pub fn save(world: &mut World) -> SaveGame {
         save.charges = charges;
     }
     save.enemies = q.iter(world).map(|(id, body, h, e, w)| SavedUnit { archer: e.ranged, brute: e.big, owner: w.map_or(0, |w| w.0.0), ..unit(id, body, h, None) }).collect();
-    let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>, Has<crate::turrets::Ruin>, Option<&crate::forge::Forge>, Option<&Owner>, Option<&crate::routes::Route>)>();
+    let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>, Has<crate::turrets::Ruin>, Option<&crate::forge::Forge>, Option<&Owner>, Option<&crate::routes::Route>, Option<&crate::buildings::Demolishing>)>();
     save.buildings = q
         .iter(world)
-        .map(|(id, b, farm, store, ruined, forge, o, route)| SavedBuilding {
+        .map(|(id, b, farm, store, ruined, forge, o, route, demolishing)| SavedBuilding {
+            demolishing: demolishing.cloned(),
             route: route.cloned(),
             owner: owner_of(o),
             id: id.0,
@@ -856,6 +868,9 @@ pub fn load(save: &SaveGame) -> Result<App, String> {
         let e = world.spawn((b.clone(), NetId(s.id), Position(b.center()), Owner(PlayerId(s.owner)))).id();
         if s.ruined {
             world.entity_mut(e).insert(crate::turrets::Ruin);
+        }
+        if let Some(d) = &s.demolishing {
+            world.entity_mut(e).insert(d.clone());
         }
         if b.complete {
             let mut queue = bevy_ecs::world::CommandQueue::default();

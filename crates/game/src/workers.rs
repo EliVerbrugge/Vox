@@ -1263,6 +1263,8 @@ pub struct WorkerContext<'w, 's> {
     centers: CenterQuery<'w, 's>,
     /// The flow fields carriers follow home.
     carry: Res<'w, crate::nav::CarryFields>,
+    /// Buildings being taken down: their blocks yield nothing when dug.
+    demolish: Query<'w, 's, (&'static crate::buildings::Demolishing, &'static Building)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1847,7 +1849,13 @@ pub(crate) fn worker_ai(
                             let b = world.get(p);
                             if reg.get(b).solid && reg.get(b).hardness > 0 {
                                 world.set(p, BlockId::AIR);
-                                if let Some((r, n)) = blocks.dig_yield(b) {
+                                // (A building being taken down pays its refund itself; of other built
+                                // blocks taken down, three in four give their material back.)
+                                let belongs_to_demolish = ctx.demolish.iter().any(|(_, bldg)| bldg.blocks.iter().any(|(q, _)| *q == p));
+                                if !belongs_to_demolish
+                                    && !(blocks.is_player_built(b) && salvage_lost(p))
+                                    && let Some((r, n)) = blocks.dig_yield(b)
+                                {
                                     let have = w.carrying.map_or(0, |c| c.1);
                                     w.carrying = Some((r, have + n));
                                     stock.record_gathered(r, n);
@@ -2407,6 +2415,14 @@ fn task_goal(
         },
         Task::Work(id) => work_goal(&jobs.board.get(id)?.data, forest, sites, blocks),
     }
+}
+
+/// Of built blocks taken down (walls, stairs: not a building, which refunds by its cost), one in
+/// four gives nothing back: three quarters of their worth returns, as for buildings destroyed.
+/// Which ones by a hash of the cell, the same on every machine.
+fn salvage_lost(p: IVec3) -> bool {
+    let h = (p.x as u32).wrapping_mul(73_856_093) ^ (p.y as u32).wrapping_mul(19_349_663) ^ (p.z as u32).wrapping_mul(83_492_791);
+    (h ^ (h >> 13)).wrapping_mul(0x5bd1_e995) >> 30 == 0
 }
 
 /// What a worker's batched path search was for (see `worker_ai`).
