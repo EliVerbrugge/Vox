@@ -25,6 +25,7 @@ use crate::world_edits::Planner;
 use crate::world::Blocks;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum BuildingKind {
     /// Drop-off for wood.
     LumberCamp,

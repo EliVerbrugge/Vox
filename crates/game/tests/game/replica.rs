@@ -90,8 +90,8 @@ fn the_sim_core_runs_a_game_for_a_mirror_through_messages() {
     let send = |core: &mut SimCore, m: ToSim| core.handle(ToSim::decode(&m.encode()).unwrap()).map(|r| FromSim::decode(&r.encode()).unwrap());
     let Some(FromSim::World(snapshot)) = send(&mut core, ToSim::Start(config.clone())) else { panic!("the world comes back") };
     let mut mirror = build_mirror(*snapshot);
-    let cmd = vs_game::commands::PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: vs_core::glam::IVec2::new(-30, -30), max: vs_core::glam::IVec2::new(30, 30) };
-    send(&mut core, ToSim::Commands(vec![(1, cmd)]));
+    let chop = vs_game::actions::Action::Chop { area: vs_game::actions::Rect { min: [-30, -30], max: [30, 30] } };
+    send(&mut core, ToSim::Actions(vec![(1, chop)]));
     // 21.6 s of real time in uneven steps, like a worker's timer.
     for i in 0..1200 {
         if let Some(f) = core.advance(if i % 3 == 0 { 0.03 } else { 0.012 }) {

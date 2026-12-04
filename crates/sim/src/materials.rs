@@ -9,6 +9,7 @@ use vs_voxel::BlockId;
 /// How a line of blocks is shaped: solid, or with gaps that make pillars, arches, battlements or
 /// windows. Sent in commands, so new ones go last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Shape {
     /// A plain wall, every block filled.
     #[default]
@@ -86,6 +87,7 @@ impl Shape {
 /// A block the player can build walls and single blocks from. Sent in commands, so new ones go
 /// last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Material {
     /// Dressed stone, the strongest wall.
     #[default]

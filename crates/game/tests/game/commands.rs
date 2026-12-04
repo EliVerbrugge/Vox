@@ -75,3 +75,50 @@ fn a_full_house_refuses_another_worker_and_says_to_build_houses() {
     assert_eq!(reason.code, RefusalCode::NoRoom);
     assert!(reason.text.contains("build houses"), "{}", reason.text);
 }
+
+#[test]
+fn plans_show_what_an_action_would_do_without_doing_it() {
+    use vs_game::actions::{Action, LineKind, Rect, Resource, plan};
+    let mut app = vs_game::build_app();
+    let me = vs_game::players::PlayerId(0);
+    let keep = p0::<vs_game::keep::Keep>(&app.world).center();
+    let k = [keep.x as i32, keep.z as i32];
+    let jobs_before = p0::<vs_game::workers::Jobs>(&app.world).board.len();
+
+    // A house against the keep: the placement's own reason.
+    let p = plan(&mut app.world, me, &Action::Place { kind: BuildingKind::House, tiles: vec![[k[0] + 2, k[1]]] });
+    assert_eq!(p.problem.as_ref().map(|r| r.code), Some(RefusalCode::Blocked), "{p:?}");
+
+    // A wall some way off: its blocks, and its stone.
+    let p = plan(&mut app.world, me, &Action::BuildLine { kind: LineKind::Wall, from: [k[0] + 12, k[1] - 3], to: [k[0] + 12, k[1] + 3], height: Some(2), material: None });
+    assert!(!p.cells.is_empty(), "{p:?}");
+    assert_eq!(p.cost, vec![(Resource::Stone, p.cells.len() as u32)], "a block of stone each");
+
+    // Felling the trees round the keep: their feet.
+    let p = plan(&mut app.world, me, &Action::Chop { area: Rect { min: [k[0] - 40, k[1] - 40], max: [k[0] + 40, k[1] + 40] } });
+    assert!(!p.cells.is_empty() && p.problem.is_none(), "{p:?}");
+
+    // Training: its food; upgrading the keep: more than the start's goods.
+    assert_eq!(plan(&mut app.world, me, &Action::Train { unit: vs_game::actions::Unit::Worker, at: None }).cost, vec![(Resource::Food, 20)]);
+    let p = plan(&mut app.world, me, &Action::Upgrade { target: vs_game::actions::UpgradeTarget::Keep });
+    assert_eq!(p.problem.map(|r| r.code), Some(RefusalCode::NotEnough));
+
+    // Nothing was done.
+    assert_eq!(p0::<vs_game::workers::Jobs>(&app.world).board.len(), jobs_before);
+    assert!(buildings(&mut app, BuildingKind::House).is_empty());
+}
+
+#[test]
+fn actions_given_on_this_side_are_answered_like_commands() {
+    use vs_game::actions::{Action, ActionQueue, Unit, UpgradeTarget};
+    let mut app = vs_game::build_app();
+    let (train, upgrade) = {
+        let mut q = app.world.resource_mut::<ActionQueue>();
+        (q.push(Action::Train { unit: Unit::Worker, at: None }), q.push(Action::Upgrade { target: UpgradeTarget::Keep }))
+    };
+    app.run_tick();
+    let answers: Vec<Answer> = app.world.resource_mut::<CommandAnswers>().take().into_iter().map(|(_, a)| a).collect();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert_eq!(answers[0], Answer::Done { seq: train });
+    assert!(matches!(&answers[1], Answer::Refused { seq, .. } if *seq == upgrade));
+}

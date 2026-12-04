@@ -15,6 +15,7 @@ use crate::players::PerPlayer;
 use crate::world::Blocks;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum TurretKind {
     /// Fast single-target bolts that slow.
     Frost,

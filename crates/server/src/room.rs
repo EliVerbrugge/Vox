@@ -426,8 +426,14 @@ impl Room {
     pub fn message(&mut self, from: ConnId, msg: ClientMsg) -> Vec<Out> {
         let Some(from) = self.seat(from).filter(|_| self.started) else { return vec![] };
         match msg {
-            ClientMsg::Commands(cmds) => {
-                self.pending.extend(cmds.into_iter().map(|(seq, c)| (from, seq, c)));
+            ClientMsg::Actions(actions) => {
+                self.pending.extend(actions.into_iter().map(|(seq, a)| (from, seq, a.command())));
+                vec![]
+            }
+            ClientMsg::Plan { seq, action } => {
+                if let Some(sim) = &self.sim {
+                    sim.plan(from, seq, action);
+                }
                 vec![]
             }
             ClientMsg::Pong(seq) => {
@@ -487,6 +493,9 @@ impl Room {
                     .filter_map(|(p, list)| self.members.get(p as usize).filter(|m| m.present).map(|m| Out::one(m.conn, ServerMsg::Answers(list))))
                     .collect()
             }
+            crate::sim::SimOut::Planned(player, seq, plan) => {
+                self.members.get(player as usize).filter(|m| m.present).map(|m| Out::one(m.conn, ServerMsg::Planned { seq, plan })).into_iter().collect()
+            }
             crate::sim::SimOut::Joined { conn, save, full } => {
                 let Some(i) = self.members.iter().position(|m| m.conn == conn && m.present) else { return Vec::new() };
                 let names: Vec<String> = self.members.iter().map(|m| m.name.clone()).collect();
@@ -517,6 +526,7 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vs_sim::actions::{Action, Unit};
     use vs_sim::commands::PlayerCommand;
 
     fn base() -> ConfigWire {
@@ -586,18 +596,18 @@ mod tests {
     fn commands_run_on_the_next_turn_as_the_player_who_sent_them() {
         let mut room = room(2, MatchMode::Coop { waves: 5 });
         room.join(2, "Bea").unwrap();
-        room.message(1, ClientMsg::Commands(vec![(1, PlayerCommand::TrainWorker)]));
+        room.message(1, ClientMsg::Actions(vec![(1, Action::Train { unit: Unit::Worker, at: None })]));
         assert!(room.next_turn().is_empty(), "not before the start");
         room.start(1, &mut tokens()).unwrap();
-        room.message(2, ClientMsg::Commands(vec![(7, PlayerCommand::TrainWorker)]));
-        room.message(1, ClientMsg::Commands(vec![(2, PlayerCommand::RecruitSoldier), (3, PlayerCommand::CallWave)]));
+        room.message(2, ClientMsg::Actions(vec![(7, Action::Train { unit: Unit::Worker, at: None })]));
+        room.message(1, ClientMsg::Actions(vec![(2, Action::Train { unit: Unit::Soldier, at: None }), (3, Action::CallWave)]));
         // Bea is player 1 in the match (not connection 2), and orders keep their arrival order
         // and their sequence numbers.
         assert_eq!(room.next_turn(), vec![(1, 7, PlayerCommand::TrainWorker), (0, 2, PlayerCommand::RecruitSoldier), (0, 3, PlayerCommand::CallWave)]);
         assert!(room.next_turn().is_empty(), "each order runs once");
         // Someone who left gives no more orders.
         room.leave(2);
-        room.message(2, ClientMsg::Commands(vec![(8, PlayerCommand::TrainWorker)]));
+        room.message(2, ClientMsg::Actions(vec![(8, Action::Train { unit: Unit::Worker, at: None })]));
         assert!(room.next_turn().is_empty());
     }
 
@@ -631,7 +641,7 @@ mod tests {
         let out = room.rejoin(7, "t1").unwrap();
         assert!(out.iter().any(|o| matches!(&o.msg, ServerMsg::Presence(p) if *p == vec![true, true, true])));
         // Her commands are hers again.
-        room.message(7, ClientMsg::Commands(vec![(1, PlayerCommand::TrainWorker)]));
+        room.message(7, ClientMsg::Actions(vec![(1, Action::Train { unit: Unit::Worker, at: None })]));
         assert_eq!(room.next_turn(), vec![(1, 1, PlayerCommand::TrainWorker)]);
         // A match that hasn't started can't be rejoined.
         let mut lobby = self::room(2, MatchMode::Coop { waves: 5 });
@@ -687,7 +697,7 @@ mod tests {
         let out = room.end_match(1).unwrap();
         assert!(out.iter().any(|o| matches!(o.msg, ServerMsg::BackToLobby) && o.to == vec![1, 2]));
         assert!(out.iter().any(|o| matches!(&o.msg, ServerMsg::Lobby(v) if v.players.len() == 2)), "{out:?}");
-        room.message(1, ClientMsg::Commands(vec![(1, PlayerCommand::TrainWorker)]));
+        room.message(1, ClientMsg::Actions(vec![(1, Action::Train { unit: Unit::Worker, at: None })]));
         assert!(room.next_turn().is_empty(), "no turns in the lobby");
         // Another match starts from turn 0.
         let again = self::seats(&room.start(1, &mut tokens()).unwrap());

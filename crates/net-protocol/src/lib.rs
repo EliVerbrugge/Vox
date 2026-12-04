@@ -1,11 +1,11 @@
 //! Multiplayer: what clients and the server say to each other.
 //!
-//! The server runs every match: clients send the commands their player gives
-//! ([`ClientMsg::Commands`]), the server runs them on its next turn (every [`TURN_MS`],
+//! The server runs every match: clients send the actions their player gives
+//! ([`ClientMsg::Actions`], `vs_sim::actions`), the server runs them on its next turn (every [`TURN_MS`],
 //! [`TURN_TICKS`] simulation ticks) and sends each client what changed ([`ServerMsg::Frame`]).
-//! Clients only show the game; they never simulate it. Each command carries a sequence number
+//! Clients only show the game; they never simulate it. Each action carries a sequence number
 //! the client picks, and gets an answer under it ([`ServerMsg::Answers`]): done, or refused
-//! and why.
+//! and why. [`ClientMsg::Plan`] asks what an action would do without doing it.
 //!
 //! Catching up: a player who dropped out comes back with [`ClientMsg::Rejoin`] and the token
 //! they were given at the start, and gets the game as it is now ([`ServerMsg::Resync`]: a save,
@@ -15,11 +15,12 @@
 
 use serde::{Deserialize, Serialize};
 use vs_core::App;
-use vs_sim::commands::{Answer, CommandQueue, PlayerCommand};
+use vs_sim::actions::{Action, ActionQueue, Plan};
+use vs_sim::commands::Answer;
 use vs_sim::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 16;
+pub const PROTOCOL: u32 = 17;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -79,9 +80,11 @@ pub enum ClientMsg {
     EndMatch,
     /// While players pick their starts: this spot (x, z) is mine.
     PickStart([i32; 2]),
-    /// Commands the player issued, each with a sequence number for its answer (0: none wanted),
+    /// Actions the player gave, each with a sequence number for its answer (0: none wanted),
     /// to run on the server's next turn.
-    Commands(Vec<(u32, PlayerCommand)>),
+    Actions(Vec<(u32, Action)>),
+    /// What would this action do now? Answered with [`ServerMsg::Planned`] under `seq`.
+    Plan { seq: u32, action: Action },
     /// The answer to [`ServerMsg::Ping`].
     Pong(u32),
     /// Back into a running match after dropping out, with the token from its [`ServerMsg::Start`].
@@ -228,8 +231,10 @@ pub enum ServerMsg {
     BackToLobby,
     /// [`ClientMsg::Rejoin`] didn't work (the match is over, or the token is wrong): forget it.
     RejoinFailed(String),
-    /// What came of this player's commands (by sequence number), after the turn they ran in.
+    /// What came of this player's actions (by sequence number), after the turn they ran in.
     Answers(Vec<Answer>),
+    /// The answer to [`ClientMsg::Plan`] number `seq`.
+    Planned { seq: u32, plan: Plan },
     /// Answer with [`ClientMsg::Pong`] (the server measures each player's round trip).
     /// `rtt_ms`: this player's round trip.
     Ping { seq: u32, rtt_ms: u32 },
@@ -252,11 +257,11 @@ pub fn version() -> String {
     vs_sim::save::VERSION.to_string()
 }
 
-/// The commands the local player issued since the last call, to send to the server. They
-/// never go into the client's own game: the server runs them and the frames show the result.
-pub fn outgoing_commands(app: &mut App) -> Option<ClientMsg> {
-    let cmds = app.world.resource_mut::<CommandQueue>().drain();
-    (!cmds.is_empty()).then_some(ClientMsg::Commands(cmds))
+/// The actions the local player gave since the last call, to send to the server. They never
+/// go into the client's own game: the server runs them and the frames show the result.
+pub fn outgoing_actions(app: &mut App) -> Option<ClientMsg> {
+    let actions = app.world.resource_mut::<ActionQueue>().drain();
+    (!actions.is_empty()).then_some(ClientMsg::Actions(actions))
 }
 
 /// The game to continue with after a [`ServerMsg::Resync`]: the snapshot, played as `player`.

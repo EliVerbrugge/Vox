@@ -18,8 +18,8 @@ pub enum ToSim {
     Start(crate::maps::GameConfig),
     /// Continue a save game (the mirror loads the same file).
     Load(String),
-    /// Player commands issued since the last message, with their sequence numbers.
-    Commands(Vec<(u32, crate::commands::PlayerCommand)>),
+    /// Actions the player gave since the last message, with their sequence numbers.
+    Actions(Vec<(u32, crate::actions::Action)>),
     Paused(bool),
     /// Write a save game and send it back.
     Save,
@@ -171,12 +171,11 @@ impl SimCore {
                 Ok(app) => return Some(self.set_app(app)),
                 Err(e) => return Some(FromSim::Failed(format!("Could not load that save: {e}"))),
             },
-            ToSim::Commands(cmds) => {
+            ToSim::Actions(actions) => {
                 if let Some(app) = &mut self.app {
-                    let mut q = app.world.resource_mut::<crate::commands::CommandQueue>();
-                    let local = q.local;
-                    for (seq, c) in cmds {
-                        q.push_seq(local, seq, c);
+                    let mut q = app.world.resource_mut::<crate::actions::ActionQueue>();
+                    for (seq, a) in actions {
+                        q.push_seq(seq, a);
                     }
                 }
             }

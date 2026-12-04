@@ -11,6 +11,7 @@
 //! - [`navigation`]: the walking graph, path searches (batched, in parallel), flow fields, ladders;
 //! - [`world_edits`]: digging, felling trees, building, taking buildings down, refunds.
 
+pub mod actions;
 pub mod bench;
 pub mod buildings;
 pub mod commands;

@@ -10,3 +10,9 @@ vs-core.workspace = true
 vs-sim.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# The protocol's JSON Schema (tests/schema.rs).
+vs-sim = { workspace = true, features = ["schema"] }
+schemars = "1"
+serde_json.workspace = true

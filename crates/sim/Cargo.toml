@@ -23,7 +23,10 @@ postcard.workspace = true
 
 # Per-system timings for the `stutter` benchmark (vs-game's tests/stutter.rs).
 tracing = { version = "0.1", optional = true }
+# The protocol's JSON Schema (`actions`, `commands` answers): see `docs/protocol/`.
+schemars = { version = "1", optional = true }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"], optional = true }
 
 [features]
 profile = ["dep:tracing", "dep:tracing-subscriber", "bevy_ecs/trace", "bevy_ecs/debug"]
+schema = ["dep:schemars"]

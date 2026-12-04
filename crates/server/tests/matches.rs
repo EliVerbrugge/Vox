@@ -7,7 +7,8 @@ use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 use vs_core::App;
 use vs_core::glam::IVec2;
-use vs_game::commands::{Answer, PlayerCommand, RefusalCode};
+use vs_game::actions::{Action, Plan, Unit, UpgradeTarget};
+use vs_game::commands::{Answer, RefusalCode};
 use vs_game::maps::MatchMode;
 use vs_game::players::{PerPlayer, PlayerId};
 use vs_game::replica::{Frame, Mirror};
@@ -88,7 +89,7 @@ impl Lobbying {
 /// What a client does as its game goes: given its player number, its game and the game's tick,
 /// the commands to send; and whether it's done (it then stops with its game).
 trait Play: Send {
-    fn act(&mut self, me: u8, app: &mut App, tick: u64) -> Vec<PlayerCommand>;
+    fn act(&mut self, me: u8, app: &mut App, tick: u64) -> Vec<Action>;
     fn done(&mut self, me: u8, app: &mut App, tick: u64) -> bool;
 }
 
@@ -146,7 +147,7 @@ async fn answered_client(url: String, role: Role, name: &'static str, mut play: 
                     (seq, c)
                 })
                 .collect();
-            say(&mut ws, &ClientMsg::Commands(numbered)).await;
+            say(&mut ws, &ClientMsg::Actions(numbered)).await;
         }
         if drop_at.is_some_and(|d| tick >= d) && !dropped {
             dropped = true;
@@ -168,12 +169,12 @@ async fn answered_client(url: String, role: Role, name: &'static str, mut play: 
 /// Gives `cmds` once past tick `at`, and plays until tick `until`.
 struct Script {
     at: u64,
-    cmds: Vec<PlayerCommand>,
+    cmds: Vec<Action>,
     until: u64,
 }
 
 impl Play for Script {
-    fn act(&mut self, _: u8, _: &mut App, tick: u64) -> Vec<PlayerCommand> {
+    fn act(&mut self, _: u8, _: &mut App, tick: u64) -> Vec<Action> {
         if tick > self.at { std::mem::take(&mut self.cmds) } else { Vec::new() }
     }
     fn done(&mut self, _: u8, _: &mut App, tick: u64) -> bool {
@@ -182,7 +183,7 @@ impl Play for Script {
 }
 
 fn train_two(until: u64) -> Script {
-    Script { at: 30, cmds: vec![PlayerCommand::TrainWorker, PlayerCommand::TrainWorker], until }
+    Script { at: 30, cmds: vec![Action::Train { unit: Unit::Worker, at: None }, Action::Train { unit: Unit::Worker, at: None }], until }
 }
 
 fn workers(app: &mut App, p: u8) -> u32 {
@@ -229,7 +230,7 @@ async fn each_player_hears_what_came_of_their_commands() {
     let url = start_server(10, creative()).await;
     // 1: train a worker (done). 2: upgrade the keep without the goods (not enough). 3: a
     // building nobody has (not found).
-    let cmds = vec![PlayerCommand::TrainWorker, PlayerCommand::UpgradeKeep, PlayerCommand::DestroyBuilding { id: vs_core::NetId(999_999) }];
+    let cmds = vec![Action::Train { unit: Unit::Worker, at: None }, Action::Upgrade { target: UpgradeTarget::Keep }, Action::Destroy { id: 999_999 }];
     let ann = tokio::spawn(answered_client(url.clone(), Role::Host { players: 2, mode: MatchMode::Coop { waves: 5 } }, "Ann", Script { at: 30, cmds, until: 400 }, None));
     tokio::time::sleep(Duration::from_millis(100)).await;
     let bea = tokio::spawn(answered_client(url, Role::Guest, "Bea", Script { at: u64::MAX, cmds: Vec::new(), until: 400 }, None));
@@ -240,6 +241,47 @@ async fn each_player_hears_what_came_of_their_commands() {
     assert_eq!(ann[0], Answer::Done { seq: 1 });
     assert!(matches!(&ann[1], Answer::Refused { seq: 2, reason } if reason.code == RefusalCode::NotEnough && reason.text.contains("Not enough")), "{:?}", ann[1]);
     assert!(matches!(&ann[2], Answer::Refused { seq: 3, reason } if reason.code == RefusalCode::NotFound), "{:?}", ann[2]);
+}
+
+/// A client asks what an action would do and gets its plan under its number, while nothing
+/// is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plans_come_back_without_anything_being_done() {
+    let url = start_server(10, creative()).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;
+    let mut plans: Vec<(u32, Plan)> = Vec::new();
+    let (mut started, mut asked) = (false, false);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while plans.len() < 2 {
+            let Some(Ok(msg)) = ws.next().await else { panic!("connection closed") };
+            let Message::Text(t) = msg else { continue };
+            match decode::<ServerMsg>(&t).unwrap() {
+                ServerMsg::Lobby(_) if !started => {
+                    started = true;
+                    say(&mut ws, &ClientMsg::StartGame).await;
+                }
+                ServerMsg::Start { .. } if !asked => {
+                    asked = true;
+                    say(&mut ws, &ClientMsg::Plan { seq: 1, action: Action::Train { unit: Unit::Worker, at: None } }).await;
+                    let far = Action::Place { kind: vs_game::buildings::BuildingKind::House, tiles: vec![[100_000, 100_000]] };
+                    say(&mut ws, &ClientMsg::Plan { seq: 2, action: far }).await;
+                }
+                ServerMsg::Planned { seq, plan } => plans.push((seq, plan)),
+                ServerMsg::Ping { seq, .. } => say(&mut ws, &ClientMsg::Pong(seq)).await,
+                ServerMsg::Refused(why) | ServerMsg::Notice(why) => panic!("{why}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("both plans came back");
+    plans.sort_by_key(|(seq, _)| *seq);
+    assert_eq!(plans[0].1.cost, vec![(vs_game::actions::Resource::Food, 20)]);
+    assert!(plans[0].1.problem.is_none(), "{:?}", plans[0].1);
+    let off_map = plans[1].1.problem.as_ref().expect("a house off the map can't be built");
+    assert_eq!(off_map.code, RefusalCode::Blocked, "{off_map:?}");
 }
 
 /// Two lobbies on one server, each its own match with its own orders. Once the first is running
@@ -279,15 +321,15 @@ struct Bot {
 }
 
 impl Play for Bot {
-    fn act(&mut self, me: u8, app: &mut App, tick: u64) -> Vec<PlayerCommand> {
+    fn act(&mut self, me: u8, app: &mut App, tick: u64) -> Vec<Action> {
         if self.ordered || tick < 10 {
             return Vec::new();
         }
         self.ordered = true;
         let k = app.world.resource::<PerPlayer<vs_game::keep::Keep>>()[PlayerId(me)].base;
         let kind = vs_game::buildings::BuildingKind::Turret(vs_game::turrets::TurretKind::Bolt);
-        let mut cmds: Vec<_> = [IVec2::new(7, 0), IVec2::new(-7, 0)].into_iter().map(|d| PlayerCommand::PlaceBuilding { kind, column: IVec2::new(k.x, k.z) + d }).collect();
-        cmds.push(PlayerCommand::CallWave);
+        let mut cmds: Vec<_> = [IVec2::new(7, 0), IVec2::new(-7, 0)].into_iter().map(|d| Action::Place { kind, tiles: vec![(IVec2::new(k.x, k.z) + d).to_array()] }).collect();
+        cmds.push(Action::CallWave);
         cmds
     }
     fn done(&mut self, _: u8, app: &mut App, tick: u64) -> bool {

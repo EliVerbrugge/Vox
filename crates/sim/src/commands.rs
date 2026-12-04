@@ -134,16 +134,23 @@ pub enum PlayerCommand {
     BuildLadder { at: IVec3, toward: IVec2 },
     /// Recruit an archer at the keep, or at this town center of the player's.
     RecruitArcher { at: Option<NetId> },
+    /// Set an order's priority (its place in the list, 0 at the top), the workers assigned to it
+    /// and its most workers (`Some(None)`: no max). Fields left `None` stay as they are.
+    SetOrder { order: u32, priority: Option<u32>, workers: Option<u32>, max: Option<Option<u32>> },
+    /// Set the number of smiths at a blacksmith.
+    SetSmiths { building: NetId, count: u8 },
 }
 
 /// Why a command did nothing: a code for programs, and a sentence for the player.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Refusal {
     pub code: RefusalCode,
     pub text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum RefusalCode {
     /// Not enough goods (the text says which).
     NotEnough,
@@ -182,6 +189,7 @@ pub fn refuse(code: RefusalCode, text: impl Into<String>) -> Outcome {
 
 /// The answer to the command with sequence number `seq`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Answer {
     Done { seq: u32 },
     Refused { seq: u32, reason: Refusal },
@@ -277,6 +285,7 @@ impl Plugin for CommandsPlugin {
     fn build(&self, app: &mut App) {
         app.world.init_resource::<CommandQueue>();
         app.world.init_resource::<CommandAnswers>();
+        app.world.init_resource::<crate::actions::ActionQueue>();
         app.fixed.add_systems(apply_commands.in_set(SimSet::Commands));
     }
 }
@@ -284,7 +293,11 @@ impl Plugin for CommandsPlugin {
 /// Run every queued command for the player who issued it, recording the answers asked for.
 pub fn apply_commands(world: &mut World) {
     let _profile = vs_core::profile::scope("apply_commands");
-    let cmds = std::mem::take(&mut world.resource_mut::<CommandQueue>().cmds);
+    // The local player's actions (single player: the page's controls give actions).
+    let actions = world.resource_mut::<crate::actions::ActionQueue>().drain();
+    let local = world.resource::<CommandQueue>().local;
+    let mut cmds = std::mem::take(&mut world.resource_mut::<CommandQueue>().cmds);
+    cmds.extend(actions.into_iter().map(|(seq, a)| (local, seq, a.command())));
     for (p, seq, cmd) in cmds {
         if p.index() >= crate::players::count(world) {
             continue;
@@ -439,6 +452,25 @@ fn apply(world: &mut World, p: PlayerId, cmd: PlayerCommand) -> Outcome {
         PlayerCommand::UpgradeBuilding { id } => {
             own(world, p, id)?;
             crate::buildings::upgrade(world, p, id)
+        }
+        PlayerCommand::SetOrder { order, priority, workers, max } => {
+            order_exists(world, p, order)?;
+            let mut all = world.resource_mut::<PerPlayer<Orders>>();
+            let orders = &mut all[p];
+            if let Some(rank) = priority {
+                orders.move_to(order, rank);
+            }
+            match (workers, max) {
+                (Some(w), Some(m)) => orders.set_staff(order, w, m),
+                (Some(w), None) => orders.assign(order, w),
+                (None, Some(m)) => orders.set_cap(order, m),
+                (None, None) => {}
+            }
+            Ok(())
+        }
+        PlayerCommand::SetSmiths { building, count } => {
+            own(world, p, building)?;
+            crate::forge::set_smiths(world, building, count)
         }
     }
 }

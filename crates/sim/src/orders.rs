@@ -171,6 +171,22 @@ impl Orders {
         }
     }
 
+    /// Move an order to place `rank` in the list (0: the top; past the end: the bottom).
+    pub fn move_to(&mut self, id: u32, rank: u32) {
+        if let Some(i) = self.list.iter().position(|o| o.id == id) {
+            let o = self.list.remove(i);
+            let j = (rank as usize).min(self.list.len());
+            self.list.insert(j, o);
+        }
+    }
+
+    /// Set an order's most workers (`None`: no max), leaving its assigned workers as they are.
+    pub fn set_cap(&mut self, id: u32, cap: Option<u32>) {
+        if let Some(o) = self.list.iter_mut().find(|o| o.id == id) {
+            o.cap = cap.map(|c| c.min(10_000));
+        }
+    }
+
     /// Set the workers kept on an order and its max (`None`: no max). The max is never below
     /// the reserved count: whichever was changed wins.
     pub fn set_staff(&mut self, id: u32, reserved: u32, cap: Option<u32>) {

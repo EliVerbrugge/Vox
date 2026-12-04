@@ -188,7 +188,7 @@ impl Worker {
             && let Some(app) = self.core.app.as_mut()
         {
             // Local orders go to the server; its frames show what came of them.
-            if let Some(m) = vs_net_protocol::outgoing_commands(app) {
+            if let Some(m) = vs_net_protocol::outgoing_actions(app) {
                 session.send(&m);
             }
             // The server runs the game: bring this copy up to date with its frames (the usual

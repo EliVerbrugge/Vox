@@ -692,7 +692,7 @@ impl State {
             (Some("tech"), Some("open"), _) if !self.in_menu() => self.set_tech_open(true),
             (Some("tech"), Some("close"), _) => self.set_tech_open(false),
             (Some("tech"), Some("upgrade"), _) => {
-                self.app.world.resource_mut::<vs_game::commands::CommandQueue>().push(vs_game::commands::PlayerCommand::UpgradeKeep);
+                self.app.world.resource_mut::<vs_game::actions::ActionQueue>().push(vs_game::actions::Action::Upgrade { target: vs_game::actions::UpgradeTarget::Keep });
             }
             (Some("saves"), Some("back"), _) => {
                 let back = self.saves_back;
@@ -791,13 +791,25 @@ impl State {
                 }
             }
             (Some("order"), Some(what), Some(id)) if !self.in_menu() => {
-                use vs_game::commands::{CommandQueue, PlayerCommand};
+                use vs_game::actions::{Action, ActionQueue};
                 let order = id as u32;
+                let set = |priority, workers, max| Action::SetOrder { order, priority, workers, max };
                 let cmd = match what {
-                    "up" => PlayerCommand::ShiftOrder { order, delta: -1 },
-                    "down" => PlayerCommand::ShiftOrder { order, delta: 1 },
-                    "capdown" => PlayerCommand::CapOrder { order, delta: -1 },
-                    "capup" => PlayerCommand::CapOrder { order, delta: 1 },
+                    "up" | "down" => {
+                        // One place up or down the list (the top stays the top).
+                        let list = &vs_game::players::mine::<vs_game::orders::Orders>(&self.app.world).list;
+                        let Some(rank) = list.iter().position(|o| o.id == order) else { return };
+                        set(Some(if what == "up" { rank.saturating_sub(1) } else { rank + 1 } as u32), None, None)
+                    }
+                    "capdown" | "capup" => {
+                        let Some(o) = self.app.world.resource::<HudState>().orders.iter().find(|o| o.id == order).cloned() else { return };
+                        // From "no limit" a step down starts at the workers there are; a step up
+                        // to or past them is "no limit" again.
+                        let workers = o.all_workers.max(1);
+                        let up = what == "capup";
+                        let next = if up { o.cap.unwrap_or(workers) + 1 } else { o.cap.unwrap_or(workers).saturating_sub(1) };
+                        set(None, None, Some(if up && (o.cap.is_none() || next >= workers) { None } else { Some(next) }))
+                    }
                     "workers-" | "workers+" | "max-" | "max+" => {
                         let Some(o) = self.app.world.resource::<HudState>().orders.iter().find(|o| o.id == order).cloned() else { return };
                         let (mut reserved, mut max) = (o.reserved, o.cap);
@@ -809,12 +821,12 @@ impl State {
                             // Up past the workers there are is "all" again.
                             _ => max = max.map(|m| m + 1).filter(|&m| m < o.all_workers),
                         }
-                        PlayerCommand::StaffOrder { order, reserved, max }
+                        set(None, Some(reserved), Some(max))
                     }
-                    "cancel" => PlayerCommand::CancelOrder { order },
+                    "cancel" => Action::CancelOrder { order },
                     _ => return,
                 };
-                self.app.world.resource_mut::<CommandQueue>().push(cmd);
+                self.app.world.resource_mut::<ActionQueue>().push(cmd);
             }
             _ => log::warn!("unknown ui action {action}"),
         }
@@ -2365,15 +2377,15 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         let typed = input.value().trim().parse::<f64>().ok().map(|v| v.max(0.0).round() as u32);
         let _ = input.blur();
         with_state(&s, |st| {
-            use vs_game::commands::{CommandQueue, PlayerCommand};
+            use vs_game::actions::{Action, ActionQueue};
             let Some(o) = st.app.world.resource::<HudState>().orders.iter().find(|o| o.id == order).cloned() else { return };
-            let cmd = match field {
-                "assign" => PlayerCommand::AssignWorkers { order, workers: typed.unwrap_or(0) },
-                "workers" => PlayerCommand::StaffOrder { order, reserved: typed.unwrap_or(0), max: o.cap },
+            let (workers, max) = match field {
+                "assign" => (typed.unwrap_or(0), None),
+                "workers" => (typed.unwrap_or(0), Some(o.cap)),
                 // Blank, or as many as there are workers: no limit.
-                _ => PlayerCommand::StaffOrder { order, reserved: o.reserved, max: typed.filter(|&m| m < o.all_workers.max(1)) },
+                _ => (o.reserved, Some(typed.filter(|&m| m < o.all_workers.max(1)))),
             };
-            st.app.world.resource_mut::<CommandQueue>().push(cmd);
+            st.app.world.resource_mut::<ActionQueue>().push(Action::SetOrder { order, priority: None, workers: Some(workers), max });
             st.last_jobs.clear();
         });
     })?;
@@ -2485,7 +2497,9 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         listen(&doc_target, "click", move |e: MouseEvent| {
             let Some(t) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
             let attr = |name: &str| t.closest(&format!("[{name}]")).ok().flatten().and_then(|el| el.get_attribute(name)).and_then(|v| v.parse::<u32>().ok());
-            let push = |st: &mut State, c: vs_game::commands::PlayerCommand| st.app.world.resource_mut::<vs_game::commands::CommandQueue>().push(c);
+            let push = |st: &mut State, a: vs_game::actions::Action| {
+                st.app.world.resource_mut::<vs_game::actions::ActionQueue>().push(a);
+            };
             if let Some(p) = attr("data-trade") {
                 with_state(&s, |st| {
                     st.trade_with = Some(p as u8);
@@ -2496,24 +2510,23 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
                     }
                 });
             } else if let Some(id) = attr("data-offer-accept") {
-                with_state(&s, |st| push(st, vs_game::commands::PlayerCommand::AcceptTrade { offer: id }));
+                with_state(&s, |st| push(st, vs_game::actions::Action::Answer { offer: id, accept: true }));
             } else if let Some(id) = attr("data-offer-withdraw") {
-                with_state(&s, |st| push(st, vs_game::commands::PlayerCommand::WithdrawTrade { offer: id }));
+                with_state(&s, |st| push(st, vs_game::actions::Action::Answer { offer: id, accept: false }));
             } else if t.closest("#trade-send").ok().flatten().is_some() {
                 let num = |id: &str| element(id).and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()).and_then(|i| i.value().trim().parse::<u32>().ok()).unwrap_or(0);
                 let res = |id: &str| {
                     let i = element(id).and_then(|e| e.dyn_into::<web_sys::HtmlSelectElement>().ok()).and_then(|s| s.value().parse::<usize>().ok()).unwrap_or(0);
-                    vs_game::resources::ALL[i.min(vs_game::resources::ALL.len() - 1)].0
+                    vs_game::actions::Resource::ALL[i.min(vs_game::actions::Resource::ALL.len() - 1)]
                 };
                 let (give, want) = ((res("trade-give-r"), num("trade-give-n").min(9999)), (res("trade-want-r"), num("trade-want-n").min(9999)));
                 with_state(&s, |st| {
                     if let Some(to) = st.trade_with.take() {
-                        let to = vs_game::players::PlayerId(to);
                         if give.1 > 0 {
                             let c = if want.1 == 0 {
-                                vs_game::commands::PlayerCommand::Gift { to, resource: give.0, amount: give.1 }
+                                vs_game::actions::Action::Gift { to, resource: give.0, amount: give.1 }
                             } else {
-                                vs_game::commands::PlayerCommand::OfferTrade { to, give, want }
+                                vs_game::actions::Action::Offer { to, give, want }
                             };
                             push(st, c);
                         }
@@ -2672,7 +2685,7 @@ fn net_pump(s: &mut State, session: &mut net::NetSession) {
         return;
     }
     // Local orders go to the server; its frames show what came of them.
-    if let Some(m) = vs_net_protocol::outgoing_commands(&mut s.app) {
+    if let Some(m) = vs_net_protocol::outgoing_actions(&mut s.app) {
         session.send(&m);
     }
     while let Some(f) = session.frames.pop_front() {
@@ -2748,11 +2761,11 @@ fn sim_frame(s: &mut State, dt: f32) {
             FromSim::Ready => {}
         }
     }
-    let commands = s.app.world.resource_mut::<vs_game::commands::CommandQueue>().drain();
+    let actions = s.app.world.resource_mut::<vs_game::actions::ActionQueue>().drain();
     let paused = s.app.world.resource::<SimControl>().paused;
     let Some(sim) = s.sim.as_mut() else { return };
-    if !commands.is_empty() {
-        sim.send(&ToSim::Commands(commands));
+    if !actions.is_empty() {
+        sim.send(&ToSim::Actions(actions));
     }
     if s.sent_paused != Some(paused) && !s.multiplayer {
         sim.send(&ToSim::Paused(paused));

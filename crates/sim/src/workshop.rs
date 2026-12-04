@@ -15,6 +15,7 @@ use crate::turrets::{TurretKind, TurretMount};
 
 /// An upgrade track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Upgrade {
     /// Heavier shot: +25% damage a level.
     Damage,

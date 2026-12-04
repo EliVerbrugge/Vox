@@ -1,5 +1,5 @@
 //! RTS controls: camera, picking, tools, selection. Runs in the frame schedule and only *reads*
-//! the simulation; every action becomes a [`PlayerCommand`].
+//! the simulation; every action the player gives becomes an [`Action`].
 //!
 //! Task orders (dig, chop, wall, deconstruct, turret, cancel) are not sent right away: finishing
 //! a drag creates a [`PendingOrder`] that the player confirms (Enter / ✓) or discards
@@ -15,7 +15,7 @@ use vs_render::RenderQueue;
 use vs_voxel::{BlockRegistry, RayHit, VoxelWorld, raycast};
 
 use crate::FrameSet;
-use crate::commands::{CommandQueue, DesignationKind, PlayerCommand};
+use crate::actions::{Action, ActionQueue, Dir, LineKind, Rect, Resource, Unit, UpgradeTarget};
 use crate::enemy::{WavePhase, Waves};
 use crate::keep::Keep;
 use crate::materials::Material;
@@ -208,7 +208,7 @@ impl RtsCamera {
 /// An order waiting for the player's approval.
 #[derive(Debug, Clone)]
 pub struct PendingOrder {
-    pub command: PlayerCommand,
+    pub action: Action,
     /// One-line description, e.g. "Dig 24 blocks".
     pub summary: String,
     /// The tool that created it (decides the preview colour).
@@ -545,12 +545,12 @@ fn make_order(
         return wall_order(WallOrder { a, b, height, material, shape }, tool, planner, stock);
     }
     let mut preview = drag_columns(tool, a, b, fill);
-    let (command, summary, allowed) = if cancel && tool != Tool::Select {
+    let (action, summary, allowed) = if cancel && tool != Tool::Select {
         let n = planner.jobs_in(a, b);
         if n == 0 {
             return None;
         }
-        (PlayerCommand::Cancel { min: a, max: b }, format!("Cancel {} here?", plural(n, "order", "orders")), true)
+        (Action::Cancel { area: rect(a, b) }, format!("Cancel {} here?", plural(n, "order", "orders")), true)
     } else {
         match tool {
             Tool::Select => return None,
@@ -560,7 +560,7 @@ fn make_order(
                 if n == 0 {
                     return None;
                 }
-                let cmd = PlayerCommand::Designate { kind: DesignationKind::Chop, min: a, max: b };
+                let cmd = Action::Chop { area: rect(a, b) };
                 (cmd, format!("Fell {}?", plural(n, "tree", "trees")), true)
             }
             Tool::Deconstruct => {
@@ -568,15 +568,15 @@ fn make_order(
                 if n == 0 {
                     return None;
                 }
-                let cmd = PlayerCommand::Designate { kind: DesignationKind::Deconstruct, min: a, max: b };
+                let cmd = Action::Deconstruct { area: rect(a, b) };
                 (cmd, format!("Deconstruct {}? (+{n} stone)", plural(n, "block", "blocks")), true)
             }
             Tool::Wall | Tool::Block | Tool::Shape(_) => unreachable!("handled by wall_order"),
             Tool::Dynamite => return None,
             Tool::Tunnel => match planner.tunnel_targets(a, b) {
-                Ok(t) if !t.is_empty() => (PlayerCommand::BuildTunnel { from: a, to: b }, format!("Dig a tunnel: {} (+{} stone)?", plural(t.len(), "block", "blocks"), t.len()), true),
+                Ok(t) if !t.is_empty() => (line(LineKind::Tunnel, a, b), format!("Dig a tunnel: {} (+{} stone)?", plural(t.len(), "block", "blocks"), t.len()), true),
                 Ok(_) => return None,
-                Err(why) => (PlayerCommand::BuildTunnel { from: a, to: b }, why.to_string(), false),
+                Err(why) => (line(LineKind::Tunnel, a, b), why.to_string(), false),
             },
             Tool::Bridge => {
                 let n = planner.bridge_targets(a, b).len();
@@ -584,7 +584,7 @@ fn make_order(
                     return None;
                 }
                 let (r, _) = wall_cost();
-                let cmd = PlayerCommand::BuildBridge { from: a, to: b };
+                let cmd = line(LineKind::Bridge, a, b);
                 (cmd, format!("Build bridge: {} for {} {}?", plural(n, "block", "blocks"), crate::world_edits::bridge_cost(n), resources::name(r).to_lowercase()), true)
             }
             Tool::Door => {
@@ -594,12 +594,13 @@ fn make_order(
                 }
                 let (r, per) = wall_cost();
                 preview = planner.door_columns(a, b);
-                let cmd = PlayerCommand::BuildDoor { from: a, to: b };
+                let cmd = line(LineKind::Door, a, b);
                 (cmd, format!("Build doorway: {} for {} {}?", plural(n, "block", "blocks"), n as u32 * per, resources::name(r).to_lowercase()), true)
             }
             Tool::Ladder => {
                 let (at, toward) = hover.and_then(|h| ladder_face(h, planner.world, planner.reg)).unwrap_or((IVec3::new(b.x, start_y + 1, b.y), IVec2::ZERO));
-                let cmd = PlayerCommand::BuildLadder { at, toward };
+                // (No face to climb: the plan below refuses it, so the direction doesn't matter.)
+                let cmd = Action::Ladder { at: [at.x, at.z], height: at.y, facing: Dir::of(toward).unwrap_or(Dir::N) };
                 match crate::navigation::ladders::plan_for(planner.nav, planner.keep, planner.keeps, planner.world, planner.reg, at, toward) {
                     Ok(cells) => {
                         let n = cells.len();
@@ -614,7 +615,7 @@ fn make_order(
                     return None;
                 }
                 let (r, per) = wall_cost();
-                let cmd = PlayerCommand::BuildStairs { from: a, to: b };
+                let cmd = line(LineKind::Stairs, a, b);
                 (cmd, format!("Build stairs: {} for {} {}?", plural(n, "block", "blocks"), n as u32 * per, resources::name(r).to_lowercase()), true)
             }
             Tool::Building(BuildingKind::Pallet) if preview.len() > 1 => {
@@ -639,7 +640,7 @@ fn make_order(
                     (format!("{} need {price} — not enough resources", plural(n as usize, "pallet", "pallets")), false)
                 };
                 preview.clone_from(&spots);
-                (PlayerCommand::PlaceMany { kind, columns: spots }, text, ok)
+                (Action::Place { kind, tiles: spots.iter().map(|c| c.to_array()).collect() }, text, ok)
             }
             Tool::Building(kind) => {
                 let cost = kind.cost();
@@ -660,13 +661,13 @@ fn make_order(
                         }
                     }
                 };
-                (PlayerCommand::PlaceBuilding { kind, column: b }, text, ok)
+                (Action::Place { kind, tiles: vec![b.to_array()] }, text, ok)
             }
         }
     };
     let last = *preview.last()?;
     let anchor = planner.nav.surface_at(last).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 1.5, 0.5));
-    Some(PendingOrder { command, summary, tool, preview, anchor, allowed, dig: None, wall: None, floors: Vec::new() })
+    Some(PendingOrder { action, summary, tool, preview, anchor, allowed, dig: None, wall: None, floors: Vec::new() })
 }
 
 /// A dig order at a given depth. Kept even when there's nothing to dig at this depth, so the
@@ -696,7 +697,7 @@ fn dig_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
     let center = (d.a + d.b) / 2;
     let anchor = planner.nav.surface_at(center).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 1.5, 0.5));
     Some(PendingOrder {
-        command: PlayerCommand::DigArea { min: d.a, max: d.b, floor },
+        action: Action::Dig { area: rect(d.a, d.b), floor },
         summary,
         tool: Tool::Dig,
         preview,
@@ -729,7 +730,7 @@ fn level_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
     let center = (d.a + d.b) / 2;
     let anchor = planner.nav.surface_at(center).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 1.5, 0.5));
     Some(PendingOrder {
-        command: PlayerCommand::LevelArea { min: d.a, max: d.b, height },
+        action: Action::Level { area: rect(d.a, d.b), height },
         summary,
         tool: Tool::Level,
         preview: floors.iter().map(|&(c, _)| c).collect(),
@@ -764,10 +765,12 @@ fn wall_order(w: WallOrder, tool: Tool, planner: &Planner, stock: &Stockpile) ->
     let last = *preview.last()?;
     let anchor = planner.nav.surface_at(last).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 1.5, 0.5));
     Some(PendingOrder {
-        command: if w.shape == crate::materials::Shape::Solid {
-            PlayerCommand::BuildWall { from: w.a, to: w.b, height: w.height, material: w.material }
-        } else {
-            PlayerCommand::BuildShaped { from: w.a, to: w.b, height: w.height, material: w.material, shape: w.shape }
+        action: Action::BuildLine {
+            kind: if w.shape == crate::materials::Shape::Solid { LineKind::Wall } else { LineKind::Shaped(w.shape) },
+            from: w.a.to_array(),
+            to: w.b.to_array(),
+            height: Some(w.height),
+            material: Some(w.material),
         },
         summary,
         tool,
@@ -809,6 +812,9 @@ impl PlannerParams<'_> {
     }
 }
 
+/// What the building cards' buttons read: routes, the HUD's numbers, forges.
+type CardParams<'w, 's> = (Query<'w, 's, (&'static crate::routes::Route, &'static NetId)>, Res<'w, crate::hud::HudState>, Query<'w, 's, (&'static NetId, &'static crate::forge::Forge)>);
+
 #[allow(clippy::too_many_arguments)]
 pub fn tool_input(
     input: Res<Input>,
@@ -816,7 +822,7 @@ pub fn tool_input(
     pp: PlannerParams,
     stock: crate::players::Mine<Stockpile>,
     mut controls: ResMut<Controls>,
-    mut queue: ResMut<CommandQueue>,
+    mut queue: ResMut<ActionQueue>,
     waves: crate::players::Mine<Waves>,
     menu: Res<Menu>,
     workers: SelectableQuery,
@@ -826,7 +832,7 @@ pub fn tool_input(
     orders: crate::players::Mine<crate::workers::WorkerOrders>,
     owners: Query<(&Building, &crate::players::Owner)>,
     local: Res<crate::players::LocalPlayer>,
-    (routes, hud): (Query<(&crate::routes::Route, &NetId)>, Res<crate::hud::HudState>),
+    (routes, hud, forges): CardParams,
 ) {
     let c = &mut *controls;
     if menu.open {
@@ -859,7 +865,7 @@ pub fn tool_input(
         if input.key_pressed(Key::Enter) {
             let order = c.pending.take().unwrap();
             if order.allowed {
-                queue.push(order.command);
+                queue.push(order.action);
             }
         } else if input.key_pressed(Key::Escape) {
             c.pending = None;
@@ -897,7 +903,7 @@ pub fn tool_input(
             let (lo, hi) = b.footprint();
             let preview = (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z))).collect();
             c.pending = Some(PendingOrder {
-                command: PlayerCommand::DestroyBuilding { id },
+                action: Action::Destroy { id: id.0 },
                 summary: format!("Destroy {}? Workers take it down", b.kind.name()),
                 tool: Tool::Deconstruct,
                 preview,
@@ -909,69 +915,75 @@ pub fn tool_input(
             });
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_REPAIR)) {
-            queue.push(PlayerCommand::RepairBuilding { id });
+            queue.push(Action::Repair { id: id.0 });
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_REBUILD)) {
-            queue.push(PlayerCommand::RebuildBuilding { id });
+            queue.push(Action::Rebuild { id: id.0 });
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILD_VEHICLE)) {
-            queue.push(PlayerCommand::BuildVehicle { at: id });
+            queue.push(Action::BuildVehicle { at: id.0 });
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_UPGRADE)) {
-            queue.push(PlayerCommand::UpgradeBuilding { id });
+            queue.push(Action::Upgrade { target: UpgradeTarget::Building(id.0) });
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_ROUTE_NEW)) {
             c.routing = Some(id);
             c.pending = None;
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_ROUTE_STOP)) {
-            queue.push(PlayerCommand::SetRoute { from: id, to: None });
+            queue.push(Action::SetRoute { from: id.0, to: None });
         }
         for (i, (resource, _)) in crate::resources::ALL.iter().enumerate() {
             if input.key_pressed(Key::Ui(crate::hud::UI_ROUTE_GOOD + i as u8)) {
                 let now = routes.iter().find(|(_, n)| **n == id).map_or(0, |(r, _)| r.cap(*resource));
-                queue.push(PlayerCommand::SetRouteCap { from: id, resource: *resource, cap: crate::routes::Route::next_cap(now) });
+                if let Some(resource) = Resource::of(*resource) {
+                    queue.push(Action::SetRouteCap { from: id.0, resource, cap: crate::routes::Route::next_cap(now) });
+                }
             }
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_CENTER_TRAIN)) {
             for _ in 0..batch {
-                queue.push(PlayerCommand::TrainAt { building: id });
+                queue.push(Action::Train { unit: Unit::Worker, at: Some(id.0) });
             }
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_CENTER_RECRUIT)) {
             for _ in 0..batch {
-                queue.push(PlayerCommand::RecruitAt { building: id });
+                queue.push(Action::Train { unit: Unit::Soldier, at: Some(id.0) });
             }
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_CENTER_ARCHER)) {
             for _ in 0..batch {
-                queue.push(PlayerCommand::RecruitArcher { at: Some(id) });
+                queue.push(Action::Train { unit: Unit::Archer, at: Some(id.0) });
             }
         }
         if b.kind == BuildingKind::Workshop {
             for (i, &upgrade) in crate::workshop::Upgrade::ALL.iter().enumerate() {
                 if input.key_pressed(Key::Ui(crate::hud::UI_UPGRADE + i as u8)) {
-                    queue.push(PlayerCommand::Research { workshop: id, upgrade });
+                    queue.push(Action::Research { workshop: id.0, upgrade });
                 }
             }
         }
         if b.kind == BuildingKind::Blacksmith {
             for (code, delta) in [(crate::hud::UI_SMITH_LESS, -1), (crate::hud::UI_SMITH_MORE, 1)] {
                 if input.key_pressed(Key::Ui(code)) {
-                    queue.push(PlayerCommand::AdjustSmiths { building: id, delta });
+                    let now = forges.iter().find(|(n, _)| **n == id).map_or(0, |(_, f)| f.assigned);
+                    let count = (now as i16 + delta).clamp(0, crate::forge::MAX_SMITHS as i16) as u8;
+                    queue.push(Action::SetSmiths { building: id.0, count });
                 }
             }
         }
         if b.kind == BuildingKind::TradingPost {
             for i in 0..5u8 {
                 if input.key_pressed(Key::Ui(crate::hud::UI_MARKET + i)) {
-                    queue.push(PlayerCommand::SendTradeCart { post: id, market: i });
+                    queue.push(Action::TradeCart { post: id.0, market: i });
                 }
             }
             for (i, &(resource, ..)) in crate::trade::GOODS.iter().enumerate() {
                 for buy in [false, true] {
-                    if input.key_pressed(Key::Ui(crate::hud::UI_TRADE + i as u8 * 2 + buy as u8)) {
-                        queue.push(PlayerCommand::Trade { post: id, resource, buy });
+                    if input.key_pressed(Key::Ui(crate::hud::UI_TRADE + i as u8 * 2 + buy as u8))
+                        && let Some(resource) = Resource::of(resource)
+                    {
+                        queue.push(Action::Market { post: id.0, resource, buy });
                     }
                 }
             }
@@ -984,7 +996,7 @@ pub fn tool_input(
     }
     if c.keep_selected {
         if input.key_pressed(Key::Ui(crate::hud::UI_KEEP_UPGRADE)) {
-            queue.push(PlayerCommand::UpgradeKeep);
+            queue.push(Action::Upgrade { target: UpgradeTarget::Keep });
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_CLOSE)) {
             c.keep_selected = false;
@@ -1014,17 +1026,17 @@ pub fn tool_input(
     }
     if input.key_pressed(Key::Char('T')) || input.key_pressed(Key::Ui(crate::hud::UI_TRAIN_WORKER)) {
         for _ in 0..batch {
-            queue.push(PlayerCommand::TrainWorker);
+            queue.push(Action::Train { unit: Unit::Worker, at: None });
         }
     }
     if input.key_pressed(Key::Char('Y')) || input.key_pressed(Key::Ui(crate::hud::UI_RECRUIT_SOLDIER)) {
         for _ in 0..batch {
-            queue.push(PlayerCommand::RecruitSoldier);
+            queue.push(Action::Train { unit: Unit::Soldier, at: None });
         }
     }
     if input.key_pressed(Key::Char('U')) || input.key_pressed(Key::Ui(crate::hud::UI_RECRUIT_ARCHER)) {
         for _ in 0..batch {
-            queue.push(PlayerCommand::RecruitArcher { at: None });
+            queue.push(Action::Train { unit: Unit::Archer, at: None });
         }
     }
     if input.key_pressed(Key::Char('R')) {
@@ -1035,14 +1047,14 @@ pub fn tool_input(
             c.door_axis = Some(if (b - a).x != 0 { IVec2::Y } else { IVec2::X });
             c.pending = None;
         } else {
-            queue.push(PlayerCommand::SetRecall(!orders.recall));
+            queue.push(Action::Shelter { on: !orders.recall });
         }
     }
     if c.tool != Tool::Door {
         c.door_axis = None;
     }
     if input.key_pressed(Key::Char('N')) && matches!(waves.phase, WavePhase::Intermission { .. }) {
-        queue.push(PlayerCommand::CallWave);
+        queue.push(Action::CallWave);
     }
     c.selection.retain(|e| workers.contains(*e));
     c.selected_soldiers = c.selection.iter().filter(|e| soldiers.contains(**e)).count();
@@ -1060,8 +1072,8 @@ pub fn tool_input(
         if std::mem::take(&mut c.defending) {
             // Defend mode: this click picks the spot.
             if let Some(col) = hover_col.filter(|col| nav.surface_at(*col).is_some()) {
-                let units = c.selection.iter().filter(|e| soldiers.contains(**e)).filter_map(|e| workers.get(*e).ok().map(|(.., id)| *id)).collect();
-                queue.push(PlayerCommand::DefendSpot { units, at: col });
+                let units: Vec<NetId> = c.selection.iter().filter(|e| soldiers.contains(**e)).filter_map(|e| workers.get(*e).ok().map(|(.., id)| *id)).collect();
+                queue.push(Action::Defend { units: units.iter().map(|u| u.0).collect(), at: col.to_array() });
             }
         } else {
             c.drag = Some((input.cursor, c.hover.map(|h| h.voxel)));
@@ -1108,7 +1120,7 @@ pub fn tool_input(
             };
             let anchor = planner.nav.surface_at(col).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 2.5, 0.5));
             c.pending = Some(PendingOrder {
-                command: PlayerCommand::MoveBuilding { id, column: col },
+                action: Action::Relocate { id: id.0, to: col.to_array() },
                 summary,
                 tool: Tool::Building(b.kind),
                 preview: vec![col],
@@ -1136,7 +1148,7 @@ pub fn tool_input(
                         })
                         .min_by(|a, b| a.0.total_cmp(&b.0));
                     if let Some((_, to)) = hit {
-                        queue.push(PlayerCommand::SetRoute { from, to: Some(to) });
+                        queue.push(Action::SetRoute { from: from.0, to: Some(to.0) });
                     }
                     c.selected_building = Some(from);
                     return;
@@ -1196,7 +1208,7 @@ pub fn tool_input(
             c.pending = make_order(c.tool, a, b, ctrl && !placing, fill, &planner, &stock, &taken, start_y, keep.level, c.material, c.hover);
             // (A spot that can't be built on, or too little stock, keeps its bubble to say why.)
             if ctrl && placing && let Some(order) = c.pending.take_if(|o| o.allowed) {
-                queue.push(order.command);
+                queue.push(order.action);
             }
         }
     }
@@ -1216,8 +1228,8 @@ pub fn tool_input(
         } else if let (false, Some(col)) = (c.selection.is_empty(), hover_col)
             && nav.surface_at(col).is_some()
         {
-            let units = c.selection.iter().filter_map(|e| workers.get(*e).ok().map(|(.., id)| *id)).collect();
-            queue.push(PlayerCommand::MoveUnits { units, to: col });
+            let units: Vec<NetId> = c.selection.iter().filter_map(|e| workers.get(*e).ok().map(|(.., id)| *id)).collect();
+            queue.push(Action::Move { units: units.iter().map(|u| u.0).collect(), to: col.to_array() });
         }
     }
 }
@@ -1237,7 +1249,7 @@ fn ladder_face(h: RayHit, world: &VoxelWorld, reg: &BlockRegistry) -> Option<(IV
 
 /// Dynamite: a click with the tool puts a charge in the cell in front of the face clicked; X
 /// (or the Detonate button) sets off all of the player's charges.
-fn dynamite_input(input: Res<Input>, controls: Res<Controls>, menu: Res<Menu>, mut queue: ResMut<CommandQueue>) {
+fn dynamite_input(input: Res<Input>, controls: Res<Controls>, menu: Res<Menu>, mut queue: ResMut<ActionQueue>) {
     if menu.open {
         return;
     }
@@ -1246,10 +1258,11 @@ fn dynamite_input(input: Res<Input>, controls: Res<Controls>, menu: Res<Menu>, m
         && !input.over_ui
         && let Some(h) = controls.hover
     {
-        queue.push(PlayerCommand::PlaceCharge { at: h.voxel + h.normal });
+        let at = h.voxel + h.normal;
+        queue.push(Action::PlaceCharge { at: [at.x, at.z], height: at.y });
     }
     if input.key_pressed(Key::Char('X')) || input.key_pressed(Key::Ui(crate::hud::UI_DETONATE)) {
-        queue.push(PlayerCommand::Detonate);
+        queue.push(Action::Detonate);
     }
 }
 
@@ -1335,4 +1348,14 @@ pub fn world_to_screen(view_proj: Mat4, input: &Input, p: Vec3) -> Option<Vec2> 
     }
     let ndc = clip.truncate() / clip.w;
     Some(Vec2::new((ndc.x + 1.0) * 0.5 * input.viewport.x, (1.0 - ndc.y) * 0.5 * input.viewport.y))
+}
+
+/// The rectangle between two corners, as an action names it.
+fn rect(a: IVec2, b: IVec2) -> Rect {
+    Rect { min: a.to_array(), max: b.to_array() }
+}
+
+/// Build `kind` along the line from `a` to `b` (doorways, stairs, bridges, tunnels).
+fn line(kind: LineKind, a: IVec2, b: IVec2) -> Action {
+    Action::BuildLine { kind, from: a.to_array(), to: b.to_array(), height: None, material: None }
 }

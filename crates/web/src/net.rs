@@ -179,6 +179,8 @@ impl NetSession {
             }
             ServerMsg::Chat { from, player, text } => events.push(NetEvent::Chat(from, player, text)),
             ServerMsg::Answers(list) => events.push(NetEvent::Answers(list)),
+            // (This client plans its orders itself, on its own copy of the world.)
+            ServerMsg::Planned { .. } => {}
             ServerMsg::BackToLobby => {
                 self.started = false;
                 *self.rejoin.borrow_mut() = None;

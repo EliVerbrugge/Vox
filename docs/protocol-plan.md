@@ -303,9 +303,12 @@ Each step is shippable on its own.
    a `RefusalCode` and a sentence). Commands carry a sequence number; answers are recorded in
    `CommandAnswers`, and the server sends each player theirs (`ServerMsg::Answers`, protocol 16).
    Our client toasts the reason. (Behaviour unchanged, hashes unchanged.)
-2. **Actions.** Add a `vs-protocol` crate with `Action` and the schema, translated to
-   `PlayerCommand` on the server. Our client sends `Action`s. Add `Plan` queries backed by the
-   `Planner`.
+2. **Actions (done).** `vs_sim::actions`: `Action`, each becoming one `PlayerCommand` (two new
+   absolute commands, `SetOrder` and `SetSmiths`), and `plan()` behind `ClientMsg::Plan` /
+   `ServerMsg::Planned`. Our client's controls give actions (`ActionQueue`). The JSON Schema is
+   `docs/protocol/actions.schema.json` (generated, checked by a test), with a guide in
+   `docs/protocol/README.md`. Protocol 17. (In `vs-sim` rather than a crate of its own: the actions
+   name the game's own kinds, so a separate crate would depend on the simulation anyway.)
 3. **Tile view.** Add a `TileMap` resource in `vs-sim`, derived from the voxels and kept up to date
    on edits, sent as `Map`/`Tiles`.
 4. **Typed state.** A `view` module turns ECS state into §4's records (entities, player state,

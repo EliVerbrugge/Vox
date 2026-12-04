@@ -168,7 +168,7 @@ impl Lobbies {
                     Err(why) => vec![Out::one(conn, ServerMsg::RejoinFailed(why))],
                 }
             }
-            msg @ (ClientMsg::Commands(_) | ClientMsg::Pong(_)) => match self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) {
+            msg @ (ClientMsg::Actions(_) | ClientMsg::Plan { .. } | ClientMsg::Pong(_)) => match self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) {
                 Some(room) => room.message(conn, msg),
                 None => vec![],
             },
@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn messages_from_outside_a_match_do_nothing() {
         let mut l = lobbies(2);
-        assert!(l.handle(1, ClientMsg::Commands(vec![])).is_empty());
+        assert!(l.handle(1, ClientMsg::Actions(vec![])).is_empty());
         assert!(notice(&l.handle(1, ClientMsg::StartGame)).unwrap().contains("not in a lobby"));
         assert!(l.handle(1, ClientMsg::LeaveLobby).is_empty());
     }

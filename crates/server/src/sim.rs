@@ -32,6 +32,8 @@ pub type Order = (u8, u32, PlayerCommand);
 pub enum SimOut {
     Frame(Vec<u8>),
     Answers(Vec<(u8, Answer)>),
+    /// The answer to a player's plan request: (player, seq, plan).
+    Planned(u8, u32, vs_sim::actions::Plan),
     Joined { conn: crate::room::ConnId, save: String, full: Vec<u8> },
 }
 
@@ -41,6 +43,7 @@ pub type SimSink = std::sync::Arc<dyn Fn(&str, SimOut) + Send + Sync>;
 enum SimIn {
     Turn(Vec<Order>),
     Join(crate::room::ConnId),
+    Plan(u8, u32, vs_sim::actions::Action),
 }
 
 /// Turns between a match's load reports in the log (a minute's worth).
@@ -166,6 +169,10 @@ impl SimHandle {
                             sink(&code, SimOut::Answers(answers));
                         }
                     }
+                    SimIn::Plan(player, seq, action) => {
+                        let plan = sim.plan(player, &action);
+                        sink(&code, SimOut::Planned(player, seq, plan));
+                    }
                     SimIn::Join(conn) => {
                         let (save, full) = sim.join();
                         sink(&code, SimOut::Joined { conn, save, full: full.encode() });
@@ -182,6 +189,11 @@ impl SimHandle {
     /// Run a turn with these orders.
     pub fn turn(&self, cmds: Vec<Order>) {
         let _ = self.tx.send(SimIn::Turn(cmds));
+    }
+
+    /// What would this action of `player`'s do now (answered with [`SimOut::Planned`]).
+    pub fn plan(&self, player: u8, seq: u32, action: vs_sim::actions::Action) {
+        let _ = self.tx.send(SimIn::Plan(player, seq, action));
     }
 
     /// Someone is joining on this connection: the save and full frame they need.
@@ -236,6 +248,14 @@ impl MatchSim {
                 queue.push_seq(Player(p), seq, c);
             }
         }
+    }
+
+    /// What `action` would do for `player` now (see `vs_sim::actions::plan`).
+    pub fn plan(&mut self, player: u8, action: &vs_sim::actions::Action) -> vs_sim::actions::Plan {
+        if player as usize >= self.players {
+            return vs_sim::actions::Plan::default();
+        }
+        vs_sim::actions::plan(&mut self.app.world, Player(player), action)
     }
 
     /// The answers to the commands run since the last call, by player.

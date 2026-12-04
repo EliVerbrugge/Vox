@@ -18,8 +18,10 @@ streams them to clients (`docs/protocol-plan.md`).
   WASM; clippy's `disallowed-methods` enforces it, presentation modules opt out with
   `#![allow(clippy::disallowed_methods)]`).
 - Refer to units across the wire and in job claims by `NetId`, never `Entity`; break ties by `NetId`.
-- Every player action is a `PlayerCommand` sent to the simulation, never a direct mutation from
-  input or UI code.
+- Every player action is an `Action` (`vs_sim::actions`, the documented protocol) that becomes
+  a `PlayerCommand` for the simulation, never a direct mutation from input or UI code. Controls
+  push actions into the `ActionQueue`. A new action keeps `docs/protocol/actions.schema.json`
+  current (`UPDATE_SCHEMA=1 cargo test -p vs-net-protocol --test schema`).
 - `crates/sim/src/golden_hashes.txt` is the expected hash stream of a scripted session, checked
   natively (`cargo tg determinism`) and in the browser (`?mode=hashcheck`, must say PASS). After an
   intended behaviour change: `UPDATE_GOLDEN_HASHES=1 cargo tg determinism`.

@@ -1,0 +1,1443 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Protocol",
+  "description": "Everything a client sends or reads about actions, gathered so the schema lists them all.",
+  "type": "object",
+  "properties": {
+    "action": {
+      "description": "What a client sends: `ClientMsg::Actions` (with sequence numbers) and `ClientMsg::Plan`.",
+      "$ref": "#/$defs/Action"
+    },
+    "answer": {
+      "description": "The answer to an action (`ServerMsg::Answers`).",
+      "$ref": "#/$defs/Answer"
+    },
+    "plan": {
+      "description": "The answer to a plan request (`ServerMsg::Planned`).",
+      "$ref": "#/$defs/Plan"
+    }
+  },
+  "required": [
+    "action",
+    "answer",
+    "plan"
+  ],
+  "$defs": {
+    "Action": {
+      "description": "Something a player wants done. Ids are the `id` of units and buildings in the state the\nserver sends; orders are the job panel's order ids.",
+      "oneOf": [
+        {
+          "description": "Walk to a tile. Workers drop what they were doing.",
+          "type": "object",
+          "properties": {
+            "Move": {
+              "type": "object",
+              "properties": {
+                "to": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2
+                },
+                "units": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0
+                  }
+                }
+              },
+              "required": [
+                "units",
+                "to"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Move"
+          ]
+        },
+        {
+          "description": "Soldiers walk to a tile and defend it (workers in the list just move).",
+          "type": "object",
+          "properties": {
+            "Defend": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2
+                },
+                "units": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0
+                  }
+                }
+              },
+              "required": [
+                "units",
+                "at"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Defend"
+          ]
+        },
+        {
+          "description": "Every worker into the keep (true), or back out to work (false).",
+          "type": "object",
+          "properties": {
+            "Shelter": {
+              "type": "object",
+              "properties": {
+                "on": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "on"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Shelter"
+          ]
+        },
+        {
+          "description": "Train a worker or recruit a soldier or archer, at the keep or at this town center.",
+          "type": "object",
+          "properties": {
+            "Train": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "unit": {
+                  "$ref": "#/$defs/Unit"
+                }
+              },
+              "required": [
+                "unit"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Train"
+          ]
+        },
+        {
+          "description": "Build a cart at this depot, or a boat at this dock.",
+          "type": "object",
+          "properties": {
+            "BuildVehicle": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "at"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "BuildVehicle"
+          ]
+        },
+        {
+          "description": "Blueprints of `kind` on each tile, as one order (several tiles: one-block kinds only).",
+          "type": "object",
+          "properties": {
+            "Place": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "$ref": "#/$defs/BuildingKind"
+                },
+                "tiles": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "format": "int32"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2
+                  }
+                }
+              },
+              "required": [
+                "kind",
+                "tiles"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Place"
+          ]
+        },
+        {
+          "description": "Start the keep's next upgrade, or a house's or windmill's.",
+          "type": "object",
+          "properties": {
+            "Upgrade": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "$ref": "#/$defs/UpgradeTarget"
+                }
+              },
+              "required": [
+                "target"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Upgrade"
+          ]
+        },
+        {
+          "description": "Take a building down (three quarters back as workers do), or cancel a blueprint (all back).",
+          "type": "object",
+          "properties": {
+            "Destroy": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "id"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Destroy"
+          ]
+        },
+        {
+          "description": "Move a one-block building to another tile.",
+          "type": "object",
+          "properties": {
+            "Relocate": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "to": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2
+                }
+              },
+              "required": [
+                "id",
+                "to"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Relocate"
+          ]
+        },
+        {
+          "description": "Have workers bring stone to repair a damaged turret.",
+          "type": "object",
+          "properties": {
+            "Repair": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "id"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Repair"
+          ]
+        },
+        {
+          "description": "Rebuild a ruined turret.",
+          "type": "object",
+          "properties": {
+            "Rebuild": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "id"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Rebuild"
+          ]
+        },
+        {
+          "description": "Dig the area down to standing height `floor`, with steps down into deep pits.",
+          "type": "object",
+          "properties": {
+            "Dig": {
+              "type": "object",
+              "properties": {
+                "area": {
+                  "$ref": "#/$defs/Rect"
+                },
+                "floor": {
+                  "type": "integer",
+                  "format": "int32"
+                }
+              },
+              "required": [
+                "area",
+                "floor"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Dig"
+          ]
+        },
+        {
+          "description": "Level the area to standing height `height`: dig what's above, fill what's below.",
+          "type": "object",
+          "properties": {
+            "Level": {
+              "type": "object",
+              "properties": {
+                "area": {
+                  "$ref": "#/$defs/Rect"
+                },
+                "height": {
+                  "type": "integer",
+                  "format": "int32"
+                }
+              },
+              "required": [
+                "area",
+                "height"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Level"
+          ]
+        },
+        {
+          "description": "Fell the trees in the area.",
+          "type": "object",
+          "properties": {
+            "Chop": {
+              "type": "object",
+              "properties": {
+                "area": {
+                  "$ref": "#/$defs/Rect"
+                }
+              },
+              "required": [
+                "area"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Chop"
+          ]
+        },
+        {
+          "description": "Take down what you built in the area (walls, stairs, buildings).",
+          "type": "object",
+          "properties": {
+            "Deconstruct": {
+              "type": "object",
+              "properties": {
+                "area": {
+                  "$ref": "#/$defs/Rect"
+                }
+              },
+              "required": [
+                "area"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Deconstruct"
+          ]
+        },
+        {
+          "description": "Build along the line from `from` to `to` (`height` and `material` for walls).",
+          "type": "object",
+          "properties": {
+            "BuildLine": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2
+                },
+                "height": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32"
+                },
+                "kind": {
+                  "$ref": "#/$defs/LineKind"
+                },
+                "material": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Material"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "to": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2
+                }
+              },
+              "required": [
+                "kind",
+                "from",
+                "to"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "BuildLine"
+          ]
+        },
+        {
+          "description": "A ladder standing on the floor at `height` on tile `at`, up the face of the block\n`facing` it.",
+          "type": "object",
+          "properties": {
+            "Ladder": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2
+                },
+                "facing": {
+                  "$ref": "#/$defs/Dir"
+                },
+                "height": {
+                  "type": "integer",
+                  "format": "int32"
+                }
+              },
+              "required": [
+                "at",
+                "height",
+                "facing"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Ladder"
+          ]
+        },
+        {
+          "description": "Drop the orders and blueprints in the area.",
+          "type": "object",
+          "properties": {
+            "Cancel": {
+              "type": "object",
+              "properties": {
+                "area": {
+                  "$ref": "#/$defs/Rect"
+                }
+              },
+              "required": [
+                "area"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Cancel"
+          ]
+        },
+        {
+          "description": "A dynamite charge in the empty cell at `height` on tile `at` (against something solid).",
+          "type": "object",
+          "properties": {
+            "PlaceCharge": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2
+                },
+                "height": {
+                  "type": "integer",
+                  "format": "int32"
+                }
+              },
+              "required": [
+                "at",
+                "height"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "PlaceCharge"
+          ]
+        },
+        {
+          "description": "Light every charge you've placed.",
+          "type": "string",
+          "const": "Detonate"
+        },
+        {
+          "description": "An order's priority (0: the top), the workers assigned to it, its most workers\n(`Some(None)`: no max). Fields left out stay as they are.",
+          "type": "object",
+          "properties": {
+            "SetOrder": {
+              "type": "object",
+              "properties": {
+                "max": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "order": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "priority": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "workers": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "order"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "SetOrder"
+          ]
+        },
+        {
+          "description": "Drop an order and the rest of its jobs.",
+          "type": "object",
+          "properties": {
+            "CancelOrder": {
+              "type": "object",
+              "properties": {
+                "order": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "order"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "CancelOrder"
+          ]
+        },
+        {
+          "description": "Give goods to another player, at once.",
+          "type": "object",
+          "properties": {
+            "Gift": {
+              "type": "object",
+              "properties": {
+                "amount": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "resource": {
+                  "$ref": "#/$defs/Resource"
+                },
+                "to": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "to",
+                "resource",
+                "amount"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Gift"
+          ]
+        },
+        {
+          "description": "Offer another player goods for goods (what you give is held back until it's settled).",
+          "type": "object",
+          "properties": {
+            "Offer": {
+              "type": "object",
+              "properties": {
+                "give": {
+                  "type": "array",
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "$ref": "#/$defs/Resource"
+                    },
+                    {
+                      "type": "integer",
+                      "format": "uint32",
+                      "minimum": 0
+                    }
+                  ]
+                },
+                "to": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0
+                },
+                "want": {
+                  "type": "array",
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "$ref": "#/$defs/Resource"
+                    },
+                    {
+                      "type": "integer",
+                      "format": "uint32",
+                      "minimum": 0
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "to",
+                "give",
+                "want"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Offer"
+          ]
+        },
+        {
+          "description": "Accept an offer made to you, or decline it, or withdraw your own (`accept: false`).",
+          "type": "object",
+          "properties": {
+            "Answer": {
+              "type": "object",
+              "properties": {
+                "accept": {
+                  "type": "boolean"
+                },
+                "offer": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "offer",
+                "accept"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Answer"
+          ]
+        },
+        {
+          "description": "At a trading post: one gold for goods (`buy`), or goods for one gold.",
+          "type": "object",
+          "properties": {
+            "Market": {
+              "type": "object",
+              "properties": {
+                "buy": {
+                  "type": "boolean"
+                },
+                "post": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "resource": {
+                  "$ref": "#/$defs/Resource"
+                }
+              },
+              "required": [
+                "post",
+                "resource",
+                "buy"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Market"
+          ]
+        },
+        {
+          "description": "Send a trade cart from a trading post to the neutral market with this index.",
+          "type": "object",
+          "properties": {
+            "TradeCart": {
+              "type": "object",
+              "properties": {
+                "market": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0
+                },
+                "post": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "post",
+                "market"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "TradeCart"
+          ]
+        },
+        {
+          "description": "Buy the next level of a turret upgrade at a workshop.",
+          "type": "object",
+          "properties": {
+            "Research": {
+              "type": "object",
+              "properties": {
+                "upgrade": {
+                  "$ref": "#/$defs/Upgrade"
+                },
+                "workshop": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "workshop",
+                "upgrade"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Research"
+          ]
+        },
+        {
+          "description": "The number of smiths at a blacksmith.",
+          "type": "object",
+          "properties": {
+            "SetSmiths": {
+              "type": "object",
+              "properties": {
+                "building": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "count": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "building",
+                "count"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "SetSmiths"
+          ]
+        },
+        {
+          "description": "Start or re-aim the supply route from one store to another, or stop it (`to: None`).",
+          "type": "object",
+          "properties": {
+            "SetRoute": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "to": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "from"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "SetRoute"
+          ]
+        },
+        {
+          "description": "How much of `resource` the route from `from` keeps at its far end (0: not carried).",
+          "type": "object",
+          "properties": {
+            "SetRouteCap": {
+              "type": "object",
+              "properties": {
+                "cap": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "from": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "resource": {
+                  "$ref": "#/$defs/Resource"
+                }
+              },
+              "required": [
+                "from",
+                "resource",
+                "cap"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "SetRouteCap"
+          ]
+        },
+        {
+          "description": "Skip the rest of the build phase: the next wave comes now.",
+          "type": "string",
+          "const": "CallWave"
+        }
+      ]
+    },
+    "Answer": {
+      "description": "The answer to the command with sequence number `seq`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "Done": {
+              "type": "object",
+              "properties": {
+                "seq": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "seq"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Done"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Refused": {
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "$ref": "#/$defs/Refusal"
+                },
+                "seq": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "seq",
+                "reason"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Refused"
+          ]
+        }
+      ]
+    },
+    "BuildingKind": {
+      "oneOf": [
+        {
+          "description": "Drop-off for wood.",
+          "type": "string",
+          "const": "LumberCamp"
+        },
+        {
+          "description": "Drop-off for stone, iron and gold.",
+          "type": "string",
+          "const": "MiningCamp"
+        },
+        {
+          "description": "Grows food for workers to harvest.",
+          "type": "string",
+          "const": "Farm"
+        },
+        {
+          "description": "Produces power for nearby turrets.",
+          "type": "string",
+          "const": "Windmill"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Turret": {
+              "$ref": "#/$defs/TurretKind"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Turret"
+          ]
+        },
+        {
+          "description": "Stores one resource, stacked tall.",
+          "type": "string",
+          "const": "Pallet"
+        },
+        {
+          "description": "Builds carts that haul goods in bulk.",
+          "type": "string",
+          "const": "CartDepot"
+        },
+        {
+          "description": "On the shore: stores goods and builds boats that ferry them along the water.",
+          "type": "string",
+          "const": "Dock"
+        },
+        {
+          "description": "Room for more workers and soldiers (raises the population cap).",
+          "type": "string",
+          "const": "House"
+        },
+        {
+          "description": "Merchants buy and sell goods for gold here.",
+          "type": "string",
+          "const": "TradingPost"
+        },
+        {
+          "description": "Turret upgrades are bought here, for gold.",
+          "type": "string",
+          "const": "Workshop"
+        },
+        {
+          "description": "Lights up the ground around it at night; needs power.",
+          "type": "string",
+          "const": "Lamp"
+        },
+        {
+          "description": "Smiths forge metal bars from iron and wood (keep level 4).",
+          "type": "string",
+          "const": "Blacksmith"
+        },
+        {
+          "description": "A second hub (keep level 3): trains workers and soldiers, takes goods, shelters recalled\nworkers, and has room for 10.",
+          "type": "string",
+          "const": "TownCenter"
+        },
+        {
+          "description": "A walled stronghold (keep level 4) with a heavy gun on each corner tower: a bolt\nthrower, a frost cannon, a mortar and a great bow, stronger than any turret.",
+          "type": "string",
+          "const": "Fortress"
+        }
+      ]
+    },
+    "Dir": {
+      "description": "A direction on the map: north is towards -z, east towards +x.",
+      "type": "string",
+      "enum": [
+        "N",
+        "E",
+        "S",
+        "W"
+      ]
+    },
+    "LineKind": {
+      "description": "What a [`Action::BuildLine`] builds along its line.",
+      "oneOf": [
+        {
+          "description": "A wall `height` blocks tall (1: a row of single blocks), of `material`.",
+          "type": "string",
+          "const": "Wall"
+        },
+        {
+          "description": "A wall with gaps: pillars, arches, battlements or windows.",
+          "type": "object",
+          "properties": {
+            "Shaped": {
+              "$ref": "#/$defs/Shape"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Shaped"
+          ]
+        },
+        {
+          "description": "A doorway: workers pass, enemies must break it.",
+          "type": "string",
+          "const": "Door"
+        },
+        {
+          "description": "Stairs from the ground at `from` up to the top of whatever is at `to`.",
+          "type": "string",
+          "const": "Stairs"
+        },
+        {
+          "description": "A bridge: deck at the higher bank's level, parapets, piers and arches.",
+          "type": "string",
+          "const": "Bridge"
+        },
+        {
+          "description": "A tunnel, deep under any water in between, with steps down at each end.",
+          "type": "string",
+          "const": "Tunnel"
+        }
+      ]
+    },
+    "Material": {
+      "description": "A block the player can build walls and single blocks from. Sent in commands, so new ones go\nlast.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "StoneBricks",
+            "Cobblestone",
+            "StoneTiles",
+            "DarkBricks",
+            "SandstoneBricks",
+            "MossyBricks",
+            "Planks",
+            "DarkPlanks",
+            "BirchPlanks",
+            "LogWall",
+            "Timber"
+          ]
+        },
+        {
+          "description": "Dressed stone, the strongest wall.",
+          "type": "string",
+          "const": "StoneWall"
+        }
+      ]
+    },
+    "Plan": {
+      "description": "What an action would do, without doing it ([`plan`]).",
+      "type": "object",
+      "properties": {
+        "cells": {
+          "description": "The cells it would build, dig or fill (`[x, y, z]`; for felling trees, each tree's foot).",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          }
+        },
+        "cost": {
+          "description": "What it costs.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/Resource"
+              },
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
+          }
+        },
+        "problem": {
+          "description": "Why it can't be done as it stands (`None`: it can).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Refusal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "cells",
+        "cost"
+      ]
+    },
+    "Rect": {
+      "description": "The tiles from `min` to `max`, both included (corners in any order).",
+      "type": "object",
+      "properties": {
+        "max": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "min": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        }
+      },
+      "required": [
+        "min",
+        "max"
+      ]
+    },
+    "Refusal": {
+      "description": "Why a command did nothing: a code for programs, and a sentence for the player.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/RefusalCode"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "text"
+      ]
+    },
+    "RefusalCode": {
+      "oneOf": [
+        {
+          "description": "Not enough goods (the text says which).",
+          "type": "string",
+          "const": "NotEnough"
+        },
+        {
+          "description": "No room for more: population, charges, offers.",
+          "type": "string",
+          "const": "NoRoom"
+        },
+        {
+          "description": "It can't go there: something in the way, water, uneven ground, too close to a keep,\nout of the map.",
+          "type": "string",
+          "const": "Blocked"
+        },
+        {
+          "description": "Needs a higher keep level (or is no longer built).",
+          "type": "string",
+          "const": "Locked"
+        },
+        {
+          "description": "No such unit, building, order or offer (gone, or never was).",
+          "type": "string",
+          "const": "NotFound"
+        },
+        {
+          "description": "Someone else's.",
+          "type": "string",
+          "const": "NotYours"
+        },
+        {
+          "description": "Already under way, or already done.",
+          "type": "string",
+          "const": "Busy"
+        },
+        {
+          "description": "The order covers nothing that needs doing.",
+          "type": "string",
+          "const": "NothingToDo"
+        },
+        {
+          "description": "The command makes no sense (giving to yourself, nothing at all).",
+          "type": "string",
+          "const": "Invalid"
+        }
+      ]
+    },
+    "Resource": {
+      "description": "Goods.",
+      "type": "string",
+      "enum": [
+        "Stone",
+        "Wood",
+        "Iron",
+        "Gold",
+        "Food",
+        "Bars"
+      ]
+    },
+    "Shape": {
+      "description": "How a line of blocks is shaped: solid, or with gaps that make pillars, arches, battlements or\nwindows. Sent in commands, so new ones go last.",
+      "oneOf": [
+        {
+          "description": "A plain wall, every block filled.",
+          "type": "string",
+          "const": "Solid"
+        },
+        {
+          "description": "Columns every other block along the line.",
+          "type": "string",
+          "const": "Pillars"
+        },
+        {
+          "description": "A run of arches: a pillar every fourth block, a lintel across the top and shoulders that\nround the opening.",
+          "type": "string",
+          "const": "Arches"
+        },
+        {
+          "description": "A wall with gaps along its top edge.",
+          "type": "string",
+          "const": "Battlements"
+        },
+        {
+          "description": "A wall with a window opening every third block.",
+          "type": "string",
+          "const": "Windows"
+        }
+      ]
+    },
+    "TurretKind": {
+      "oneOf": [
+        {
+          "description": "Fast single-target bolts that slow.",
+          "type": "string",
+          "const": "Frost"
+        },
+        {
+          "description": "Slow, heavy shots that splash and poison.",
+          "type": "string",
+          "const": "Blast"
+        },
+        {
+          "description": "Very long range, very slow, heavy single shots.",
+          "type": "string",
+          "const": "Sniper"
+        },
+        {
+          "description": "The basic turret: hand-cranked, so it needs no power, but it fires slowly.",
+          "type": "string",
+          "const": "Bolt"
+        },
+        {
+          "description": "A deck gun on a raft, moored near a dock: guards the water and the shore. Crewed, so it\nneeds no power.",
+          "type": "string",
+          "const": "Naval"
+        }
+      ]
+    },
+    "Unit": {
+      "description": "Someone to train or recruit.",
+      "type": "string",
+      "enum": [
+        "Worker",
+        "Soldier",
+        "Archer"
+      ]
+    },
+    "Upgrade": {
+      "description": "An upgrade track.",
+      "oneOf": [
+        {
+          "description": "Heavier shot: +25% damage a level.",
+          "type": "string",
+          "const": "Damage"
+        },
+        {
+          "description": "Better sights: +10% range a level.",
+          "type": "string",
+          "const": "Range"
+        },
+        {
+          "description": "Oiled gears: fires 12% faster a level.",
+          "type": "string",
+          "const": "FireRate"
+        }
+      ]
+    },
+    "UpgradeTarget": {
+      "description": "What an [`Action::Upgrade`] upgrades.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Keep"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Building": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Building"
+          ]
+        }
+      ]
+    }
+  }
+}

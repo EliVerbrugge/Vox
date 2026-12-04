@@ -70,6 +70,14 @@ impl Plugin for ForgePlugin {
     }
 }
 
+/// Command handler: `count` smiths at the blacksmith with this id (at most [`MAX_SMITHS`]).
+pub fn set_smiths(world: &mut World, building: NetId, count: u8) -> crate::commands::Outcome {
+    let mut q = world.query::<(&NetId, &mut Forge)>();
+    let Some((_, mut f)) = q.iter_mut(world).find(|(n, _)| **n == building) else { return crate::commands::refuse(crate::commands::RefusalCode::Invalid, "Smiths work at a blacksmith") };
+    f.assigned = count.min(MAX_SMITHS);
+    Ok(())
+}
+
 /// Command handler: one more (`delta` > 0) or one fewer smith at the blacksmith with this id.
 pub fn adjust_smiths(world: &mut World, building: NetId, delta: i8) -> crate::commands::Outcome {
     let mut q = world.query::<(&NetId, &mut Forge)>();
