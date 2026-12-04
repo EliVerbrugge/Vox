@@ -35,6 +35,8 @@ struct Member {
     ping: Option<(u32, std::time::Instant)>,
     /// Their round trip (ms, smoothed).
     rtt: Option<f32>,
+    /// They get the tiles as they change (they've had the map).
+    tiles: bool,
 }
 
 pub struct Room {
@@ -93,7 +95,7 @@ impl Room {
             private,
             max_players: max_players.clamp(min_players(mode), MAX_PLAYERS),
             config,
-            members: vec![Member { conn: host.0, name: host_name, present: true, token: String::new(), team: 0, ping: None, rtt: None }],
+            members: vec![Member { conn: host.0, name: host_name, present: true, token: String::new(), team: 0, ping: None, rtt: None, tiles: false }],
             started: false,
             turn: 0,
             pending: Vec::new(),
@@ -172,7 +174,7 @@ impl Room {
         if self.members.len() >= self.max_players as usize {
             return Err("that lobby is full".into());
         }
-        self.members.push(Member { conn, name: clean_name(name, "Player"), present: true, token: String::new(), team: 0, ping: None, rtt: None });
+        self.members.push(Member { conn, name: clean_name(name, "Player"), present: true, token: String::new(), team: 0, ping: None, rtt: None, tiles: false });
         Ok(self.announce())
     }
 
@@ -410,6 +412,8 @@ impl Room {
         let m = &mut self.members[i];
         m.conn = conn;
         m.present = true;
+        // (Feeds belong to the connection: a new one asks again.)
+        m.tiles = false;
         log::info!("{} rejoined {} as player {i}", m.name, self.code);
         if let Some(sim) = &self.sim {
             // A save and a full frame from the match's thread (see `sim_out`).
@@ -434,6 +438,17 @@ impl Room {
                 if let Some(sim) = &self.sim {
                     sim.plan(from, seq, action);
                 }
+                vec![]
+            }
+            ClientMsg::Watch(vs_net_protocol::Feed::Tiles) => {
+                // (They get the tiles' changes once the map has gone to them, see `sim_out`.)
+                if let Some(sim) = &self.sim {
+                    sim.map(self.members[from as usize].conn);
+                }
+                vec![]
+            }
+            ClientMsg::Unwatch(vs_net_protocol::Feed::Tiles) => {
+                self.members[from as usize].tiles = false;
                 vec![]
             }
             ClientMsg::Pong(seq) => {
@@ -503,6 +518,15 @@ impl Room {
                     Out::one(conn, ServerMsg::Resync { player: i as PlayerId, names, snapshot: save }),
                     Out::one(conn, ServerMsg::Frame(full)),
                 ]
+            }
+            crate::sim::SimOut::Map { conn, map } => {
+                let Some(m) = self.members.iter_mut().find(|m| m.conn == conn && m.present) else { return Vec::new() };
+                m.tiles = true;
+                vec![Out::one(conn, ServerMsg::Map(map))]
+            }
+            crate::sim::SimOut::Tiles(changes) => {
+                let to: Vec<ConnId> = self.members.iter().filter(|m| m.present && m.tiles).map(|m| m.conn).collect();
+                if to.is_empty() { Vec::new() } else { vec![Out { to, msg: ServerMsg::Tiles(changes) }] }
             }
         }
     }
@@ -763,6 +787,25 @@ mod tests {
         let seats = seats(&room.start(1, &mut tokens()).unwrap());
         assert_eq!(seats[0].2.map, vs_sim::maps::MapWire::Painted(digits));
         assert_eq!(seats[0].2.start, start);
+    }
+
+    #[test]
+    fn only_those_who_have_had_the_map_get_the_tiles_as_they_change() {
+        use vs_net_protocol::Feed;
+        use vs_sim::tiles::TileChanges;
+        let mut room = room(2, MatchMode::Coop { waves: 5 });
+        room.join(2, "Bea").unwrap();
+        room.start(1, &mut tokens()).unwrap();
+        let changes = || crate::sim::SimOut::Tiles(TileChanges { tick: 4, tiles: Vec::new() });
+        let to = |out: Vec<Out>| out.into_iter().flat_map(|o| o.to).collect::<Vec<_>>();
+        assert!(room.sim_out(changes()).is_empty(), "nobody is watching");
+        room.message(2, ClientMsg::Watch(Feed::Tiles));
+        let map = vs_sim::tiles::Map { tick: 3, origin: [0, 0], width: 0, depth: 0, region: 32, regions: Vec::new() };
+        let out = room.sim_out(crate::sim::SimOut::Map { conn: 2, map });
+        assert!(matches!(out.as_slice(), [Out { to, msg: ServerMsg::Map(_) }] if to == &[2]), "{out:?}");
+        assert_eq!(to(room.sim_out(changes())), vec![2], "Bea has the map: she gets the changes");
+        room.message(2, ClientMsg::Unwatch(Feed::Tiles));
+        assert!(room.sim_out(changes()).is_empty(), "and stops when she asks");
     }
 
     #[test]

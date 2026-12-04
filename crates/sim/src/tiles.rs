@@ -1,0 +1,410 @@
+//! The world as tiles: one record per column of the map (`docs/protocol-plan.md` §4), what the
+//! protocol sends a client that doesn't want voxels (a 2D client, a bot) and what tile
+//! navigation will run on (step 5).
+//!
+//! A [`Tile`] says where a unit stands in the column (its height), what it stands on, how deep
+//! the water is, whether a tree grows there and what's in the way (a door, a ladder, crops),
+//! plus at most one [`Passage`] beneath: the floor of a tunnel under a river, the water under a
+//! bridge, a doorway under a wall top, a hollow under an overhang.
+//!
+//! The [`TileMap`] is derived from the voxels and costs nothing until it's first read: then it
+//! is built for the whole map, and from there on it follows the world's edits (the columns
+//! changed since the last read are worked out again on each read). No gameplay reads it, so it
+//! doesn't touch determinism, and it isn't saved (it's rebuilt from the world).
+
+use bevy_ecs::prelude::*;
+use vs_core::glam::{IVec2, IVec3};
+use vs_core::{App, Plugin};
+use vs_voxel::{BlockId, BlockRegistry, VoxelWorld};
+
+use crate::actions::Dir;
+use crate::materials::Material;
+use crate::world::{Blocks, WorldBounds};
+
+/// The map is sent in square regions of this many tiles a side ([`Map::regions`]).
+pub const REGION: i32 = 32;
+
+/// Free cells a unit needs to stand (as the walking graph).
+const STAND_HEADROOM: u32 = 2;
+
+/// A column of the map, as a client sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Tile {
+    /// The level a unit stands at, in blocks (the solid ground's top is just below it): the
+    /// highest place in the column with room to stand. A wall's tile is the top of the wall.
+    pub height: i16,
+    /// What that ground is.
+    pub ground: Ground,
+    /// Water over the ground, in blocks (0: dry).
+    pub water: u8,
+    /// A tree grows here (its trunk stands on the ground; felling it clears the tile).
+    pub tree: bool,
+    pub feature: Feature,
+    /// A second place to stand beneath the top one (see [`Passage`]).
+    pub under: Option<Passage>,
+}
+
+/// A place to stand beneath a tile's top: a tunnel's floor, the water under a bridge, a
+/// doorway under a wall, a hollow under an overhang.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Passage {
+    /// The level a unit stands at, in blocks.
+    pub height: i16,
+    /// Free blocks above it, up to the ceiling (2 or more).
+    pub headroom: u8,
+    pub ground: Ground,
+    /// Water over its floor, in blocks.
+    pub water: u8,
+    pub feature: Feature,
+}
+
+/// What a tile's ground is made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Ground {
+    Grass,
+    Dirt,
+    Sand,
+    Gravel,
+    Clay,
+    Snow,
+    /// Any natural rock (stone, slate, granite, sandstone, …).
+    Stone,
+    Ore(Ore),
+    /// A wall, a floor or a step the players built, of this material.
+    Built(Material),
+    /// The keep.
+    Keep,
+    /// Part of a building (a roof, a turret's base, a lamp, …).
+    Structure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Ore {
+    Iron,
+    Gold,
+}
+
+/// Something in the place a unit stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Feature {
+    None,
+    /// A door: friendly units walk through it, enemies have to break it.
+    Door,
+    /// The foot of a ladder up the face of the block lying this way.
+    Ladder(Dir),
+    /// A crop bed.
+    Crops,
+}
+
+/// The whole map (or the part a client may see), sent once when a client starts watching the
+/// tiles: square regions of [`REGION`] tiles a side, each a palette of the different tiles in it
+/// and runs over the palette.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Map {
+    /// The simulation tick it shows; [`TileChanges`] after it apply on top.
+    pub tick: u64,
+    /// The map's north-west tile (smallest x and z).
+    pub origin: [i32; 2],
+    /// Tiles east-west (x) and north-south (z).
+    pub width: u32,
+    pub depth: u32,
+    /// Tiles a side of a region.
+    pub region: u32,
+    pub regions: Vec<Region>,
+}
+
+/// One region of the [`Map`]: its tiles row by row from its north-west corner (x first, then
+/// z), as runs of `[palette index, count]`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Region {
+    /// Its north-west tile.
+    pub at: [i32; 2],
+    /// Tiles east-west and north-south (`region` both ways, less at the map's edge).
+    pub size: [u32; 2],
+    pub palette: Vec<Tile>,
+    pub runs: Vec<[u32; 2]>,
+}
+
+impl Region {
+    /// Its tiles, row by row (x first).
+    pub fn tiles(&self) -> impl Iterator<Item = Tile> + '_ {
+        self.runs.iter().flat_map(|&[i, n]| std::iter::repeat_n(self.palette[i as usize], n as usize))
+    }
+}
+
+/// Tiles that changed, sent each turn something did to a client watching the tiles.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TileChanges {
+    /// The simulation tick they show.
+    pub tick: u64,
+    pub tiles: Vec<TileChange>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TileChange {
+    /// The tile, `[x, z]`.
+    pub at: [i32; 2],
+    pub tile: Tile,
+}
+
+/// Every tile of the map, once something has asked for them ([`map`], [`take_changes`]).
+#[derive(Resource, Default)]
+pub struct TileMap {
+    grid: Option<Grid>,
+}
+
+struct Grid {
+    origin: IVec2,
+    width: i32,
+    depth: i32,
+    tiles: Vec<Tile>,
+    /// Tiles that changed since the last [`take_changes`] (x, z).
+    changed: std::collections::BTreeSet<(i32, i32)>,
+}
+
+impl Grid {
+    fn index(&self, x: i32, z: i32) -> Option<usize> {
+        let (lx, lz) = (x - self.origin.x, z - self.origin.y);
+        ((0..self.width).contains(&lx) && (0..self.depth).contains(&lz)).then(|| (lz * self.width + lx) as usize)
+    }
+}
+
+impl TileMap {
+    /// The tile at `[x, z]`, if the map has been built and the tile is on it.
+    pub fn get(&self, at: [i32; 2]) -> Option<Tile> {
+        let g = self.grid.as_ref()?;
+        g.index(at[0], at[1]).map(|i| g.tiles[i])
+    }
+}
+
+/// Installs the (empty) [`TileMap`]; it's built when first read.
+pub struct TilesPlugin;
+
+impl Plugin for TilesPlugin {
+    fn build(&self, app: &mut App) {
+        app.world.init_resource::<TileMap>();
+    }
+}
+
+/// What each kind of block means to a tile.
+#[derive(Clone, Copy)]
+struct Kind {
+    /// Something to stand on, that a unit can't stand in. Doors and tree trunks aren't (a
+    /// door's tile is its floor; a trunk is the tile's tree), nor are foliage, ladders, crop
+    /// beds or water.
+    solid: bool,
+    liquid: bool,
+    log: bool,
+    ground: Ground,
+    feature: Feature,
+    ladder: bool,
+}
+
+struct Reader<'a> {
+    world: &'a VoxelWorld,
+    reg: &'a BlockRegistry,
+    blocks: &'a Blocks,
+    kinds: Vec<Kind>,
+    min_y: i32,
+    max_y: i32,
+    column: Vec<BlockId>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(world: &'a VoxelWorld, reg: &'a BlockRegistry, blocks: &'a Blocks, bounds: &WorldBounds) -> Self {
+        let kinds = (0..reg.len()).map(|i| kind(BlockId(i as u16), reg, blocks)).collect();
+        Self { world, reg, blocks, kinds, min_y: bounds.min_block().y, max_y: bounds.max_block().y, column: Vec::new() }
+    }
+
+    fn kind(&self, b: BlockId) -> Kind {
+        self.kinds[b.0 as usize]
+    }
+
+    /// The tile of column (x, z).
+    fn tile(&mut self, x: i32, z: i32) -> Tile {
+        let mut column = std::mem::take(&mut self.column);
+        self.world.column(x, z, self.min_y, self.max_y, &mut column);
+        let solid = |i: usize| column.get(i).is_some_and(|&b| self.kind(b).solid);
+        // The two highest places to stand, from the top down: a free cell on solid ground with
+        // room above it (open sky above the column counts as room).
+        let mut found: [Option<(usize, u32)>; 2] = [None; 2];
+        let mut free = u32::MAX / 2;
+        for i in (1..column.len()).rev() {
+            if solid(i) {
+                free = 0;
+                continue;
+            }
+            free += 1;
+            if solid(i - 1) && free >= STAND_HEADROOM {
+                if found[0].is_none() {
+                    found[0] = Some((i, free));
+                } else {
+                    found[1] = Some((i, free));
+                    break;
+                }
+            }
+        }
+        let tile = match found[0] {
+            Some((i, _)) => {
+                let (ground, water, feature) = self.level(&column, x, z, i);
+                let under = found[1].map(|(j, headroom)| {
+                    let (ground, water, feature) = self.level(&column, x, z, j);
+                    Passage { height: (self.min_y + j as i32) as i16, headroom: headroom.min(255) as u8, ground, water, feature }
+                });
+                Tile { height: (self.min_y + i as i32) as i16, ground, water, tree: self.kind(column[i]).log, feature, under }
+            }
+            // (Solid to the sky, or nothing at all: off the generated world.)
+            None => Tile { height: self.min_y as i16, ground: Ground::Stone, water: 0, tree: false, feature: Feature::None, under: None },
+        };
+        self.column = column;
+        tile
+    }
+
+    /// The ground, water depth and feature of the place to stand at cell `i` of the column.
+    fn level(&self, column: &[BlockId], x: i32, z: i32, i: usize) -> (Ground, u8, Feature) {
+        let ground = self.kind(column[i - 1]).ground;
+        let water = column[i..].iter().take_while(|&&b| self.kind(b).liquid).count().min(255) as u8;
+        let here = self.kind(column[i]);
+        let feature = if here.ladder {
+            let p = IVec3::new(x, self.min_y + i as i32, z);
+            crate::navigation::ladders::facing(self.world, self.reg, self.blocks, p).and_then(Dir::of).map_or(Feature::None, Feature::Ladder)
+        } else {
+            here.feature
+        };
+        (ground, water, feature)
+    }
+}
+
+fn kind(b: BlockId, reg: &BlockRegistry, blocks: &Blocks) -> Kind {
+    let log = blocks.is_log(b);
+    let ground = match b {
+        b if b == blocks.grass => Ground::Grass,
+        b if b == blocks.dirt => Ground::Dirt,
+        b if b == blocks.sand => Ground::Sand,
+        b if b == blocks.gravel => Ground::Gravel,
+        b if b == blocks.clay => Ground::Clay,
+        b if b == blocks.snow => Ground::Snow,
+        b if b == blocks.iron_ore => Ground::Ore(Ore::Iron),
+        b if b == blocks.gold_ore => Ground::Ore(Ore::Gold),
+        b if b == blocks.keep || b == blocks.copper => Ground::Keep,
+        b => match Material::ALL.into_iter().find(|m| m.block(blocks) == b) {
+            Some(m) => Ground::Built(m),
+            None if blocks.is_player_built(b) => Ground::Structure,
+            None => Ground::Stone,
+        },
+    };
+    let feature = match b {
+        b if b == blocks.door => Feature::Door,
+        b if b == blocks.crop_bed => Feature::Crops,
+        _ => Feature::None,
+    };
+    Kind { solid: reg.is_solid(b) && b != blocks.door && !log, liquid: reg.is_liquid(b), log, ground, feature, ladder: blocks.is_ladder(b) }
+}
+
+/// Build the tile map if nobody has asked for it yet, else bring the columns edited since the
+/// last read up to date (marking the tiles that changed).
+fn refresh(world: &mut World) {
+    world.resource_scope(|world, mut map: Mut<TileMap>| {
+        world.resource_scope(|world, mut vw: Mut<VoxelWorld>| {
+            let (reg, blocks, bounds) = (world.resource::<BlockRegistry>(), world.resource::<Blocks>(), world.resource::<WorldBounds>());
+            match &mut map.grid {
+                None => {
+                    let _profile = vs_core::profile::scope("tile map: build");
+                    vw.track_columns();
+                    let (lo, hi) = (bounds.min_block(), bounds.max_block());
+                    let (width, depth) = (hi.x - lo.x + 1, hi.z - lo.z + 1);
+                    let mut read = Reader::new(&vw, reg, blocks, bounds);
+                    let mut tiles = Vec::with_capacity((width * depth) as usize);
+                    for z in lo.z..=hi.z {
+                        for x in lo.x..=hi.x {
+                            tiles.push(read.tile(x, z));
+                        }
+                    }
+                    map.grid = Some(Grid { origin: IVec2::new(lo.x, lo.z), width, depth, tiles, changed: Default::default() });
+                }
+                Some(grid) => {
+                    let columns = vw.take_edited_columns();
+                    if columns.is_empty() {
+                        return;
+                    }
+                    let _profile = vs_core::profile::scope("tile map: edits");
+                    let mut read = Reader::new(&vw, reg, blocks, bounds);
+                    for (x, z) in columns {
+                        let Some(i) = grid.index(x, z) else { continue };
+                        let tile = read.tile(x, z);
+                        if grid.tiles[i] != tile {
+                            grid.tiles[i] = tile;
+                            grid.changed.insert((x, z));
+                        }
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// The whole map as it is now, in regions (building the tile map if it isn't yet). The next
+/// [`take_changes`] may repeat tiles already in it (others may be watching too); tiles are
+/// absolute, so applying one again does no harm.
+pub fn map(world: &mut World) -> Map {
+    refresh(world);
+    let tick = world.resource::<vs_core::Time>().tick;
+    let tm = world.resource::<TileMap>();
+    let g = tm.grid.as_ref().expect("refresh builds the map");
+    let mut regions = Vec::new();
+    for rz in (0..g.depth).step_by(REGION as usize) {
+        for rx in (0..g.width).step_by(REGION as usize) {
+            let (w, d) = (REGION.min(g.width - rx), REGION.min(g.depth - rz));
+            let mut palette: Vec<Tile> = Vec::new();
+            let mut runs: Vec<[u32; 2]> = Vec::new();
+            for z in rz..rz + d {
+                for x in rx..rx + w {
+                    let t = g.tiles[(z * g.width + x) as usize];
+                    let i = match palette.iter().position(|p| *p == t) {
+                        Some(i) => i,
+                        None => {
+                            palette.push(t);
+                            palette.len() - 1
+                        }
+                    } as u32;
+                    match runs.last_mut() {
+                        Some(r) if r[0] == i => r[1] += 1,
+                        _ => runs.push([i, 1]),
+                    }
+                }
+            }
+            regions.push(Region { at: [g.origin.x + rx, g.origin.y + rz], size: [w as u32, d as u32], palette, runs });
+        }
+    }
+    Map { tick, origin: [g.origin.x, g.origin.y], width: g.width as u32, depth: g.depth as u32, region: REGION as u32, regions }
+}
+
+/// The tiles that changed since the last call (or since [`map`]), in x, then z order. Nothing
+/// until the map has been asked for: before that, nobody is watching.
+pub fn take_changes(world: &mut World) -> TileChanges {
+    let tick = world.resource::<vs_core::Time>().tick;
+    if world.resource::<TileMap>().grid.is_none() {
+        return TileChanges { tick, tiles: Vec::new() };
+    }
+    refresh(world);
+    let mut tm = world.resource_mut::<TileMap>();
+    let g = tm.grid.as_mut().expect("built");
+    let changed = std::mem::take(&mut g.changed);
+    let tiles = changed.into_iter().filter_map(|(x, z)| g.index(x, z).map(|i| TileChange { at: [x, z], tile: g.tiles[i] })).collect();
+    TileChanges { tick, tiles }
+}
+
+/// The tile at `[x, z]` as it is now (building the tile map if it isn't yet).
+pub fn tile_at(world: &mut World, at: [i32; 2]) -> Option<Tile> {
+    refresh(world);
+    world.resource::<TileMap>().get(at)
+}

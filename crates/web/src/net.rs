@@ -181,6 +181,8 @@ impl NetSession {
             ServerMsg::Answers(list) => events.push(NetEvent::Answers(list)),
             // (This client plans its orders itself, on its own copy of the world.)
             ServerMsg::Planned { .. } => {}
+            // (Our client draws the voxels, so it doesn't watch the tiles.)
+            ServerMsg::Map(_) | ServerMsg::Tiles(_) => {}
             ServerMsg::BackToLobby => {
                 self.started = false;
                 *self.rejoin.borrow_mut() = None;

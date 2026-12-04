@@ -22,6 +22,8 @@ pub struct VoxelWorld {
     tracking: bool,
     /// Every change in order, for a mirror of this world elsewhere (see `start_replica_log`).
     replica_log: Option<Vec<(IVec3, BlockId)>>,
+    /// Columns (x, z) changed since the last take, once asked for (see `track_columns`).
+    column_log: Option<std::collections::BTreeSet<(i32, i32)>>,
 }
 
 impl VoxelWorld {
@@ -49,6 +51,9 @@ impl VoxelWorld {
         if let Some(log) = &mut self.replica_log {
             log.push((p, id));
         }
+        if let Some(log) = &mut self.column_log {
+            log.insert((p.x, p.z));
+        }
         self.dirty_chunks.insert(cp);
         for axis in 0..3 {
             if local[axis] == 0 {
@@ -73,6 +78,18 @@ impl VoxelWorld {
     /// Block changes since the last call, in the order they happened.
     pub fn take_replica_log(&mut self) -> Vec<(IVec3, BlockId)> {
         self.replica_log.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// From now on, remember which columns (x, z) change, for a view of the world kept up to
+    /// date whenever it's read, independent of [`VoxelWorld::take_edits`] and its consumers.
+    /// Drain it with [`VoxelWorld::take_edited_columns`].
+    pub fn track_columns(&mut self) {
+        self.column_log.get_or_insert_with(Default::default);
+    }
+
+    /// Columns changed since the last call (in x, then z order); empty unless tracked.
+    pub fn take_edited_columns(&mut self) -> Vec<(i32, i32)> {
+        self.column_log.as_mut().map(|log| std::mem::take(log).into_iter().collect()).unwrap_or_default()
     }
 
     /// Insert a whole chunk (e.g. from generation or loading).

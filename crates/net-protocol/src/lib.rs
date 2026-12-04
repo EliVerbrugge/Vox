@@ -11,6 +11,10 @@
 //! they were given at the start, and gets the game as it is now ([`ServerMsg::Resync`]: a save,
 //! then a frame listing everything).
 //!
+//! The world as tiles (`vs_sim::tiles`) is a feed a client asks for ([`ClientMsg::Watch`]): the
+//! whole map once ([`ServerMsg::Map`]), then the tiles that changed after each turn that changed
+//! any ([`ServerMsg::Tiles`]).
+//!
 //! Messages are JSON text (easy to read in browser dev tools); frames are binary.
 
 use serde::{Deserialize, Serialize};
@@ -20,7 +24,7 @@ use vs_sim::commands::Answer;
 use vs_sim::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 17;
+pub const PROTOCOL: u32 = 18;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -85,12 +89,24 @@ pub enum ClientMsg {
     Actions(Vec<(u32, Action)>),
     /// What would this action do now? Answered with [`ServerMsg::Planned`] under `seq`.
     Plan { seq: u32, action: Action },
+    /// In a match: start getting this feed (answered with what it starts from, see [`Feed`]).
+    Watch(Feed),
+    /// Stop getting this feed.
+    Unwatch(Feed),
     /// The answer to [`ServerMsg::Ping`].
     Pong(u32),
     /// Back into a running match after dropping out, with the token from its [`ServerMsg::Start`].
     Rejoin { code: String, token: String },
     /// Say something to everyone in the lobby or match.
     Chat(String),
+}
+
+/// What a client can ask to get as the match goes on, beyond the frames everyone gets. Feeds
+/// belong to the connection: after rejoining, ask again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Feed {
+    /// The world as tiles: a [`ServerMsg::Map`], then [`ServerMsg::Tiles`] as they change.
+    Tiles,
 }
 
 /// One open lobby in the list.
@@ -235,6 +251,11 @@ pub enum ServerMsg {
     Answers(Vec<Answer>),
     /// The answer to [`ClientMsg::Plan`] number `seq`.
     Planned { seq: u32, plan: Plan },
+    /// The whole map as tiles (watching [`Feed::Tiles`]); the [`ServerMsg::Tiles`] after it apply
+    /// on top.
+    Map(vs_sim::tiles::Map),
+    /// Tiles that changed in the last turn (watching [`Feed::Tiles`]).
+    Tiles(vs_sim::tiles::TileChanges),
     /// Answer with [`ClientMsg::Pong`] (the server measures each player's round trip).
     /// `rtt_ms`: this player's round trip.
     Ping { seq: u32, rtt_ms: u32 },

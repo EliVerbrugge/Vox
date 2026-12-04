@@ -35,6 +35,10 @@ pub enum SimOut {
     /// The answer to a player's plan request: (player, seq, plan).
     Planned(u8, u32, vs_sim::actions::Plan),
     Joined { conn: crate::room::ConnId, save: String, full: Vec<u8> },
+    /// The whole map as tiles, for a connection that started watching them.
+    Map { conn: crate::room::ConnId, map: vs_sim::tiles::Map },
+    /// The tiles a turn changed, for everyone watching them.
+    Tiles(vs_sim::tiles::TileChanges),
 }
 
 /// Where a match's thread delivers its output: (lobby code, output).
@@ -44,6 +48,7 @@ enum SimIn {
     Turn(Vec<Order>),
     Join(crate::room::ConnId),
     Plan(u8, u32, vs_sim::actions::Action),
+    Map(crate::room::ConnId),
 }
 
 /// Turns between a match's load reports in the log (a minute's worth).
@@ -168,10 +173,20 @@ impl SimHandle {
                         if !answers.is_empty() {
                             sink(&code, SimOut::Answers(answers));
                         }
+                        let tiles = sim.tile_changes();
+                        if !tiles.tiles.is_empty() {
+                            sink(&code, SimOut::Tiles(tiles));
+                        }
                     }
                     SimIn::Plan(player, seq, action) => {
                         let plan = sim.plan(player, &action);
                         sink(&code, SimOut::Planned(player, seq, plan));
+                    }
+                    SimIn::Map(conn) => {
+                        let t = std::time::Instant::now();
+                        let map = sim.map();
+                        log::info!("match {code}: tile map for a watcher in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+                        sink(&code, SimOut::Map { conn, map });
                     }
                     SimIn::Join(conn) => {
                         let (save, full) = sim.join();
@@ -194,6 +209,11 @@ impl SimHandle {
     /// What would this action of `player`'s do now (answered with [`SimOut::Planned`]).
     pub fn plan(&self, player: u8, seq: u32, action: vs_sim::actions::Action) {
         let _ = self.tx.send(SimIn::Plan(player, seq, action));
+    }
+
+    /// This connection starts watching the tiles: the whole map (answered with [`SimOut::Map`]).
+    pub fn map(&self, conn: crate::room::ConnId) {
+        let _ = self.tx.send(SimIn::Map(conn));
     }
 
     /// Someone is joining on this connection: the save and full frame they need.
@@ -261,6 +281,16 @@ impl MatchSim {
     /// The answers to the commands run since the last call, by player.
     pub fn answers(&mut self) -> Vec<(u8, Answer)> {
         self.app.world.resource_mut::<CommandAnswers>().take().into_iter().map(|(p, a)| (p.0, a)).collect()
+    }
+
+    /// The whole map as tiles (built the first time someone asks; kept up to date from then on).
+    pub fn map(&mut self) -> vs_sim::tiles::Map {
+        vs_sim::tiles::map(&mut self.app.world)
+    }
+
+    /// The tiles changed since the last call (none until someone has asked for the map).
+    pub fn tile_changes(&mut self) -> vs_sim::tiles::TileChanges {
+        vs_sim::tiles::take_changes(&mut self.app.world)
     }
 
     /// For someone joining now: a save of the game and a frame listing everything, then the

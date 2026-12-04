@@ -309,8 +309,17 @@ Each step is shippable on its own.
    `docs/protocol/actions.schema.json` (generated, checked by a test), with a guide in
    `docs/protocol/README.md`. Protocol 17. (In `vs-sim` rather than a crate of its own: the actions
    name the game's own kinds, so a separate crate would depend on the simulation anyway.)
-3. **Tile view.** Add a `TileMap` resource in `vs-sim`, derived from the voxels and kept up to date
-   on edits, sent as `Map`/`Tiles`.
+3. **Tile view (done).** `vs_sim::tiles`: a `TileMap` resource derived from the voxels, built
+   the first time someone reads it and kept up to date from then on (the voxel world logs the
+   columns edited, so it doesn't matter which systems edit when). A client asks for it with
+   `ClientMsg::Watch(Feed::Tiles)`: `ServerMsg::Map` (regions of 32×32, a palette and runs
+   each; about 4 MB of JSON for the default map), then `ServerMsg::Tiles` after each turn that
+   changed some. In the JSON Schema. Protocol 18. As built: no `owner` on tiles (blocks don't
+   record who built them; buildings will carry their owner in step 4), and no
+   `wall`/`stairs`/`bridge`/`building` features (a client sees those from `ground: Built`, the
+   heights and `under`); features are `door`, `ladder(dir)` and `crops`. Tree trunks aren't
+   ground: a tree's tile is the ground it grows from (the walking graph still stands on trunk
+   tops; tiles and graph agree everywhere else, checked by a test).
 4. **Typed state.** A `view` module turns ECS state into §4's records (entities, player state,
    order summaries, events) and replaces `replica::Frame` on the wire. Our 3D client subscribes to
    `Blocks` and keeps its mirror for now, fed from `view`.

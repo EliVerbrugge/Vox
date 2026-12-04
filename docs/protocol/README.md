@@ -1,13 +1,14 @@
-# Voxel Siege protocol: actions
+# Voxel Siege protocol: actions and tiles
 
 A client connects to the server's WebSocket (`/ws`), says hello, joins a lobby, and once the
 match starts gives **actions**. The server runs every match; a client only shows it.
 
-- `actions.schema.json` is the JSON Schema of the actions, their answers and plans,
-  generated from the game's types (`crates/sim/src/actions.rs`) and checked by a test, so it's
-  always current. Descriptions come from the code's own comments.
-- Messages are JSON text. The state stream (what the client draws) is still the game's own
-  binary frame for now; a documented one follows (`../protocol-plan.md`, step 4).
+- `actions.schema.json` is the JSON Schema of the actions, their answers and plans, and the
+  map as tiles, generated from the game's types (`crates/sim/src/actions.rs`, `tiles.rs`) and
+  checked by a test, so it's always current. Descriptions come from the code's own comments.
+- Messages are JSON text. The world can be had as tiles (below); the rest of the state stream
+  (units, buildings) is still the game's own binary frame for now; a documented one follows
+  (`../protocol-plan.md`, step 4).
 - The protocol number is `vs_net_protocol::PROTOCOL`; a client with another one is refused.
 
 ## Coordinates
@@ -55,3 +56,40 @@ After the turn they ran in, the client hears what came of its own actions:
 `cells` are the cells it would build, dig or fill (`[x, y, z]`; for felling trees, each tree's
 foot). `problem` is the refusal the action would get now (`null`: it would be done). Actions that
 place or change nothing plan only their cost.
+
+## The world as tiles
+
+Every column of the map is a **tile**. Ask for them once the match has started:
+
+```json
+{"Watch": "Tiles"}
+```
+
+The server answers with the whole map, then sends the tiles that changed after each turn that
+changed any (`{"Unwatch": "Tiles"}` stops them; after rejoining, ask again):
+
+```json
+{"Map": {"tick": 120, "origin": [-576, -576], "width": 1152, "depth": 1152, "region": 32,
+         "regions": [{"at": [-576, -576], "size": [32, 32],
+                      "palette": [{"height": 27, "ground": "Grass", "water": 0, "tree": false, "feature": "None", "under": null}, …],
+                      "runs": [[0, 14], [1, 3], …]}, …]}}
+```
+
+```json
+{"Tiles": {"tick": 124, "tiles": [{"at": [40, -8], "tile": {"height": 26, "ground": "Dirt", …}}]}}
+```
+
+- The map comes in regions of 32×32 tiles. Each lists the different tiles in it (`palette`)
+  and its tiles row by row from its north-west corner (x first, then z) as runs of
+  `[palette index, count]`. The default map (1152 tiles across) is about 4 MB.
+- `height` is where a unit stands: the highest place in the column with room for one. A
+  wall's tile is the top of the wall.
+- `ground`: `Grass`, `Dirt`, `Sand`, `Gravel`, `Clay`, `Snow`, `Stone` (any rock),
+  `{"Ore": "Iron"|"Gold"}`, `{"Built": material}` (walls, floors, steps), `Keep`, `Structure`
+  (other parts of buildings).
+- `water`: blocks of water over the ground. `tree`: a tree grows there.
+- `feature`: `None`, `Door`, `{"Ladder": dir}` (the foot of a ladder up the face of the block
+  that way), `Crops`.
+- `under`: a second place to stand beneath the top (`height`, `headroom`, `ground`, `water`,
+  `feature`): the floor under a bridge or a deck, a doorway under a wall, a tunnel, a hollow
+  under an overhang.

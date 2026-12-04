@@ -284,6 +284,65 @@ async fn plans_come_back_without_anything_being_done() {
     assert_eq!(off_map.code, RefusalCode::Blocked, "{off_map:?}");
 }
 
+/// A client that knows nothing of voxels: it watches the tiles, finds its keep and the ground
+/// beside it on the map, digs there, and sees the tiles go down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_sees_the_world_as_tiles_and_its_digging_in_them() {
+    use vs_game::tiles::{Ground, Map, Tile};
+    let url = start_server(10, creative()).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;
+    let mut tiles: std::collections::BTreeMap<[i32; 2], Tile> = Default::default();
+    let mut map: Option<Map> = None;
+    let mut pit: Vec<([i32; 2], i16)> = Vec::new();
+    let mut started = false;
+    tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            let Some(Ok(msg)) = ws.next().await else { panic!("connection closed") };
+            let Message::Text(t) = msg else { continue };
+            match decode::<ServerMsg>(&t).unwrap() {
+                ServerMsg::Lobby(_) if !started => {
+                    started = true;
+                    say(&mut ws, &ClientMsg::StartGame).await;
+                }
+                ServerMsg::Start { .. } => say(&mut ws, &ClientMsg::Watch(vs_net_protocol::Feed::Tiles)).await,
+                ServerMsg::Map(m) => {
+                    for r in &m.regions {
+                        for (i, t) in r.tiles().enumerate() {
+                            tiles.insert([r.at[0] + i as i32 % r.size[0] as i32, r.at[1] + i as i32 / r.size[0] as i32], t);
+                        }
+                    }
+                    // The keep's east edge, then a 3×3 pit eight tiles past it.
+                    let east = tiles.iter().filter(|(_, t)| t.ground == Ground::Keep).map(|(at, _)| *at).max_by_key(|at| (at[0], -at[1])).expect("a keep on the map");
+                    let c = [east[0] + 8, east[1]];
+                    pit = (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| [c[0] + dx, c[1] + dz])).map(|at| (at, tiles[&at].height)).collect();
+                    let floor = pit.iter().map(|(_, h)| *h).min().unwrap() - 1;
+                    let area = vs_game::actions::Rect { min: [c[0] - 1, c[1] - 1], max: [c[0] + 1, c[1] + 1] };
+                    say(&mut ws, &ClientMsg::Actions(vec![(1, Action::Dig { area, floor: floor as i32 })])).await;
+                    map = Some(m);
+                }
+                ServerMsg::Tiles(changes) => {
+                    for c in changes.tiles {
+                        tiles.insert(c.at, c.tile);
+                    }
+                    if !pit.is_empty() && pit.iter().all(|(at, h)| tiles[at].height < *h) {
+                        break;
+                    }
+                }
+                ServerMsg::Answers(a) => assert!(matches!(a.as_slice(), [Answer::Done { seq: 1 }]), "{a:?}"),
+                ServerMsg::Ping { seq, .. } => say(&mut ws, &ClientMsg::Pong(seq)).await,
+                ServerMsg::Refused(why) | ServerMsg::Notice(why) => panic!("{why}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the pit shows in the tiles");
+    let map = map.unwrap();
+    assert_eq!(tiles.len(), (map.width * map.depth) as usize, "every tile came in the map");
+}
+
 /// Two lobbies on one server, each its own match with its own orders. Once the first is running
 /// it's off the list, so the second pair's guest finds only their host.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

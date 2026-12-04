@@ -9,7 +9,8 @@
 //! - [`physics`]: units walking, swimming, climbing and colliding with the world;
 //! - [`players`]: player ids, ownership, per-player state, names, presence, population;
 //! - [`navigation`]: the walking graph, path searches (batched, in parallel), flow fields, ladders;
-//! - [`world_edits`]: digging, felling trees, building, taking buildings down, refunds.
+//! - [`world_edits`]: digging, felling trees, building, taking buildings down, refunds;
+//! - [`tiles`]: the world as one tile per column, for the protocol (built when first read).
 
 pub mod actions;
 pub mod bench;
@@ -37,6 +38,7 @@ pub mod routes;
 pub mod save;
 pub mod stats;
 pub mod storage;
+pub mod tiles;
 pub mod trade;
 pub mod transport;
 pub mod turrets;
@@ -116,7 +118,8 @@ pub fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut World), p
         .add_plugin(military::MilitaryPlugin)
         .add_plugin(stats::StatsPlugin)
         .add_plugin(commands::CommandsPlugin)
-        .add_plugin(effects::EffectsPlugin);
+        .add_plugin(effects::EffectsPlugin)
+        .add_plugin(tiles::TilesPlugin);
     presentation(&mut app);
     // Everything generated so far is reproducible from the config; track edits from here on.
     app.world.resource_mut::<vs_voxel::VoxelWorld>().start_tracking();

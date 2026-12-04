@@ -168,7 +168,7 @@ impl Lobbies {
                     Err(why) => vec![Out::one(conn, ServerMsg::RejoinFailed(why))],
                 }
             }
-            msg @ (ClientMsg::Actions(_) | ClientMsg::Plan { .. } | ClientMsg::Pong(_)) => match self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) {
+            msg @ (ClientMsg::Actions(_) | ClientMsg::Plan { .. } | ClientMsg::Watch(_) | ClientMsg::Unwatch(_) | ClientMsg::Pong(_)) => match self.in_room.get(&conn).and_then(|c| self.rooms.get_mut(c)) {
                 Some(room) => room.message(conn, msg),
                 None => vec![],
             },

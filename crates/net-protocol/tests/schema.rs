@@ -15,6 +15,10 @@ struct Protocol {
     answer: Answer,
     /// The answer to a plan request (`ServerMsg::Planned`).
     plan: Plan,
+    /// The whole map as tiles (`ServerMsg::Map`, after `ClientMsg::Watch("Tiles")`).
+    map: vs_sim::tiles::Map,
+    /// Tiles that changed in a turn (`ServerMsg::Tiles`).
+    tiles: vs_sim::tiles::TileChanges,
 }
 
 #[test]

@@ -105,6 +105,15 @@ impl BlockRegistry {
         &self.defs[id.0 as usize]
     }
 
+    /// Number of block kinds (air included): ids run `0..len`.
+    pub fn len(&self) -> usize {
+        self.defs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.defs.is_empty()
+    }
+
     pub fn by_name(&self, name: &str) -> Option<BlockId> {
         self.defs.iter().position(|d| d.name == name).map(|i| BlockId(i as u16))
     }

@@ -20,6 +20,7 @@ mod replica;
 mod saves;
 mod smoke;
 mod structures;
+mod tiles;
 mod stutter;
 mod transport;
 mod water;

@@ -12,15 +12,25 @@
       "description": "The answer to an action (`ServerMsg::Answers`).",
       "$ref": "#/$defs/Answer"
     },
+    "map": {
+      "description": "The whole map as tiles (`ServerMsg::Map`, after `ClientMsg::Watch(\"Tiles\")`).",
+      "$ref": "#/$defs/Map"
+    },
     "plan": {
       "description": "The answer to a plan request (`ServerMsg::Planned`).",
       "$ref": "#/$defs/Plan"
+    },
+    "tiles": {
+      "description": "Tiles that changed in a turn (`ServerMsg::Tiles`).",
+      "$ref": "#/$defs/TileChanges"
     }
   },
   "required": [
     "action",
     "answer",
-    "plan"
+    "plan",
+    "map",
+    "tiles"
   ],
   "$defs": {
     "Action": {
@@ -1099,6 +1109,96 @@
         "W"
       ]
     },
+    "Feature": {
+      "description": "Something in the place a unit stands.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "None"
+          ]
+        },
+        {
+          "description": "A door: friendly units walk through it, enemies have to break it.",
+          "type": "string",
+          "const": "Door"
+        },
+        {
+          "description": "The foot of a ladder up the face of the block lying this way.",
+          "type": "object",
+          "properties": {
+            "Ladder": {
+              "$ref": "#/$defs/Dir"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Ladder"
+          ]
+        },
+        {
+          "description": "A crop bed.",
+          "type": "string",
+          "const": "Crops"
+        }
+      ]
+    },
+    "Ground": {
+      "description": "What a tile's ground is made of.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Grass",
+            "Dirt",
+            "Sand",
+            "Gravel",
+            "Clay",
+            "Snow"
+          ]
+        },
+        {
+          "description": "Any natural rock (stone, slate, granite, sandstone, …).",
+          "type": "string",
+          "const": "Stone"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Ore": {
+              "$ref": "#/$defs/Ore"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Ore"
+          ]
+        },
+        {
+          "description": "A wall, a floor or a step the players built, of this material.",
+          "type": "object",
+          "properties": {
+            "Built": {
+              "$ref": "#/$defs/Material"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Built"
+          ]
+        },
+        {
+          "description": "The keep.",
+          "type": "string",
+          "const": "Keep"
+        },
+        {
+          "description": "Part of a building (a roof, a turret's base, a lamp, …).",
+          "type": "string",
+          "const": "Structure"
+        }
+      ]
+    },
     "LineKind": {
       "description": "What a [`Action::BuildLine`] builds along its line.",
       "oneOf": [
@@ -1142,6 +1242,59 @@
         }
       ]
     },
+    "Map": {
+      "description": "The whole map (or the part a client may see), sent once when a client starts watching the\ntiles: square regions of [`REGION`] tiles a side, each a palette of the different tiles in it\nand runs over the palette.",
+      "type": "object",
+      "properties": {
+        "depth": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "origin": {
+          "description": "The map's north-west tile (smallest x and z).",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "region": {
+          "description": "Tiles a side of a region.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "regions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Region"
+          }
+        },
+        "tick": {
+          "description": "The simulation tick it shows; [`TileChanges`] after it apply on top.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "width": {
+          "description": "Tiles east-west (x) and north-south (z).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "tick",
+        "origin",
+        "width",
+        "depth",
+        "region",
+        "regions"
+      ]
+    },
     "Material": {
       "description": "A block the player can build walls and single blocks from. Sent in commands, so new ones go\nlast.",
       "oneOf": [
@@ -1166,6 +1319,53 @@
           "type": "string",
           "const": "StoneWall"
         }
+      ]
+    },
+    "Ore": {
+      "type": "string",
+      "enum": [
+        "Iron",
+        "Gold"
+      ]
+    },
+    "Passage": {
+      "description": "A place to stand beneath a tile's top: a tunnel's floor, the water under a bridge, a\ndoorway under a wall, a hollow under an overhang.",
+      "type": "object",
+      "properties": {
+        "feature": {
+          "$ref": "#/$defs/Feature"
+        },
+        "ground": {
+          "$ref": "#/$defs/Ground"
+        },
+        "headroom": {
+          "description": "Free blocks above it, up to the ceiling (2 or more).",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "height": {
+          "description": "The level a unit stands at, in blocks.",
+          "type": "integer",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "water": {
+          "description": "Water over its floor, in blocks.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "height",
+        "headroom",
+        "ground",
+        "water",
+        "feature"
       ]
     },
     "Plan": {
@@ -1314,6 +1514,58 @@
         }
       ]
     },
+    "Region": {
+      "description": "One region of the [`Map`]: its tiles row by row from its north-west corner (x first, then\nz), as runs of `[palette index, count]`.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "Its north-west tile.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "palette": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Tile"
+          }
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "maxItems": 2,
+            "minItems": 2
+          }
+        },
+        "size": {
+          "description": "Tiles east-west and north-south (`region` both ways, less at the map's edge).",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        }
+      },
+      "required": [
+        "at",
+        "size",
+        "palette",
+        "runs"
+      ]
+    },
     "Resource": {
       "description": "Goods.",
       "type": "string",
@@ -1354,6 +1606,99 @@
           "type": "string",
           "const": "Windows"
         }
+      ]
+    },
+    "Tile": {
+      "description": "A column of the map, as a client sees it.",
+      "type": "object",
+      "properties": {
+        "feature": {
+          "$ref": "#/$defs/Feature"
+        },
+        "ground": {
+          "description": "What that ground is.",
+          "$ref": "#/$defs/Ground"
+        },
+        "height": {
+          "description": "The level a unit stands at, in blocks (the solid ground's top is just below it): the\nhighest place in the column with room to stand. A wall's tile is the top of the wall.",
+          "type": "integer",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "tree": {
+          "description": "A tree grows here (its trunk stands on the ground; felling it clears the tile).",
+          "type": "boolean"
+        },
+        "under": {
+          "description": "A second place to stand beneath the top one (see [`Passage`]).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Passage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "water": {
+          "description": "Water over the ground, in blocks (0: dry).",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "height",
+        "ground",
+        "water",
+        "tree",
+        "feature"
+      ]
+    },
+    "TileChange": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "The tile, `[x, z]`.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "tile": {
+          "$ref": "#/$defs/Tile"
+        }
+      },
+      "required": [
+        "at",
+        "tile"
+      ]
+    },
+    "TileChanges": {
+      "description": "Tiles that changed, sent each turn something did to a client watching the tiles.",
+      "type": "object",
+      "properties": {
+        "tick": {
+          "description": "The simulation tick they show.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TileChange"
+          }
+        }
+      },
+      "required": [
+        "tick",
+        "tiles"
       ]
     },
     "TurretKind": {
