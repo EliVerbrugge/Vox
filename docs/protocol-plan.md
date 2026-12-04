@@ -1,0 +1,328 @@
+# Game protocol plan
+
+Goal: the server speaks a documented protocol, and any client can render it however it likes.
+Our 3D WebGPU client is one client. A 2D canvas client, a terminal client or a bot are others.
+Nothing in the protocol assumes voxels, meshes or a camera.
+
+## 1. Where we are
+
+- **Server-run matches are already the default.** `vs-server` simulates each match and streams
+  `replica::Frame`s; lockstep needs `--lockstep`. So the server is already authoritative.
+- **The state stream is not a protocol.** A frame is postcard-encoded Rust structs:
+  - bevy components (`CharacterBody`, `Worker`, `Building` with its full block list), whole
+    resources (`PerPlayer<Jobs>`, which can be thousands of jobs), and raw voxel edits;
+  - the only way to read it is to link `vs-sim` and build a mirror `App`.
+- **Commands are close to a protocol.** `PlayerCommand` is already the only way intent reaches the
+  simulation, and units are named by `NetId`. But:
+  - several commands are UI gestures (`ShiftOrder { delta }`, `CapOrder { delta }`,
+    `AdjustSmiths { delta }`);
+  - several are the same action split by where it happens (`TrainWorker`/`TrainAt`,
+    `RecruitSoldier`/`RecruitAt`/`RecruitArcher`, `BuildWall`/`BuildDoor`/`BuildBridge`/…);
+  - and a refused command fails silently.
+- **Clients plan locally.** Our client runs the simulation's `Planner` on its mirror world to show a
+  blueprint and its cost before you confirm. A client without the simulation can't.
+- **Navigation is a layered 3D graph.** Every standable surface is a node (several per column:
+  ground, wall top, bridge deck, tunnel floor, ladder rungs in the air). Step cost is
+  `length + 0.25·|Δy|`, ×4 in water, plus 12 per block dug through for enemies.
+
+## 2. Shape of the protocol
+
+Three channels over the one WebSocket:
+
+| Channel | Direction | What |
+|---|---|---|
+| Session | both | hello, lobby, chat, start pick, presence (today's `ClientMsg`/`ServerMsg` lobby part, unchanged) |
+| Actions | client → server | what the player wants (§3), each with a client sequence number |
+| State | server → client | the world as tiles, typed entities, player state, events (§4) |
+
+Rules:
+
+- **The server is authoritative.** Clients never simulate. Lockstep is retired (step 0).
+- **Actions use absolute values, not deltas** (set priority to 3, not "raise by 1"), so a resent
+  or late action can't double-apply.
+- **Every action gets an answer:** `Done { seq }` or `Refused { seq, reason }`, where `reason` is a
+  short code plus English text (`not_enough { resource, need, have }`, `no_room`, `too_close_to_keep`,
+  `locked`, `unreachable`, `not_yours`). Today these are silent.
+- **Planning is a query.** `Plan { seq, action }` returns what the action would do without doing it
+  (the tiles it touches, its cost, its problems), so any client can preview a wall or a bridge.
+- **Coordinates:**
+  - a **tile** is `[x, z]` (integers, one block);
+  - **height** is in blocks;
+  - entity positions are `[x, y, z]` floats with `y` the height (a 2D client ignores `y` or
+    shades by it).
+  - Directions are `N|E|S|W`.
+- **Encoding:** one schema, two encodings, both always available: JSON (development, simple
+  clients) and MessagePack (production; every language has it). The client picks one in `Hello`. The schema is generated from the Rust types and published
+  as JSON Schema, so another client never needs our crates. The protocol number in `Hello` goes up
+  whenever the schema changes.
+- **Ids:** units, buildings, vehicles, charges and trade offers are `NetId`s. Orders keep their
+  `u32` ids. Players are `0..8`.
+- **No client trust measures for now.** The protocol version in `Hello` is the only check. The
+  server already validates every action against the simulation (ownership, cost, placement), and
+  fog of war (§4) keeps hidden state off the wire. Client ids and rate limits can come later.
+
+## 3. Actions (client → server)
+
+Grouped from the 46 `PlayerCommand`s we have, down to 32. All carry `seq`.
+
+### Units
+
+| Action | Fields | Replaces |
+|---|---|---|
+| `Move` | `units: [id], to: tile` | `MoveUnits` |
+| `Defend` | `units: [id], at: tile` | `DefendSpot` |
+| `Shelter` | `on: bool` (every worker into the keep, or back out) | `SetRecall` |
+| `Train` | `unit: worker\|soldier\|archer, at: id?` (keep if absent) | `TrainWorker`, `TrainAt`, `RecruitSoldier`, `RecruitAt`, `RecruitArcher` |
+| `BuildVehicle` | `at: id` (cart at a depot, boat at a dock) | same |
+
+### Buildings
+
+| Action | Fields | Replaces |
+|---|---|---|
+| `Place` | `kind, tiles: [tile]` (one order; one tile for a big building) | `PlaceBuilding`, `PlaceMany` |
+| `Upgrade` | `target: keep \| id` | `UpgradeKeep`, `UpgradeBuilding` |
+| `Destroy` | `id` (finished: workers take it down for 75%; blueprint: cancelled and refunded) | `DestroyBuilding` |
+| `Relocate` | `id, to: tile` (1×1 buildings) | `MoveBuilding` |
+| `Repair` | `id` | `RepairBuilding` |
+| `Rebuild` | `id` (a ruin) | `RebuildBuilding` |
+
+### Changing the world (`world_edits`)
+
+| Action | Fields | Replaces |
+|---|---|---|
+| `Dig` | `area: rect, floor: height` | `DigArea` |
+| `Level` | `area: rect, height` | `LevelArea` |
+| `Chop` | `area: rect` | `Designate { Chop }` |
+| `Deconstruct` | `area: rect` (player-built blocks) | `Designate { Deconstruct }` |
+| `BuildLine` | `kind: wall\|door\|stairs\|bridge\|tunnel\|shaped(shape), from: tile, to: tile, height?, material?` | `BuildWall`, `BuildShaped`, `BuildDoor`, `BuildStairs`, `BuildBridge`, `BuildTunnel` |
+| `Ladder` | `at: tile, facing: dir` (from the floor up the face) | `BuildLadder` |
+| `Cancel` | `area: rect` (designations and blueprints) | `Cancel` |
+| `PlaceCharge` | `at: tile, height, facing: dir` | `PlaceCharge` |
+| `Detonate` | — | same |
+
+### Orders (the job board)
+
+| Action | Fields | Replaces |
+|---|---|---|
+| `SetOrder` | `order, priority?: rank, workers?: n, max?: n\|none` | `ShiftOrder`, `CapOrder`, `StaffOrder`, `AssignWorkers` |
+| `CancelOrder` | `order` | same |
+
+### Economy
+
+| Action | Fields | Replaces |
+|---|---|---|
+| `Gift` | `to: player, resource, amount` | same |
+| `Offer` | `to: player, give: [resource, n], want: [resource, n]` | `OfferTrade` |
+| `Answer` | `offer, accept: bool` (accept, decline, or withdraw your own) | `AcceptTrade`, `WithdrawTrade` |
+| `Market` | `post: id, resource, buy: bool` | `Trade` |
+| `TradeCart` | `post: id, market: index` | `SendTradeCart` |
+| `Research` | `workshop: id, upgrade` | same |
+| `SetSmiths` | `building: id, count` | `AdjustSmiths` |
+| `SetRoute` | `from: id, to: id?` | same |
+| `SetRouteCap` | `from: id, resource, cap` | same |
+
+### Match
+
+| Action | Fields | Replaces |
+|---|---|---|
+| `CallWave` | — | same |
+
+The server translates each action into today's `PlayerCommand`, so the simulation doesn't change
+for this part. It does need to return a reason instead of quietly returning, which means every
+command handler goes from `fn(..)` to `fn(..) -> Result<(), Refusal>`.
+
+## 4. State (server → client)
+
+### The world as tiles
+
+The map is a grid of tiles. That's all a 2D client needs, and the 3D client builds on it.
+
+```
+Tile {
+  height: i16          // standing level (top of the solid ground)
+  ground: grass|dirt|stone|sand|ore(iron|gold)|built(material)|water
+  water: u8            // depth (0: dry)
+  tree: bool
+  feature: none|wall|door|stairs(dir)|ladder(dir)|bridge|keep|building(id)
+  under?: Passage      // a second level beneath, see §5 (tunnel, doorway, under a bridge)
+  owner?: player       // built by
+}
+```
+
+- `Map { width, depth, origin, tiles }` comes once at the start, in regions of 32×32 (compressed),
+  and again on rejoin.
+- `Tiles [{ tile, Tile }]` sends the changed tiles each tick.
+- **Detail (opt-in):** a 3D client subscribes to `Blocks`, which are today's voxel edits plus chunk
+  data, for the shape of battlements, arches and windows. A 2D client never asks for them.
+
+### Entities
+
+Typed records. No ECS components on the wire.
+
+```
+Unit     { id, kind: worker|soldier|archer|enemy(kind), owner?, pos, facing, hp, max_hp,
+           state: idle|moving|working(job kind)|carrying|fighting|climbing|swimming|sheltered,
+           carrying?: [resource, n], target?: id|tile }
+Building { id, kind, owner, area: rect, height, level, stage: blueprint|supplied|building(%)|done|ruin|demolishing(%),
+           hp, max_hp, powered?, store?: {resource: n}, demand?: {resource: n} }
+Vehicle  { id, kind: cart|boat|trader, owner?, pos, cargo }
+Charge   { id, owner, tile, height }
+```
+
+- `Spawned [entity]`, `Changed [{ id, fields that changed }]`, `Gone [id]`.
+- Sent for every tick that changed something, stamped with the tick. Clients interpolate
+  positions.
+- Later, `View { rect }` limits unit updates to what a client looks at (big maps, many enemies).
+
+### Player state
+
+`Player { stock, population: [n, cap], power: [used, made], keep_level, next_upgrade, wave:
+{ number, phase, seconds_left }, research, routes, offers }`, sent when it changes.
+
+`Orders [{ order, label, priority, workers, max, done, total, waiting_for? }]` is a summary per
+order instead of the whole job board. It's what the job panel shows, and it's a few hundred bytes
+instead of the megabytes a big dig order costs today (the `BIG_BOARD` workaround in `replica.rs`).
+A client that wants the individual jobs (markers on the map) subscribes to `Jobs { order }`.
+
+### Fog of war
+
+Each player sees what their units and buildings see. The server filters the state stream per
+player, so hidden state never reaches a client (a modified client can't reveal it).
+
+- **Sight:** every unit and building has a sight radius in tiles (workers 8, soldiers 10,
+  archers 12, turrets their range, the keep 16; to be tuned). Allies (same team) share sight.
+- **Visibility grid:** per player, each tile is `unseen`, `explored` (seen before) or `visible`
+  (seen now). It's recomputed from sight sources a few times a second (every 10 ticks), not every
+  tick, and only around sources that moved a tile.
+- **What each client gets:**
+  - `Tiles` only for `visible` tiles. `explored` tiles keep what the client last saw (a rival's
+    wall knocked down out of sight stays standing on your map until you look again).
+  - `Spawned`/`Changed`/`Gone` only for entities on visible tiles. An entity leaving sight is sent
+    as `Hidden [id]`, not `Gone`, so clients can keep a "last seen" ghost of buildings.
+  - `Map` at the start holds the player's explored tiles only (their start area). The rest is
+    `unseen`: the client knows the map size and nothing else.
+  - `Vision [{ tile, state }]` sends changes to the player's visibility grid, so clients can shade
+    the fog.
+  - Events only when they happen on a visible tile (arrows, blasts) or concern the player
+    (`under_attack`, `refused`).
+- **Actions can still name what's out of sight** (move to an unseen tile, dig there). Ids a player
+  has never seen are refused as `not_visible`.
+- **Simulation:** visibility is computed by the simulation (deterministic, from positions), but
+  in this first version no gameplay reads it. Enemies and turrets act as they do now. A later
+  version could make turrets need sight.
+- **Single player** gets fog too, against its waves: enemies appear as they come into sight.
+- **Spectators and the end of a match** see everything.
+
+### Events
+
+`Event { tick, kind }`, where `kind` is one of:
+
+- `arrow { from, to }`, `blast { at, radius }`, `poof { at }` (what `Effects` sends today);
+- `wave_started`, `under_attack { at }`, `built { id }`, `destroyed { id }`, `refused { seq, … }`,
+  `game_over { winner }`.
+
+## 5. Navigation: elevation as tile cost
+
+The nav graph becomes the tile grid from §4, so it is the same thing the protocol sends. A 2D client
+sees the same costs the units use: it can show the route a move order takes, and why a wall
+works.
+
+### Costs
+
+Moving from tile `a` to a neighbour `b` (diagonals only on the flat, as today):
+
+```
+cost = length × ground(b) + climb(Δh)        Δh = b.height − a.height
+ground: 1 (dry), 4 (water)
+climb:  Δh = +1 → +0.25          (step up; needs headroom, as today)
+        Δh = −1..−3 → +0.25·|Δh| (drop down)
+        Δh ≥ +2 → no edge        (a cliff or a wall), except
+                  out of water up to +2, a ladder (1.5 per block), stairs (steps of 1 anyway)
+        Δh < −3 → no edge
+enemies: Δh ≥ +2 through a wall → 12 per block above one (dig/break), as `DIG_COST_PER_BLOCK`
+doors:  friendly units pass; to enemies a door is a wall
+```
+
+These are today's numbers, so units choose the same routes on open ground.
+
+**Walls fall out of the model.** A wall tile's height is the top of the wall, so walking into it
+is a climb of the wall's height, which has no edge. Soldiers and archers on a wall walk along its
+top tiles, reached by stairs or a ladder.
+
+### The one problem: two levels in one place
+
+One height per tile can't say "a tunnel under the river", "a boat under the bridge" or "a doorway
+under a wall top". We use all three. So a tile may have **one passage beneath it** (`under` in §4):
+its own height and headroom, joined to its neighbours by the same rules.
+
+| Place | Tile (top) | `under` |
+|---|---|---|
+| Tunnel under a river | the river (water, depth) | tunnel floor |
+| Bridge over a river | deck height | the water, for boats and swimmers |
+| Doorway in a wall | wall top | the doorway |
+| Inside the keep | roof | the floor inside |
+
+That covers everything we build. Today's graph allows any number of levels per column. That
+happens only with stacked player structures (a bridge over a tunnel over a cave), and the planner
+can refuse those.
+
+### Why it pays
+
+- **Node id = tile index** (plus a small table of passages). Flat arrays, no per-column node
+  lists, no renumbering splices.
+- **An edit changes one tile's height**, not a column of surfaces. Repairing a flow field stays
+  local and gets simpler.
+- **Path searches cover fewer nodes:** no ladder rungs in the air, no separate surfaces on every
+  wall course. Pathfinding has been the server's main CPU cost (worker AI path searches in the
+  6-player profile, failed searches in the stutter logs). This needs measuring before and after
+  (`scripts/profile-server.sh`, `water::crossing_sweep`).
+- **The protocol and the nav agree** by construction.
+
+### What doesn't change
+
+- **The world stays voxels in the simulation.** Digging, building, water, collisions and
+  `physics::walk` all stay. The tile grid is derived from the voxels (`voxel-adapters`, like the
+  graph today) and updated on each edit.
+- **`vs-nav` stays generic.** The tile grid is another `NavGraph` (a `TileNavGraph` in
+  `voxel-adapters`), so the two can be swapped and benchmarked side by side before the old one
+  goes.
+
+This one **changes behaviour**: new golden hashes, and the tunnel, bridge, ladder and wall tests
+have to pass on it. Saves are unaffected (the graph is rebuilt on load).
+
+## 6. Steps
+
+Each step is shippable on its own.
+
+0. **Retire lockstep.** Remove `--lockstep`, the room's turn clock and command relay
+   (`ServerMsg::Turn`), the client's turn driver, `ClientMsg::Hash`/`Snapshot`, desync detection
+   and the page's lockstep path. Server-run matches stay as they are. Determinism stays required
+   (replays, saves, `?mode=hashcheck`, `cargo tg determinism`). The protocol number goes up.
+1. **Refusals.** Command handlers return `Result<(), Refusal>`, and the server sends
+   `Done`/`Refused`. Our client shows the reason. (Behaviour unchanged, hashes unchanged.)
+2. **Actions.** Add a `vs-protocol` crate with `Action` and the schema, translated to
+   `PlayerCommand` on the server. Our client sends `Action`s. Add `Plan` queries backed by the
+   `Planner`.
+3. **Tile view.** Add a `TileMap` resource in `vs-sim`, derived from the voxels and kept up to date
+   on edits, sent as `Map`/`Tiles`.
+4. **Typed state.** A `view` module turns ECS state into §4's records (entities, player state,
+   order summaries, events) and replaces `replica::Frame` on the wire. Our 3D client subscribes to
+   `Blocks` and keeps its mirror for now, fed from `view`.
+5. **Tile navigation.** Add `TileNavGraph` behind `NavGraph`; measure, switch, and regenerate the
+   golden hashes.
+6. **A 2D reference client.** A small canvas page that draws tiles by height and ground, and units
+   as dots, and sends actions. It proves nothing depends on our renderer, and makes a good
+   debugging view of the server.
+7. **Fog of war.** Sight radii, the per-player visibility grid, and per-player filtering of the
+   state stream (needs step 4's typed state).
+8. **Single player through the same protocol.** The browser's simulation worker already plays
+   "server" to the page. Make it speak the protocol too, so single player and multiplayer are one
+   client path.
+
+## 7. Decisions
+
+- **Lockstep is retired** (step 0). Every multiplayer match runs on the server.
+- **One passage beneath a tile.** Stacking more is refused by the planner.
+- **Fog of war**, filtered per player on the server (§4).
+- **JSON and MessagePack**, the client's choice.
+- **No client trust measures for now** beyond the protocol version.

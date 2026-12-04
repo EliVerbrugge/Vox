@@ -1,5 +1,9 @@
 # Multiplayer plan
 
+> **Superseded in part:** lockstep is being retired; every match runs on the server, which
+> streams state to clients through a documented protocol. See `protocol-plan.md`. Determinism
+> (§2) still applies: replays, saves and the hash checks depend on it.
+
 Target: a dedicated Rust server on a VPS. Players load the static client from it and play on one
 shared map. Each player has a keep and their own enemy waves, and players interact through
 soldiers and trading. Single player keeps working and stays deterministic.
