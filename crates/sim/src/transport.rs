@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use bevy_ecs::prelude::*;
-use vs_core::glam::{IVec2, IVec3, Vec2, Vec3};
+use vs_core::glam::{IVec2, Vec2, Vec3};
 use vs_core::{Aabb, App, NetId, Plugin, Position, Time};
 use vs_economy::{Cost, ResourceId, Stock};
 use vs_jobs::JobId;
@@ -135,9 +135,9 @@ pub fn build_vehicle(world: &mut World, player: PlayerId, at: NetId) -> crate::c
     let Some((b, depot, dock)) = q.iter(world).find(|(_, n, ..)| **n == at).map(|(b, _, d, k)| (b.clone(), d.is_some(), k.copied())) else {
         return refuse(RefusalCode::NotFound, "That building isn't there any more");
     };
-    let radius = b.kind.footprint().max_element() / 2 + 1;
+    let radius = b.size().max_element() / 2 + 1;
     // Round the footprint's middle, so the ring sits just outside the deck on every side.
-    let site = b.origin + IVec3::new((b.kind.footprint().x - 1) / 2, 0, (b.kind.footprint().y - 1) / 2);
+    let site = b.middle();
     if depot {
         crate::storage::request_or_refuse(world, player, &cart_cost(), b.origin, radius, DemandAction::BuildCart(at.0))
     } else if dock.is_some_and(|d| d.berth.is_some()) {

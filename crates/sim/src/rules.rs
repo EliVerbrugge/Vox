@@ -17,6 +17,7 @@
 use bevy_ecs::prelude::*;
 use vs_core::{App, Plugin};
 
+use crate::buildings::BuildingKind;
 use crate::turrets::TurretKind;
 
 /// A rule set.
@@ -238,16 +239,43 @@ pub struct Against {
     pub keep: f32,
 }
 
-/// A kind of structure (in this version: a turret).
+/// A kind of structure: a turret (its attack and power) or a building (its footprint).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct StructureKind {
-    /// "bolt_turret", "frost_turret", "blast_turret", "sniper_tower", "naval_turret".
+    /// Turrets: "bolt_turret", "frost_turret", "blast_turret", "sniper_tower", "naval_turret".
+    /// Buildings with a footprint of the rules' choosing: see [`RESIZABLE`].
     pub id: String,
-    /// What it fires (a turret's first attack).
+    /// What it fires (a turret's first attack; buildings: none).
+    #[serde(default)]
     pub attacks: Vec<Attack>,
     /// Power it needs to fire (0: none).
+    #[serde(default)]
     pub power: f32,
+    /// A building's footprint, tiles east-west and north-south (its layout is made to fit).
+    #[serde(default)]
+    pub footprint: Option<[u32; 2]>,
+}
+
+/// The buildings whose footprint the rules choose: their id, and the smallest and largest
+/// footprint (both ways). The rest keep theirs (the one-block ones, and the blacksmith, whose
+/// anvil's place its smiths know by heart).
+pub const RESIZABLE: [(BuildingKind, &str, u32, u32); 10] = [
+    (BuildingKind::LumberCamp, "lumber_camp", 2, 8),
+    (BuildingKind::MiningCamp, "mining_camp", 2, 8),
+    (BuildingKind::TradingPost, "trading_post", 2, 8),
+    (BuildingKind::Farm, "farm", 2, 10),
+    (BuildingKind::CartDepot, "cart_depot", 2, 6),
+    (BuildingKind::Workshop, "workshop", 2, 6),
+    (BuildingKind::Dock, "dock", 3, 8),
+    (BuildingKind::House, "house", 3, 7),
+    (BuildingKind::TownCenter, "town_center", 3, 9),
+    (BuildingKind::Fortress, "fortress", 5, 11),
+];
+
+/// The id of a resizable building's structure kind.
+pub fn building_id(kind: BuildingKind) -> Option<&'static str> {
+    RESIZABLE.iter().find(|r| r.0 == kind).map(|r| r.1)
 }
 
 /// The ids of the game's own unit kinds, which every rule set has (this version).
@@ -398,8 +426,12 @@ impl Rules {
                     effects: s.effects.iter().map(|e| Effect::from_combat(*e)).collect(),
                     against: Against { units: 1.0, structures: 1.0, keep: 1.0 },
                 };
-                StructureKind { id: turret_id(k).into(), attacks: vec![attack], power: k.power_need() }
+                StructureKind { id: turret_id(k).into(), attacks: vec![attack], power: k.power_need(), footprint: None }
             })
+            .chain(RESIZABLE.iter().map(|&(kind, id, ..)| {
+                let f = kind.footprint();
+                StructureKind { id: id.into(), attacks: Vec::new(), power: 0.0, footprint: Some([f.x as u32, f.y as u32]) }
+            }))
             .collect();
         Rules { name: "standard".into(), units, structures, waves: None, neutrals: NeutralRules::default() }
     }
@@ -429,7 +461,15 @@ impl Rules {
                 a.range = (a.range * 1.5).min(RANGE.hi);
             }
         }
-        vec![standard, glass, long, Self::skirmish(), Self::wilds()]
+        // Grand halls: roomier buildings (5x5 houses, 7x7 town centers, 6x6 farms, 4x4 camps).
+        let mut grand = standard.clone();
+        grand.name = "grand halls".into();
+        for (id, f) in [("house", 5), ("town_center", 7), ("farm", 6), ("lumber_camp", 4), ("mining_camp", 4)] {
+            if let Some(s) = grand.structures.iter_mut().find(|s| s.id == id) {
+                s.footprint = Some([f, f]);
+            }
+        }
+        vec![standard, glass, long, Self::skirmish(), Self::wilds(), grand]
     }
 
     /// Skirmish, with bandits in the wilds: four camps of swordsmen and archers guarding gold
@@ -622,6 +662,19 @@ impl Rules {
             }
         }
         for s in &self.structures {
+            if let Some(&(_, _, lo, hi)) = RESIZABLE.iter().find(|r| r.1 == s.id) {
+                match s.footprint {
+                    Some([x, z]) if (lo..=hi).contains(&x) && (lo..=hi).contains(&z) => {}
+                    _ => return Err(format!("{}: a footprint from {lo}x{lo} to {hi}x{hi}", s.id)),
+                }
+                if !s.attacks.is_empty() {
+                    return Err(format!("{}: buildings don't attack", s.id));
+                }
+                continue;
+            }
+            if !TurretKind::ALL.iter().any(|&k| turret_id(k) == s.id) {
+                return Err(format!("\"{}\" isn't a kind of structure the game has", s.id));
+            }
             within(&format!("{}: power", s.id), s.power, POWER)?;
             check_attacks(&s.id, &s.attacks)?;
             if s.attacks.is_empty() {
@@ -666,6 +719,11 @@ impl Rules {
         }
         for t in &self.structures {
             let Some(s) = std.structure(&t.id) else { continue };
+            if let (Some([a, b]), Some([c, d])) = (s.footprint, t.footprint)
+                && [a, b] != [c, d]
+            {
+                out.push(format!("{}: {a}x{b} → {c}x{d}", t.id));
+            }
             if let (Some(a), Some(b)) = (s.attacks.first(), t.attacks.first()) {
                 num(&mut out, format!("{}: damage", t.id), a.damage, b.damage);
                 num(&mut out, format!("{}: range", t.id), a.range, b.range);
@@ -792,6 +850,8 @@ pub struct RuleBook {
     waves: Option<WaveRules>,
     /// Neutral camps and roamers.
     pub neutrals: NeutralRules,
+    /// Resizable buildings' footprints (the rest keep `BuildingKind::footprint`).
+    footprints: Vec<(BuildingKind, vs_core::glam::IVec2)>,
     pub worker: UnitStats,
     pub soldier: UnitStats,
     pub archer: UnitStats,
@@ -827,6 +887,10 @@ impl RuleBook {
             ids,
             waves: rules.waves.clone(),
             neutrals: rules.neutrals.clone(),
+            footprints: RESIZABLE
+                .iter()
+                .filter_map(|&(kind, id, ..)| rules.structure(id).and_then(|s| s.footprint).map(|[x, z]| (kind, vs_core::glam::IVec2::new(x as i32, z as i32))))
+                .collect(),
             worker: unit("worker"),
             soldier: unit("soldier"),
             archer: unit("archer"),
@@ -883,6 +947,11 @@ impl RuleBook {
             }
         }
         id(&w.base)
+    }
+
+    /// The footprint a new building of `kind` gets.
+    pub fn footprint(&self, kind: BuildingKind) -> vs_core::glam::IVec2 {
+        self.footprints.iter().find(|(k, _)| *k == kind).map_or_else(|| kind.footprint(), |(_, f)| *f)
     }
 
     /// A turret kind's stats (before upgrades).

@@ -115,7 +115,7 @@ fn run_forges(
         // Order the next batch while the last one is still being worked (one batch ahead).
         if f.assigned > 0 && !f.ordered && f.ore < BATCH {
             f.ordered = true;
-            let (id, site, radius) = (*id, origin + IVec3::new(1, 0, 1), b.kind.footprint().max_element() / 2 + 1);
+            let (id, site, radius) = (*id, origin + IVec3::new(1, 0, 1), b.size().max_element() / 2 + 1);
             commands.queue(move |world: &mut World| {
                 // Not affordable yet: try again on a later check.
                 if !crate::storage::request(world, player, &batch_cost(), site, radius, DemandAction::Smelt(id.0)) {

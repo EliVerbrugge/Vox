@@ -202,36 +202,43 @@ impl BuildingKind {
 
     /// The blocks an upgrade adds, relative to the footprint's minimum corner at floor level.
     /// They go where the building has nothing yet (workers build into empty cells).
-    fn upgrade_layout(self, b: &Blocks) -> Vec<(IVec3, BlockId)> {
+    fn upgrade_layout(self, b: &Blocks, size: IVec2) -> Vec<(IVec3, BlockId)> {
+        let (far, mid) = (size - IVec2::ONE, size / 2);
         match self {
             // A brick chimney at the back corner and the roof's peak raised a step.
-            Self::House => vec![(IVec3::new(2, 3, 2), b.stone_bricks), (IVec3::new(2, 4, 2), b.stone_bricks), (IVec3::new(1, 4, 1), b.roof_tiles)],
+            Self::House => vec![(IVec3::new(far.x, 3, far.y), b.stone_bricks), (IVec3::new(far.x, 4, far.y), b.stone_bricks), (IVec3::new(mid.x, 4, mid.y), b.roof_tiles)],
             // Two more storeys of tower: the sails turn higher up.
             Self::Windmill => vec![(IVec3::new(0, 4, 0), b.planks), (IVec3::new(0, 5, 0), b.planks)],
             _ => Vec::new(),
         }
     }
 
-    /// Blocks relative to the footprint's minimum corner at floor level.
-    fn layout(self, b: &Blocks) -> Vec<(IVec3, BlockId)> {
+    /// Blocks relative to the footprint's minimum corner at floor level, for a footprint of
+    /// `size` (resizable kinds fit theirs to it; see `rules::RESIZABLE`).
+    fn layout(self, b: &Blocks, size: IVec2) -> Vec<(IVec3, BlockId)> {
         let mut out = Vec::new();
+        let (w, d) = (size.x, size.y);
+        // The far edges, the middle (for doorways and ridges), and the four corners.
+        let (fx, fz) = (w - 1, d - 1);
+        let (mx, mz) = (w / 2, d / 2);
+        let corners = [(0, 0), (fx, 0), (0, fz), (fx, fz)];
         match self {
             Self::LumberCamp | Self::MiningCamp => {
                 let post = if self == Self::LumberCamp { b.beam } else { b.wall };
-                for (x, z) in [(0, 0), (2, 0), (0, 2), (2, 2)] {
+                for (x, z) in corners {
                     for y in 0..2 {
                         out.push((IVec3::new(x, y, z), post));
                     }
                 }
-                for z in 0..3 {
-                    for x in 0..3 {
+                for z in 0..d {
+                    for x in 0..w {
                         out.push((IVec3::new(x, 2, z), b.planks));
                     }
                 }
             }
             Self::Farm => {
-                for z in 0..4 {
-                    for x in 0..4 {
+                for z in 0..d {
+                    for x in 0..w {
                         out.push((IVec3::new(x, 0, z), b.crop_bed));
                     }
                 }
@@ -246,20 +253,20 @@ impl BuildingKind {
                 // Two posts on opposite corners holding up a plank roof.
                 // Nothing solid fills the floor, so workers can always reach every block.
                 out.push((IVec3::new(0, 0, 0), b.planks));
-                out.push((IVec3::new(1, 0, 1), b.planks));
-                for z in 0..2 {
-                    for x in 0..2 {
+                out.push((IVec3::new(fx, 0, fz), b.planks));
+                for z in 0..d {
+                    for x in 0..w {
                         out.push((IVec3::new(x, 1, z), b.planks));
                     }
                 }
             }
             Self::Dock => {
                 // A plank deck on four timber corner posts, with room on it for pallets of goods.
-                for (x, z) in [(0, 0), (3, 0), (0, 3), (3, 3)] {
+                for (x, z) in corners {
                     out.push((IVec3::new(x, 0, z), b.beam));
                 }
-                for z in 0..4 {
-                    for x in 0..4 {
+                for z in 0..d {
+                    for x in 0..w {
                         out.push((IVec3::new(x, 1, z), b.planks));
                     }
                 }
@@ -284,8 +291,8 @@ impl BuildingKind {
             }
             Self::Workshop => {
                 // A stone-footed shed with dark plank walls, a timber roof and a brick chimney.
-                for z in 0..2 {
-                    for x in 0..2 {
+                for z in 0..d {
+                    for x in 0..w {
                         out.push((IVec3::new(x, 0, z), b.stone_bricks));
                         out.push((IVec3::new(x, 1, z), b.dark_planks));
                         out.push((IVec3::new(x, 2, z), b.beam));
@@ -297,12 +304,12 @@ impl BuildingKind {
                 // A cottage: plank walls two high round a room, timber corners, a doorway in the
                 // front, and a stepped red roof (eaves over the whole house, the ridge along the
                 // middle). Builders reach the roof's middle and the ridge from the doorway or over the walls.
-                for z in 0..3 {
-                    for x in 0..3 {
-                        let edge = x != 1 || z != 1;
-                        let doorway = x == 1 && z == 0;
+                for z in 0..d {
+                    for x in 0..w {
+                        let edge = x == 0 || x == fx || z == 0 || z == fz;
+                        let doorway = x == mx && z == 0;
                         if edge && !doorway {
-                            let corner = (x == 0 || x == 2) && (z == 0 || z == 2);
+                            let corner = (x == 0 || x == fx) && (z == 0 || z == fz);
                             let wall = if corner { b.beam } else { b.planks };
                             out.push((IVec3::new(x, 0, z), wall));
                             out.push((IVec3::new(x, 1, z), wall));
@@ -310,18 +317,18 @@ impl BuildingKind {
                         out.push((IVec3::new(x, 2, z), b.roof_tiles));
                     }
                 }
-                for x in 0..3 {
-                    out.push((IVec3::new(x, 3, 1), b.roof_tiles));
+                for x in 0..w {
+                    out.push((IVec3::new(x, 3, mz), b.roof_tiles));
                 }
             }
             Self::TownCenter => {
                 // A hall: brick footing, timber-framed plank walls with a doorway in the front, a
                 // tiled roof over it all, and a bell tower with a lamp in the middle.
-                for z in 0..5 {
-                    for x in 0..5 {
-                        let edge = x == 0 || x == 4 || z == 0 || z == 4;
-                        let doorway = x == 2 && z == 0;
-                        let corner = (x == 0 || x == 4) && (z == 0 || z == 4);
+                for z in 0..d {
+                    for x in 0..w {
+                        let edge = x == 0 || x == fx || z == 0 || z == fz;
+                        let doorway = x == mx && z == 0;
+                        let corner = (x == 0 || x == fx) && (z == 0 || z == fz);
                         if edge && !doorway {
                             out.push((IVec3::new(x, 0, z), b.stone_bricks));
                             out.push((IVec3::new(x, 1, z), if corner { b.beam } else { b.planks }));
@@ -332,22 +339,22 @@ impl BuildingKind {
                         out.push((IVec3::new(x, 3, z), b.roof_tiles));
                     }
                 }
-                out.push((IVec3::new(2, 4, 2), b.beam));
-                out.push((IVec3::new(2, 5, 2), b.lamp));
+                out.push((IVec3::new(mx, 4, mz), b.beam));
+                out.push((IVec3::new(mx, 5, mz), b.lamp));
             }
             Self::Fortress => {
                 // Stone walls four high round an open yard, battlements along the top, and a
                 // tower three higher on each corner for the guns.
-                for z in 0..7 {
-                    for x in 0..7 {
-                        let edge = x == 0 || x == 6 || z == 0 || z == 6;
+                for z in 0..d {
+                    for x in 0..w {
+                        let edge = x == 0 || x == fx || z == 0 || z == fz;
                         if !edge {
                             continue;
                         }
                         for y in 0..4 {
                             out.push((IVec3::new(x, y, z), b.stone_bricks));
                         }
-                        let corner = (x == 0 || x == 6) && (z == 0 || z == 6);
+                        let corner = (x == 0 || x == fx) && (z == 0 || z == fz);
                         if corner {
                             for y in 4..6 {
                                 out.push((IVec3::new(x, y, z), b.dark_bricks));
@@ -384,14 +391,14 @@ impl BuildingKind {
             Self::TradingPost => {
                 // A market stall: four timber posts under a striped awning (the floor stays open
                 // so workers can reach every block).
-                for (x, z) in [(0, 0), (2, 0), (0, 2), (2, 2)] {
+                for (x, z) in corners {
                     for y in 0..2 {
                         out.push((IVec3::new(x, y, z), b.beam));
                     }
                 }
-                for z in 0..3 {
-                    for x in 0..3 {
-                        out.push((IVec3::new(x, 2, z), if x == 1 { b.dark_planks } else { b.birch_planks }));
+                for z in 0..d {
+                    for x in 0..w {
+                        out.push((IVec3::new(x, 2, z), if x == mx { b.dark_planks } else { b.birch_planks }));
                     }
                 }
             }
@@ -426,21 +433,36 @@ pub struct Building {
     /// A fortress's guns (one entity each), given ids when it's finished.
     #[serde(default)]
     pub guns: Vec<NetId>,
+    /// Its footprint, as the game's rules gave it when it was placed (`[0, 0]`: its kind's
+    /// own, `BuildingKind::footprint`).
+    #[serde(default)]
+    pub size: [i32; 2],
 }
 
 impl Building {
     /// The blocks its upgrade adds, absolute.
     pub fn upgrade_blocks(&self, b: &Blocks) -> Vec<(IVec3, BlockId)> {
-        self.kind.upgrade_layout(b).into_iter().map(|(r, blk)| (self.origin + r, blk)).collect()
+        self.kind.upgrade_layout(b, self.size()).into_iter().map(|(r, blk)| (self.origin + r, blk)).collect()
+    }
+
+    /// Its footprint in tiles (x, z).
+    pub fn size(&self) -> IVec2 {
+        if self.size == [0, 0] { self.kind.footprint() } else { IVec2::from_array(self.size) }
+    }
+
+    /// Its middle tile, at floor level (its anvil, a town center's hall).
+    pub fn middle(&self) -> IVec3 {
+        let f = (self.size() - IVec2::ONE) / 2;
+        self.origin + IVec3::new(f.x, 0, f.y)
     }
 
     pub fn footprint(&self) -> (IVec2, IVec2) {
         let lo = IVec2::new(self.origin.x, self.origin.z);
-        (lo, lo + self.kind.footprint() - IVec2::ONE)
+        (lo, lo + self.size() - IVec2::ONE)
     }
 
     pub fn center(&self) -> Vec3 {
-        let f = self.kind.footprint().as_vec2();
+        let f = self.size().as_vec2();
         self.origin.as_vec3() + Vec3::new(f.x * 0.5, 0.0, f.y * 0.5)
     }
 
@@ -492,6 +514,8 @@ pub fn resource_mask(rs: &[ResourceId]) -> u32 {
 #[derive(Debug, Clone)]
 pub struct Placement {
     pub origin: IVec3,
+    /// Its footprint (x, z).
+    pub size: IVec2,
     pub blocks: Vec<(IVec3, BlockId)>,
     /// Columns covered, for previews.
     pub columns: Vec<IVec2>,
@@ -502,7 +526,7 @@ pub fn plan(kind: BuildingKind, column: IVec2, p: &Planner, taken: &[(IVec2, IVe
     if kind == BuildingKind::Turret(TurretKind::Naval) {
         return plan_naval(column, p, taken);
     }
-    let size = kind.footprint();
+    let size = p.book.footprint(kind);
     let lo = column - (size - IVec2::ONE) / 2;
     let hi = lo + size - IVec2::ONE;
     let mut columns = Vec::new();
@@ -539,7 +563,7 @@ pub fn plan(kind: BuildingKind, column: IVec2, p: &Planner, taken: &[(IVec2, IVe
             blocks.push((IVec3::new(c.x, y, c.y), kind.foundation(p.blocks)));
         }
     }
-    blocks.extend(kind.layout(p.blocks).into_iter().map(|(r, b)| (origin + r, b)));
+    blocks.extend(kind.layout(p.blocks, size).into_iter().map(|(r, b)| (origin + r, b)));
     for (q, _) in &blocks {
         let existing = p.world.get(*q);
         if !(existing.is_air() || p.blocks.is_leaves(existing)) || p.jobs.is_reserved(*q) {
@@ -549,7 +573,7 @@ pub fn plan(kind: BuildingKind, column: IVec2, p: &Planner, taken: &[(IVec2, IVe
     if !builders_can_reach(&blocks, floor, p) {
         return Err("Builders can't reach all of it from dry ground");
     }
-    Ok(Placement { origin, blocks, columns })
+    Ok(Placement { origin, size, blocks, columns })
 }
 
 /// A naval turret: on open water (the raft at the surface), near one of the player's docks.
@@ -576,14 +600,14 @@ fn plan_naval(column: IVec2, p: &Planner, taken: &[(IVec2, IVec2)]) -> Result<Pl
         top += 1;
     }
     let origin = IVec3::new(column.x, top, column.y);
-    let blocks: Vec<(IVec3, BlockId)> = kind.layout(p.blocks).into_iter().map(|(r, b)| (origin + r, b)).collect();
+    let blocks: Vec<(IVec3, BlockId)> = kind.layout(p.blocks, IVec2::ONE).into_iter().map(|(r, b)| (origin + r, b)).collect();
     for (q, _) in &blocks {
         let existing = p.world.get(*q);
         if !(existing.is_air() || p.reg.is_liquid(existing)) || p.jobs.is_reserved(*q) {
             return Err("Something is in the way");
         }
     }
-    Ok(Placement { origin, blocks, columns: vec![column] })
+    Ok(Placement { origin, size: IVec2::ONE, blocks, columns: vec![column] })
 }
 
 /// Where a blueprint's materials are brought: around the site, or (a naval turret, out on the
@@ -592,10 +616,11 @@ pub(crate) fn supply_site(world: &mut World, player: PlayerId, kind: BuildingKin
     if kind == BuildingKind::Turret(TurretKind::Naval) {
         let at = IVec2::new(origin.x, origin.z);
         if let Some(d) = dock_centres(world, player).into_iter().min_by_key(|d| ((*d - at).length_squared(), d.x, d.y)) {
-            return (IVec3::new(d.x, origin.y, d.y), BuildingKind::Dock.footprint().max_element() / 2 + 1);
+            let dock = world.resource::<crate::rules::RuleBook>().footprint(BuildingKind::Dock);
+            return (IVec3::new(d.x, origin.y, d.y), dock.max_element() / 2 + 1);
         }
     }
-    (origin, kind.footprint().max_element() / 2 + 1)
+    (origin, world.resource::<crate::rules::RuleBook>().footprint(kind).max_element() / 2 + 1)
 }
 
 /// Can every block be built by a worker standing on dry ground beside it (the way workers
@@ -715,13 +740,13 @@ fn place_in(world: &mut World, player: PlayerId, kind: BuildingKind, column: IVe
 /// A finished town center's demand site (where goods for training go) and its ring radius.
 pub fn town_center_site(world: &mut World, id: NetId) -> Option<(IVec3, i32)> {
     let (_, b) = find(world, id)?;
-    (b.kind == BuildingKind::TownCenter && b.complete).then(|| (b.origin + IVec3::new(2, 0, 2), b.kind.footprint().max_element() / 2 + 1))
+    (b.kind == BuildingKind::TownCenter && b.complete).then(|| (b.middle(), b.size().max_element() / 2 + 1))
 }
 
 /// Where units trained at a town center appear: just outside its doorway.
 pub fn town_center_door(world: &mut World, id: NetId) -> Option<Vec3> {
     let (_, b) = find(world, id)?;
-    (b.kind == BuildingKind::TownCenter).then(|| b.origin.as_vec3() + Vec3::new(2.5, 0.0, -0.6))
+    (b.kind == BuildingKind::TownCenter).then(|| b.origin.as_vec3() + Vec3::new(((b.size().x - 1) / 2) as f32 + 0.5, 0.0, -0.6))
 }
 
 /// Command handler: upgrade a finished house or windmill. The materials are reserved now;
@@ -744,7 +769,7 @@ pub fn upgrade(world: &mut World, player: PlayerId, id: NetId) -> Outcome {
     if !upgrade_fits(world, &b) {
         return refuse(RefusalCode::Blocked, "No room around it for the additions");
     }
-    let (site, radius) = (b.origin, b.kind.footprint().max_element() / 2 + 1);
+    let (site, radius) = (b.origin, b.size().max_element() / 2 + 1);
     crate::storage::afford(world, player, &cost)?;
     let group = world.resource_mut::<PerPlayer<crate::orders::Orders>>()[player].create(format!("Upgrade {}", b.kind.name()), 0);
     if crate::storage::request_in(world, player, &cost, site, radius, crate::storage::DemandAction::UpgradeBuilding(id.0), Some(group))
@@ -826,7 +851,8 @@ pub(crate) fn spawn_blueprint(world: &mut World, owner: PlayerId, kind: Building
     if supplied {
         crate::world_edits::post_construction(world, owner, kind.name(), &placement.blocks);
     }
-    let building = Building { kind, origin: placement.origin, blocks: placement.blocks, complete: false, supplied, upgraded: false, upgrading: false, guns: Vec::new() };
+    let size = if placement.size == kind.footprint() { [0, 0] } else { placement.size.to_array() };
+    let building = Building { kind, origin: placement.origin, blocks: placement.blocks, complete: false, supplied, upgraded: false, upgrading: false, guns: Vec::new(), size };
     let pos = building.center();
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
     world.spawn((building, id, Position(pos), Owner(owner)));
@@ -1024,7 +1050,7 @@ fn update_buildings(
 
 pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building, owner: PlayerId, book: &crate::rules::RuleBook) {
     let center = b.center() + Vec3::Y * 1.0;
-    let half = (b.kind.footprint().max_element() as f32) * 0.5;
+    let half = (b.size().max_element() as f32) * 0.5;
     let mut ent = commands.entity(e);
     match b.kind {
         BuildingKind::LumberCamp => {
@@ -1055,7 +1081,8 @@ pub(crate) fn activate(commands: &mut Commands, e: Entity, b: &Building, owner: 
         }
         BuildingKind::Fortress => {
             // A gun on each corner tower (its id was handed out when the fortress was finished).
-            let corners = [IVec3::new(0, 6, 0), IVec3::new(6, 6, 0), IVec3::new(6, 6, 6), IVec3::new(0, 6, 6)];
+            let far = b.size() - IVec2::ONE;
+            let corners = [IVec3::new(0, 6, 0), IVec3::new(far.x, 6, 0), IVec3::new(far.x, 6, far.y), IVec3::new(0, 6, far.y)];
             for ((&kind, corner), id) in crate::turrets::FORTRESS_GUNS.iter().zip(corners).zip(&b.guns) {
                 let head = (b.origin + corner).as_vec3() + Vec3::new(0.5, 0.6, 0.5);
                 commands.spawn((Turret::new(crate::turrets::fortress_stats(book.turret(kind))), crate::turrets::FortressGun { kind }, Position(head), *id, Owner(owner)));
@@ -1103,4 +1130,48 @@ fn power_turrets(mut q: Query<(&mut Turret, &Powered)>) {
 /// What a harvest gives.
 pub fn harvest_yield() -> (ResourceId, u32) {
     (FOOD, FARM_YIELD)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::RESIZABLE;
+
+    fn test_blocks() -> Blocks {
+        crate::world::register_blocks(&mut vs_voxel::BlockRegistry::new())
+    }
+
+    /// (Drafted by the local model, checked by hand.)
+    #[test]
+    fn every_resizable_layout_fits_its_footprint() {
+        let blocks = test_blocks();
+        for (kind, _id, smallest, largest) in RESIZABLE {
+            for width in smallest..=largest {
+                for depth in [smallest, largest, width] {
+                    let size = IVec2::new(width as i32, depth as i32);
+                    let layout = kind.layout(&blocks, size);
+                    assert!(!layout.is_empty(), "{} {width}x{depth}: empty", kind.name());
+                    for (p, _) in &layout {
+                        assert!((0..width as i32).contains(&p.x) && (0..depth as i32).contains(&p.z) && (0..8).contains(&p.y), "{} {width}x{depth}: a block out of its footprint at {p}", kind.name());
+                    }
+                    let cells: std::collections::BTreeSet<(i32, i32, i32)> = layout.iter().map(|(p, _)| (p.x, p.y, p.z)).collect();
+                    assert_eq!(cells.len(), layout.len(), "{} {width}x{depth}: two blocks in one cell", kind.name());
+                }
+            }
+        }
+    }
+
+    /// Houses and town centers keep a doorway in the middle of the front, whatever their size.
+    #[test]
+    fn halls_keep_a_doorway_in_the_front_middle() {
+        let blocks = test_blocks();
+        for kind in [BuildingKind::House, BuildingKind::TownCenter] {
+            for w in 3..=7 {
+                let layout = kind.layout(&blocks, IVec2::new(w, 5));
+                let door = IVec3::new(w / 2, 0, 0);
+                assert!(!layout.iter().any(|(p, _)| *p == door || *p == door + IVec3::Y), "{} {w}x5: the doorway is open", kind.name());
+                assert!(layout.iter().any(|(p, _)| *p == IVec3::new(0, 0, 0)), "{} {w}x5: a corner wall", kind.name());
+            }
+        }
+    }
 }

@@ -56,6 +56,7 @@ pub fn with_planner<R>(world: &mut World, player: PlayerId, f: impl FnOnce(&Plan
             keeps: &world.resource::<PerPlayer<Keep>>().0,
             jobs,
             docks: &docks,
+            book: world.resource::<crate::rules::RuleBook>(),
         })
     })
 }
@@ -114,6 +115,8 @@ pub struct Planner<'a> {
     pub jobs: &'a Jobs,
     /// Centres of the player's finished docks (naval turrets go near one).
     pub docks: &'a [IVec2],
+    /// The game's rules (buildings' footprints).
+    pub book: &'a crate::rules::RuleBook,
 }
 
 /// Nothing may be built within this many blocks of any keep (its approach stays open).
@@ -592,6 +595,7 @@ fn plan_and_post(world: &mut World, player: PlayerId, label: &str, nothing: &str
             keeps: &world.resource::<PerPlayer<Keep>>().0,
             jobs,
             docks: &[],
+            book: world.resource::<crate::rules::RuleBook>(),
         });
         let new_jobs = planned.as_ref().map_or(&[][..], |j| j.as_slice()).to_vec();
         let n = new_jobs.len() as u32;

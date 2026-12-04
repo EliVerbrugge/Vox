@@ -794,6 +794,7 @@ pub struct PlannerParams<'w> {
     keep: crate::players::Mine<'w, Keep>,
     keeps: Res<'w, crate::players::PerPlayer<Keep>>,
     jobs: crate::players::Mine<'w, Jobs>,
+    book: Res<'w, crate::rules::RuleBook>,
 }
 
 impl PlannerParams<'_> {
@@ -808,6 +809,7 @@ impl PlannerParams<'_> {
             keeps: &self.keeps.0,
             jobs: &self.jobs,
             docks: &[],
+            book: &self.book,
         }
     }
 }

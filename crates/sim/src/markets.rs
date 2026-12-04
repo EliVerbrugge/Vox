@@ -195,7 +195,7 @@ pub fn send_cart(world: &mut World, player: crate::players::PlayerId, post: vs_c
     if !b.complete {
         return refuse(RefusalCode::Busy, "The trading post isn't finished");
     }
-    let radius = b.kind.footprint().max_element() / 2 + 1;
+    let radius = b.size().max_element() / 2 + 1;
     crate::storage::request_or_refuse(world, player, &trade_cart_cost(), b.origin, radius, crate::storage::DemandAction::BuildTradeCart(post.0, market))
 }
 

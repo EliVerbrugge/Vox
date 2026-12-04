@@ -117,9 +117,16 @@ unchanged) until a step says otherwise.
   unit is nearest when its last guard falls (nothing records who struck the blow), else to the
   nearest keep's; roamers start at a camp still standing or a corner of the map. The `wilds`
   preset shows it. Save format 0.18.0.
-- **R4. Footprints.** Layouts generated to fit a footprint for each building role (walls, roof
-  and doorway for houses and camps, plots for farms, a deck for docks, …); placement, supply,
-  navigation and upgrades follow the footprint.
+- **R4. Footprints (done).** Rules give footprints to ten buildings (`rules::RESIZABLE`:
+  camps, trading post, farm, cart depot, workshop, dock, house, town center, fortress, each
+  within limits); layouts are generated to fit (corner posts and roofs over the whole of it,
+  walls round the edge with a doorway in the middle of the front, ridges and towers in the
+  middle), the standard sizes exactly as before (golden hashes unchanged). Each building keeps
+  the size it was placed with (`Building::size`), and supply sites, town center doors, fortress
+  guns and dock berths follow it. As built: the blacksmith keeps its 3x3 (its smiths find the
+  anvil by the building's corner) and the one-block buildings theirs; a bigger farm or house
+  doesn't yet harvest or house more (R5's numbers). The `grand halls` preset shows it. Save
+  format 0.19.0.
 - **R5. Structures by kind.** New structure kinds from the rules (another house, another
   turret), like R2 for units.
 

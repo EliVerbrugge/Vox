@@ -1806,6 +1806,7 @@
                     "range": 13.0
                   }
                 ],
+                "footprint": null,
                 "id": "bolt_turret",
                 "power": 0.0
               },
@@ -1833,6 +1834,7 @@
                     "range": 14.0
                   }
                 ],
+                "footprint": null,
                 "id": "frost_turret",
                 "power": 2.0
               },
@@ -1860,6 +1862,7 @@
                     "range": 18.0
                   }
                 ],
+                "footprint": null,
                 "id": "blast_turret",
                 "power": 3.0
               },
@@ -1880,6 +1883,7 @@
                     "range": 50.0
                   }
                 ],
+                "footprint": null,
                 "id": "sniper_tower",
                 "power": 3.0
               },
@@ -1900,7 +1904,98 @@
                     "range": 17.0
                   }
                 ],
+                "footprint": null,
                 "id": "naval_turret",
+                "power": 0.0
+              },
+              {
+                "attacks": [],
+                "footprint": [
+                  3,
+                  3
+                ],
+                "id": "lumber_camp",
+                "power": 0.0
+              },
+              {
+                "attacks": [],
+                "footprint": [
+                  3,
+                  3
+                ],
+                "id": "mining_camp",
+                "power": 0.0
+              },
+              {
+                "attacks": [],
+                "footprint": [
+                  3,
+                  3
+                ],
+                "id": "trading_post",
+                "power": 0.0
+              },
+              {
+                "attacks": [],
+                "footprint": [
+                  4,
+                  4
+                ],
+                "id": "farm",
+                "power": 0.0
+              },
+              {
+                "attacks": [],
+                "footprint": [
+                  2,
+                  2
+                ],
+                "id": "cart_depot",
+                "power": 0.0
+              },
+              {
+                "attacks": [],
+                "footprint": [
+                  2,
+                  2
+                ],
+                "id": "workshop",
+                "power": 0.0
+              },
+              {
+                "attacks": [],
+                "footprint": [
+                  4,
+                  4
+                ],
+                "id": "dock",
+                "power": 0.0
+              },
+              {
+                "attacks": [],
+                "footprint": [
+                  3,
+                  3
+                ],
+                "id": "house",
+                "power": 0.0
+              },
+              {
+                "attacks": [],
+                "footprint": [
+                  5,
+                  5
+                ],
+                "id": "town_center",
+                "power": 0.0
+              },
+              {
+                "attacks": [],
+                "footprint": [
+                  7,
+                  7
+                ],
+                "id": "fortress",
                 "power": 0.0
               }
             ],
@@ -4398,30 +4493,45 @@
       ]
     },
     "StructureKind": {
-      "description": "A kind of structure (in this version: a turret).",
+      "description": "A kind of structure: a turret (its attack and power) or a building (its footprint).",
       "type": "object",
       "properties": {
         "attacks": {
-          "description": "What it fires (a turret's first attack).",
+          "description": "What it fires (a turret's first attack; buildings: none).",
           "type": "array",
+          "default": [],
           "items": {
             "$ref": "#/$defs/Attack"
           }
         },
+        "footprint": {
+          "description": "A building's footprint, tiles east-west and north-south (its layout is made to fit).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
         "id": {
-          "description": "\"bolt_turret\", \"frost_turret\", \"blast_turret\", \"sniper_tower\", \"naval_turret\".",
+          "description": "Turrets: \"bolt_turret\", \"frost_turret\", \"blast_turret\", \"sniper_tower\", \"naval_turret\".\nBuildings with a footprint of the rules' choosing: see [`RESIZABLE`].",
           "type": "string"
         },
         "power": {
           "description": "Power it needs to fire (0: none).",
           "type": "number",
-          "format": "float"
+          "format": "float",
+          "default": 0.0
         }
       },
       "required": [
-        "id",
-        "attacks",
-        "power"
+        "id"
       ]
     },
     "Thing": {

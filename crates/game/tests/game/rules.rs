@@ -291,3 +291,43 @@ fn saves_keep_the_camps() {
     assert_eq!(*loaded.world.resource::<vs_game::neutrals::Camps>(), camps, "the same camps, not placed again");
     assert_eq!(guards(&mut loaded, 0).len(), 5);
 }
+
+/// A house under rules that make houses 5x5: placed, built and kept at that size.
+#[test]
+fn buildings_take_the_footprint_the_rules_give() {
+    let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { rules: Rules::preset("grand halls").unwrap(), ..Default::default() });
+    hold_off_waves(&mut app);
+    for (r, n) in [(vs_game::resources::WOOD, 200), (vs_game::resources::STONE, 200)] {
+        vs_game::storage::add_to_keep(&mut app.world, r, n);
+    }
+    let house = place_somewhere(&mut app, BuildingKind::House, ring(12)).expect("room for a big house");
+    let b = buildings(&mut app, BuildingKind::House).into_iter().find(|(id, _)| *id == house).unwrap().1;
+    assert_eq!(b.size(), vs_core::glam::IVec2::new(5, 5));
+    let (lo, hi) = b.footprint();
+    assert_eq!(hi - lo, vs_core::glam::IVec2::new(4, 4));
+    for _ in 0..90 {
+        run(&mut app, 2.0);
+        if complete(&mut app, house) {
+            break;
+        }
+    }
+    assert!(complete(&mut app, house), "built");
+    let json = vs_game::save::to_json(&mut app.world);
+    let mut loaded = vs_game::save::load_json(&json).expect("loads");
+    let kept = buildings(&mut loaded, BuildingKind::House).into_iter().find(|(id, _)| *id == house).unwrap().1;
+    assert_eq!(kept.size(), vs_core::glam::IVec2::new(5, 5), "the save keeps its size");
+}
+
+/// Footprints outside a kind's limits, and structures the game doesn't have, are refused.
+#[test]
+fn footprints_outside_the_limits_are_refused() {
+    let mut r = Rules::standard();
+    r.structures.iter_mut().find(|s| s.id == "house").unwrap().footprint = Some([2, 3]);
+    assert!(r.check().unwrap_err().contains("house"));
+    let mut r = Rules::standard();
+    r.structures.iter_mut().find(|s| s.id == "fortress").unwrap().footprint = Some([12, 12]);
+    assert!(r.check().unwrap_err().contains("fortress"));
+    let mut r = Rules::standard();
+    r.structures.push(vs_game::rules::StructureKind { id: "castle".into(), attacks: Vec::new(), power: 0.0, footprint: Some([9, 9]) });
+    assert!(r.check().unwrap_err().contains("castle"));
+}

@@ -75,7 +75,14 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 /// Upgrades, oldest first: each one turns any older file into the format of its version.
 /// Never edit or remove an entry once released; add a new one instead.
 pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
-    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0), ((0, 14, 0), migrate_to_0_14_0), ((0, 15, 0), migrate_to_0_15_0), ((0, 16, 0), migrate_to_0_16_0), ((0, 17, 0), migrate_to_0_17_0), ((0, 18, 0), migrate_to_0_18_0)];
+    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0), ((0, 14, 0), migrate_to_0_14_0), ((0, 15, 0), migrate_to_0_15_0), ((0, 16, 0), migrate_to_0_16_0), ((0, 17, 0), migrate_to_0_17_0), ((0, 18, 0), migrate_to_0_18_0), ((0, 19, 0), migrate_to_0_19_0)];
+
+/// 0.19.0: buildings' footprints from the rules (a building's `size` when it isn't its kind's;
+/// rules' structure kinds with a footprint). Older games' buildings have their kind's
+/// footprint, which a building without a size gets; older rules have none: nothing to change.
+fn migrate_to_0_19_0(_save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    Ok(())
+}
 
 /// 0.18.0: neutrals (rules with camps and roamers; the camps and roamers of a game, `camps`;
 /// guards' camps). Older games had none: nothing to change. (A game saved before its first tick
@@ -540,6 +547,9 @@ struct SavedBuilding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     forge: Option<crate::forge::Forge>,
     /// The player it belongs to (0.7.0; older saves: player 0).
+    /// Its footprint when the rules gave it another than its kind's (0.19.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    size: Option<[i32; 2]>,
     #[serde(default, skip_serializing_if = "is_zero")]
     owner: u8,
     /// A house or windmill upgraded, or being upgraded (0.8.0).
@@ -676,6 +686,7 @@ pub fn save(world: &mut World) -> SaveGame {
     save.buildings = q
         .iter(world)
         .map(|(id, b, farm, store, ruined, forge, o, route, demolishing)| SavedBuilding {
+            size: (b.size != [0, 0]).then_some(b.size),
             demolishing: demolishing.cloned(),
             route: route.cloned(),
             owner: owner_of(o),
@@ -966,6 +977,7 @@ pub fn load_with(save: &SaveGame, build: impl FnOnce(&GameConfig) -> App) -> Res
             upgraded: s.upgraded,
             upgrading: s.upgrading,
             guns: s.guns.iter().map(|g| NetId(*g)).collect(),
+            size: s.size.unwrap_or([0, 0]),
         };
         let e = world.spawn((b.clone(), NetId(s.id), Position(b.center()), Owner(PlayerId(s.owner)))).id();
         if s.ruined {

@@ -345,63 +345,7 @@ impl Default for WorldPlugin {
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         let mut reg = BlockRegistry::new();
-        // Colours are sRGB, as picked in a colour picker.
-        const DIRT: [f32; 3] = [0.55, 0.40, 0.25];
-        let mut def = |d: BlockDef| reg.register(d);
-        let blocks = Blocks {
-            grass: def(BlockDef::solid("grass", [0.44, 0.64, 0.29], 2).with_sides(DIRT)),
-            dirt: def(BlockDef::solid("dirt", DIRT, 2)),
-            stone: def(BlockDef::solid("stone", [0.56, 0.56, 0.58], 4)),
-            sand: def(BlockDef::solid("sand", [0.89, 0.82, 0.58], 1)),
-            iron_ore: def(BlockDef::solid("iron ore", [0.68, 0.50, 0.42], 6)),
-            gold_ore: def(BlockDef::solid("gold ore", [0.95, 0.78, 0.30], 6)),
-            log: def(BlockDef::solid("log", [0.45, 0.32, 0.19], 3).with_surface(Surface::Bark)),
-            wall: def(BlockDef::solid("stone wall", [0.80, 0.77, 0.70], 10).with_surface(Surface::Framed)),
-            keep: def(BlockDef::solid("keep", [0.72, 0.70, 0.78], 0)),
-            turret_base: def(BlockDef::solid("turret base", [0.45, 0.43, 0.50], 8)),
-            planks: def(BlockDef::solid("planks", [0.74, 0.56, 0.34], 4).with_surface(Surface::Planks)),
-            beam: def(BlockDef::solid("beam", [0.44, 0.30, 0.18], 4)),
-            // Half-height slabs (drawn by `draw.rs`, not meshed): units walk over them.
-            crop_bed: def(BlockDef { solid: false, opaque: false, ..BlockDef::solid("crop bed", [0.42, 0.29, 0.17], 2) }),
-            // Drawn as swinging panels (draw.rs), not as cubes: solid but not opaque.
-            door: def(BlockDef { opaque: false, ..BlockDef::solid("door", [0.50, 0.33, 0.20], 7) }),
-            water: def(BlockDef::liquid("water", [0.22, 0.52, 0.82])),
-            // Foliage is drawn but not solid: units walk under canopies (keeps forests navigable).
-            leaves: def(BlockDef { solid: false, ..BlockDef::solid("leaves", [0.28, 0.58, 0.23], 1) }),
-            // New blocks go last: saves store block ids, so existing ids must never shift.
-            copper: def(BlockDef::solid("copper", [0.80, 0.50, 0.30], 0)),
-            // A little lighter than source water, so you can see where it runs.
-            flowing: std::array::from_fn(|_| def(BlockDef::liquid("flowing water", [0.32, 0.62, 0.88]))),
-            gravel: def(BlockDef::solid("gravel", [0.55, 0.53, 0.50], 1)),
-            clay: def(BlockDef::solid("clay", [0.62, 0.55, 0.50], 2)),
-            snow: def(BlockDef::solid("snow", [0.94, 0.96, 0.98], 1).with_sides([0.80, 0.83, 0.88])),
-            slate: def(BlockDef::solid("slate", [0.36, 0.38, 0.42], 5)),
-            granite: def(BlockDef::solid("granite", [0.66, 0.54, 0.50], 5)),
-            mossy_stone: def(BlockDef::solid("mossy stone", [0.45, 0.56, 0.38], 4).with_sides([0.52, 0.55, 0.50])),
-            sandstone: def(BlockDef::solid("sandstone", [0.84, 0.74, 0.52], 3)),
-            stone_bricks: def(BlockDef::solid("stone bricks", [0.62, 0.60, 0.58], 10).with_surface(Surface::Bricks)),
-            cobblestone: def(BlockDef::solid("cobblestone", [0.55, 0.54, 0.53], 9).with_surface(Surface::Cobbles)),
-            stone_tiles: def(BlockDef::solid("stone tiles", [0.72, 0.70, 0.66], 9).with_surface(Surface::Tiles)),
-            dark_bricks: def(BlockDef::solid("dark bricks", [0.36, 0.35, 0.39], 11).with_surface(Surface::Bricks)),
-            sandstone_bricks: def(BlockDef::solid("sandstone bricks", [0.87, 0.76, 0.55], 8).with_surface(Surface::Bricks)),
-            mossy_bricks: def(BlockDef::solid("mossy bricks", [0.47, 0.57, 0.41], 9).with_sides([0.55, 0.60, 0.50]).with_surface(Surface::Bricks)),
-            dark_planks: def(BlockDef::solid("dark planks", [0.43, 0.30, 0.20], 4).with_surface(Surface::Planks)),
-            birch_planks: def(BlockDef::solid("birch planks", [0.89, 0.79, 0.61], 4).with_surface(Surface::Planks)),
-            log_wall: def(BlockDef::solid("log wall", [0.69, 0.53, 0.35], 5).with_sides([0.47, 0.34, 0.21]).with_surface(Surface::Bark)),
-            roof_tiles: def(BlockDef::solid("roof tiles", [0.74, 0.26, 0.19], 6).with_sides([0.60, 0.22, 0.17]).with_surface(Surface::Bricks)),
-            pallet: def(BlockDef { solid: false, opaque: false, ..BlockDef::solid("pallet", [0.70, 0.53, 0.33], 2) }),
-            lamp: def(BlockDef::solid("lamp", [1.0, 0.88, 0.52], 2).with_surface(Surface::Framed)),
-            red_rock: def(BlockDef::solid("red rock", [0.72, 0.38, 0.27], 5)),
-            ochre: def(BlockDef::solid("ochre rock", [0.82, 0.60, 0.33], 4)),
-            birch_log: def(BlockDef::solid("birch log", [0.84, 0.82, 0.76], 3).with_surface(Surface::Bark)),
-            pine_leaves: def(BlockDef { solid: false, ..BlockDef::solid("pine needles", [0.15, 0.40, 0.25], 1) }),
-            birch_leaves: def(BlockDef { solid: false, ..BlockDef::solid("birch leaves", [0.55, 0.72, 0.28], 1) }),
-            autumn_leaves: def(BlockDef { solid: false, ..BlockDef::solid("autumn leaves", [0.85, 0.46, 0.14], 1) }),
-            // (Not solid, not drawn as a cube: `draw_ladders` draws rails and rungs.)
-            ladder: def(BlockDef { solid: false, opaque: false, climbable: true, ..BlockDef::solid("ladder", [0.55, 0.38, 0.20], 2) }),
-            ladders: ["ladder +x", "ladder -x", "ladder +z", "ladder -z"]
-                .map(|name| def(BlockDef { solid: false, opaque: false, climbable: true, ..BlockDef::solid(name, [0.55, 0.38, 0.20], 2) })),
-        };
+        let blocks = register_blocks(&mut reg);
         let palette = TerrainPalette {
             stone: blocks.stone,
             dirt: blocks.dirt,
@@ -438,6 +382,67 @@ impl Plugin for WorldPlugin {
         app.world.insert_resource(markets);
         app.world.insert_resource(KeepSites(self.keep_sites.clone()));
         app.world.insert_resource(forest);
+    }
+}
+
+/// Register the game's blocks in `reg` (in a fixed order: saves store block ids) and name them.
+pub fn register_blocks(reg: &mut BlockRegistry) -> Blocks {
+    // Colours are sRGB, as picked in a colour picker.
+    const DIRT: [f32; 3] = [0.55, 0.40, 0.25];
+    let mut def = |d: BlockDef| reg.register(d);
+    Blocks {
+        grass: def(BlockDef::solid("grass", [0.44, 0.64, 0.29], 2).with_sides(DIRT)),
+        dirt: def(BlockDef::solid("dirt", DIRT, 2)),
+        stone: def(BlockDef::solid("stone", [0.56, 0.56, 0.58], 4)),
+        sand: def(BlockDef::solid("sand", [0.89, 0.82, 0.58], 1)),
+        iron_ore: def(BlockDef::solid("iron ore", [0.68, 0.50, 0.42], 6)),
+        gold_ore: def(BlockDef::solid("gold ore", [0.95, 0.78, 0.30], 6)),
+        log: def(BlockDef::solid("log", [0.45, 0.32, 0.19], 3).with_surface(Surface::Bark)),
+        wall: def(BlockDef::solid("stone wall", [0.80, 0.77, 0.70], 10).with_surface(Surface::Framed)),
+        keep: def(BlockDef::solid("keep", [0.72, 0.70, 0.78], 0)),
+        turret_base: def(BlockDef::solid("turret base", [0.45, 0.43, 0.50], 8)),
+        planks: def(BlockDef::solid("planks", [0.74, 0.56, 0.34], 4).with_surface(Surface::Planks)),
+        beam: def(BlockDef::solid("beam", [0.44, 0.30, 0.18], 4)),
+        // Half-height slabs (drawn by `draw.rs`, not meshed): units walk over them.
+        crop_bed: def(BlockDef { solid: false, opaque: false, ..BlockDef::solid("crop bed", [0.42, 0.29, 0.17], 2) }),
+        // Drawn as swinging panels (draw.rs), not as cubes: solid but not opaque.
+        door: def(BlockDef { opaque: false, ..BlockDef::solid("door", [0.50, 0.33, 0.20], 7) }),
+        water: def(BlockDef::liquid("water", [0.22, 0.52, 0.82])),
+        // Foliage is drawn but not solid: units walk under canopies (keeps forests navigable).
+        leaves: def(BlockDef { solid: false, ..BlockDef::solid("leaves", [0.28, 0.58, 0.23], 1) }),
+        // New blocks go last: saves store block ids, so existing ids must never shift.
+        copper: def(BlockDef::solid("copper", [0.80, 0.50, 0.30], 0)),
+        // A little lighter than source water, so you can see where it runs.
+        flowing: std::array::from_fn(|_| def(BlockDef::liquid("flowing water", [0.32, 0.62, 0.88]))),
+        gravel: def(BlockDef::solid("gravel", [0.55, 0.53, 0.50], 1)),
+        clay: def(BlockDef::solid("clay", [0.62, 0.55, 0.50], 2)),
+        snow: def(BlockDef::solid("snow", [0.94, 0.96, 0.98], 1).with_sides([0.80, 0.83, 0.88])),
+        slate: def(BlockDef::solid("slate", [0.36, 0.38, 0.42], 5)),
+        granite: def(BlockDef::solid("granite", [0.66, 0.54, 0.50], 5)),
+        mossy_stone: def(BlockDef::solid("mossy stone", [0.45, 0.56, 0.38], 4).with_sides([0.52, 0.55, 0.50])),
+        sandstone: def(BlockDef::solid("sandstone", [0.84, 0.74, 0.52], 3)),
+        stone_bricks: def(BlockDef::solid("stone bricks", [0.62, 0.60, 0.58], 10).with_surface(Surface::Bricks)),
+        cobblestone: def(BlockDef::solid("cobblestone", [0.55, 0.54, 0.53], 9).with_surface(Surface::Cobbles)),
+        stone_tiles: def(BlockDef::solid("stone tiles", [0.72, 0.70, 0.66], 9).with_surface(Surface::Tiles)),
+        dark_bricks: def(BlockDef::solid("dark bricks", [0.36, 0.35, 0.39], 11).with_surface(Surface::Bricks)),
+        sandstone_bricks: def(BlockDef::solid("sandstone bricks", [0.87, 0.76, 0.55], 8).with_surface(Surface::Bricks)),
+        mossy_bricks: def(BlockDef::solid("mossy bricks", [0.47, 0.57, 0.41], 9).with_sides([0.55, 0.60, 0.50]).with_surface(Surface::Bricks)),
+        dark_planks: def(BlockDef::solid("dark planks", [0.43, 0.30, 0.20], 4).with_surface(Surface::Planks)),
+        birch_planks: def(BlockDef::solid("birch planks", [0.89, 0.79, 0.61], 4).with_surface(Surface::Planks)),
+        log_wall: def(BlockDef::solid("log wall", [0.69, 0.53, 0.35], 5).with_sides([0.47, 0.34, 0.21]).with_surface(Surface::Bark)),
+        roof_tiles: def(BlockDef::solid("roof tiles", [0.74, 0.26, 0.19], 6).with_sides([0.60, 0.22, 0.17]).with_surface(Surface::Bricks)),
+        pallet: def(BlockDef { solid: false, opaque: false, ..BlockDef::solid("pallet", [0.70, 0.53, 0.33], 2) }),
+        lamp: def(BlockDef::solid("lamp", [1.0, 0.88, 0.52], 2).with_surface(Surface::Framed)),
+        red_rock: def(BlockDef::solid("red rock", [0.72, 0.38, 0.27], 5)),
+        ochre: def(BlockDef::solid("ochre rock", [0.82, 0.60, 0.33], 4)),
+        birch_log: def(BlockDef::solid("birch log", [0.84, 0.82, 0.76], 3).with_surface(Surface::Bark)),
+        pine_leaves: def(BlockDef { solid: false, ..BlockDef::solid("pine needles", [0.15, 0.40, 0.25], 1) }),
+        birch_leaves: def(BlockDef { solid: false, ..BlockDef::solid("birch leaves", [0.55, 0.72, 0.28], 1) }),
+        autumn_leaves: def(BlockDef { solid: false, ..BlockDef::solid("autumn leaves", [0.85, 0.46, 0.14], 1) }),
+        // (Not solid, not drawn as a cube: `draw_ladders` draws rails and rungs.)
+        ladder: def(BlockDef { solid: false, opaque: false, climbable: true, ..BlockDef::solid("ladder", [0.55, 0.38, 0.20], 2) }),
+        ladders: ["ladder +x", "ladder -x", "ladder +z", "ladder -z"]
+            .map(|name| def(BlockDef { solid: false, opaque: false, climbable: true, ..BlockDef::solid(name, [0.55, 0.38, 0.20], 2) })),
     }
 }
 
