@@ -109,7 +109,14 @@ unchanged) until a step says otherwise.
   come as before. The view's unit kind is the kind id. Save format 0.17.0, protocol 22. The
   `skirmish` preset shows it: spearmen, sentries (archers that hold their ground) and runners.
   As built: the game's own kinds keep their side and role; a kind uses its first attack.
-- **R3. Neutrals.** Camps, guarding, roamers, rewards (§3).
+- **R3. Neutrals (done).** Camps, guarding, roamers, rewards (§3): `rules::NeutralRules`
+  (camps at listed tiles or spread over open land away from the keeps; roamer groups on a
+  timer) and `vs_sim::neutrals`. Neutrals are enemies without a wave: turrets and soldiers
+  fight them, they don't fight the waves. As built: their health, speed and damage are
+  multiples of a first-wave enemy's (the difficulty's); a camp's reward goes to the player whose
+  unit is nearest when its last guard falls (nothing records who struck the blow), else to the
+  nearest keep's; roamers start at a camp still standing or a corner of the map. The `wilds`
+  preset shows it. Save format 0.18.0.
 - **R4. Footprints.** Layouts generated to fit a footprint for each building role (walls, roof
   and doorway for houses and camps, plots for farms, a deck for docks, …); placement, supply,
   navigation and upgrades follow the footprint.

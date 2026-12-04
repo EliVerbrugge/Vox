@@ -94,7 +94,7 @@ fn write_fixture_for_this_version() {
     assert!(!std::path::Path::new(&path).exists(), "{path} exists; fixtures are never regenerated");
     // (Played by rules other than the standard ones, with kinds of their own and a unit of one,
     // so later builds must keep reading them.)
-    let rules = vs_game::rules::Rules::preset("skirmish").expect("a preset");
+    let rules = vs_game::rules::Rules::preset("wilds").expect("a preset");
     let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { rules, ..Default::default() });
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::STONE, 80);
     vs_game::storage::add_to_keep(&mut app.world, vs_game::resources::IRON, 4);

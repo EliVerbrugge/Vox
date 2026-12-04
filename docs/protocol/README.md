@@ -154,7 +154,7 @@ something, what changed (`{"Unwatch": "State"}` stops them; after rejoining, ask
   Train one with `{"Train": {"unit": "spearman", "at": null}}`.
 - A unit's `state`: `Idle`, `Moving`, `{"Working": job}` (`Dig`, `Chop`, `Build`, `Construct`,
   `Harvest`, `Supply`, `Smith`, `Bring`), `Fetching`, `Carrying`, `Fighting`, `Sheltered`.
-  Enemies have no `owner`.
+  Enemies and neutrals (the rules' camps and roamers) have no `owner`.
 - A building's `stage`: `Blueprint` (goods on their way: `demand`), `{"Building": percent}`,
   `Done`, `Ruin`, `Demolishing`.
 - `player` is your own state (stock, population, keep, wave, research, offers, over and won)

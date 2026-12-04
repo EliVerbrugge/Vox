@@ -1276,6 +1276,70 @@
         }
       ]
     },
+    "CampRule": {
+      "description": "A kind of camp: who's in it, where camps of it are, how they guard, what clearing one gives.",
+      "type": "object",
+      "properties": {
+        "alert": {
+          "description": "Anyone this close to the camp (blocks) is attacked …",
+          "type": "number",
+          "format": "float"
+        },
+        "leash": {
+          "description": "… and chased this far from it before its guards go back.",
+          "type": "number",
+          "format": "float"
+        },
+        "places": {
+          "$ref": "#/$defs/Places"
+        },
+        "reward": {
+          "description": "Goods for the player who clears a camp (the one whose units are nearest when it falls).",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/Resource"
+              },
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
+          }
+        },
+        "units": {
+          "description": "Neutral kinds and how many of each a camp has.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "units",
+        "places",
+        "alert",
+        "leash",
+        "reward"
+      ]
+    },
     "Charge": {
       "description": "A dynamite charge.",
       "type": "object",
@@ -1720,6 +1784,10 @@
           "$ref": "#/$defs/Rules",
           "default": {
             "name": "standard",
+            "neutrals": {
+              "camps": [],
+              "roamers": []
+            },
             "structures": [
               {
                 "attacks": [
@@ -3008,6 +3076,30 @@
         }
       ]
     },
+    "NeutralRules": {
+      "description": "Units of the neutral side, out in the wilds: they fight every player (not the waves).",
+      "type": "object",
+      "properties": {
+        "camps": {
+          "description": "Camps, placed when the game starts.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CampRule"
+          }
+        },
+        "roamers": {
+          "description": "Groups that set out to raid the nearest keep from time to time.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RoamerRule"
+          }
+        }
+      },
+      "required": [
+        "camps",
+        "roamers"
+      ]
+    },
     "Offer": {
       "type": "object",
       "properties": {
@@ -3262,6 +3354,61 @@
         "config",
         "seconds_left",
         "picks"
+      ]
+    },
+    "Places": {
+      "description": "Where camps go.",
+      "oneOf": [
+        {
+          "description": "At these tiles, `[x, z]`.",
+          "type": "object",
+          "properties": {
+            "At": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "maxItems": 2,
+                "minItems": 2
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "At"
+          ]
+        },
+        {
+          "description": "This many, on open land at least `from_keeps` blocks from every keep (and well apart).",
+          "type": "object",
+          "properties": {
+            "Spread": {
+              "type": "object",
+              "properties": {
+                "count": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "from_keeps": {
+                  "type": "number",
+                  "format": "float"
+                }
+              },
+              "required": [
+                "count",
+                "from_keeps"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Spread"
+          ]
+        }
       ]
     },
     "Plan": {
@@ -3598,6 +3745,45 @@
         "Bars"
       ]
     },
+    "RoamerRule": {
+      "description": "Raiders who set out now and then.",
+      "type": "object",
+      "properties": {
+        "interval": {
+          "type": "number",
+          "format": "float"
+        },
+        "start": {
+          "description": "Seconds into the game the first group sets out, and between groups.",
+          "type": "number",
+          "format": "float"
+        },
+        "units": {
+          "description": "Neutral kinds and how many of each a group has.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "units",
+        "start",
+        "interval"
+      ]
+    },
     "Role": {
       "description": "The simulation's behaviour a kind of unit uses.",
       "oneOf": [
@@ -3620,6 +3806,14 @@
         "name": {
           "description": "What to call it in the lobby (\"standard\", or the host's own).",
           "type": "string"
+        },
+        "neutrals": {
+          "description": "Neutral camps and roamers (none in the standard rules).",
+          "$ref": "#/$defs/NeutralRules",
+          "default": {
+            "camps": [],
+            "roamers": []
+          }
         },
         "structures": {
           "description": "Every kind of structure, by id (in this version: the turrets).",
@@ -4051,6 +4245,11 @@
           "description": "Comes in the waves.",
           "type": "string",
           "const": "Enemy"
+        },
+        {
+          "description": "Out in the wilds: camps and roamers (see [`NeutralRules`]). Its health, speed and damage\nare multiples of a first-wave enemy's (the difficulty's), like an enemy kind's.",
+          "type": "string",
+          "const": "Neutral"
         }
       ]
     },

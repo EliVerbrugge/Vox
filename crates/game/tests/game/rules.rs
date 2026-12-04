@@ -177,3 +177,117 @@ fn saves_keep_units_kinds() {
     assert_eq!(fighters(&mut loaded, "spearman").len(), 1);
     assert_eq!(fighters(&mut loaded, "spearman")[0].1, 30.0);
 }
+
+/// A game under the wilds rules (bandit camps, raiders), waves held off.
+fn wilds(tweak: impl FnOnce(&mut Rules)) -> App {
+    let mut rules = Rules::preset("wilds").unwrap();
+    tweak(&mut rules);
+    let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { rules, ..Default::default() });
+    hold_off_waves(&mut app);
+    run(&mut app, 0.2);
+    app
+}
+
+/// Each camp's guards: (id, where, alive).
+fn guards(app: &mut App, camp: u16) -> Vec<(vs_core::NetId, vs_core::glam::Vec3, bool)> {
+    let mut q = app.world.query::<(&vs_core::NetId, &vs_game::neutrals::Guard, &vs_physics::CharacterBody, &vs_combat::Health)>();
+    q.iter(&app.world).filter(|(_, g, ..)| g.camp == camp).map(|(id, _, b, h)| (*id, b.position, !h.dead())).collect()
+}
+
+/// Camps are placed at the start, away from the keep, each with its guards, who belong to no
+/// player's waves.
+#[test]
+fn camps_are_placed_away_from_the_keeps_with_their_guards() {
+    let mut app = wilds(|_| {});
+    let camps = app.world.resource::<vs_game::neutrals::Camps>().clone();
+    assert!(camps.placed && !camps.list.is_empty() && camps.list.len() <= 4, "{} camps", camps.list.len());
+    let keep = p0::<vs_game::keep::Keep>(&app.world).clone();
+    for (i, c) in camps.list.iter().enumerate() {
+        assert!(keep.distance_xz(c.at.as_vec3()) >= 70.0, "camp {i} is far from the keep");
+        assert_eq!(guards(&mut app, i as u16).len(), 5, "camp {i} has its guards");
+    }
+    let mut q = app.world.query_filtered::<(), (bevy_ecs::query::With<vs_game::neutrals::Guard>, bevy_ecs::query::With<vs_game::enemy::WaveOf>)>();
+    assert_eq!(q.iter(&app.world).count(), 0, "no guard is in anyone's wave");
+    // The standard rules have no camps.
+    let mut std = app_with(Rules::standard());
+    run(&mut std, 0.2);
+    assert!(std.world.resource::<vs_game::neutrals::Camps>().list.is_empty());
+}
+
+/// Guards go for a worker who comes near, and back to their post once it's gone.
+#[test]
+fn guards_attack_who_comes_near_and_go_back() {
+    let mut app = wilds(|_| {});
+    let camp = app.world.resource::<vs_game::neutrals::Camps>().list[0].clone();
+    let near = camp.at.as_vec3() + vs_core::glam::Vec3::new(6.0, 0.0, 0.0);
+    vs_game::workers::spawn_worker(&mut app.world, vs_game::players::PlayerId(0), near);
+    let worker = {
+        let mut q = app.world.query::<(&vs_core::NetId, &vs_physics::CharacterBody, &vs_game::workers::Worker)>();
+        q.iter(&app.world).min_by(|a, b| a.1.position.distance(near).total_cmp(&b.1.position.distance(near))).map(|(id, ..)| *id).unwrap()
+    };
+    let hp = |app: &mut App| {
+        let mut q = app.world.query::<(&vs_core::NetId, &vs_combat::Health)>();
+        q.iter(&app.world).find(|(id, _)| **id == worker).map(|(_, h)| h.hp)
+    };
+    let full = hp(&mut app).unwrap();
+    run(&mut app, 4.0);
+    assert!(hp(&mut app).is_none_or(|h| h < full), "the worker was attacked");
+    // Gone: the guards walk back to their posts.
+    let mut q = app.world.query::<(bevy_ecs::entity::Entity, &vs_core::NetId)>();
+    if let Some((e, _)) = q.iter(&app.world).find(|(_, id)| **id == worker) {
+        app.world.despawn(e);
+    }
+    run(&mut app, 10.0);
+    let mut q = app.world.query::<(&vs_game::neutrals::Guard, &vs_physics::CharacterBody)>();
+    for (g, b) in q.iter(&app.world).filter(|(g, _)| g.camp == 0) {
+        let d = vs_core::glam::Vec2::new(b.position.x - g.post.x, b.position.z - g.post.z).length();
+        assert!(d < 2.5, "a guard back near its post ({d:.1} away)");
+    }
+}
+
+/// Clearing a camp gives its reward to the player whose unit is near.
+#[test]
+fn clearing_a_camp_gives_its_reward() {
+    let mut app = wilds(|_| {});
+    let camp = app.world.resource::<vs_game::neutrals::Camps>().list[0].clone();
+    vs_game::workers::spawn_worker(&mut app.world, vs_game::players::PlayerId(0), camp.at.as_vec3() + vs_core::glam::Vec3::new(20.0, 0.0, 0.0));
+    let gold = |app: &App| p0::<vs_game::resources::Stockpile>(&app.world).0.get(vs_game::resources::GOLD);
+    let before = gold(&app);
+    let mut q = app.world.query::<(&vs_game::neutrals::Guard, &mut vs_combat::Health)>();
+    for (_, mut h) in q.iter_mut(&mut app.world).filter(|(g, _)| g.camp == 0) {
+        h.hp = 0.0;
+    }
+    run(&mut app, 0.5);
+    assert!(app.world.resource::<vs_game::neutrals::Camps>().list[0].cleared);
+    assert_eq!(gold(&app), before + 6, "the camp's gold");
+}
+
+/// Roamers set out when the rules say, and aren't anyone's wave.
+#[test]
+fn roamers_set_out_on_time_and_are_nobodys_wave() {
+    let mut app = wilds(|r| {
+        r.neutrals.roamers[0].start = 2.0;
+        r.neutrals.roamers[0].interval = 60.0;
+    });
+    let roamers = |app: &mut App| {
+        let mut q = app.world.query_filtered::<(), (bevy_ecs::query::With<vs_game::enemy::Enemy>, bevy_ecs::query::Without<vs_game::neutrals::Guard>, bevy_ecs::query::Without<vs_game::enemy::WaveOf>)>();
+        q.iter(&app.world).count()
+    };
+    assert_eq!(roamers(&mut app), 0);
+    run(&mut app, 3.0);
+    assert_eq!(roamers(&mut app), 4, "a band of four");
+    let waves = p0::<vs_game::enemy::Waves>(&app.world).clone();
+    assert_eq!(waves.wave, 0, "no wave started");
+}
+
+/// Camps, their guards and the roamers sent are kept in a save.
+#[test]
+fn saves_keep_the_camps() {
+    let mut app = wilds(|_| {});
+    let camps = app.world.resource::<vs_game::neutrals::Camps>().clone();
+    let json = vs_game::save::to_json(&mut app.world);
+    let mut loaded = vs_game::save::load_json(&json).expect("loads");
+    run(&mut loaded, 0.2);
+    assert_eq!(*loaded.world.resource::<vs_game::neutrals::Camps>(), camps, "the same camps, not placed again");
+    assert_eq!(guards(&mut loaded, 0).len(), 5);
+}

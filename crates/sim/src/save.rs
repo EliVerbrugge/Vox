@@ -75,7 +75,14 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 /// Upgrades, oldest first: each one turns any older file into the format of its version.
 /// Never edit or remove an entry once released; add a new one instead.
 pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
-    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0), ((0, 14, 0), migrate_to_0_14_0), ((0, 15, 0), migrate_to_0_15_0), ((0, 16, 0), migrate_to_0_16_0), ((0, 17, 0), migrate_to_0_17_0)];
+    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0), ((0, 14, 0), migrate_to_0_14_0), ((0, 15, 0), migrate_to_0_15_0), ((0, 16, 0), migrate_to_0_16_0), ((0, 17, 0), migrate_to_0_17_0), ((0, 18, 0), migrate_to_0_18_0)];
+
+/// 0.18.0: neutrals (rules with camps and roamers; the camps and roamers of a game, `camps`;
+/// guards' camps). Older games had none: nothing to change. (A game saved before its first tick
+/// places its camps when it's loaded, as it would have.)
+fn migrate_to_0_18_0(_save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    Ok(())
+}
 
 /// 0.17.0: kinds of units of the rules' own. A unit kind in the rules has a role, mobility, a
 /// training cost and a look, and the rules can say what waves are made of; units save their
@@ -288,6 +295,9 @@ pub struct SaveGame {
     /// The game's rules (0.16.0; left out when standard, which older games played).
     #[serde(default, skip_serializing_if = "is_standard_rules")]
     rules: crate::rules::Rules,
+    /// Neutral camps and roamers sent (0.18.0; older games had none).
+    #[serde(default, skip_serializing_if = "no_camps")]
+    camps: crate::neutrals::Camps,
     keep_level: u8,
     #[serde(default)]
     keep_upgrading: Option<f32>,
@@ -358,6 +368,10 @@ struct SavedPlayer {
 
 fn is_zero_u32(n: &u32) -> bool {
     *n == 0
+}
+
+fn no_camps(c: &crate::neutrals::Camps) -> bool {
+    c.list.is_empty() && c.roams.is_empty()
 }
 
 fn is_standard_rules(r: &crate::rules::Rules) -> bool {
@@ -499,6 +513,9 @@ struct SavedUnit {
     /// fields say (a worker; a soldier or archer; an enemy, archer or brute).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
+    /// A neutral camp's guard: its camp (its post is `guard`) (0.18.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    camp: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -580,6 +597,7 @@ pub fn save(world: &mut World) -> SaveGame {
         start_seed: world.resource::<GameConfig>().start_seed,
         offers: world.resource::<crate::exchange::Offers>().clone(),
         rules: world.resource::<GameConfig>().rules.clone(),
+        camps: world.resource::<crate::neutrals::Camps>().clone(),
         world: world.resource::<GameConfig>().world,
         keep_level: first.keep_level,
         keep_upgrading: first.keep_upgrading,
@@ -625,6 +643,7 @@ pub fn save(world: &mut World) -> SaveGame {
         brute: false,
         owner: owner_of(o),
         kind: None,
+        camp: None,
     };
     // A unit's kind id, unless it's `own` (the game's own kind its other fields say).
     let book = world.resource::<crate::rules::RuleBook>().clone();
@@ -639,7 +658,7 @@ pub fn save(world: &mut World) -> SaveGame {
         .map(|(id, body, h, s, o)| SavedUnit { guard: s.guard.map(f3), archer: s.archer, kind: kind_id(s.kind, if s.archer { book.ids.archer } else { book.ids.soldier }), ..unit(id, body, h, o) })
         .collect();
     // (An enemy's `owner` is whose wave it came in.)
-    let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Enemy, Option<&crate::enemy::WaveOf>)>();
+    let mut q = world.query::<(&NetId, &CharacterBody, &Health, &Enemy, Option<&crate::enemy::WaveOf>, Option<&crate::neutrals::Guard>)>();
     {
         let mut cq = world.query::<(&NetId, &crate::dynamite::Charge, &crate::players::Owner)>();
         let mut charges: Vec<SavedCharge> = cq.iter(world).map(|(id, c, o)| SavedCharge { id: id.0, owner: o.0.0, at: c.at.to_array(), fuse: c.fuse, armed: c.armed }).collect();
@@ -648,9 +667,9 @@ pub fn save(world: &mut World) -> SaveGame {
     }
     save.enemies = q
         .iter(world)
-        .map(|(id, body, h, e, w)| {
+        .map(|(id, body, h, e, w, g)| {
             let own = if e.big { book.ids.brute } else if e.ranged { book.ids.enemy_archer } else { book.ids.enemy };
-            SavedUnit { archer: e.ranged, brute: e.big, owner: w.map_or(0, |w| w.0.0), kind: kind_id(e.kind, own), ..unit(id, body, h, None) }
+            SavedUnit { archer: e.ranged, brute: e.big, owner: w.map_or(0, |w| w.0.0), kind: kind_id(e.kind, own), camp: g.map(|g| g.camp), guard: g.map(|g| f3(g.post)), ..unit(id, body, h, None) }
         })
         .collect();
     let mut q = world.query::<(&NetId, &Building, Option<&Farm>, Option<&Store>, Has<crate::turrets::Ruin>, Option<&crate::forge::Forge>, Option<&Owner>, Option<&crate::routes::Route>, Option<&crate::world_edits::Demolishing>)>();
@@ -893,6 +912,7 @@ pub fn load_with(save: &SaveGame, build: impl FnOnce(&GameConfig) -> App) -> Res
     // (Player 0's jobs: kept apart above so the list isn't copied.)
     load_jobs(world, PlayerId(0), &save.jobs);
 
+    world.insert_resource(save.camps.clone());
     let book = world.resource::<crate::rules::RuleBook>().clone();
     // A saved unit's kind: by its id, else the game's own kind `own`.
     let kind_of = |u: &SavedUnit, own: u16| u.kind.as_deref().and_then(|id| book.find(id)).unwrap_or(crate::rules::Kind(own));
@@ -923,7 +943,18 @@ pub fn load_with(save: &SaveGame, build: impl FnOnce(&GameConfig) -> App) -> Res
     for u in &save.enemies {
         let kind = kind_of(u, if u.brute { book.ids.brute } else if u.archer { book.ids.enemy_archer } else { book.ids.enemy });
         let looks = if u.kind.is_some() { crate::enemy::enemy_looks(&book, kind) } else { (u.archer, u.brute) };
-        world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), Health { hp: u.hp, max: u.max_hp }, looks, kind, book.kind(kind).half, PlayerId(u.owner)));
+        let health = Health { hp: u.hp, max: u.max_hp };
+        if book.kind(kind).side == crate::rules::Side::Neutral {
+            // A neutral: no wave of its own; a camp's guard keeps its post.
+            let mut e = world.spawn(crate::enemy::enemy_body(NetId(u.id), v3(u.pos), health, looks, kind, book.kind(kind).half));
+            if let (Some(camp), Some(post)) = (u.camp, u.guard) {
+                let rule = save.camps.list.get(camp as usize).and_then(|c| book.neutrals.camps.get(c.rule as usize));
+                let (alert, leash) = rule.map_or((12.0, 24.0), |r| (r.alert, r.leash));
+                e.insert(crate::neutrals::Guard { camp, post: v3(post), alert, leash });
+            }
+        } else {
+            world.spawn(crate::enemy::enemy_bundle(NetId(u.id), v3(u.pos), health, looks, kind, book.kind(kind).half, PlayerId(u.owner)));
+        }
     }
     for s in &save.buildings {
         let b = Building {

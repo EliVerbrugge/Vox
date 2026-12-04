@@ -28,6 +28,7 @@ pub mod maps;
 pub mod materials;
 pub mod military;
 pub mod navigation;
+pub mod neutrals;
 pub mod orders;
 pub mod physics;
 pub mod players;
@@ -118,6 +119,7 @@ pub fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut World), p
         .add_plugin(buildings::BuildingsPlugin)
         .add_plugin(world_edits::WorldEditsPlugin)
         .add_plugin(enemy::EnemyPlugin)
+        .add_plugin(neutrals::NeutralsPlugin)
         .add_plugin(military::MilitaryPlugin)
         .add_plugin(stats::StatsPlugin)
         .add_plugin(commands::CommandsPlugin)

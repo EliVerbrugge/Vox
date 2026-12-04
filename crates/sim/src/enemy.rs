@@ -169,7 +169,7 @@ impl Waves {
 pub struct WaveOf(pub PlayerId);
 
 #[allow(clippy::too_many_arguments)]
-fn wave_director(
+pub(crate) fn wave_director(
     mut commands: Commands,
     time: Res<Time>,
     mut all_waves: ResMut<PerPlayer<Waves>>,
@@ -298,7 +298,12 @@ pub(crate) fn enemy_looks(book: &crate::rules::RuleBook, k: crate::rules::Kind) 
     (kind.ranged, k.0 == book.ids.brute || kind.half.y >= 1.2)
 }
 
-pub(crate) fn enemy_bundle(id: NetId, pos: Vec3, health: Health, (ranged, big): (bool, bool), kind: crate::rules::Kind, half: Vec3, wave_of: PlayerId) -> impl Bundle {
+pub(crate) fn enemy_bundle(id: NetId, pos: Vec3, health: Health, looks: (bool, bool), kind: crate::rules::Kind, half: Vec3, wave_of: PlayerId) -> impl Bundle {
+    (enemy_body(id, pos, health, looks, kind, half), WaveOf(wave_of))
+}
+
+/// An enemy without a wave of its own (a neutral: see `neutrals`).
+pub(crate) fn enemy_body(id: NetId, pos: Vec3, health: Health, (ranged, big): (bool, bool), kind: crate::rules::Kind, half: Vec3) -> impl Bundle {
     (
         Enemy { stuck: 0.0, attack_cooldown: 0.0, ranged, big, kind },
         id,
@@ -307,12 +312,11 @@ pub(crate) fn enemy_bundle(id: NetId, pos: Vec3, health: Health, (ranged, big): 
         Status::default(),
         CharacterBody::new(pos, half),
         Position(pos),
-        WaveOf(wave_of),
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn enemy_ai(
+pub(crate) fn enemy_ai(
     time: Res<Time>,
     physics: Res<PhysicsConfig>,
     nav: Res<Navigation>,
@@ -320,7 +324,7 @@ fn enemy_ai(
     registry: Res<BlockRegistry>,
     mut keeps: ResMut<PerPlayer<Keep>>,
     mut damage: ResMut<BlockDamage>,
-    mut q: Query<(&mut Enemy, &mut CharacterBody, &mut Position, &Status, &NetId), Without<Worker>>,
+    mut q: EnemiesQuery,
     mut workers: Friendlies,
     turrets: Query<(&TurretMount, &NetId)>,
     config: Res<GameConfig>,
@@ -338,7 +342,7 @@ fn enemy_ai(
 
     // Spatial hash of positions for cheap separation steering (lookups only, order-independent).
     buckets.values_mut().for_each(Vec::clear);
-    for (_, body, _, _, id) in &q {
+    for (_, body, _, _, id, _) in &q {
         let p = Vec2::new(body.position.x, body.position.z);
         buckets.entry(p.floor().as_ivec2()).or_default().push((*id, p));
     }
@@ -350,7 +354,7 @@ fn enemy_ai(
     let standing: Vec<Vec3> =
         pillars.iter().map(|(_, b)| *b).filter(|b| world.get(*b) != BlockId::AIR).map(|b| b.as_vec3() + Vec3::splat(0.5)).collect();
     let mut digs: Vec<IVec3> = Vec::new();
-    for (mut enemy, mut body, mut position, status, _) in &mut q {
+    for (mut enemy, mut body, mut position, status, _, guard) in &mut q {
         let here = Vec2::new(body.position.x, body.position.z);
         let target = target_keep(&keeps, body.position);
         let keep = &mut keeps[target];
@@ -400,14 +404,21 @@ fn enemy_ai(
                     enemy.attack_cooldown = melee.interval;
                 }
             } else {
-                // Where the flow field says to go next (its height tells us whether to climb).
-                let step = if seek.is_some() { None } else { nav.flow_step(body.position) };
+                // A camp's guard goes for whoever comes near its post, or back to it (see
+                // `neutrals`); the rest where the flow field says (its height tells us whether to
+                // climb).
+                let heading = guard.map(|g| {
+                    let near = workers.iter().filter(|(_, h, w, _)| !h.dead() && !w.is_some_and(|w| w.sheltered)).map(|(p, _, _, id)| (p.0, *id));
+                    crate::neutrals::guard_heading(g, body.position, near)
+                });
+                let step = if seek.is_some() || guard.is_some() { None } else { nav.flow_step(body.position) };
                 climb_to = step;
-                let mut dir = match seek {
-                    Some(t) => (Vec2::new(t.x, t.z) - here).normalize_or_zero(),
-                    None => step.map_or(Vec2::ZERO, |to| Navigation::heading(body.position, to)),
+                let mut dir = match (heading, seek) {
+                    (Some(to), _) => to.map_or(Vec2::ZERO, |t| (Vec2::new(t.x, t.z) - here).normalize_or_zero()),
+                    (None, Some(t)) => (Vec2::new(t.x, t.z) - here).normalize_or_zero(),
+                    (None, None) => step.map_or(Vec2::ZERO, |to| Navigation::heading(body.position, to)),
                 };
-                if dir == Vec2::ZERO {
+                if dir == Vec2::ZERO && guard.is_none() {
                     let k = keep.center();
                     dir = (Vec2::new(k.x, k.z) - here).normalize_or_zero();
                 }
@@ -426,8 +437,8 @@ fn enemy_ai(
                 }
                 wish = (dir + push * 1.1).normalize_or_zero() * settings.speed * status.speed_multiplier() * kind.speed;
 
-                // Stuck against a wall: dig through whatever is in the way.
-                if enemy.stuck > 0.7 && enemy.attack_cooldown <= 0.0 {
+                // Stuck against a wall: dig through whatever is in the way. (Guards don't.)
+                if guard.is_none() && enemy.stuck > 0.7 && enemy.attack_cooldown <= 0.0 {
                     let feet = body.position.floor().as_ivec3();
                     let ahead = (body.position + Vec3::new(dir.x, 0.0, dir.y) * (body.half_extents.x + 0.45)).floor().as_ivec3();
                     let ahead = IVec3::new(ahead.x, feet.y, ahead.z);
@@ -480,6 +491,8 @@ fn enemy_ai(
         }
     }
 }
+
+type EnemiesQuery<'w, 's> = Query<'w, 's, (&'static mut Enemy, &'static mut CharacterBody, &'static mut Position, &'static Status, &'static NetId, Option<&'static crate::neutrals::Guard>), Without<Worker>>;
 
 type Friendlies<'w, 's> =
     Query<'w, 's, (&'static Position, &'static mut Health, Option<&'static Worker>, &'static NetId), (With<crate::military::Friendly>, Without<Enemy>)>;

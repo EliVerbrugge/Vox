@@ -32,6 +32,55 @@ pub struct Rules {
     /// What each wave is made of (`None`: as the difficulty says, with its archers and brutes).
     #[serde(default)]
     pub waves: Option<WaveRules>,
+    /// Neutral camps and roamers (none in the standard rules).
+    #[serde(default)]
+    pub neutrals: NeutralRules,
+}
+
+/// Units of the neutral side, out in the wilds: they fight every player (not the waves).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct NeutralRules {
+    /// Camps, placed when the game starts.
+    pub camps: Vec<CampRule>,
+    /// Groups that set out to raid the nearest keep from time to time.
+    pub roamers: Vec<RoamerRule>,
+}
+
+/// A kind of camp: who's in it, where camps of it are, how they guard, what clearing one gives.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct CampRule {
+    /// Neutral kinds and how many of each a camp has.
+    pub units: Vec<(String, u32)>,
+    pub places: Places,
+    /// Anyone this close to the camp (blocks) is attacked …
+    pub alert: f32,
+    /// … and chased this far from it before its guards go back.
+    pub leash: f32,
+    /// Goods for the player who clears a camp (the one whose units are nearest when it falls).
+    pub reward: Vec<(crate::actions::Resource, u32)>,
+}
+
+/// Where camps go.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Places {
+    /// At these tiles, `[x, z]`.
+    At(Vec<[i32; 2]>),
+    /// This many, on open land at least `from_keeps` blocks from every keep (and well apart).
+    Spread { count: u32, from_keeps: f32 },
+}
+
+/// Raiders who set out now and then.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RoamerRule {
+    /// Neutral kinds and how many of each a group has.
+    pub units: Vec<(String, u32)>,
+    /// Seconds into the game the first group sets out, and between groups.
+    pub start: f32,
+    pub interval: f32,
 }
 
 /// What the enemy waves are made of. Each wave's size comes from the difficulty; each of its
@@ -74,6 +123,9 @@ pub enum Side {
     Player,
     /// Comes in the waves.
     Enemy,
+    /// Out in the wilds: camps and roamers (see [`NeutralRules`]). Its health, speed and damage
+    /// are multiples of a first-wave enemy's (the difficulty's), like an enemy kind's.
+    Neutral,
 }
 
 /// The simulation's behaviour a kind of unit uses.
@@ -349,7 +401,7 @@ impl Rules {
                 StructureKind { id: turret_id(k).into(), attacks: vec![attack], power: k.power_need() }
             })
             .collect();
-        Rules { name: "standard".into(), units, structures, waves: None }
+        Rules { name: "standard".into(), units, structures, waves: None, neutrals: NeutralRules::default() }
     }
 
     /// Named rule sets for the lobby.
@@ -377,7 +429,36 @@ impl Rules {
                 a.range = (a.range * 1.5).min(RANGE.hi);
             }
         }
-        vec![standard, glass, long, Self::skirmish()]
+        vec![standard, glass, long, Self::skirmish(), Self::wilds()]
+    }
+
+    /// Skirmish, with bandits in the wilds: four camps of swordsmen and archers guarding gold
+    /// and iron, and a band of raiders setting out every few minutes.
+    fn wilds() -> Rules {
+        let mut r = Self::skirmish();
+        r.name = "wilds".into();
+        let mut bandit = r.unit("enemy").expect("standard").clone();
+        bandit.id = "bandit".into();
+        bandit.side = Side::Neutral;
+        bandit.health = 1.5;
+        bandit.look = Some(Look { colour: [0.45, 0.35, 0.25] });
+        let mut archer = r.unit("enemy_archer").expect("standard").clone();
+        archer.id = "bandit_archer".into();
+        archer.side = Side::Neutral;
+        archer.look = Some(Look { colour: [0.35, 0.3, 0.2] });
+        r.units.extend([bandit, archer]);
+        use crate::actions::Resource::{Gold, Iron};
+        r.neutrals = NeutralRules {
+            camps: vec![CampRule {
+                units: vec![("bandit".into(), 3), ("bandit_archer".into(), 2)],
+                places: Places::Spread { count: 4, from_keeps: 70.0 },
+                alert: 12.0,
+                leash: 24.0,
+                reward: vec![(Gold, 6), (Iron, 8)],
+            }],
+            roamers: vec![RoamerRule { units: vec![("bandit".into(), 4)], start: 300.0, interval: 240.0 }],
+        };
+        r
     }
 
     /// Standard, plus kinds of its own: spearmen (reach further, hit slower), sentries (archers
@@ -486,6 +567,38 @@ impl Rules {
             if u.side != side || u.role != role {
                 return Err(format!("{id}: the game's own kind keeps its side ({side:?}) and role ({role:?})"));
             }
+        }
+        let neutral = |id: &str| self.unit(id).is_some_and(|u| u.side == Side::Neutral);
+        let n = &self.neutrals;
+        if n.camps.len() > 16 || n.roamers.len() > 8 {
+            return Err("At most 16 kinds of camp and 8 of roamers".into());
+        }
+        let group = |what: &str, units: &[(String, u32)]| -> Result<(), String> {
+            if units.is_empty() || units.len() > 8 || units.iter().map(|(_, c)| *c).sum::<u32>() > 40 {
+                return Err(format!("{what}: 1 to 8 kinds, at most 40 units in all"));
+            }
+            match units.iter().find(|(id, _)| !neutral(id)) {
+                Some((id, _)) => Err(format!("{what}: \"{id}\" isn't a neutral kind")),
+                None => Ok(()),
+            }
+        };
+        for c in &n.camps {
+            group("Camps", &c.units)?;
+            within("Camps: alert", c.alert, Limit { lo: 1.0, hi: 60.0 })?;
+            within("Camps: leash", c.leash, Limit { lo: c.alert, hi: 120.0 })?;
+            match &c.places {
+                Places::At(at) if at.is_empty() || at.len() > 32 => return Err("Camps: 1 to 32 places".into()),
+                Places::Spread { count, from_keeps } if *count == 0 || *count > 32 || !(0.0..=1000.0).contains(from_keeps) => return Err("Camps: 1 to 32 spread at least 0 to 1000 blocks from the keeps".into()),
+                _ => {}
+            }
+            if c.reward.len() > 6 || c.reward.iter().any(|&(_, n)| n > 10_000) {
+                return Err("Camps: a reward of at most 10000 of each good".into());
+            }
+        }
+        for r in &n.roamers {
+            group("Roamers", &r.units)?;
+            within("Roamers: start", r.start, Limit { lo: 0.0, hi: 36_000.0 })?;
+            within("Roamers: interval", r.interval, Limit { lo: 30.0, hi: 36_000.0 })?;
         }
         if let Some(w) = &self.waves {
             let enemy_kind = |id: &str| self.unit(id).is_some_and(|u| u.side == Side::Enemy);
@@ -677,6 +790,8 @@ pub struct RuleBook {
     /// Where the game's own kinds are in `kinds`.
     pub ids: OwnKinds,
     waves: Option<WaveRules>,
+    /// Neutral camps and roamers.
+    pub neutrals: NeutralRules,
     pub worker: UnitStats,
     pub soldier: UnitStats,
     pub archer: UnitStats,
@@ -711,6 +826,7 @@ impl RuleBook {
             kinds,
             ids,
             waves: rules.waves.clone(),
+            neutrals: rules.neutrals.clone(),
             worker: unit("worker"),
             soldier: unit("soldier"),
             archer: unit("archer"),
