@@ -6,6 +6,7 @@
 
 mod support;
 
+mod commands;
 mod determinism;
 mod economy;
 mod enemy_ai;

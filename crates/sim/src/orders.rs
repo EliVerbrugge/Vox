@@ -233,13 +233,17 @@ fn retire_finished(time: Res<Time>, jobs: Res<PerPlayer<Jobs>>, mut orders: ResM
 }
 
 /// Command handler: drop an order and all of its remaining jobs.
-pub fn cancel(world: &mut World, player: PlayerId, id: u32) {
-    if world.resource::<PerPlayer<Orders>>()[player].get(id).is_none_or(|o| o.permanent) {
-        return;
+pub fn cancel(world: &mut World, player: PlayerId, id: u32) -> crate::commands::Outcome {
+    use crate::commands::{RefusalCode, refuse};
+    match world.resource::<PerPlayer<Orders>>()[player].get(id) {
+        None => return refuse(RefusalCode::NotFound, "That order is finished or cancelled"),
+        Some(o) if o.permanent => return refuse(RefusalCode::Invalid, "That one can't be cancelled"),
+        Some(_) => {}
     }
     crate::world_edits::cancel_group(world, player, id);
     crate::storage::cancel_group(world, player, id);
     world.resource_mut::<PerPlayer<Orders>>()[player].list.retain(|o| o.id != id);
+    Ok(())
 }
 
 #[cfg(test)]

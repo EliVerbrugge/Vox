@@ -29,6 +29,7 @@ use crate::navigation::{Goal, Navigation};
 use crate::buildings::{Building, Farm, harvest_yield};
 use crate::resources::{FOOD, STONE, Stockpile};
 use crate::world::{Blocks, Forest};
+use crate::commands::{Outcome, RefusalCode, refuse};
 use crate::world_edits::{self, supported};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -395,22 +396,17 @@ pub fn order_move(world: &mut World, player: PlayerId, units: &[NetId], to: IVec
 }
 
 /// Command handler: train a worker at the keep once its food is there.
-pub fn train(world: &mut World, player: PlayerId) {
-    if !crate::players::population::of(world, player).has_room() {
-        log::info!("No room for another worker: build houses");
-        return;
-    }
+pub fn train(world: &mut World, player: PlayerId) -> Outcome {
+    crate::players::population::room(world, player)?;
     let (site, radius) = crate::storage::keep_site(world, player);
-    crate::storage::request(world, player, &train_cost(), site, radius, crate::storage::DemandAction::TrainWorker);
+    crate::storage::request_or_refuse(world, player, &train_cost(), site, radius, crate::storage::DemandAction::TrainWorker)
 }
 
 /// Command handler: train a worker at the town center with this id.
-pub fn train_at(world: &mut World, player: PlayerId, center: NetId) {
-    let Some((site, radius)) = crate::buildings::town_center_site(world, center) else { return };
-    if !crate::players::population::of(world, player).has_room() {
-        return;
-    }
-    crate::storage::request(world, player, &train_cost(), site, radius, crate::storage::DemandAction::TrainAt(center.0));
+pub fn train_at(world: &mut World, player: PlayerId, center: NetId) -> Outcome {
+    let Some((site, radius)) = crate::buildings::town_center_site(world, center) else { return refuse(RefusalCode::Busy, "The town center isn't finished") };
+    crate::players::population::room(world, player)?;
+    crate::storage::request_or_refuse(world, player, &train_cost(), site, radius, crate::storage::DemandAction::TrainAt(center.0))
 }
 
 /// A trainee's food has arrived at a town center: the worker steps out of its doorway.

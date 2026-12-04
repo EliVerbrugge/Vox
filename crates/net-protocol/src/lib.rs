@@ -3,7 +3,9 @@
 //! The server runs every match: clients send the commands their player gives
 //! ([`ClientMsg::Commands`]), the server runs them on its next turn (every [`TURN_MS`],
 //! [`TURN_TICKS`] simulation ticks) and sends each client what changed ([`ServerMsg::Frame`]).
-//! Clients only show the game; they never simulate it.
+//! Clients only show the game; they never simulate it. Each command carries a sequence number
+//! the client picks, and gets an answer under it ([`ServerMsg::Answers`]): done, or refused
+//! and why.
 //!
 //! Catching up: a player who dropped out comes back with [`ClientMsg::Rejoin`] and the token
 //! they were given at the start, and gets the game as it is now ([`ServerMsg::Resync`]: a save,
@@ -13,11 +15,11 @@
 
 use serde::{Deserialize, Serialize};
 use vs_core::App;
-use vs_sim::commands::{CommandQueue, PlayerCommand};
+use vs_sim::commands::{Answer, CommandQueue, PlayerCommand};
 use vs_sim::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 15;
+pub const PROTOCOL: u32 = 16;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -77,8 +79,9 @@ pub enum ClientMsg {
     EndMatch,
     /// While players pick their starts: this spot (x, z) is mine.
     PickStart([i32; 2]),
-    /// Commands the player issued, to run on the server's next turn.
-    Commands(Vec<PlayerCommand>),
+    /// Commands the player issued, each with a sequence number for its answer (0: none wanted),
+    /// to run on the server's next turn.
+    Commands(Vec<(u32, PlayerCommand)>),
     /// The answer to [`ServerMsg::Ping`].
     Pong(u32),
     /// Back into a running match after dropping out, with the token from its [`ServerMsg::Start`].
@@ -225,6 +228,8 @@ pub enum ServerMsg {
     BackToLobby,
     /// [`ClientMsg::Rejoin`] didn't work (the match is over, or the token is wrong): forget it.
     RejoinFailed(String),
+    /// What came of this player's commands (by sequence number), after the turn they ran in.
+    Answers(Vec<Answer>),
     /// Answer with [`ClientMsg::Pong`] (the server measures each player's round trip).
     /// `rtt_ms`: this player's round trip.
     Ping { seq: u32, rtt_ms: u32 },

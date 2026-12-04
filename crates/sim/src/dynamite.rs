@@ -14,7 +14,7 @@ use vs_voxel::{BlockId, BlockRegistry, VoxelWorld};
 use crate::SimSet;
 use crate::effects::Effects;
 use crate::players::{Owner, PerPlayer, PlayerId};
-use crate::resources::{IRON, Stockpile, WOOD};
+use crate::resources::{IRON, WOOD};
 
 /// A placed charge. `fuse`: seconds until it goes off, once lit.
 #[derive(Component, Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -51,11 +51,15 @@ impl Plugin for DynamitePlugin {
 
 /// Command handler: plan a charge in the empty cell `at` (against something solid), if
 /// affordable: workers bring its iron and wood (an order like any other), then it's armed.
-pub fn place(world: &mut World, player: PlayerId, at: IVec3) {
+pub fn place(world: &mut World, player: PlayerId, at: IVec3) -> crate::commands::Outcome {
+    use crate::commands::{RefusalCode, refuse};
     let placed = {
         let mut q = world.query::<(&Charge, &Owner)>();
-        if q.iter(world).filter(|(_, o)| o.0 == player).count() >= MAX_CHARGES || q.iter(world).any(|(c, _)| c.at == at) {
-            return;
+        if q.iter(world).filter(|(_, o)| o.0 == player).count() >= MAX_CHARGES {
+            return refuse(RefusalCode::NoRoom, format!("At most {MAX_CHARGES} charges at once: detonate some first"));
+        }
+        if q.iter(world).any(|(c, _)| c.at == at) {
+            return refuse(RefusalCode::Busy, "A charge is already there");
         }
         let (vw, reg) = (world.resource::<VoxelWorld>(), world.resource::<BlockRegistry>());
         let empty = |p: IVec3| {
@@ -66,18 +70,17 @@ pub fn place(world: &mut World, player: PlayerId, at: IVec3) {
         empty(at) && against
     };
     if !placed {
-        return;
+        return refuse(RefusalCode::Blocked, "Charges go in an empty cell, against something solid");
     }
     let cost = charge_cost();
-    if !world.resource::<PerPlayer<Stockpile>>()[player].0.can_afford(&cost) {
-        return;
-    }
+    crate::storage::afford(world, player, &cost)?;
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
     // (The goods are set aside now and carried to the spot.)
     if !crate::storage::request(world, player, &cost, at, 1, crate::storage::DemandAction::ArmCharge(id.0)) {
-        return;
+        return refuse(RefusalCode::NotEnough, "Not enough goods for a charge");
     }
     spawn_charge(world, player, id, Charge { at, fuse: None, armed: false });
+    Ok(())
 }
 
 /// Its goods arrived: the charge with this id can be set off.

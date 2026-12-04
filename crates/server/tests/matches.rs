@@ -7,7 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 use vs_core::App;
 use vs_core::glam::IVec2;
-use vs_game::commands::PlayerCommand;
+use vs_game::commands::{Answer, PlayerCommand, RefusalCode};
 use vs_game::maps::MatchMode;
 use vs_game::players::{PerPlayer, PlayerId};
 use vs_game::replica::{Frame, Mirror};
@@ -94,7 +94,14 @@ trait Play: Send {
 
 /// Plays until done. `drop_at`: leave at this tick and come back with the token (the game is
 /// then rebuilt from what the server sends). Its number and game at the end.
-async fn client(url: String, role: Role, name: &'static str, mut play: impl Play, drop_at: Option<u64>) -> (u8, App) {
+async fn client(url: String, role: Role, name: &'static str, play: impl Play, drop_at: Option<u64>) -> (u8, App) {
+    let (me, app, _) = answered_client(url, role, name, play, drop_at).await;
+    (me, app)
+}
+
+/// [`client`], also returning the answers to its commands (numbered 1, 2, … in the order given).
+async fn answered_client(url: String, role: Role, name: &'static str, mut play: impl Play, drop_at: Option<u64>) -> (u8, App, Vec<Answer>) {
+    let (mut seq, mut answers) = (0u32, Vec::new());
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
     say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
     let mut lobbying = Lobbying::new(role, name);
@@ -121,6 +128,7 @@ async fn client(url: String, role: Role, name: &'static str, mut play: impl Play
                         app = Some(a);
                     }
                     ServerMsg::Ping { seq, .. } => say(&mut ws, &ClientMsg::Pong(seq)).await,
+                    ServerMsg::Answers(list) => answers.extend(list),
                     ServerMsg::Refused(why) | ServerMsg::Notice(why) | ServerMsg::RejoinFailed(why) => panic!("{name}: {why}"),
                     _ => {}
                 }
@@ -131,7 +139,14 @@ async fn client(url: String, role: Role, name: &'static str, mut play: impl Play
         let tick = a.world.resource::<vs_core::Time>().tick;
         let cmds = play.act(me, a, tick);
         if !cmds.is_empty() {
-            say(&mut ws, &ClientMsg::Commands(cmds)).await;
+            let numbered = cmds
+                .into_iter()
+                .map(|c| {
+                    seq += 1;
+                    (seq, c)
+                })
+                .collect();
+            say(&mut ws, &ClientMsg::Commands(numbered)).await;
         }
         if drop_at.is_some_and(|d| tick >= d) && !dropped {
             dropped = true;
@@ -145,7 +160,7 @@ async fn client(url: String, role: Role, name: &'static str, mut play: impl Play
             continue;
         }
         if play.done(me, a, tick) {
-            return (me, app.take().unwrap());
+            return (me, app.take().unwrap(), answers);
         }
     }
 }
@@ -205,6 +220,26 @@ async fn two_players_show_the_same_match_and_one_rejoins() {
     // Bea (back after dropping out) shows what the server has.
     let (fa, fb) = (fingerprint(&mut ann.world), fingerprint(&mut bea.world));
     assert!(fb.0.len() >= fa.0.len().saturating_sub(5), "Bea sees the units ({} vs {})", fb.0.len(), fa.0.len());
+}
+
+/// Every command gets an answer under its number, and only its sender hears it: done, or
+/// refused and why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_player_hears_what_came_of_their_commands() {
+    let url = start_server(10, creative()).await;
+    // 1: train a worker (done). 2: upgrade the keep without the goods (not enough). 3: a
+    // building nobody has (not found).
+    let cmds = vec![PlayerCommand::TrainWorker, PlayerCommand::UpgradeKeep, PlayerCommand::DestroyBuilding { id: vs_core::NetId(999_999) }];
+    let ann = tokio::spawn(answered_client(url.clone(), Role::Host { players: 2, mode: MatchMode::Coop { waves: 5 } }, "Ann", Script { at: 30, cmds, until: 400 }, None));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let bea = tokio::spawn(answered_client(url, Role::Guest, "Bea", Script { at: u64::MAX, cmds: Vec::new(), until: 400 }, None));
+    let (_, _, ann) = tokio::time::timeout(Duration::from_secs(120), ann).await.expect("Ann finishes").unwrap();
+    let (_, _, bea) = tokio::time::timeout(Duration::from_secs(120), bea).await.expect("Bea finishes").unwrap();
+    assert!(bea.is_empty(), "Bea gave no orders and hears nothing of Ann's: {bea:?}");
+    assert_eq!(ann.len(), 3, "{ann:?}");
+    assert_eq!(ann[0], Answer::Done { seq: 1 });
+    assert!(matches!(&ann[1], Answer::Refused { seq: 2, reason } if reason.code == RefusalCode::NotEnough && reason.text.contains("Not enough")), "{:?}", ann[1]);
+    assert!(matches!(&ann[2], Answer::Refused { seq: 3, reason } if reason.code == RefusalCode::NotFound), "{:?}", ann[2]);
 }
 
 /// Two lobbies on one server, each its own match with its own orders. Once the first is running

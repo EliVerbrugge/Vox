@@ -264,6 +264,22 @@ pub fn add_to_keep(world: &mut World, r: ResourceId, n: u32) {
 /// Start a demand: check the player has the goods, take what's already in their keep's cellar
 /// if the site is the keep, and post supply jobs for the rest. Returns false (and does nothing)
 /// if the goods can't be afforded.
+/// Player `player` has the goods for `cost` (refused with the first one short).
+pub fn afford(world: &World, player: PlayerId, cost: &Cost) -> crate::commands::Outcome {
+    let Some(stock) = world.resource::<PerPlayer<Stockpile>>().get(player) else { return crate::commands::refuse(crate::commands::RefusalCode::NotFound, "No such player") };
+    match cost.0.iter().find(|&&(r, n)| stock.0.get(r) < n) {
+        Some(&(r, n)) => crate::commands::refuse(crate::commands::RefusalCode::NotEnough, format!("Not enough {}: needs {n}, have {}", crate::resources::name(r).to_lowercase(), stock.0.get(r))),
+        None => Ok(()),
+    }
+}
+
+/// [`request`], refused (with what's short) when the player can't afford it.
+pub fn request_or_refuse(world: &mut World, player: PlayerId, cost: &Cost, site: IVec3, radius: i32, action: DemandAction) -> crate::commands::Outcome {
+    afford(world, player, cost)?;
+    request(world, player, cost, site, radius, action);
+    Ok(())
+}
+
 pub fn request(world: &mut World, player: PlayerId, cost: &Cost, site: IVec3, radius: i32, action: DemandAction) -> bool {
     request_in(world, player, cost, site, radius, action, None)
 }

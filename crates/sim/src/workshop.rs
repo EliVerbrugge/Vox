@@ -144,18 +144,26 @@ fn upgrade_turrets(upgrades: Res<PerPlayer<TurretUpgrades>>, mut q: Query<(&mut 
 }
 
 /// Command handler: buy the next level of `upgrade` at a finished workshop with this id.
-pub fn research(world: &mut World, player: PlayerId, workshop: NetId, upgrade: Upgrade) {
+pub fn research(world: &mut World, player: PlayerId, workshop: NetId, upgrade: Upgrade) -> crate::commands::Outcome {
+    use crate::commands::{RefusalCode, refuse};
     let ok = {
         let mut q = world.query::<(&NetId, &Building)>();
         q.iter(world).any(|(n, b)| *n == workshop && b.kind == BuildingKind::Workshop && b.complete)
     };
     let level = world.resource::<PerPlayer<TurretUpgrades>>()[player].level(upgrade);
-    if !ok || level >= Upgrade::MAX_LEVEL || world.resource::<PerPlayer<crate::keep::Keep>>()[player].level < Upgrade::keep_level(level + 1) {
-        return;
+    if !ok {
+        return refuse(RefusalCode::Busy, "The workshop isn't finished");
+    }
+    if level >= Upgrade::MAX_LEVEL {
+        return refuse(RefusalCode::NothingToDo, "Fully upgraded already");
+    }
+    if world.resource::<PerPlayer<crate::keep::Keep>>()[player].level < Upgrade::keep_level(level + 1) {
+        return refuse(RefusalCode::Locked, format!("The next level needs keep level {}", Upgrade::keep_level(level + 1)));
     }
     let cost = upgrade.cost(level + 1);
-    if !world.resource::<PerPlayer<Stockpile>>()[player].0.can_afford(&cost) || !cost.0.iter().all(|&(r, n)| crate::trade::take_from_stores(world, player, r, n)) {
-        return;
+    crate::storage::afford(world, player, &cost)?;
+    if !cost.0.iter().all(|&(r, n)| crate::trade::take_from_stores(world, player, r, n)) {
+        return refuse(RefusalCode::NotEnough, "The goods aren't in your stores");
     }
     {
         let mut stock = world.resource_mut::<PerPlayer<Stockpile>>();
@@ -164,6 +172,7 @@ pub fn research(world: &mut World, player: PlayerId, workshop: NetId, upgrade: U
         }
     }
     *world.resource_mut::<PerPlayer<TurretUpgrades>>()[player].level_mut(upgrade) += 1;
+    Ok(())
 }
 
 #[cfg(test)]

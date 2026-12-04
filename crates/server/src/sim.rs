@@ -9,25 +9,29 @@
 //! frame, and the frames after it apply on top.
 
 use vs_core::App;
-use vs_sim::commands::{CommandQueue, PlayerCommand};
+use vs_sim::commands::{Answer, CommandAnswers, CommandQueue, PlayerCommand};
 use vs_sim::players::PlayerId as Player;
 use vs_sim::replica::{Frame, Replicator};
 
 /// The orders in a turn, counted by kind ("MoveUnits x3, BuildWall"), for the slow-turn log.
-fn orders_summary(cmds: &[(u8, PlayerCommand)]) -> String {
+fn orders_summary(cmds: &[Order]) -> String {
     let mut kinds: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
-    for (_, c) in cmds {
+    for (_, _, c) in cmds {
         let name: String = format!("{c:?}").chars().take_while(|c| c.is_alphanumeric()).collect();
         *kinds.entry(name).or_default() += 1;
     }
     kinds.into_iter().map(|(k, n)| if n > 1 { format!("{k} x{n}") } else { k }).collect::<Vec<_>>().join(", ")
 }
 
-/// What a match's thread sends back: a turn's frame for everyone, or what someone joining
-/// needs (a save and a full frame).
+/// A player's command: the player, its sequence number (0: no answer wanted), the command.
+pub type Order = (u8, u32, PlayerCommand);
+
+/// What a match's thread sends back: a turn's frame for everyone, the answers to the turn's
+/// commands (by player), or what someone joining needs (a save and a full frame).
 #[derive(Debug)]
 pub enum SimOut {
     Frame(Vec<u8>),
+    Answers(Vec<(u8, Answer)>),
     Joined { conn: crate::room::ConnId, save: String, full: Vec<u8> },
 }
 
@@ -35,7 +39,7 @@ pub enum SimOut {
 pub type SimSink = std::sync::Arc<dyn Fn(&str, SimOut) + Send + Sync>;
 
 enum SimIn {
-    Turn(Vec<(u8, PlayerCommand)>),
+    Turn(Vec<Order>),
     Join(crate::room::ConnId),
 }
 
@@ -157,6 +161,10 @@ impl SimHandle {
                             log::info!("match {code}: {report}");
                         }
                         sink(&code, SimOut::Frame(bytes));
+                        let answers = sim.answers();
+                        if !answers.is_empty() {
+                            sink(&code, SimOut::Answers(answers));
+                        }
                     }
                     SimIn::Join(conn) => {
                         let (save, full) = sim.join();
@@ -172,7 +180,7 @@ impl SimHandle {
     }
 
     /// Run a turn with these orders.
-    pub fn turn(&self, cmds: Vec<(u8, PlayerCommand)>) {
+    pub fn turn(&self, cmds: Vec<Order>) {
         let _ = self.tx.send(SimIn::Turn(cmds));
     }
 
@@ -199,15 +207,8 @@ impl MatchSim {
 
     /// One turn: these orders (each for the player who sent it), then the turn's ticks. What
     /// changed, for everyone.
-    pub fn turn(&mut self, cmds: Vec<(u8, PlayerCommand)>) -> Frame {
-        {
-            let mut queue = self.app.world.resource_mut::<CommandQueue>();
-            for (p, c) in cmds {
-                if (p as usize) < self.players {
-                    queue.push_as(Player(p), c);
-                }
-            }
-        }
+    pub fn turn(&mut self, cmds: Vec<Order>) -> Frame {
+        self.queue(cmds);
         for _ in 0..self.turn_ticks {
             self.app.run_tick();
         }
@@ -215,15 +216,8 @@ impl MatchSim {
     }
 
     /// [`MatchSim::turn`], adding each tick's time (ms) to `ticks` (profiling).
-    pub fn turn_timed(&mut self, cmds: Vec<(u8, PlayerCommand)>, ticks: &mut impl Extend<f64>) -> Frame {
-        {
-            let mut queue = self.app.world.resource_mut::<CommandQueue>();
-            for (p, c) in cmds {
-                if (p as usize) < self.players {
-                    queue.push_as(Player(p), c);
-                }
-            }
-        }
+    pub fn turn_timed(&mut self, cmds: Vec<Order>, ticks: &mut impl Extend<f64>) -> Frame {
+        self.queue(cmds);
         for _ in 0..self.turn_ticks {
             let t = std::time::Instant::now();
             self.app.run_tick();
@@ -231,6 +225,22 @@ impl MatchSim {
         }
         let _scope = vs_core::profile::scope("frame capture");
         self.replicator.capture(&mut self.app.world)
+    }
+
+    /// Queue orders for the next tick, each for the player who sent it (a number past the
+    /// match's players would be a server bug: ignored).
+    fn queue(&mut self, cmds: Vec<Order>) {
+        let mut queue = self.app.world.resource_mut::<CommandQueue>();
+        for (p, seq, c) in cmds {
+            if (p as usize) < self.players {
+                queue.push_seq(Player(p), seq, c);
+            }
+        }
+    }
+
+    /// The answers to the commands run since the last call, by player.
+    pub fn answers(&mut self) -> Vec<(u8, Answer)> {
+        self.app.world.resource_mut::<CommandAnswers>().take().into_iter().map(|(p, a)| (p.0, a)).collect()
     }
 
     /// For someone joining now: a save of the game and a frame listing everything, then the
@@ -338,9 +348,9 @@ mod tests {
                 let c = server.world().resource::<vs_sim::players::PerPlayer<vs_sim::keep::Keep>>()[Player(0)].center();
                 let at = vs_core::glam::IVec2::new(c.x as i32 + 10, c.z as i32);
                 let g = ground(&mut server, at.x, at.y);
-                cmds.push((0, PlayerCommand::TrainWorker));
-                cmds.push((0, PlayerCommand::DigArea { min: at - vs_core::glam::IVec2::splat(2), max: at + vs_core::glam::IVec2::splat(2), floor: g - 2 }));
-                cmds.push((1, PlayerCommand::TrainWorker));
+                cmds.push((0, 0, PlayerCommand::TrainWorker));
+                cmds.push((0, 0, PlayerCommand::DigArea { min: at - vs_core::glam::IVec2::splat(2), max: at + vs_core::glam::IVec2::splat(2), floor: g - 2 }));
+                cmds.push((1, 0, PlayerCommand::TrainWorker));
             }
             if turn == 300 {
                 // Bea joins: the game as a save, then everything as it is.

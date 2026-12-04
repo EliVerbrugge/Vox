@@ -32,8 +32,8 @@ pub struct Demolishing {
 
 /// Command handler: take a building down. Finished ones are deconstructed by workers (block
 /// refunds); unfinished blueprints are cancelled (unbuilt part refunded).
-pub fn destroy(world: &mut World, id: NetId) {
-    let Some((e, b)) = find(world, id) else { return };
+pub fn destroy(world: &mut World, id: NetId) -> crate::commands::Outcome {
+    let Some((e, b)) = find(world, id) else { return crate::commands::refuse(crate::commands::RefusalCode::NotFound, "That building isn't there any more") };
     let owner = world.get::<Owner>(e).map_or(PlayerId(0), |o| o.0);
     if b.kind == BuildingKind::Turret(TurretKind::Naval) {
         // Nobody can reach a raft to take it apart: it's towed back to the dock at once, and
@@ -51,7 +51,7 @@ pub fn destroy(world: &mut World, id: NetId) {
                 crate::storage::refund(world, owner, site.as_vec3(), r, n * crate::world_edits::DESTROY_REFUND_PERCENT / 100);
             }
         }
-        return;
+        return Ok(());
     }
     let cells: Vec<IVec3> = b.blocks.iter().map(|(p, _)| *p).collect();
     crate::world_edits::cancel_blocks(world, owner, &cells);
@@ -90,6 +90,7 @@ pub fn destroy(world: &mut World, id: NetId) {
         world.entity_mut(e).insert(Demolishing { basis, total: standing.len() as u32, paid: vs_economy::Stock::default() });
         crate::world_edits::dig_blocks(world, owner, &format!("Take down {}", b.kind.name()), standing);
     }
+    Ok(())
 }
 
 /// Pays the demolition refund out a little as each block comes out (the blocks themselves yield

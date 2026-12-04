@@ -75,15 +75,15 @@ fn main() {
         }
         let c = IVec2::new(k.x as i32, k.z as i32);
         let ground = world.resource::<vs_game::navigation::Navigation>().surface_at(c + IVec2::new(14, 0)).map_or(20, |s| s.y);
-        first.push((p, PlayerCommand::Designate { kind: DesignationKind::Chop, min: c - IVec2::splat(60), max: c + IVec2::splat(60) }));
-        first.push((p, PlayerCommand::DigArea { min: c + IVec2::new(10, -6), max: c + IVec2::new(20, 6), floor: ground - 3 }));
-        first.push((p, PlayerCommand::DigArea { min: c + IVec2::new(-24, -6), max: c + IVec2::new(-12, 6), floor: ground - 2 }));
-        first.push((p, PlayerCommand::BuildWall { from: c + IVec2::new(-14, 16), to: c + IVec2::new(14, 16), height: 2, material: vs_game::materials::Material::StoneWall }));
+        first.push((p, 0, PlayerCommand::Designate { kind: DesignationKind::Chop, min: c - IVec2::splat(60), max: c + IVec2::splat(60) }));
+        first.push((p, 0, PlayerCommand::DigArea { min: c + IVec2::new(10, -6), max: c + IVec2::new(20, 6), floor: ground - 3 }));
+        first.push((p, 0, PlayerCommand::DigArea { min: c + IVec2::new(-24, -6), max: c + IVec2::new(-12, 6), floor: ground - 2 }));
+        first.push((p, 0, PlayerCommand::BuildWall { from: c + IVec2::new(-14, 16), to: c + IVec2::new(14, 16), height: 2, material: vs_game::materials::Material::StoneWall }));
         // (Straight out of the keep: no houses needed.)
         for _ in 0..12 {
             vs_game::military::spawn_recruit(world, PlayerId(p));
         }
-        first.push((p, PlayerCommand::CallWave));
+        first.push((p, 0, PlayerCommand::CallWave));
     }
 
     let turns = (minutes * 60.0 * 1000.0 / vs_net_protocol::TURN_MS as f64) as u32;
@@ -101,7 +101,7 @@ fn main() {
             for p in 0..players {
                 let units: Vec<vs_core::NetId> = q.iter(world).filter(|(_, o, _)| o.0 == PlayerId(p)).map(|(n, ..)| *n).collect();
                 let k = keeps[(p as usize + 1) % keeps.len()];
-                cmds.push((p, PlayerCommand::MoveUnits { units, to: IVec2::new(k.x as i32 + 6, k.z as i32) }));
+                cmds.push((p, 0, PlayerCommand::MoveUnits { units, to: IVec2::new(k.x as i32 + 6, k.z as i32) }));
             }
         }
         let t = Instant::now();

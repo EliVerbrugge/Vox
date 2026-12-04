@@ -2,7 +2,6 @@
 //! its own thread ([`crate::sim`]) and sends everyone its frames. No networking: the socket layer
 //! feeds the room messages and sends what it returns. Kept pure so it's easy to test.
 
-use vs_sim::commands::PlayerCommand;
 use vs_sim::maps::{ConfigWire, MatchMode};
 use vs_net_protocol::{ClientMsg, LobbyInfo, LobbyView, MAX_PLAYERS, PlayerId, ServerMsg, TURN_TICKS, min_players};
 
@@ -51,7 +50,7 @@ pub struct Room {
     started: bool,
     turn: u32,
     /// Commands for the next turn, in arrival order.
-    pending: Vec<(PlayerId, PlayerCommand)>,
+    pending: Vec<crate::sim::Order>,
     /// Milliseconds a turn takes (the server's clock).
     pub turn_ms: u64,
     ping_seq: u32,
@@ -428,7 +427,7 @@ impl Room {
         let Some(from) = self.seat(from).filter(|_| self.started) else { return vec![] };
         match msg {
             ClientMsg::Commands(cmds) => {
-                self.pending.extend(cmds.into_iter().map(|c| (from, c)));
+                self.pending.extend(cmds.into_iter().map(|(seq, c)| (from, seq, c)));
                 vec![]
             }
             ClientMsg::Pong(seq) => {
@@ -477,6 +476,17 @@ impl Room {
     pub fn sim_out(&mut self, out: crate::sim::SimOut) -> Vec<Out> {
         match out {
             crate::sim::SimOut::Frame(bytes) => vec![Out { to: self.conns(), msg: ServerMsg::Frame(bytes) }],
+            // Each player hears about their own commands.
+            crate::sim::SimOut::Answers(answers) => {
+                let mut by_player: std::collections::BTreeMap<PlayerId, Vec<vs_sim::commands::Answer>> = std::collections::BTreeMap::new();
+                for (p, a) in answers {
+                    by_player.entry(p).or_default().push(a);
+                }
+                by_player
+                    .into_iter()
+                    .filter_map(|(p, list)| self.members.get(p as usize).filter(|m| m.present).map(|m| Out::one(m.conn, ServerMsg::Answers(list))))
+                    .collect()
+            }
             crate::sim::SimOut::Joined { conn, save, full } => {
                 let Some(i) = self.members.iter().position(|m| m.conn == conn && m.present) else { return Vec::new() };
                 let names: Vec<String> = self.members.iter().map(|m| m.name.clone()).collect();
@@ -490,7 +500,7 @@ impl Room {
 
     /// The clock ticked: the match runs its next turn with the commands that came in since the
     /// last (once it has started). Those commands, as handed to the match.
-    pub fn next_turn(&mut self) -> Vec<(PlayerId, PlayerCommand)> {
+    pub fn next_turn(&mut self) -> Vec<crate::sim::Order> {
         if !self.started {
             return Vec::new();
         }
@@ -507,6 +517,7 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vs_sim::commands::PlayerCommand;
 
     fn base() -> ConfigWire {
         (&vs_sim::maps::GameConfig::default()).into()
@@ -575,17 +586,18 @@ mod tests {
     fn commands_run_on_the_next_turn_as_the_player_who_sent_them() {
         let mut room = room(2, MatchMode::Coop { waves: 5 });
         room.join(2, "Bea").unwrap();
-        room.message(1, ClientMsg::Commands(vec![PlayerCommand::TrainWorker]));
+        room.message(1, ClientMsg::Commands(vec![(1, PlayerCommand::TrainWorker)]));
         assert!(room.next_turn().is_empty(), "not before the start");
         room.start(1, &mut tokens()).unwrap();
-        room.message(2, ClientMsg::Commands(vec![PlayerCommand::TrainWorker]));
-        room.message(1, ClientMsg::Commands(vec![PlayerCommand::RecruitSoldier, PlayerCommand::CallWave]));
-        // Bea is player 1 in the match (not connection 2), and orders keep their arrival order.
-        assert_eq!(room.next_turn(), vec![(1, PlayerCommand::TrainWorker), (0, PlayerCommand::RecruitSoldier), (0, PlayerCommand::CallWave)]);
+        room.message(2, ClientMsg::Commands(vec![(7, PlayerCommand::TrainWorker)]));
+        room.message(1, ClientMsg::Commands(vec![(2, PlayerCommand::RecruitSoldier), (3, PlayerCommand::CallWave)]));
+        // Bea is player 1 in the match (not connection 2), and orders keep their arrival order
+        // and their sequence numbers.
+        assert_eq!(room.next_turn(), vec![(1, 7, PlayerCommand::TrainWorker), (0, 2, PlayerCommand::RecruitSoldier), (0, 3, PlayerCommand::CallWave)]);
         assert!(room.next_turn().is_empty(), "each order runs once");
         // Someone who left gives no more orders.
         room.leave(2);
-        room.message(2, ClientMsg::Commands(vec![PlayerCommand::TrainWorker]));
+        room.message(2, ClientMsg::Commands(vec![(8, PlayerCommand::TrainWorker)]));
         assert!(room.next_turn().is_empty());
     }
 
@@ -619,8 +631,8 @@ mod tests {
         let out = room.rejoin(7, "t1").unwrap();
         assert!(out.iter().any(|o| matches!(&o.msg, ServerMsg::Presence(p) if *p == vec![true, true, true])));
         // Her commands are hers again.
-        room.message(7, ClientMsg::Commands(vec![PlayerCommand::TrainWorker]));
-        assert_eq!(room.next_turn(), vec![(1, PlayerCommand::TrainWorker)]);
+        room.message(7, ClientMsg::Commands(vec![(1, PlayerCommand::TrainWorker)]));
+        assert_eq!(room.next_turn(), vec![(1, 1, PlayerCommand::TrainWorker)]);
         // A match that hasn't started can't be rejoined.
         let mut lobby = self::room(2, MatchMode::Coop { waves: 5 });
         assert!(lobby.rejoin(5, "t0").is_err());
@@ -675,7 +687,7 @@ mod tests {
         let out = room.end_match(1).unwrap();
         assert!(out.iter().any(|o| matches!(o.msg, ServerMsg::BackToLobby) && o.to == vec![1, 2]));
         assert!(out.iter().any(|o| matches!(&o.msg, ServerMsg::Lobby(v) if v.players.len() == 2)), "{out:?}");
-        room.message(1, ClientMsg::Commands(vec![PlayerCommand::TrainWorker]));
+        room.message(1, ClientMsg::Commands(vec![(1, PlayerCommand::TrainWorker)]));
         assert!(room.next_turn().is_empty(), "no turns in the lobby");
         // Another match starts from turn 0.
         let again = self::seats(&room.start(1, &mut tokens()).unwrap());

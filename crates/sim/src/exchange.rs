@@ -7,6 +7,7 @@ use bevy_ecs::prelude::*;
 use vs_core::{App, Plugin, Time};
 use vs_economy::ResourceId;
 
+use crate::commands::{Outcome, RefusalCode, refuse};
 use crate::SimSet;
 use crate::players::{PerPlayer, PlayerId};
 use crate::resources::Stockpile;
@@ -59,46 +60,69 @@ fn take(world: &mut World, player: PlayerId, r: ResourceId, n: u32) -> bool {
 }
 
 /// Command handler: give `amount` of `resource` to player `to`, at once (into their keep).
-pub fn gift(world: &mut World, from: PlayerId, to: PlayerId, resource: ResourceId, amount: u32) {
-    if from == to || amount == 0 || !active(world, from) || !active(world, to) || !take(world, from, resource, amount) {
-        return;
+pub fn gift(world: &mut World, from: PlayerId, to: PlayerId, resource: ResourceId, amount: u32) -> Outcome {
+    if from == to || amount == 0 {
+        return refuse(RefusalCode::Invalid, "Give something to someone else");
+    }
+    if !active(world, from) || !active(world, to) {
+        return refuse(RefusalCode::NotFound, "They're out of the game");
+    }
+    if !take(world, from, resource, amount) {
+        return not_enough(resource);
     }
     crate::storage::add_to_keep_of(world, to, resource, amount);
+    Ok(())
+}
+
+fn not_enough(r: ResourceId) -> Outcome {
+    refuse(RefusalCode::NotEnough, format!("Not enough {}", crate::resources::name(r).to_lowercase()))
 }
 
 /// Command handler: offer `give` for `want` to player `to`. The goods given are held back now.
-pub fn offer(world: &mut World, from: PlayerId, to: PlayerId, give: (ResourceId, u32), want: (ResourceId, u32)) {
+pub fn offer(world: &mut World, from: PlayerId, to: PlayerId, give: (ResourceId, u32), want: (ResourceId, u32)) -> Outcome {
     let open = world.resource::<Offers>().open.iter().filter(|o| o.from == from).count();
-    if from == to || give.1 == 0 || want.1 == 0 || open >= MAX_OPEN_OFFERS || !active(world, from) || !active(world, to) {
-        return;
+    if from == to || give.1 == 0 || want.1 == 0 {
+        return refuse(RefusalCode::Invalid, "Offer something for something, to someone else");
+    }
+    if open >= MAX_OPEN_OFFERS {
+        return refuse(RefusalCode::NoRoom, format!("At most {MAX_OPEN_OFFERS} offers open at once"));
+    }
+    if !active(world, from) || !active(world, to) {
+        return refuse(RefusalCode::NotFound, "They're out of the game");
     }
     if !take(world, from, give.0, give.1) {
-        return;
+        return not_enough(give.0);
     }
     let until = world.resource::<Time>().tick + (OFFER_SECS as f32 * crate::FIXED_HZ) as u64;
     let mut offers = world.resource_mut::<Offers>();
     let id = offers.next_id;
     offers.next_id += 1;
     offers.open.push(Offer { id, from, to, give, want, until });
+    Ok(())
 }
 
 /// Command handler: the player an offer was made to takes it, if they have what it asks for.
-pub fn accept(world: &mut World, player: PlayerId, id: u32) {
-    let Some(o) = world.resource::<Offers>().open.iter().find(|o| o.id == id && o.to == player).cloned() else { return };
-    if !active(world, o.from) || !take(world, player, o.want.0, o.want.1) {
-        return;
+pub fn accept(world: &mut World, player: PlayerId, id: u32) -> Outcome {
+    let Some(o) = world.resource::<Offers>().open.iter().find(|o| o.id == id && o.to == player).cloned() else { return refuse(RefusalCode::NotFound, "That offer is gone") };
+    if !active(world, o.from) {
+        return refuse(RefusalCode::NotFound, "They're out of the game");
+    }
+    if !take(world, player, o.want.0, o.want.1) {
+        return not_enough(o.want.0);
     }
     world.resource_mut::<Offers>().open.retain(|x| x.id != id);
     crate::storage::add_to_keep_of(world, player, o.give.0, o.give.1);
     crate::storage::add_to_keep_of(world, o.from, o.want.0, o.want.1);
+    Ok(())
 }
 
 /// Command handler: the offerer withdraws an offer, or the player it was made to turns it down:
 /// the held goods go back.
-pub fn withdraw(world: &mut World, player: PlayerId, id: u32) {
-    let Some(o) = world.resource::<Offers>().open.iter().find(|o| o.id == id && (o.from == player || o.to == player)).cloned() else { return };
+pub fn withdraw(world: &mut World, player: PlayerId, id: u32) -> Outcome {
+    let Some(o) = world.resource::<Offers>().open.iter().find(|o| o.id == id && (o.from == player || o.to == player)).cloned() else { return refuse(RefusalCode::NotFound, "That offer is gone") };
     world.resource_mut::<Offers>().open.retain(|x| x.id != id);
     crate::storage::add_to_keep_of(world, o.from, o.give.0, o.give.1);
+    Ok(())
 }
 
 /// Offers that ran out (or whose player is out of the game) give their goods back.

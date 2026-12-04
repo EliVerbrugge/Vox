@@ -51,6 +51,8 @@ pub enum NetEvent {
     Chat(String, Option<u8>, String),
     /// The host ended the match: back to the lobby.
     BackToLobby,
+    /// What came of our commands.
+    Answers(Vec<vs_game::commands::Answer>),
 }
 
 /// How long to wait between reconnection attempts (ms).
@@ -176,6 +178,7 @@ impl NetSession {
                 events.push(NetEvent::Rejoin(None));
             }
             ServerMsg::Chat { from, player, text } => events.push(NetEvent::Chat(from, player, text)),
+            ServerMsg::Answers(list) => events.push(NetEvent::Answers(list)),
             ServerMsg::BackToLobby => {
                 self.started = false;
                 *self.rejoin.borrow_mut() = None;

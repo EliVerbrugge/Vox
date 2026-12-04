@@ -17,9 +17,10 @@ use vs_voxel::{BlockId, VoxelWorld};
 use crate::SimSet;
 use crate::players::{Owner, PerPlayer, PlayerId};
 use crate::storage::Store;
-use crate::resources::{BARS, FOOD, GOLD, IRON, STONE, Stockpile, WOOD};
+use crate::resources::{BARS, FOOD, GOLD, IRON, STONE, WOOD};
 use crate::turrets::{TurretKind, TurretMount};
 use crate::workers::{Jobs, WorkJob};
+use crate::commands::{Outcome, Refusal, RefusalCode, refuse};
 use crate::world_edits::Planner;
 use crate::world::Blocks;
 
@@ -657,43 +658,57 @@ pub fn footprints(world: &mut World) -> Vec<(IVec2, IVec2)> {
 }
 
 /// Command handler: place a building blueprint if it's unlocked, fits and is affordable.
-pub fn place(world: &mut World, player: PlayerId, kind: BuildingKind, column: IVec2) {
-    place_in(world, player, kind, column, None);
+pub fn place(world: &mut World, player: PlayerId, kind: BuildingKind, column: IVec2) -> Outcome {
+    place_in(world, player, kind, column, None)
 }
 
 /// Command handler: place a 1×1 building (pallets) at each column, skipping the ones that
 /// don't fit or can't be afforded. They share one entry in the job panel.
-pub fn place_many(world: &mut World, player: PlayerId, kind: BuildingKind, columns: &[IVec2]) {
-    if kind.footprint() != IVec2::ONE || columns.is_empty() {
-        return;
+/// Done if any of them was placed; otherwise refused for the first one's reason.
+pub fn place_many(world: &mut World, player: PlayerId, kind: BuildingKind, columns: &[IVec2]) -> Outcome {
+    if kind.footprint() != IVec2::ONE {
+        return refuse(RefusalCode::Invalid, "Only one-block buildings go down in rows");
+    }
+    if columns.is_empty() {
+        return refuse(RefusalCode::Invalid, "Nowhere chosen");
     }
     let label = if columns.len() == 1 { kind.name().to_string() } else { format!("{} ×{}", kind.name(), columns.len()) };
     let group = world.resource_mut::<PerPlayer<crate::orders::Orders>>()[player].create(label, 0);
     let max = (crate::world_edits::MAX_AREA * crate::world_edits::MAX_AREA) as usize;
+    let mut first = None;
+    let mut placed = false;
     for &c in columns.iter().take(max) {
-        place_in(world, player, kind, c, Some(group));
+        match place_in(world, player, kind, c, Some(group)) {
+            Ok(()) => placed = true,
+            Err(why) => {
+                first.get_or_insert(why);
+            }
+        }
+    }
+    match first {
+        Some(why) if !placed => Err(why),
+        _ => Ok(()),
     }
 }
 
 /// Place one blueprint; its supply and construction go into order `group` (or a new one).
-fn place_in(world: &mut World, player: PlayerId, kind: BuildingKind, column: IVec2, group: Option<u32>) -> bool {
+fn place_in(world: &mut World, player: PlayerId, kind: BuildingKind, column: IVec2, group: Option<u32>) -> Outcome {
     if kind.retired() {
-        return false;
+        return refuse(RefusalCode::Locked, format!("{} are no longer built", kind.name()));
     }
     if world.resource::<PerPlayer<crate::keep::Keep>>()[player].level < kind.keep_level() {
-        return false;
+        return refuse(RefusalCode::Locked, format!("{} needs keep level {}", kind.name(), kind.keep_level()));
     }
     let taken = footprints(world);
     let placement = crate::world_edits::with_planner(world, player, |p| plan(kind, column, p, &taken));
-    let Ok(placement) = placement else { return false };
-    if !world.resource::<PerPlayer<Stockpile>>()[player].0.can_afford(&kind.cost()) {
-        return false;
-    }
+    let placement = placement.map_err(|why| Refusal::new(RefusalCode::Blocked, why))?;
+    crate::storage::afford(world, player, &kind.cost())?;
     // The blueprint waits for its materials; workers fetch them from storage.
     let (site, radius) = supply_site(world, player, kind, placement.origin);
     let id = spawn_blueprint(world, player, kind, placement, false);
     let group = group.unwrap_or_else(|| world.resource_mut::<PerPlayer<crate::orders::Orders>>()[player].create(kind.name(), 0));
-    crate::storage::request_in(world, player, &kind.cost(), site, radius, crate::storage::DemandAction::Building(id.0), Some(group))
+    crate::storage::request_in(world, player, &kind.cost(), site, radius, crate::storage::DemandAction::Building(id.0), Some(group));
+    Ok(())
 }
 
 /// A finished town center's demand site (where goods for training go) and its ring radius.
@@ -710,28 +725,33 @@ pub fn town_center_door(world: &mut World, id: NetId) -> Option<Vec3> {
 
 /// Command handler: upgrade a finished house or windmill. The materials are reserved now;
 /// workers bring them, then build the additions (one order in the job panel).
-pub fn upgrade(world: &mut World, player: PlayerId, id: NetId) {
-    let Some((e, b)) = find(world, id) else { return };
-    let Some(cost) = b.kind.upgrade_cost() else { return };
-    if !b.complete || b.upgraded || b.upgrading || world.get::<crate::turrets::Ruin>(e).is_some() {
-        return;
+pub fn upgrade(world: &mut World, player: PlayerId, id: NetId) -> Outcome {
+    let Some((e, b)) = find(world, id) else { return refuse(RefusalCode::NotFound, "That building isn't there any more") };
+    let Some(cost) = b.kind.upgrade_cost() else { return refuse(RefusalCode::Invalid, format!("{} can't be upgraded", b.kind.name())) };
+    if !b.complete {
+        return refuse(RefusalCode::Busy, "It isn't finished yet");
+    }
+    if b.upgraded || b.upgrading {
+        return refuse(RefusalCode::Busy, "It's already upgraded, or being upgraded");
+    }
+    if world.get::<crate::turrets::Ruin>(e).is_some() {
+        return refuse(RefusalCode::Blocked, "It's a ruin: rebuild it first");
     }
     if world.resource::<PerPlayer<crate::keep::Keep>>()[player].level < BuildingKind::UPGRADE_LEVEL {
-        return;
+        return refuse(RefusalCode::Locked, format!("Upgrades need keep level {}", BuildingKind::UPGRADE_LEVEL));
     }
     if !upgrade_fits(world, &b) {
-        return;
+        return refuse(RefusalCode::Blocked, "No room around it for the additions");
     }
     let (site, radius) = (b.origin, b.kind.footprint().max_element() / 2 + 1);
-    if !world.resource::<PerPlayer<Stockpile>>()[player].0.can_afford(&cost) {
-        return;
-    }
+    crate::storage::afford(world, player, &cost)?;
     let group = world.resource_mut::<PerPlayer<crate::orders::Orders>>()[player].create(format!("Upgrade {}", b.kind.name()), 0);
     if crate::storage::request_in(world, player, &cost, site, radius, crate::storage::DemandAction::UpgradeBuilding(id.0), Some(group))
         && let Some(mut b) = world.get_mut::<Building>(e)
     {
         b.upgrading = true;
     }
+    Ok(())
 }
 
 /// Is there room for the building's upgrade? Its additions go into empty cells (something
@@ -820,10 +840,10 @@ pub fn find(world: &mut World, id: NetId) -> Option<(Entity, Building)> {
 
 /// Command handler: move a 1×1 building (turret) to a new column. The old one is removed at
 /// once and a free blueprint is placed at the new spot for workers to build.
-pub fn relocate(world: &mut World, id: NetId, column: IVec2) {
-    let Some((entity, b)) = find(world, id) else { return };
+pub fn relocate(world: &mut World, id: NetId, column: IVec2) -> Outcome {
+    let Some((entity, b)) = find(world, id) else { return refuse(RefusalCode::NotFound, "That building isn't there any more") };
     if b.kind.footprint() != IVec2::ONE || b.kind == BuildingKind::Turret(TurretKind::Naval) {
-        return;
+        return refuse(RefusalCode::Invalid, "Only one-block buildings on land can be moved");
     }
     let owner = world.get::<Owner>(entity).map_or(PlayerId(0), |o| o.0);
     let mut q = world.query::<(&Building, &NetId)>();
@@ -845,12 +865,14 @@ pub fn relocate(world: &mut World, id: NetId, column: IVec2) {
         // Already paid for: workers just rebuild it.
         Ok(pl) => {
             spawn_blueprint(world, owner, b.kind, pl, true);
+            Ok(())
         }
         // Couldn't fit there after all: its materials go back into storage.
-        Err(_) => {
+        Err(why) => {
             for &(r, n) in &b.kind.cost().0 {
                 crate::storage::refund(world, owner, b.center(), r, n);
             }
+            refuse(RefusalCode::Blocked, format!("{why}: it was taken down and its materials went back into storage"))
         }
     }
 }

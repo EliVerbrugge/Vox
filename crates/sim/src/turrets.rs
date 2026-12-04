@@ -274,19 +274,23 @@ pub fn repair_cost(health: f32) -> Cost {
 }
 
 /// Command handler: workers bring stone to the turret; then its damage is gone.
-pub fn repair(world: &mut World, player: crate::players::PlayerId, id: vs_core::NetId) {
-    let Some((e, b)) = crate::buildings::find(world, id) else { return };
-    let Some(mount) = world.get::<TurretMount>(e).copied() else { return };
+pub fn repair(world: &mut World, player: crate::players::PlayerId, id: vs_core::NetId) -> crate::commands::Outcome {
+    use crate::commands::{RefusalCode, refuse};
+    let Some((e, b)) = crate::buildings::find(world, id) else { return refuse(RefusalCode::NotFound, "That building isn't there any more") };
+    let Some(mount) = world.get::<TurretMount>(e).copied() else { return refuse(RefusalCode::Invalid, "Only turrets are repaired") };
     let health = health(&mount, world.resource::<crate::enemy::BlockDamage>(), world.resource::<vs_voxel::BlockRegistry>(), world.resource::<Blocks>());
     let pending = {
         let mut q = world.query::<&crate::storage::Demand>();
         q.iter(world).any(|d| d.action == crate::storage::DemandAction::Repair(id.0))
     };
-    if health >= 1.0 || pending {
-        return;
+    if health >= 1.0 {
+        return refuse(RefusalCode::NothingToDo, "It isn't damaged");
+    }
+    if pending {
+        return refuse(RefusalCode::Busy, "Its repair is already on the way");
     }
     let cost = repair_cost(health);
-    crate::storage::request(world, player, &cost, b.origin, 2, crate::storage::DemandAction::Repair(id.0));
+    crate::storage::request_or_refuse(world, player, &cost, b.origin, 2, crate::storage::DemandAction::Repair(id.0))
 }
 
 /// The stone for a repair arrived.
@@ -301,17 +305,17 @@ pub fn repaired(world: &mut World, id: vs_core::NetId) {
 
 /// Command handler: rebuild a ruined turret, like a new blueprint (its materials are brought,
 /// then the missing blocks built).
-pub fn rebuild(world: &mut World, player: crate::players::PlayerId, id: vs_core::NetId) {
-    let Some((e, b)) = crate::buildings::find(world, id) else { return };
+pub fn rebuild(world: &mut World, player: crate::players::PlayerId, id: vs_core::NetId) -> crate::commands::Outcome {
+    use crate::commands::{RefusalCode, refuse};
+    let Some((e, b)) = crate::buildings::find(world, id) else { return refuse(RefusalCode::NotFound, "That building isn't there any more") };
     if world.get::<Ruin>(e).is_none() {
-        return;
+        return refuse(RefusalCode::NothingToDo, "It isn't a ruin");
     }
     let kind = b.kind;
-    if !world.resource::<crate::players::PerPlayer<crate::resources::Stockpile>>()[player].0.can_afford(&kind.cost()) {
-        return;
-    }
+    crate::storage::afford(world, player, &kind.cost())?;
     world.entity_mut(e).remove::<Ruin>();
     let group = world.resource_mut::<crate::players::PerPlayer<crate::orders::Orders>>()[player].create(format!("Rebuild {}", kind.name().to_lowercase()), 0);
     let (site, radius) = crate::buildings::supply_site(world, player, kind, b.origin);
     crate::storage::request_in(world, player, &kind.cost(), site, radius, crate::storage::DemandAction::Building(id.0), Some(group));
+    Ok(())
 }

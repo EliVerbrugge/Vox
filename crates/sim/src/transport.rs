@@ -129,18 +129,23 @@ impl Plugin for TransportPlugin {
 }
 
 /// Command handler: build a cart at a depot, or a boat at a dock (goods brought there first).
-pub fn build_vehicle(world: &mut World, player: PlayerId, at: NetId) {
+pub fn build_vehicle(world: &mut World, player: PlayerId, at: NetId) -> crate::commands::Outcome {
+    use crate::commands::{RefusalCode, refuse};
     let mut q = world.query::<(&Building, &NetId, Option<&Depot>, Option<&Dock>)>();
     let Some((b, depot, dock)) = q.iter(world).find(|(_, n, ..)| **n == at).map(|(b, _, d, k)| (b.clone(), d.is_some(), k.copied())) else {
-        return;
+        return refuse(RefusalCode::NotFound, "That building isn't there any more");
     };
     let radius = b.kind.footprint().max_element() / 2 + 1;
     // Round the footprint's middle, so the ring sits just outside the deck on every side.
     let site = b.origin + IVec3::new((b.kind.footprint().x - 1) / 2, 0, (b.kind.footprint().y - 1) / 2);
     if depot {
-        crate::storage::request(world, player, &cart_cost(), b.origin, radius, DemandAction::BuildCart(at.0));
+        crate::storage::request_or_refuse(world, player, &cart_cost(), b.origin, radius, DemandAction::BuildCart(at.0))
     } else if dock.is_some_and(|d| d.berth.is_some()) {
-        crate::storage::request(world, player, &boat_cost(), site, radius, DemandAction::BuildBoat(at.0));
+        crate::storage::request_or_refuse(world, player, &boat_cost(), site, radius, DemandAction::BuildBoat(at.0))
+    } else if dock.is_some() {
+        refuse(RefusalCode::Blocked, "This dock has no berth on open water")
+    } else {
+        refuse(RefusalCode::Invalid, "Carts are built at depots, boats at docks")
     }
 }
 

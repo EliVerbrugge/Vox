@@ -57,3 +57,13 @@ pub fn of(world: &mut World, player: PlayerId) -> Population {
     let mut d = world.query::<(&Demand, &Owner)>();
     count(units, b.iter(world).filter(|(_, o)| o.0 == player).map(|(b, _)| b), d.iter(world).filter(|(_, o)| o.0 == player).map(|(d, _)| d))
 }
+
+/// Room for one more unit (refused when the houses are full).
+pub fn room(world: &mut World, player: PlayerId) -> crate::commands::Outcome {
+    let pop = of(world, player);
+    if pop.has_room() {
+        Ok(())
+    } else {
+        crate::commands::refuse(crate::commands::RefusalCode::NoRoom, format!("No room for anyone else ({} of {}): build houses", pop.units + pop.queued, pop.cap))
+    }
+}

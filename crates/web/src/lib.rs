@@ -1132,7 +1132,11 @@ fn frame(s: &mut State) {
                 net_frame(s, &mut session, dt);
                 s.net = Some(session);
             }
-            None => s.app.update(dt),
+            None => {
+                // Single player on this thread: the game answers here.
+                s.app.update(dt);
+                show_refusals(&vs_game::replica::local_answers(&mut s.app.world));
+            }
         }
     }
     s.renderer.render(&mut s.app.world.resource_mut::<RenderQueue>());
@@ -1938,6 +1942,15 @@ fn chosen_enemies(d: &Document) -> vs_game::maps::EnemySettings {
 }
 
 /// A short message at the bottom of the screen that fades out by itself.
+/// Tell the player why a command of theirs did nothing.
+fn show_refusals(answers: &[vs_game::commands::Answer]) {
+    for a in answers {
+        if let vs_game::commands::Answer::Refused { reason, .. } = a {
+            toast(&reason.text);
+        }
+    }
+}
+
 fn toast(text: &str) {
     if let Some(t) = element("toast") {
         t.set_text_content(Some(text));
@@ -2645,6 +2658,7 @@ fn net_pump(s: &mut State, session: &mut net::NetSession) {
                 }
                 net::NetEvent::Chat(from, player, text) => add_chat(&from, player, &text),
                 net::NetEvent::BackToLobby => s.back_to_lobby(),
+                net::NetEvent::Answers(list) => show_refusals(&list),
             }
         }
     }
@@ -2725,6 +2739,7 @@ fn sim_frame(s: &mut State, dt: f32) {
                 set_text("net-status", &text);
             }
             FromSim::Failed(e) => alert(&e),
+            FromSim::Answers(list) => show_refusals(&list),
             FromSim::Perf { tick_ms, capture_ms, frame_kb, busy, mesh_ms, ticks, systems } => {
                 s.sim_perf = Some(SimPerf { tick_ms, capture_ms, frame_kb, busy, mesh_ms, ticks });
                 s.sim_systems = systems;

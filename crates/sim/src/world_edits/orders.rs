@@ -9,7 +9,7 @@ use vs_jobs::JobBoard;
 use vs_core::glam::{IVec2, IVec3, Vec3};
 use vs_voxel::{BlockId, BlockRegistry, VoxelWorld};
 
-use crate::commands::DesignationKind;
+use crate::commands::{DesignationKind, Outcome, Refusal, RefusalCode};
 use crate::keep::Keep;
 use crate::navigation::Navigation;
 use crate::orders::Orders;
@@ -575,15 +575,14 @@ impl Planner<'_> {
 }
 
 /// Plan with a read-only [`Planner`] (which sees the whole job board), then post the jobs it
-/// returned as a new order called `label`. `before` may drop jobs first (e.g. blueprints being
-/// replaced).
-/// Plan jobs and post them as a new order labelled `label`; its id, if there were any jobs.
-fn plan_and_post(world: &mut World, player: PlayerId, label: &str, before: impl FnOnce(&mut JobBoard<WorkJob>), plan: impl FnOnce(&Planner) -> Vec<WorkJob>) -> Option<u32> {
+/// returned as a new order called `label`; its id. `before` may drop jobs first (e.g.
+/// blueprints being replaced). Refused if the plan was, or `nothing` if it has no jobs.
+fn plan_and_post(world: &mut World, player: PlayerId, label: &str, nothing: &str, before: impl FnOnce(&mut JobBoard<WorkJob>), plan: impl FnOnce(&Planner) -> Result<Vec<WorkJob>, Refusal>) -> Result<u32, Refusal> {
     let group = world.resource_scope(|world, mut all_jobs: Mut<PerPlayer<Jobs>>| {
         let jobs = &mut all_jobs[player];
         before(&mut jobs.board);
         let forest = world.resource::<Forest>();
-        let new_jobs = plan(&Planner {
+        let planned = plan(&Planner {
             world: world.resource::<VoxelWorld>(),
             reg: world.resource::<BlockRegistry>(),
             blocks: world.resource::<Blocks>(),
@@ -594,6 +593,7 @@ fn plan_and_post(world: &mut World, player: PlayerId, label: &str, before: impl 
             jobs,
             docks: &[],
         });
+        let new_jobs = planned.as_ref().map_or(&[][..], |j| j.as_slice()).to_vec();
         let n = new_jobs.len() as u32;
         let group = (n > 0).then(|| world.resource::<PerPlayer<Orders>>()[player].peek_next());
         for j in new_jobs {
@@ -601,9 +601,17 @@ fn plan_and_post(world: &mut World, player: PlayerId, label: &str, before: impl 
             jobs.board.post_in(group.unwrap_or(0), j, site);
         }
         jobs.rebuild_reserved(forest);
-        group.map(|_| n)
-    });
-    group.map(|n| world.resource_mut::<PerPlayer<Orders>>()[player].create(label, n))
+        planned.map(|_| group.map(|_| n))
+    })?;
+    match group {
+        Some(n) => Ok(world.resource_mut::<PerPlayer<Orders>>()[player].create(label, n)),
+        None => Err(Refusal::new(RefusalCode::NothingToDo, nothing)),
+    }
+}
+
+/// An order's plan, done or refused.
+fn posted(r: Result<u32, Refusal>) -> Outcome {
+    r.map(|_| ())
 }
 
 /// Command handler: remove every job of an order.
@@ -617,12 +625,12 @@ pub fn cancel_group(world: &mut World, player: PlayerId, group: u32) {
 
 /// Command handler: level the rectangle to standing height `height`: dig what's above, fill
 /// what's below with earth (earth is free: workers bring it from nowhere in particular).
-pub fn level_area(world: &mut World, player: PlayerId, min: IVec2, max: IVec2, height: i32) {
-    plan_and_post(world, player, "Level ground", |_| {}, |p| {
+pub fn level_area(world: &mut World, player: PlayerId, min: IVec2, max: IVec2, height: i32) -> Outcome {
+    posted(plan_and_post(world, player, "Level ground", "That ground is already level", |_| {}, |p| {
         let (dig, fill) = p.level_plan(min, max, height);
         let earth = p.blocks.dirt;
-        dig.into_iter().map(WorkJob::Dig).chain(fill.into_iter().map(|c| WorkJob::Construct(c, earth))).collect()
-    });
+        Ok(dig.into_iter().map(WorkJob::Dig).chain(fill.into_iter().map(|c| WorkJob::Construct(c, earth))).collect())
+    }))
 }
 
 /// The columns round the edge of the rectangle `lo..=hi`, in order clockwise from `lo` (each
@@ -654,19 +662,19 @@ fn rim_cells(lo: IVec2, hi: IVec2) -> Vec<IVec2> {
 }
 
 /// Command handler: excavate the rectangle down to `floor` (with an access ramp).
-pub fn dig_area(world: &mut World, player: PlayerId, min: IVec2, max: IVec2, floor: i32) {
+pub fn dig_area(world: &mut World, player: PlayerId, min: IVec2, max: IVec2, floor: i32) -> Outcome {
     // (A pit too deep for steps to its floor is refused: see `DigPlan::steps_ok`.)
-    plan_and_post(world, player, "Dig", |_| {}, |p| {
+    posted(plan_and_post(world, player, "Dig", "Nothing to dig there", |_| {}, |p| {
         let plan = p.dig_plan(min, max, floor);
-        if plan.steps_ok { plan.blocks.into_iter().map(WorkJob::Dig).collect() } else { Vec::new() }
-    });
+        if plan.steps_ok { Ok(plan.blocks.into_iter().map(WorkJob::Dig).collect()) } else { Err(Refusal::new(RefusalCode::Blocked, "Too deep for steps down to the floor: make the pit wider")) }
+    }))
 }
 
-pub fn designate(world: &mut World, player: PlayerId, kind: DesignationKind, min: IVec2, max: IVec2) {
+pub fn designate(world: &mut World, player: PlayerId, kind: DesignationKind, min: IVec2, max: IVec2) -> Outcome {
     let (lo, hi) = clamp_rect(min, max);
     match kind {
         DesignationKind::Chop => {
-            plan_and_post(world, player, "Chop trees", |_| {}, |p| p.chop_targets(min, max).into_iter().map(WorkJob::Chop).collect());
+            posted(plan_and_post(world, player, "Chop trees", "No trees to fell there", |_| {}, |p| Ok(p.chop_targets(min, max).into_iter().map(WorkJob::Chop).collect())))
         }
         DesignationKind::Deconstruct => {
             // The player's buildings in the area: blueprints cancelled (what was paid for and
@@ -680,17 +688,21 @@ pub fn designate(world: &mut World, player: PlayerId, kind: DesignationKind, min
                 })
                 .map(|(_, id, _)| *id)
                 .collect();
+            let buildings = !ours.is_empty();
             for id in ours {
-                crate::world_edits::destroy(world, id);
+                let _ = crate::world_edits::destroy(world, id);
             }
-            plan_and_post(
+            let blocks = plan_and_post(
                 world,
                 player,
                 "Deconstruct",
+                "Nothing you built there to take down",
                 // Unbuilt blocks of other orders (walls, stairs) in the area are simply dropped.
                 |board| board.retain(|j| !matches!(j, WorkJob::Build(b, _) | WorkJob::Construct(b, _) if in_rect(IVec2::new(b.x, b.z), lo, hi))),
-                |p| p.deconstruct_targets(min, max).into_iter().map(WorkJob::Dig).collect(),
+                |p| Ok(p.deconstruct_targets(min, max).into_iter().map(WorkJob::Dig).collect()),
             );
+            // (Buildings taken down count: their own orders hold the work.)
+            if buildings { Ok(()) } else { posted(blocks) }
         }
     }
 }
@@ -707,22 +719,23 @@ pub fn cancel(world: &mut World, player: PlayerId, min: IVec2, max: IVec2) {
     });
 }
 
-pub fn build_stairs(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
+pub fn build_stairs(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) -> Outcome {
     let wall = world.resource::<Blocks>().wall;
-    plan_and_post(world, player, "Stairs", |_| {}, |p| p.stair_targets(from, to).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
+    posted(plan_and_post(world, player, "Stairs", "No stairs fit there", |_| {}, |p| Ok(p.stair_targets(from, to).into_iter().map(|t| WorkJob::Build(t, wall)).collect())))
 }
 
 /// Post dig jobs for specific blocks (e.g. taking a building down).
 pub fn dig_blocks(world: &mut World, player: PlayerId, label: &str, cells: Vec<IVec3>) {
-    plan_and_post(world, player, label, |_| {}, |p| cells.into_iter().filter(|c| !p.jobs.is_reserved(*c)).map(WorkJob::Dig).collect());
+    let _ = plan_and_post(world, player, label, "", |_| {}, |p| Ok(cells.into_iter().filter(|c| !p.jobs.is_reserved(*c)).map(WorkJob::Dig).collect()));
 }
 
 /// Drop any build/construct/dig jobs on these cells.
 pub fn cancel_blocks(world: &mut World, player: PlayerId, cells: &[IVec3]) {
     let set: std::collections::BTreeSet<(i32, i32, i32)> = cells.iter().map(|p| (p.x, p.y, p.z)).collect();
-    plan_and_post(
+    let _ = plan_and_post(
         world,
         player,
+        "",
         "",
         |board| {
             board.retain(|j| match *j {
@@ -730,12 +743,12 @@ pub fn cancel_blocks(world: &mut World, player: PlayerId, cells: &[IVec3]) {
                 _ => true,
             })
         },
-        |_| Vec::new(),
+        |_| Ok(Vec::new()),
     );
 }
 
-pub fn build_bridge(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
-    plan_and_post(world, player, "Bridge", |_| {}, |p| bridge_jobs(p.bridge_targets(from, to)));
+pub fn build_bridge(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) -> Outcome {
+    posted(plan_and_post(world, player, "Bridge", "No bridge fits there", |_| {}, |p| Ok(bridge_jobs(p.bridge_targets(from, to)))))
 }
 
 /// A bridge's jobs: three blocks in ten come free (placed without fetching stone), so a bridge
@@ -749,44 +762,45 @@ pub fn bridge_cost(blocks: usize) -> u32 {
     (0..blocks).filter(|i| !matches!(i % 10, 1 | 4 | 7)).count() as u32 * wall_cost().1
 }
 
-pub fn build_tunnel(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
-    let order = plan_and_post(world, player, "Tunnel", |_| {}, |p| p.tunnel_targets(from, to).unwrap_or_default().into_iter().map(WorkJob::Dig).collect());
+pub fn build_tunnel(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) -> Outcome {
+    let id = plan_and_post(world, player, "Tunnel", "Nothing to dig for a tunnel there", |_| {}, |p| {
+        p.tunnel_targets(from, to).map(|t| t.into_iter().map(WorkJob::Dig).collect()).map_err(|why| Refusal::new(RefusalCode::Blocked, why))
+    })?;
     // A tunnel is dug from each end inward, not layer by layer across it all: the far end can
     // only be reached through it.
-    if let Some(id) = order
-        && let Some(o) = world.resource_mut::<PerPlayer<Orders>>()[player].list.iter_mut().find(|o| o.id == id)
-    {
+    if let Some(o) = world.resource_mut::<PerPlayer<Orders>>()[player].list.iter_mut().find(|o| o.id == id) {
         o.free_layers = true;
     }
+    Ok(())
 }
 
 /// Command handler: a wooden ladder in cell `at`, fixed to the block lying `toward`, from the
 /// floor up that face (`ladders::plan`). Built from the bottom up, each rung by a worker
 /// standing on the ones below.
-pub fn build_ladder(world: &mut World, player: PlayerId, at: IVec3, toward: IVec2) {
-    plan_and_post(world, player, "Ladder", |_| {}, |p| {
+pub fn build_ladder(world: &mut World, player: PlayerId, at: IVec3, toward: IVec2) -> Outcome {
+    posted(plan_and_post(world, player, "Ladder", "A ladder is already there", |_| {}, |p| {
         let block = crate::navigation::ladders::block_for(p.blocks, toward);
-        crate::navigation::ladders::plan_for(p.nav, p.keep, p.keeps, p.world, p.reg, at, toward).map(|cells| cells.into_iter().map(|c| WorkJob::Build(c, block)).collect()).unwrap_or_default()
-    });
+        crate::navigation::ladders::plan_for(p.nav, p.keep, p.keeps, p.world, p.reg, at, toward).map(|cells| cells.into_iter().map(|c| WorkJob::Build(c, block)).collect()).map_err(|why| Refusal::new(RefusalCode::Blocked, why))
+    }))
 }
 
-pub fn build_door(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) {
-    plan_and_post(world, player, "Doorway", |_| {}, |p| p.door_targets(from, to).into_iter().map(|(t, b)| WorkJob::Build(t, b)).collect());
+pub fn build_door(world: &mut World, player: PlayerId, from: IVec2, to: IVec2) -> Outcome {
+    posted(plan_and_post(world, player, "Doorway", "No doorway fits there", |_| {}, |p| Ok(p.door_targets(from, to).into_iter().map(|(t, b)| WorkJob::Build(t, b)).collect())))
 }
 
-pub fn build_wall(world: &mut World, player: PlayerId, from: IVec2, to: IVec2, height: i32, material: crate::materials::Material) {
+pub fn build_wall(world: &mut World, player: PlayerId, from: IVec2, to: IVec2, height: i32, material: crate::materials::Material) -> Outcome {
     let wall = material.block(world.resource::<Blocks>());
     let label = match (height, material) {
         (1, _) => "Blocks",
         (_, crate::materials::Material::StoneWall) => "Wall",
         (_, m) => m.name(),
     };
-    plan_and_post(world, player, label, |_| {}, |p| p.wall_targets(from, to, height).into_iter().map(|t| WorkJob::Build(t, wall)).collect());
+    posted(plan_and_post(world, player, label, "Nothing to build there (in the way, or too close to a keep)", |_| {}, |p| Ok(p.wall_targets(from, to, height).into_iter().map(|t| WorkJob::Build(t, wall)).collect())))
 }
 
-pub fn build_shaped(world: &mut World, player: PlayerId, from: IVec2, to: IVec2, height: i32, material: crate::materials::Material, shape: crate::materials::Shape) {
+pub fn build_shaped(world: &mut World, player: PlayerId, from: IVec2, to: IVec2, height: i32, material: crate::materials::Material, shape: crate::materials::Shape) -> Outcome {
     let block = material.block(world.resource::<Blocks>());
-    plan_and_post(world, player, shape.name(), |_| {}, |p| p.shaped_targets(from, to, height, shape).into_iter().map(|t| WorkJob::Build(t, block)).collect());
+    posted(plan_and_post(world, player, shape.name(), "Nothing to build there (in the way, or too close to a keep)", |_| {}, |p| Ok(p.shaped_targets(from, to, height, shape).into_iter().map(|t| WorkJob::Build(t, block)).collect())))
 }
 
 /// Grid line between two columns (Bresenham).

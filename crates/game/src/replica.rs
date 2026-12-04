@@ -18,8 +18,8 @@ pub enum ToSim {
     Start(crate::maps::GameConfig),
     /// Continue a save game (the mirror loads the same file).
     Load(String),
-    /// Player commands issued since the last message.
-    Commands(Vec<crate::commands::PlayerCommand>),
+    /// Player commands issued since the last message, with their sequence numbers.
+    Commands(Vec<(u32, crate::commands::PlayerCommand)>),
     Paused(bool),
     /// Write a save game and send it back.
     Save,
@@ -72,6 +72,8 @@ pub enum FromSim {
     Perf { tick_ms: f32, capture_ms: f32, frame_kb: f32, busy: f32, mesh_ms: f32, ticks: u32, systems: Vec<(String, f32, f32)> },
     /// Chunk meshes made for the drawing side (see [`RemoteMesh`]).
     Meshes(Vec<RemoteMesh>),
+    /// What came of the local player's commands (by sequence number).
+    Answers(Vec<crate::commands::Answer>),
 }
 
 /// A chunk mesh made by the simulation worker: chunk position, vertices (raw `Vertex` bytes)
@@ -172,8 +174,9 @@ impl SimCore {
             ToSim::Commands(cmds) => {
                 if let Some(app) = &mut self.app {
                     let mut q = app.world.resource_mut::<crate::commands::CommandQueue>();
-                    for c in cmds {
-                        q.push(c);
+                    let local = q.local;
+                    for (seq, c) in cmds {
+                        q.push_seq(local, seq, c);
                     }
                 }
             }
@@ -220,12 +223,24 @@ impl SimCore {
         ran
     }
 
+    /// The answers to the local player's commands since the last call.
+    pub fn answers(&mut self) -> Vec<crate::commands::Answer> {
+        let Some(app) = self.app.as_mut() else { return Vec::new() };
+        local_answers(&mut app.world)
+    }
+
     /// What changed since the last frame (after ticks run some other way, e.g. network turns).
     pub fn capture(&mut self) -> Option<Frame> {
         let app = self.app.as_mut()?;
         let frame = self.replicator.capture(&mut app.world);
         (!frame.is_empty() || frame.tick > 0).then_some(frame)
     }
+}
+
+/// Take the answers to commands run in `world`, keeping the local player's.
+pub fn local_answers(world: &mut World) -> Vec<crate::commands::Answer> {
+    let local = world.resource::<crate::commands::CommandQueue>().local;
+    world.resource_mut::<crate::commands::CommandAnswers>().take().into_iter().filter(|(p, _)| *p == local).map(|(_, a)| a).collect()
 }
 
 /// A mirror of the game whose world is `snapshot`: everything presentation and input need,

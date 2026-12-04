@@ -299,8 +299,10 @@ Each step is shippable on its own.
    (`ServerMsg::Turn`), the client's turn driver, `ClientMsg::Hash`/`Snapshot`, desync detection
    and the page's lockstep path. Server-run matches stay as they are. Determinism stays required
    (replays, saves, `?mode=hashcheck`, `cargo tg determinism`). The protocol number goes up.
-1. **Refusals.** Command handlers return `Result<(), Refusal>`, and the server sends
-   `Done`/`Refused`. Our client shows the reason. (Behaviour unchanged, hashes unchanged.)
+1. **Refusals (done).** Command handlers return `Result<(), Refusal>` (`vs_sim::commands`:
+   a `RefusalCode` and a sentence). Commands carry a sequence number; answers are recorded in
+   `CommandAnswers`, and the server sends each player theirs (`ServerMsg::Answers`, protocol 16).
+   Our client toasts the reason. (Behaviour unchanged, hashes unchanged.)
 2. **Actions.** Add a `vs-protocol` crate with `Action` and the schema, translated to
    `PlayerCommand` on the server. Our client sends `Action`s. Add `Plan` queries backed by the
    `Planner`.

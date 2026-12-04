@@ -90,18 +90,19 @@ fn recover_prices(time: Res<Time>, mut market: ResMut<Market>) {
 
 /// Command handler: one trade of good `resource` for its gold (`buy`: gold for goods).
 /// Needs a finished trading post with that id; refused if the goods (or gold) aren't there.
-pub fn trade(world: &mut World, player: PlayerId, post: NetId, resource: ResourceId, buy: bool) {
-    let Some(i) = GOODS.iter().position(|g| g.0 == resource) else { return };
+pub fn trade(world: &mut World, player: PlayerId, post: NetId, resource: ResourceId, buy: bool) -> crate::commands::Outcome {
+    use crate::commands::{RefusalCode, refuse};
+    let Some(i) = GOODS.iter().position(|g| g.0 == resource) else { return refuse(RefusalCode::Invalid, "The trading post doesn't deal in that") };
     let at = {
         let mut q = world.query::<(&NetId, &Building, &Position)>();
         q.iter(world).find(|(n, b, _)| **n == post && b.kind == BuildingKind::TradingPost && b.complete).map(|(.., p)| p.0)
     };
-    let Some(at) = at else { return };
+    let Some(at) = at else { return refuse(RefusalCode::Busy, "The trading post isn't finished") };
     let market = world.resource::<Market>().clone();
     let gold = GOODS[i].3;
     let (give, give_n, get, get_n) = if buy { (GOLD, gold, resource, market.buy_amount(i)) } else { (resource, market.sell_amount(i), GOLD, gold) };
     if world.resource::<PerPlayer<Stockpile>>()[player].0.get(give) < give_n || !take_from_stores(world, player, give, give_n) {
-        return;
+        return refuse(RefusalCode::NotEnough, format!("Not enough {}: needs {give_n}", crate::resources::name(give).to_lowercase()));
     }
     world.resource_mut::<PerPlayer<Stockpile>>()[player].0.take(give, give_n);
     // Into the stores nearest the post; what doesn't fit goes to the keep's cellar.
@@ -113,6 +114,7 @@ pub fn trade(world: &mut World, player: PlayerId, post: NetId, resource: Resourc
     let mut m = world.resource_mut::<Market>();
     let side = if buy { &mut m.bought[i] } else { &mut m.sold[i] };
     *side = (*side + 1).min(MAX_STEPS);
+    Ok(())
 }
 
 /// Take `n` of `r` out of storage: the keep's cellar first, then other stores in id order.

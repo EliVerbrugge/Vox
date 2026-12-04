@@ -79,8 +79,8 @@ impl Soldier {
 pub const DEFEND_RADIUS: f32 = 9.0;
 
 /// Command handler: soldiers walk to `at` and defend it.
-pub fn order_defend(world: &mut World, player: PlayerId, units: &[vs_core::NetId], at: vs_core::glam::IVec2) {
-    let Some(floor) = world.resource::<Navigation>().surface_at(at) else { return };
+pub fn order_defend(world: &mut World, player: PlayerId, units: &[vs_core::NetId], at: vs_core::glam::IVec2) -> crate::commands::Outcome {
+    let Some(floor) = world.resource::<Navigation>().surface_at(at) else { return crate::commands::refuse(crate::commands::RefusalCode::Blocked, "Outside the map") };
     let post = floor.as_vec3() + Vec3::new(0.5, 0.0, 0.5);
     // Walk there like a move order, then take up the post.
     crate::workers::order_move(world, player, units, at);
@@ -90,6 +90,7 @@ pub fn order_defend(world: &mut World, player: PlayerId, units: &[vs_core::NetId
             s.guard = Some(post);
         }
     }
+    Ok(())
 }
 
 pub const SOLDIER_HP: f32 = 25.0;
@@ -138,22 +139,17 @@ impl Plugin for MilitaryPlugin {
 
 /// Command handler: recruit a soldier at the keep if affordable. The soldier appears once the
 /// goods are at the keep (at once if they're in its cellar).
-pub fn recruit(world: &mut World, player: PlayerId) {
-    if !crate::players::population::of(world, player).has_room() {
-        log::info!("No room for another soldier: build houses");
-        return;
-    }
+pub fn recruit(world: &mut World, player: PlayerId) -> crate::commands::Outcome {
+    crate::players::population::room(world, player)?;
     let (site, radius) = crate::storage::keep_site(world, player);
-    crate::storage::request(world, player, &recruit_cost(), site, radius, crate::storage::DemandAction::RecruitSoldier);
+    crate::storage::request_or_refuse(world, player, &recruit_cost(), site, radius, crate::storage::DemandAction::RecruitSoldier)
 }
 
 /// Command handler: recruit a soldier at the town center with this id.
-pub fn recruit_at(world: &mut World, player: PlayerId, center: vs_core::NetId) {
-    let Some((site, radius)) = crate::buildings::town_center_site(world, center) else { return };
-    if !crate::players::population::of(world, player).has_room() {
-        return;
-    }
-    crate::storage::request(world, player, &recruit_cost(), site, radius, crate::storage::DemandAction::RecruitAt(center.0));
+pub fn recruit_at(world: &mut World, player: PlayerId, center: vs_core::NetId) -> crate::commands::Outcome {
+    let Some((site, radius)) = crate::buildings::town_center_site(world, center) else { return crate::commands::refuse(crate::commands::RefusalCode::Busy, "The town center isn't finished") };
+    crate::players::population::room(world, player)?;
+    crate::storage::request_or_refuse(world, player, &recruit_cost(), site, radius, crate::storage::DemandAction::RecruitAt(center.0))
 }
 
 /// A recruit's goods have arrived at a town center: the soldier steps out of its doorway.
@@ -168,16 +164,14 @@ pub fn spawn_recruit_at(world: &mut World, player: PlayerId, center: vs_core::Ne
 }
 
 /// Command handler: recruit an archer at the keep, or at the town center `at`.
-pub fn recruit_archer(world: &mut World, player: PlayerId, at: Option<vs_core::NetId>) {
-    if !crate::players::population::of(world, player).has_room() {
-        return;
-    }
+pub fn recruit_archer(world: &mut World, player: PlayerId, at: Option<vs_core::NetId>) -> crate::commands::Outcome {
+    crate::players::population::room(world, player)?;
     let site = match at {
         Some(center) => crate::buildings::town_center_site(world, center),
         None => Some(crate::storage::keep_site(world, player)),
     };
-    let Some((site, radius)) = site else { return };
-    crate::storage::request(world, player, &archer_cost(), site, radius, crate::storage::DemandAction::RecruitArcher(at.map_or(0, |c| c.0)));
+    let Some((site, radius)) = site else { return crate::commands::refuse(crate::commands::RefusalCode::Busy, "The town center isn't finished") };
+    crate::storage::request_or_refuse(world, player, &archer_cost(), site, radius, crate::storage::DemandAction::RecruitArcher(at.map_or(0, |c| c.0)))
 }
 
 /// An archer's goods have arrived: it steps out of the keep (`center` 0) or that town center.

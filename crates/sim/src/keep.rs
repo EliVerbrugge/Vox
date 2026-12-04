@@ -207,20 +207,25 @@ impl Plugin for KeepPlugin {
 
 /// Command handler: order the next keep upgrade if affordable. The goods are brought to the
 /// keep (instantly from its own cellar); the upgrade starts when they're all there.
-pub fn upgrade(world: &mut World, player: PlayerId) {
-    let Some(keep) = world.resource::<PerPlayer<Keep>>().get(player) else { return };
-    if keep.upgrading.is_some() || keep.destroyed() {
-        return;
+pub fn upgrade(world: &mut World, player: PlayerId) -> crate::commands::Outcome {
+    use crate::commands::{RefusalCode, refuse};
+    let Some(keep) = world.resource::<PerPlayer<Keep>>().get(player) else { return refuse(RefusalCode::NotFound, "No such player") };
+    if keep.destroyed() {
+        return refuse(RefusalCode::NotFound, "Your keep has fallen");
     }
-    let Some((cost, _)) = keep.next_upgrade() else { return };
+    if keep.upgrading.is_some() {
+        return refuse(RefusalCode::Busy, "The keep is already being upgraded");
+    }
+    let Some((cost, _)) = keep.next_upgrade() else { return refuse(RefusalCode::Busy, "The keep is fully upgraded") };
     let pending = {
         let mut q = world.query::<(&Demand, &Owner)>();
         q.iter(world).any(|(d, o)| d.action == DemandAction::UpgradeKeep && o.0 == player)
     };
-    if !pending {
-        let (site, radius) = crate::storage::keep_site(world, player);
-        crate::storage::request(world, player, &cost, site, radius, DemandAction::UpgradeKeep);
+    if pending {
+        return refuse(RefusalCode::Busy, "The upgrade's goods are on their way");
     }
+    let (site, radius) = crate::storage::keep_site(world, player);
+    crate::storage::request_or_refuse(world, player, &cost, site, radius, DemandAction::UpgradeKeep)
 }
 
 /// The upgrade's goods have arrived: start building it.

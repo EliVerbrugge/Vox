@@ -12,6 +12,7 @@ use vs_core::glam::Vec3;
 use vs_core::{NetId, Position};
 use vs_economy::ResourceId;
 
+use crate::commands::{Outcome, RefusalCode, refuse};
 use crate::buildings::{Building, BuildingKind};
 use crate::players::{Owner, PlayerId};
 use crate::resources::ALL;
@@ -84,17 +85,20 @@ fn endpoint(world: &mut World, player: PlayerId, id: NetId) -> Option<(Vec3, boo
 
 /// Command handler: start (or re-aim) the route from store `from` to store `to`, or stop it
 /// (`to: None`). Re-aiming keeps the goods and caps.
-pub fn set_route(world: &mut World, player: PlayerId, from: NetId, to: Option<NetId>) {
-    let Some(e) = find_entity(world, from) else { return };
+pub fn set_route(world: &mut World, player: PlayerId, from: NetId, to: Option<NetId>) -> Outcome {
+    let Some(e) = find_entity(world, from) else { return refuse(RefusalCode::NotFound, "That store isn't there any more") };
     if endpoint(world, player, from).is_none() {
-        return;
+        return refuse(RefusalCode::Invalid, "Routes run from one of your finished stores");
     }
     let Some(to) = to else {
         world.entity_mut(e).remove::<Route>();
-        return;
+        return Ok(());
     };
-    if to == from || endpoint(world, player, to).is_none() {
-        return;
+    if to == from {
+        return refuse(RefusalCode::Invalid, "A route goes to another store");
+    }
+    if endpoint(world, player, to).is_none() {
+        return refuse(RefusalCode::Invalid, "Routes run to one of your finished stores");
     }
     match world.get_mut::<Route>(e) {
         Some(mut r) => r.to = to,
@@ -102,19 +106,20 @@ pub fn set_route(world: &mut World, player: PlayerId, from: NetId, to: Option<Ne
             world.entity_mut(e).insert(Route::new(to));
         }
     }
+    Ok(())
 }
 
 /// Command handler: set how much of `resource` the route from `from` keeps at its far end.
-pub fn set_cap(world: &mut World, player: PlayerId, from: NetId, resource: ResourceId, cap: u32) {
-    let Some(e) = find_entity(world, from) else { return };
+pub fn set_cap(world: &mut World, player: PlayerId, from: NetId, resource: ResourceId, cap: u32) -> Outcome {
+    let Some(e) = find_entity(world, from) else { return refuse(RefusalCode::NotFound, "That store isn't there any more") };
     if world.get::<Owner>(e).is_none_or(|o| o.0 != player) {
-        return;
+        return refuse(RefusalCode::NotYours, "That isn't yours");
     }
-    let Some(i) = ALL.iter().position(|(r, _)| *r == resource) else { return };
-    if let Some(mut route) = world.get_mut::<Route>(e) {
-        route.caps.resize(ALL.len(), 0);
-        route.caps[i] = cap;
-    }
+    let Some(i) = ALL.iter().position(|(r, _)| *r == resource) else { return refuse(RefusalCode::Invalid, "No such goods") };
+    let Some(mut route) = world.get_mut::<Route>(e) else { return refuse(RefusalCode::NotFound, "No route runs from there") };
+    route.caps.resize(ALL.len(), 0);
+    route.caps[i] = cap;
+    Ok(())
 }
 
 fn find_entity(world: &mut World, id: NetId) -> Option<Entity> {

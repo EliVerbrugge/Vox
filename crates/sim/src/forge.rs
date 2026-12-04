@@ -71,11 +71,11 @@ impl Plugin for ForgePlugin {
 }
 
 /// Command handler: one more (`delta` > 0) or one fewer smith at the blacksmith with this id.
-pub fn adjust_smiths(world: &mut World, building: NetId, delta: i8) {
+pub fn adjust_smiths(world: &mut World, building: NetId, delta: i8) -> crate::commands::Outcome {
     let mut q = world.query::<(&NetId, &mut Forge)>();
-    if let Some((_, mut f)) = q.iter_mut(world).find(|(n, _)| **n == building) {
-        f.assigned = (f.assigned as i16 + delta as i16).clamp(0, MAX_SMITHS as i16) as u8;
-    }
+    let Some((_, mut f)) = q.iter_mut(world).find(|(n, _)| **n == building) else { return crate::commands::refuse(crate::commands::RefusalCode::Invalid, "Smiths work at a blacksmith") };
+    f.assigned = (f.assigned as i16 + delta as i16).clamp(0, MAX_SMITHS as i16) as u8;
+    Ok(())
 }
 
 /// A batch of iron and wood reached the blacksmith with this id.

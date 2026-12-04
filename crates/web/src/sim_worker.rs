@@ -108,6 +108,10 @@ impl Worker {
             self.post(&FromSim::Frame(f));
             self.perf.2 += bytes;
         }
+        let answers = self.core.answers();
+        if !answers.is_empty() {
+            self.post(&FromSim::Answers(answers));
+        }
         // Mesh changed chunks for the page (its frames stay free of it), a few ms a wake.
         let perf = self.scope.performance();
         let start = perf.as_ref().map_or(0.0, |p| p.now());
@@ -167,6 +171,7 @@ impl Worker {
                     }
                     NetEvent::Rejoin(r) => self.post(&FromSim::Rejoin(r)),
                     NetEvent::Chat(from, player, text) => self.post(&FromSim::Chat(from, player, text)),
+                    NetEvent::Answers(list) => self.post(&FromSim::Answers(list)),
                     NetEvent::BackToLobby => {
                         // No game to run until the next one starts.
                         self.core.app = None;

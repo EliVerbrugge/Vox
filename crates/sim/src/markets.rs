@@ -180,16 +180,23 @@ fn build_stall(world: &mut VoxelWorld, b: &Blocks, floor: IVec3) {
 
 /// Command handler: order a trade cart at trading post `post` for market `market` (keep level
 /// 4; its goods are brought to the post first, then it rolls out).
-pub fn send_cart(world: &mut World, player: crate::players::PlayerId, post: vs_core::NetId, market: u8) {
-    if world.resource::<crate::players::PerPlayer<crate::keep::Keep>>()[player].level < crate::keep::INDUSTRY_LEVEL || world.resource::<NeutralMarkets>().0.get(market as usize).is_none() {
-        return;
+pub fn send_cart(world: &mut World, player: crate::players::PlayerId, post: vs_core::NetId, market: u8) -> crate::commands::Outcome {
+    use crate::commands::{RefusalCode, refuse};
+    if world.resource::<crate::players::PerPlayer<crate::keep::Keep>>()[player].level < crate::keep::INDUSTRY_LEVEL {
+        return refuse(RefusalCode::Locked, format!("Trade carts need keep level {}", crate::keep::INDUSTRY_LEVEL));
     }
-    let Some((_, b)) = crate::buildings::find(world, post) else { return };
-    if b.kind != crate::buildings::BuildingKind::TradingPost || !b.complete {
-        return;
+    if world.resource::<NeutralMarkets>().0.get(market as usize).is_none() {
+        return refuse(RefusalCode::NotFound, "No such market");
+    }
+    let Some((_, b)) = crate::buildings::find(world, post) else { return refuse(RefusalCode::NotFound, "That building isn't there any more") };
+    if b.kind != crate::buildings::BuildingKind::TradingPost {
+        return refuse(RefusalCode::Invalid, "Trade carts leave from a trading post");
+    }
+    if !b.complete {
+        return refuse(RefusalCode::Busy, "The trading post isn't finished");
     }
     let radius = b.kind.footprint().max_element() / 2 + 1;
-    crate::storage::request(world, player, &trade_cart_cost(), b.origin, radius, crate::storage::DemandAction::BuildTradeCart(post.0, market));
+    crate::storage::request_or_refuse(world, player, &trade_cart_cost(), b.origin, radius, crate::storage::DemandAction::BuildTradeCart(post.0, market))
 }
 
 /// A trade cart's goods have arrived at its post: it rolls out toward its market.
