@@ -350,3 +350,47 @@ fn tiles_against_layers() {
         measure!("tiles", TileNavGraph);
     }
 }
+
+/// Walking path searches as the game makes them (`Navigation::find_path`), found and failed
+/// timed apart: from beside the keep to 300 points on rings round it, 20 to 260 blocks out
+/// (those in water, on cliffs or across a river fail, after searching their whole budget).
+/// `cargo tg -- --ignored perf::path_searches --nocapture --test-threads=1`
+#[test]
+#[ignore]
+fn path_searches() {
+    use vs_core::glam::{IVec2, Vec3};
+    use vs_game::navigation::{Goal, Navigation};
+    let app = vs_game::build_app();
+    let nav = app.world.resource::<Navigation>();
+    let keep = app.world.resource::<vs_game::players::PerPlayer<vs_game::keep::Keep>>()[vs_game::players::PlayerId(0)].clone();
+    let from = nav.surface_at(IVec2::new(keep.base.x + keep.half + 2, keep.base.z)).unwrap().as_vec3() + Vec3::new(0.5, 0.0, 0.5);
+    let targets: Vec<IVec2> = (0..300)
+        .map(|i| {
+            let a = i as f32 * 2.399;
+            let r = 20.0 + (i % 13) as f32 * 20.0;
+            IVec2::new(keep.base.x + (vs_core::dmath::cos(a) * r) as i32, keep.base.z + (vs_core::dmath::sin(a) * r) as i32)
+        })
+        .collect();
+    for round in 0..3 {
+        let (mut found, mut failed) = ((0, 0.0, 0), (0, 0.0));
+        for &c in &targets {
+            let t = Instant::now();
+            let p = nav.find_path(from, Goal::Near { column: c, radius: 1, level: None });
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            match p {
+                Some(p) => found = (found.0 + 1, found.1 + ms, found.2 + p.len()),
+                None => failed = (failed.0 + 1, failed.1 + ms),
+            }
+        }
+        println!(
+            "round {round}: {} found in {:.1} ms ({:.2} ms each, {} steps); {} failed in {:.1} ms ({:.2} ms each)",
+            found.0,
+            found.1,
+            found.1 / found.0.max(1) as f64,
+            found.2,
+            failed.0,
+            failed.1,
+            failed.1 / failed.0.max(1) as f64
+        );
+    }
+}

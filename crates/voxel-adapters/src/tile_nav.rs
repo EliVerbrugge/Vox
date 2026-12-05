@@ -280,6 +280,23 @@ pub struct TileNavView<'a> {
 const DIRS: &[IVec2] = vs_core::lattice::Lattice::SQUARE8.steps;
 
 impl TileNavView<'_> {
+    /// Could a unit of this kind ever arrive at `node` on a walk from `start`? False only where
+    /// no edge can lead in: too little room to stand, or water for a dry walker who starts on
+    /// dry ground (once out of the water it never steps back in). A quick test before a search
+    /// that would otherwise go through its whole budget to find that out.
+    pub fn could_arrive(&self, start: NodeId, node: NodeId) -> bool {
+        let g = self.g;
+        if node == start || self.dig {
+            return true;
+        }
+        if !g.is_node(node) {
+            return false;
+        }
+        let to = g.nodes[node as usize];
+        let start_wet = g.nodes.get(start as usize).is_some_and(|s| s.water);
+        to.headroom >= STAND_HEADROOM && !(self.dry && to.water && !start_wet)
+    }
+
     /// The edges from `node` (in grid column `col`) into the neighbouring column `col + d`.
     fn edges_toward(&self, node: NodeId, col: IVec2, d: IVec2, out: &mut Vec<(NodeId, f32)>) {
         let g = self.g;

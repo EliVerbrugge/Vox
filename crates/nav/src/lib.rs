@@ -525,6 +525,123 @@ impl FlowFieldJob {
     }
 }
 
+/// Which nodes can possibly reach each other: nodes joined by an edge (either way) share an
+/// area, so a node in another area than the start can't be reached from it, and a search for
+/// it can stop before it starts. Areas only ever merge: after the graph changes,
+/// [`Areas::joined`] merges what new edges join, and what a change cuts apart stays one area
+/// (a search there just runs as usual). Nodes left out (`include`) are in no area.
+#[derive(Debug, Clone, Default)]
+pub struct Areas {
+    /// Union-find: each node's parent; a root is its own parent. `u32::MAX`: left out.
+    parent: Vec<u32>,
+}
+
+impl Areas {
+    /// The areas of `graph`'s nodes that `include` takes.
+    pub fn compute(graph: &dyn NavGraph, include: &dyn Fn(NodeId) -> bool) -> Self {
+        let n = graph.node_count();
+        let mut a = Self { parent: (0..n as u32).map(|i| if include(i) { i } else { u32::MAX }).collect() };
+        let mut buf = Vec::new();
+        for i in 0..n as u32 {
+            a.join_edges(graph, i, &mut buf);
+        }
+        // (Every node straight to its root: lookups are one step.)
+        for i in 0..n {
+            if a.parent[i] != u32::MAX {
+                a.parent[i] = a.root_compress(i as u32);
+            }
+        }
+        a
+    }
+
+    /// After edges changed: merge what the edges out of `nodes` now join (pass every node an
+    /// edge may have changed at, at either end), taking in nodes `include` now takes.
+    pub fn joined(&mut self, graph: &dyn NavGraph, nodes: &[NodeId], include: &dyn Fn(NodeId) -> bool) {
+        if self.parent.len() < graph.node_count() {
+            self.parent.resize(graph.node_count(), u32::MAX);
+        }
+        for &n in nodes {
+            if self.parent.get(n as usize) == Some(&u32::MAX) && include(n) {
+                self.parent[n as usize] = n;
+            }
+        }
+        let mut buf = Vec::new();
+        for &n in nodes {
+            self.join_edges(graph, n, &mut buf);
+        }
+    }
+
+    fn join_edges(&mut self, graph: &dyn NavGraph, n: NodeId, buf: &mut Vec<(NodeId, f32)>) {
+        if self.parent.get(n as usize).is_none_or(|&p| p == u32::MAX) {
+            return;
+        }
+        buf.clear();
+        graph.neighbors(n, buf);
+        for &(m, _) in buf.iter() {
+            if self.parent.get(m as usize).is_some_and(|&p| p != u32::MAX) {
+                let (a, b) = (self.root_compress(n), self.root_compress(m));
+                // (The lower id is the root: no sizes to keep.)
+                if a != b {
+                    self.parent[a.max(b) as usize] = a.min(b);
+                }
+            }
+        }
+    }
+
+    fn root_compress(&mut self, mut n: NodeId) -> NodeId {
+        while self.parent[n as usize] != n {
+            let up = self.parent[self.parent[n as usize] as usize];
+            self.parent[n as usize] = up;
+            n = up;
+        }
+        n
+    }
+
+    /// The area `node` is in (`None`: left out, or unknown).
+    pub fn area(&self, mut node: NodeId) -> Option<u32> {
+        let mut p = *self.parent.get(node as usize)?;
+        if p == u32::MAX {
+            return None;
+        }
+        while p != node {
+            node = p;
+            p = self.parent[node as usize];
+        }
+        Some(node)
+    }
+}
+
+/// Hashes a node id with one multiply (std's default hasher is built to resist crafted keys,
+/// which costs most of a search's time; node ids are ours). Lookups only: nothing iterates a
+/// map hashed with it, so results don't depend on it.
+#[derive(Default, Clone, Copy)]
+struct NodeHasher(u64);
+
+impl std::hash::Hasher for NodeHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(8) ^ u64::from(b)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+    fn write_u32(&mut self, n: u32) {
+        // (The high bits pick the bucket: spread the id into them.)
+        self.0 = u64::from(n).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+type NodeMap<V> = HashMap<NodeId, V, std::hash::BuildHasherDefault<NodeHasher>>;
+
+/// A* bookkeeping: each reached node's cost so far and where it came from, and the open set.
+type AstarScratch = (NodeMap<(f32, NodeId)>, BinaryHeap<Entry>);
+
+thread_local! {
+    /// A* bookkeeping kept between searches on a thread (cleared, its memory reused).
+    static ASTAR_SCRATCH: std::cell::RefCell<AstarScratch> = std::cell::RefCell::default();
+}
+
 /// A* from `start` to any node accepted by `is_goal`. `heuristic` must never overestimate the
 /// remaining cost. Returns the node path including `start`, or `None` if nothing was found
 /// within `max_expanded` expansions.
@@ -538,8 +655,27 @@ pub fn astar(
     if start as usize >= graph.node_count() {
         return None;
     }
-    let mut g: HashMap<NodeId, (f32, NodeId)> = HashMap::new();
-    let mut open = BinaryHeap::new();
+    ASTAR_SCRATCH.with(|scratch| match scratch.try_borrow_mut() {
+        Ok(mut s) => {
+            let (g, open) = &mut *s;
+            g.clear();
+            open.clear();
+            astar_with(graph, start, is_goal, heuristic, max_expanded, g, open)
+        }
+        // (A search inside a search's callbacks: its own bookkeeping.)
+        Err(_) => astar_with(graph, start, is_goal, heuristic, max_expanded, &mut NodeMap::default(), &mut BinaryHeap::new()),
+    })
+}
+
+fn astar_with(
+    graph: &dyn NavGraph,
+    start: NodeId,
+    is_goal: &dyn Fn(NodeId) -> bool,
+    heuristic: &dyn Fn(NodeId) -> f32,
+    max_expanded: usize,
+    g: &mut NodeMap<(f32, NodeId)>,
+    open: &mut BinaryHeap<Entry>,
+) -> Option<Vec<NodeId>> {
     let mut buf = Vec::new();
     g.insert(start, (0.0, start));
     open.push(Entry { cost: heuristic(start), node: start });
@@ -700,6 +836,24 @@ mod tests {
         fn position(&self, node: NodeId) -> Vec3 {
             Vec3::new((node % 10) as f32, 0.0, (node / 10) as f32)
         }
+    }
+
+    /// The wall's gap left out: two areas, one each side, and the wall in none; the gap let in
+    /// (as an edit would): one area.
+    #[test]
+    fn areas_tell_apart_what_cant_reach_each_other_and_merge_when_joined() {
+        let gap = 5 + 9 * 10;
+        let mut areas = Areas::compute(&Walls, &|n| n != gap && Walls::id((n % 10) as i32, (n / 10) as i32).is_some());
+        let (left, right) = (areas.area(0).unwrap(), areas.area(9).unwrap());
+        assert_ne!(left, right, "the wall parts them");
+        assert_eq!(areas.area(4 + 8 * 10), Some(left));
+        assert_eq!(areas.area(6 + 3 * 10), Some(right));
+        assert_eq!(areas.area(5), None, "in the wall");
+        assert_eq!(areas.area(gap), None, "left out");
+        // The gap and the nodes beside it (whose edges reach it).
+        areas.joined(&Walls, &[gap, gap - 1, gap + 1, gap - 10], &|n| Walls::id((n % 10) as i32, (n / 10) as i32).is_some());
+        assert_eq!(areas.area(0), areas.area(9), "joined through the gap");
+        assert!(areas.area(gap).is_some());
     }
 
     /// A grid whose cells open and close, with diagonal moves (so equally short routes abound)

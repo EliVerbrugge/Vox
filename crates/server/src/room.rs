@@ -33,8 +33,8 @@ struct Member {
     team: u8,
     /// The ping awaiting their answer: its number and when it went.
     ping: Option<(u32, std::time::Instant)>,
-    /// Their round trip (ms, smoothed).
-    rtt: Option<f32>,
+    /// Their last few round trips (ms), oldest first: see [`Room::rtt`].
+    rtts: Vec<f32>,
     /// They get the tiles as they change (they've had the map).
     tiles: bool,
     /// They get the records as they change (they've had them all).
@@ -79,6 +79,9 @@ pub struct Room {
 }
 
 
+/// Round trips a player's shown one is the median of (one a second).
+const RTT_SAMPLES: usize = 5;
+
 /// A name without control characters, at most `MAX_NAME` long; `fallback` if nothing is left.
 pub fn clean_name(raw: &str, fallback: &str) -> String {
     let name: String = raw.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(vs_net_protocol::MAX_NAME).collect();
@@ -99,7 +102,7 @@ impl Room {
             private,
             max_players: max_players.clamp(min_players(mode), MAX_PLAYERS),
             config,
-            members: vec![Member { conn: host.0, name: host_name, present: true, token: String::new(), team: 0, ping: None, rtt: None, tiles: false, state: false }],
+            members: vec![Member { conn: host.0, name: host_name, present: true, token: String::new(), team: 0, ping: None, rtts: Vec::new(), tiles: false, state: false }],
             started: false,
             turn: 0,
             pending: Vec::new(),
@@ -182,7 +185,7 @@ impl Room {
         if self.members.len() >= self.max_players as usize {
             return Err("that lobby is full".into());
         }
-        self.members.push(Member { conn, name: clean_name(name, "Player"), present: true, token: String::new(), team: 0, ping: None, rtt: None, tiles: false, state: false });
+        self.members.push(Member { conn, name: clean_name(name, "Player"), present: true, token: String::new(), team: 0, ping: None, rtts: Vec::new(), tiles: false, state: false });
         Ok(self.announce())
     }
 
@@ -504,11 +507,20 @@ impl Room {
     /// A round trip measured for `player` (ms): smoothed (up fast, down slowly).
     pub fn record_rtt(&mut self, player: PlayerId, ms: f32) {
         let m = &mut self.members[player as usize];
-        m.rtt = Some(match m.rtt {
-            Some(old) if ms > old => old * 0.5 + ms * 0.5,
-            Some(old) => old * 0.9 + ms * 0.1,
-            None => ms,
-        });
+        if m.rtts.len() >= RTT_SAMPLES {
+            m.rtts.remove(0);
+        }
+        m.rtts.push(ms);
+    }
+
+    /// A player's round trip (ms; 0 before the first): the median of their last few. One slow
+    /// answer doesn't count (the client was busy, e.g. building the world as the match began:
+    /// smoothing used to carry that for 20 s), a lasting change shows within a few seconds.
+    fn rtt(m: &Member) -> u32 {
+        let mut v = m.rtts.clone();
+        v.sort_by(|a, b| a.total_cmp(b));
+        // (The lower middle of an even count: the first slow answer of two doesn't count either.)
+        v.get(v.len().saturating_sub(1) / 2).map_or(0, |ms| *ms as u32)
     }
 
     /// About once a second (call every turn): ping everyone connected, telling them their round
@@ -522,7 +534,7 @@ impl Room {
         for m in self.members.iter_mut().filter(|m| m.present) {
             self.ping_seq += 1;
             m.ping = Some((self.ping_seq, std::time::Instant::now()));
-            out.push(Out { to: vec![m.conn], msg: ServerMsg::Ping { seq: self.ping_seq, rtt_ms: m.rtt.unwrap_or(0.0) as u32 } });
+            out.push(Out { to: vec![m.conn], msg: ServerMsg::Ping { seq: self.ping_seq, rtt_ms: Self::rtt(m) } });
         }
         out
     }
@@ -697,6 +709,17 @@ mod tests {
         assert!(pings.iter().any(|o| o.to == vec![2] && matches!(o.msg, ServerMsg::Ping { rtt_ms: 250, .. })), "{pings:?}");
         room.next_turn();
         assert!(room.pings().is_empty(), "not again until the next second");
+        // One slow answer (the client was busy) among quick ones doesn't count; a lasting change
+        // does, within a few.
+        let shown = |room: &mut Room| Room::rtt(&room.members[1]);
+        for ms in [20.0, 900.0, 22.0, 21.0, 23.0] {
+            room.record_rtt(1, ms);
+        }
+        assert_eq!(shown(&mut room), 22);
+        for _ in 0..3 {
+            room.record_rtt(1, 300.0);
+        }
+        assert_eq!(shown(&mut room), 300);
     }
 
     #[test]

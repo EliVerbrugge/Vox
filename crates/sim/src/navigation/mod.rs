@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec2, IVec3, UVec2, Vec2, Vec3};
 use vs_core::{App, Plugin, Time};
-use vs_nav::{FlowField, FlowFieldJob, NavGraph, NodeId, Splice, astar};
+use vs_nav::{Areas, FlowField, FlowFieldJob, NavGraph, NodeId, Splice, astar};
 use vs_voxel::{BlockRegistry, VoxelWorld};
 use vs_voxel_adapters::TileNavGraph;
 
@@ -35,6 +35,15 @@ pub struct Navigation {
     /// Changes to the walking graph not yet passed on to the carriers' fields
     /// ([`CarryFields`]): how its nodes were renumbered, and the columns that changed.
     walk_changes: Vec<(Vec<Splice>, Vec<IVec2>)>,
+    /// Which dry places can possibly reach each other on foot ([`Areas`] of the walking graph,
+    /// water left out): a search for a goal in another area than the start fails at once.
+    /// Worked out at the first search, then merged as edits join places.
+    walk_areas: std::sync::OnceLock<Areas>,
+}
+
+/// The places [`Navigation::walk_areas`] takes: dry ones.
+fn dry_place(g: &TileNavGraph, n: NodeId) -> bool {
+    g.is_node(n) && !g.surface(n).water
 }
 
 /// Workers carrying goods home can follow a flow field to the stores (one per player and good,
@@ -362,6 +371,8 @@ const FIELD_REBUILD_REST: u32 = (2.0 * crate::FIXED_HZ) as u32;
 /// at this rate, so a slow device keeps up; a field of the default map (1.4 million nodes)
 /// then takes about six seconds.
 const FIELD_WORK_PER_TICK: usize = 24_000;
+/// Goals of at most this many columns are checked for a place to arrive at before searching.
+const GOAL_CHECK_COLUMNS: i32 = 625;
 /// A* gives up after this many expansions (keeps worst-case cost per request bounded).
 const MAX_EXPANDED: usize = 40_000;
 
@@ -463,6 +474,25 @@ impl Navigation {
             }
         };
         let view = g.dry_walkers();
+        // A goal nowhere a walker could arrive (in a lake, a hole too low to stand in, land with
+        // no way there from here) fails at once: the search would go through its whole budget
+        // to find out. (Only for goals of a few columns; the search's answer is the same either
+        // way.)
+        if (2 * radius + 1).pow(2) <= GOAL_CHECK_COLUMNS {
+            let areas = self.walk_areas.get_or_init(|| {
+                let _t = vs_core::profile::scope("walking areas");
+                Areas::compute(&g.dry_walkers(), &|n| dry_place(g, n))
+            });
+            // (From the water a walker can climb out anywhere: no areas then.)
+            let home = (!g.surface(start).water).then(|| areas.area(start)).flatten();
+            let arrivable = (-radius..=radius).flat_map(|z| (-radius..=radius).map(move |x| target + IVec2::new(x, z))).any(|c| {
+                (0..g.surfaces(c).len()).filter_map(|k| g.node_index(c, k)).any(|n| is_goal(n) && view.could_arrive(start, n) && home.is_none_or(|h| areas.area(n) == Some(h)))
+            });
+            if !arrivable {
+                vs_core::profile::record("path search: nowhere to stand", 0.0);
+                return None;
+            }
+        }
         // Octile distance to the goal region (admissible: every horizontal step costs >= 1).
         let heuristic = |n: NodeId| {
             let d = ((g.node_column(n) - target).abs() - IVec2::splat(radius)).max(IVec2::ZERO).as_vec2();
@@ -689,8 +719,13 @@ impl Plugin for NavPlugin {
             let dig = g.pop().expect("two graphs");
             (g.pop().expect("two graphs"), dig)
         };
-        let nav = Navigation { dig_graph, graph, enemy: LiveField::new(FieldKind::Enemies), goals: keep_goals(&keeps), mirror, no_enemies: creative, walk_changes: Vec::new() };
+        let nav = Navigation { dig_graph, graph, enemy: LiveField::new(FieldKind::Enemies), goals: keep_goals(&keeps), mirror, no_enemies: creative, walk_changes: Vec::new(), walk_areas: std::sync::OnceLock::new() };
         // (The enemy flow field builds a slice per tick from the start, see `ensure_field`.)
+        if !mirror {
+            // (Now, with the world being built, rather than on the first turn that searches.)
+            let g = &nav.graph;
+            let _ = nav.walk_areas.set(Areas::compute(&g.dry_walkers(), &|n| dry_place(g, n)));
+        }
         app.world.insert_resource(nav);
         app.world.init_resource::<Doors>();
         app.world.init_resource::<crate::navigation::ladders::Ladders>();
@@ -745,6 +780,17 @@ fn apply_edits(world: &mut VoxelWorld, reg: &BlockRegistry, blocks: &crate::worl
     let t = vs_core::profile::scope("edits: walking graph");
     let walk = nav.graph.update_columns(world, reg, &columns);
     drop(t);
+    if let Some(areas) = nav.walk_areas.get_mut() {
+        let _t = vs_core::profile::scope("edits: walking areas");
+        let g = &nav.graph;
+        let mut nodes = Vec::new();
+        for &c in &columns {
+            g.nodes_around(c, &mut nodes);
+        }
+        nodes.sort_unstable();
+        nodes.dedup();
+        areas.joined(&g.dry_walkers(), &nodes, &|n| dry_place(g, n));
+    }
     if !nav.mirror {
         let t = vs_core::profile::scope("edits: enemy graph");
         let dig = nav.dig_graph.update_columns(world, reg, &columns);

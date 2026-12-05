@@ -35,11 +35,22 @@ impl log::Log for Logger {
     }
     fn log(&self, r: &log::Record) {
         if self.enabled(r.metadata()) {
-            eprintln!("  [server {}] {}", r.level(), r.args());
+            eprintln!("  [{:6.1} s server {}] {}", secs(), r.level(), r.args());
         }
     }
     fn flush(&self) {}
 }
+
+static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// Seconds since the run started (to line the clients' spikes up with the server's log).
+fn secs() -> f64 {
+    START.get().map_or(0.0, |s| s.elapsed().as_secs_f64())
+}
+
+/// A frame later than this after the one before it, or a round trip longer, is reported as it
+/// happens.
+const SPIKE_MS: f64 = 120.0;
 
 fn arg<T: std::str::FromStr>(name: &str, default: T) -> T {
     let args: Vec<String> = std::env::args().collect();
@@ -74,6 +85,8 @@ struct Report {
     /// Ticks behind the server's clock, sampled once a second.
     behind: Samples,
     rtt_ms: Samples,
+    /// Between one frame's arrival and the next's.
+    gap_ms: Samples,
     done: u32,
     refused: std::collections::BTreeMap<String, u32>,
     /// At the end, as this client's mirror shows it: per player (workers, soldiers, jobs).
@@ -132,11 +145,21 @@ async fn client(url: String, host: Option<u8>, name: String, minutes: f64, worke
     // When the first frame came, and its tick: the server's clock from then on.
     let mut clock: Option<(Instant, u64)> = None;
     let mut sampled = Instant::now();
+    let mut last_frame: Option<Instant> = None;
     loop {
         let Some(Ok(msg)) = ws.next().await else { panic!("{name}: connection closed") };
         match msg {
             Message::Binary(bytes) => {
                 let Some(a) = app.as_mut() else { continue };
+                let now = Instant::now();
+                if let Some(prev) = last_frame {
+                    let gap = (now - prev).as_secs_f64() * 1000.0;
+                    r.gap_ms.0.push(gap);
+                    if gap > SPIKE_MS {
+                        println!("  [{:6.1} s {name}] {gap:.0} ms since the last frame", secs());
+                    }
+                }
+                last_frame = Some(now);
                 r.frame_kb.0.push(bytes.len() as f64 / 1024.0);
                 let t = Instant::now();
                 let f = Frame::decode(&bytes).unwrap();
@@ -152,7 +175,8 @@ async fn client(url: String, host: Option<u8>, name: String, minutes: f64, worke
                 let (start, first) = *clock.get_or_insert((Instant::now(), tick));
                 if sampled.elapsed() >= Duration::from_secs(1) {
                     sampled = Instant::now();
-                    let due = first as f64 + start.elapsed().as_secs_f64() * vs_game::FIXED_HZ as f64;
+                    // (The server's clock: TURN_TICKS every TURN_MS.)
+                    let due = first as f64 + start.elapsed().as_secs_f64() * 1000.0 / vs_net_protocol::TURN_MS as f64 * vs_net_protocol::TURN_TICKS as f64;
                     r.behind.0.push((due - tick as f64).max(0.0));
                 }
                 if start.elapsed().as_secs_f64() >= minutes * 60.0 {
@@ -212,6 +236,9 @@ async fn client(url: String, host: Option<u8>, name: String, minutes: f64, worke
                     // millisecond: the server rounds down.)
                     if seq > players as u32 {
                         r.rtt_ms.0.push(rtt_ms as f64);
+                        if rtt_ms as f64 > SPIKE_MS {
+                            println!("  [{:6.1} s {name}] round trip {rtt_ms} ms", secs());
+                        }
                     }
                     say(&mut ws, &ClientMsg::Pong(seq)).await;
                 }
@@ -248,7 +275,6 @@ async fn main() {
     let workers: u8 = arg("--workers", 30);
     let minutes: f64 = arg("--minutes", 5.0);
     vs_sim::navigation::set_path_threads(std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, 8));
-    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now);
     vs_core::profile::set_clock(|| START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0));
 
@@ -287,6 +313,7 @@ async fn main() {
         println!("  {}", r.frame_kb.line("server frame", "KB"));
         println!("  {}", r.page_kb.line("page frame", "KB"));
         println!("  {}", r.rtt_ms.line("round trip (server's measure)", "ms"));
+        println!("  {}", r.gap_ms.line("between frames", "ms"));
         println!("  actions: {} done, refused: {:?}", r.done, r.refused);
     }
     if let Some(r) = reports.first() {
