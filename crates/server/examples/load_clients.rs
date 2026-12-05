@@ -2,12 +2,15 @@
 //! clients that do what our 3D client's simulation worker does with a match: build the world
 //! from the match's config, apply each binary frame the server sends to a mirror, capture what
 //! changed for the page and encode it (the page's own copy and the meshing are left out), answer
-//! pings and send the player's actions. Each player starts with many workers and 8 soldiers and
-//! keeps the workers busy (chopping, two pits, a wall); after two minutes the soldiers march on
-//! the next player's keep, and after three everyone calls their wave.
+//! pings and send the player's actions. Each player starts with many workers and 8 soldiers, in
+//! a co-op match, and gives the workers several jobs at once: chopping round the keep, two pits,
+//! a stone wall with stairs up it, three houses and a farm, and a crossing over
+//! water near the keep (a bridge for even players, a tunnel for odd ones). After two
+//! minutes the soldiers march to the next player's keep; after four everyone calls their wave.
+//! Each client checks every few seconds whether its crossing can be walked yet.
 //!
 //! `cargo run --release -p vs-server --example load_clients -- [--players 4] [--workers 30]
-//! [--minutes 5]`
+//! [--minutes 5] [--map 0]` (`--map`: a preset of `vs_sim::maps::presets`)
 //!
 //! Reported: the server's own minute reports (turn times, what took them, path searches, frame
 //! sizes), and per client: how far behind the server's clock its game is, the time to apply a
@@ -93,6 +96,88 @@ struct Report {
     census: Vec<(u32, u32, usize)>,
     tick: u64,
     enemies: usize,
+    /// The crossing asked for: what, where (from, to), water in between; and seconds into the
+    /// match when it could first be walked (`None`: not by the end).
+    crossing: Option<Crossing>,
+    crossed_at: Option<f64>,
+    /// Jobs left on this player's board at the end.
+    jobs_left: usize,
+    /// What's left at the end: the stock, and each open order's jobs (claimed, missed, a site).
+    left: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Crossing {
+    kind: LineKind,
+    from: IVec2,
+    to: IVec2,
+    water: i32,
+}
+
+/// Water near the keep that a short walk doesn't get round (in widening rings out to 250 blocks) and a crossing over it that the
+/// game's planner accepts (as our client checks a line before giving it): across the water
+/// along either axis, ends tried further and further inland until it does (a tunnel needs room
+/// for its steps down).
+fn find_crossing(app: &mut App, me: u8, kind: LineKind) -> Option<Crossing> {
+    let k = app.world.resource::<PerPlayer<vs_game::keep::Keep>>()[PlayerId(me)].base;
+    let c = IVec2::new(k.x, k.z);
+    // Candidate lines: (a dry column on one bank, the axis, water columns, the first dry one past).
+    let mut lines: Vec<(IVec2, IVec2, i32)> = Vec::new();
+    {
+        let nav = app.world.resource::<vs_game::navigation::Navigation>();
+        let dry = |p: IVec2| nav.surface_at(p).is_some() && !nav.is_water(p);
+        let mut tried = Vec::<IVec2>::new();
+        'rings: for r in (8..250).step_by(4) {
+            for i in -r..=r {
+                for w in [c + IVec2::new(i, -r), c + IVec2::new(i, r), c + IVec2::new(-r, i), c + IVec2::new(r, i)] {
+                    if !nav.is_water(w) || tried.iter().any(|t| (*t - w).abs().max_element() < 24) {
+                        continue;
+                    }
+                    tried.push(w);
+                    for a in [IVec2::X, IVec2::Y] {
+                        // Back to the near bank, then over to three dry columns on the far one.
+                        let Some(back) = (1..60).find(|&j| dry(w - a * j)) else { continue };
+                        let near = w - a * back;
+                        let Some(span) = (1..60).find(|&j| dry(near + a * j) && dry(near + a * (j + 1)) && dry(near + a * (j + 2))) else { continue };
+                        lines.push((near, a, span - 1));
+                    }
+                    if lines.len() >= 24 {
+                        break 'rings;
+                    }
+                }
+            }
+        }
+    }
+    for (near, a, water) in lines {
+        // (Water a short walk gets round needs no crossing: try the next.)
+        let already = Crossing { kind, from: near, to: near + a * (water + 1), water };
+        if crossed(app, &already) {
+            continue;
+        }
+        for margin in (2..=40).step_by(2) {
+            let (from, to) = (near - a * (margin - 1), near + a * (water + margin));
+            let action = Action::BuildLine { kind, from: from.to_array(), to: to.to_array(), height: None, material: None };
+            if vs_game::actions::plan(&mut app.world, PlayerId(me), &action).problem.is_none() {
+                return Some(Crossing { kind, from, to, water });
+            }
+        }
+    }
+    None
+}
+
+/// Can a worker walk from one end of the crossing to the other, by a short way (not round by
+/// some other bridge)?
+/// The lowest of some job sites (where the work stopped, for a bridge or wall).
+fn lowest(sites: impl Iterator<Item = vs_core::glam::Vec3>) -> vs_core::glam::Vec3 {
+    sites.min_by(|a, b| a.y.total_cmp(&b.y)).unwrap_or_default()
+}
+
+fn crossed(app: &App, x: &Crossing) -> bool {
+    let nav = app.world.resource::<vs_game::navigation::Navigation>();
+    let Some(from) = nav.surface_at(x.from) else { return false };
+    let direct = (x.to - x.from).abs().max_element() as usize;
+    nav.find_path(from.as_vec3() + vs_core::glam::Vec3::new(0.5, 0.0, 0.5), vs_game::navigation::Goal::Near { column: x.to, radius: 1, level: None })
+        .is_some_and(|p| p.len() <= direct * 2 + 20)
 }
 
 type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -102,7 +187,7 @@ async fn say(ws: &mut Socket, msg: &ClientMsg) {
 }
 
 /// The player's actions this far into the match (ticks since it started).
-fn plan(me: u8, app: &mut App, since: u64, step: &mut u8, players: u8) -> Vec<Action> {
+fn plan(me: u8, app: &mut App, since: u64, step: &mut u8, players: u8, crossing: Option<Crossing>) -> Vec<Action> {
     let k = app.world.resource::<PerPlayer<vs_game::keep::Keep>>()[PlayerId(me)].base;
     let c = IVec2::new(k.x, k.z);
     let rect = |a: IVec2, b: IVec2| Rect { min: a.to_array(), max: b.to_array() };
@@ -113,12 +198,22 @@ fn plan(me: u8, app: &mut App, since: u64, step: &mut u8, players: u8) -> Vec<Ac
             *step = 1;
             // (No training: the starting workers already fill the keep's room.)
             let g = ground(app, c + IVec2::new(14, 0));
-            vec![
-                Action::Chop { area: rect(c - IVec2::splat(60), c + IVec2::splat(60)) },
+            let at = |d: IVec2| vec![(c + d).to_array()];
+            let mut a = vec![
+                Action::Chop { area: rect(c - IVec2::splat(40), c + IVec2::splat(40)) },
                 Action::Dig { area: rect(c + IVec2::new(10, -6), c + IVec2::new(20, 6)), floor: g - 3 },
                 Action::Dig { area: rect(c + IVec2::new(-24, -6), c + IVec2::new(-12, 6)), floor: g - 2 },
-                Action::BuildLine { kind: LineKind::Wall, from: (c + IVec2::new(-14, 16)).to_array(), to: (c + IVec2::new(14, 16)).to_array(), height: Some(2), material: Some(vs_game::materials::Material::StoneWall) },
-            ]
+                Action::BuildLine { kind: LineKind::Wall, from: (c + IVec2::new(-14, 16)).to_array(), to: (c + IVec2::new(14, 16)).to_array(), height: Some(3), material: Some(vs_game::materials::Material::StoneWall) },
+                Action::BuildLine { kind: LineKind::Stairs, from: (c + IVec2::new(0, 11)).to_array(), to: (c + IVec2::new(0, 16)).to_array(), height: None, material: None },
+                Action::Place { kind: vs_game::buildings::BuildingKind::House, tiles: at(IVec2::new(-10, -12)) },
+                Action::Place { kind: vs_game::buildings::BuildingKind::House, tiles: at(IVec2::new(-4, -12)) },
+                Action::Place { kind: vs_game::buildings::BuildingKind::House, tiles: at(IVec2::new(2, -12)) },
+                Action::Place { kind: vs_game::buildings::BuildingKind::Farm, tiles: at(IVec2::new(10, -14)) },
+            ];
+            if let Some(x) = crossing {
+                a.push(Action::BuildLine { kind: x.kind, from: x.from.to_array(), to: x.to.to_array(), height: None, material: None });
+            }
+            a
         }
         1 if since > 120 * fps => {
             *step = 2;
@@ -128,7 +223,7 @@ fn plan(me: u8, app: &mut App, since: u64, step: &mut u8, players: u8) -> Vec<Ac
             let units: Vec<u32> = q.iter(&app.world).filter(|(_, o, _)| o.0 == PlayerId(me)).map(|(n, ..)| n.0).collect();
             if units.is_empty() { vec![] } else { vec![Action::Move { units, to: [next.x + 6, next.z] }] }
         }
-        2 if since > 180 * fps => {
+        2 if since > 240 * fps => {
             *step = 3;
             vec![Action::CallWave]
         }
@@ -136,7 +231,7 @@ fn plan(me: u8, app: &mut App, since: u64, step: &mut u8, players: u8) -> Vec<Ac
     }
 }
 
-async fn client(url: String, host: Option<u8>, name: String, minutes: f64, workers: u8) -> Report {
+async fn client(url: String, host: Option<u8>, name: String, minutes: f64, workers: u8, map: u8) -> Report {
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
     say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: true }).await;
     let mut r = Report::default();
@@ -146,6 +241,7 @@ async fn client(url: String, host: Option<u8>, name: String, minutes: f64, worke
     let mut clock: Option<(Instant, u64)> = None;
     let mut sampled = Instant::now();
     let mut last_frame: Option<Instant> = None;
+    let mut checked = 0u64;
     loop {
         let Some(Ok(msg)) = ws.next().await else { panic!("{name}: connection closed") };
         match msg {
@@ -183,7 +279,18 @@ async fn client(url: String, host: Option<u8>, name: String, minutes: f64, worke
                     break;
                 }
                 let since = tick - first;
-                let cmds = plan(r.me, a, since, &mut step, players);
+                if let Some(x) = r.crossing
+                    && r.crossed_at.is_none()
+                    && since >= checked + 150
+                {
+                    checked = since;
+                    if crossed(a, &x) {
+                        let at = since as f64 / vs_game::FIXED_HZ as f64;
+                        r.crossed_at = Some(at);
+                        println!("  [{:6.1} s {name}] the {:?} can be walked, {at:.0} s into the match", secs(), x.kind);
+                    }
+                }
+                let cmds = plan(r.me, a, since, &mut step, players, r.crossing);
                 if !cmds.is_empty() {
                     let numbered = cmds
                         .into_iter()
@@ -199,8 +306,8 @@ async fn client(url: String, host: Option<u8>, name: String, minutes: f64, worke
                 ServerMsg::Lobbies(list) => match host {
                     Some(n) if !asked => {
                         asked = true;
-                        say(&mut ws, &ClientMsg::CreateLobby { name: "load".into(), player: name.clone(), max_players: n, mode: MatchMode::LastKeepStanding, private: false }).await;
-                        say(&mut ws, &ClientMsg::LobbySettings { map: 0, difficulty: 1, creative: false, pick_starts: false, custom_map: None, start: StartSettings { workers, soldiers: 8, goods_times: 5 } }).await;
+                        say(&mut ws, &ClientMsg::CreateLobby { name: "load".into(), player: name.clone(), max_players: n, mode: MatchMode::Coop { waves: 10 }, private: false }).await;
+                        say(&mut ws, &ClientMsg::LobbySettings { map, difficulty: 1, creative: false, pick_starts: false, custom_map: None, start: StartSettings { workers, soldiers: 8, goods_times: 5 } }).await;
                     }
                     None if !joined => match list.first() {
                         Some(l) => {
@@ -229,6 +336,12 @@ async fn client(url: String, host: Option<u8>, name: String, minutes: f64, worke
                     let mut a = vs_game::build_app_as(&config.to_config().unwrap(), PlayerId(player));
                     replicator = Some(Replicator::new(&mut a.world));
                     println!("{name} is player {player} of {n}: world built in {:.1} s", t.elapsed().as_secs_f64());
+                    let kind = if player % 2 == 0 { LineKind::Bridge } else { LineKind::Tunnel };
+                    r.crossing = find_crossing(&mut a, player, kind);
+                    match r.crossing {
+                        Some(x) => println!("  {name}: a {:?} over {} blocks of water, {:?} to {:?}", x.kind, x.water, x.from, x.to),
+                        None => println!("  {name}: no water near the keep that needs a crossing (and a {kind:?} the planner takes): no crossing"),
+                    }
                     app = Some(a);
                 }
                 ServerMsg::Ping { seq, rtt_ms } => {
@@ -260,6 +373,23 @@ async fn client(url: String, host: Option<u8>, name: String, minutes: f64, worke
     r.tick = a.world.resource::<vs_core::Time>().tick;
     r.enemies = a.world.query_filtered::<(), bevy_ecs::query::With<vs_game::enemy::Enemy>>().iter(&a.world).count();
     let jobs: Vec<usize> = a.world.resource::<PerPlayer<vs_game::workers::Jobs>>().0.iter().map(|j| j.board.len()).collect();
+    r.jobs_left = jobs.get(r.me as usize).copied().unwrap_or(0);
+    {
+        let me = PlayerId(r.me);
+        r.left.push(format!("stock {:?}", a.world.resource::<PerPlayer<vs_game::resources::Stockpile>>()[me].0));
+        let orders = &a.world.resource::<PerPlayer<vs_game::orders::Orders>>()[me];
+        let board = &a.world.resource::<PerPlayer<vs_game::workers::Jobs>>()[me].board;
+        for o in &orders.list {
+            let mine: Vec<_> = board.iter().filter(|(_, j)| j.group == o.id).map(|(_, j)| j).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let claimed = mine.iter().filter(|j| j.claimed_by.is_some()).count();
+            let missed = mine.iter().filter(|j| j.misses > 0).count();
+            let held = mine.iter().filter(|j| j.retry_at > r.tick).count();
+            r.left.push(format!("{}: {} jobs, {claimed} claimed, {missed} missed (most {}), {held} held back; e.g. at {:?}", o.label, mine.len(), mine.iter().map(|j| j.misses).max().unwrap_or(0), lowest(mine.iter().map(|j| j.site))));
+        }
+    }
     for p in 0..players {
         let w = vs_game::players::count_owned::<vs_game::workers::Worker>(&mut a.world, PlayerId(p));
         let s = vs_game::players::count_owned::<vs_game::military::Soldier>(&mut a.world, PlayerId(p));
@@ -274,6 +404,7 @@ async fn main() {
     let players: u8 = arg("--players", 4);
     let workers: u8 = arg("--workers", 30);
     let minutes: f64 = arg("--minutes", 5.0);
+    let map: u8 = arg("--map", 0);
     vs_sim::navigation::set_path_threads(std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, 8));
     START.get_or_init(Instant::now);
     vs_core::profile::set_clock(|| START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0));
@@ -282,7 +413,7 @@ async fn main() {
     let url = format!("ws://{}/ws", listener.local_addr().unwrap());
     let config = vs_sim::maps::GameConfig::default();
     tokio::spawn(vs_server::serve(listener, vs_server::Options::new((&config).into())));
-    println!("server at {url}, turn every {} ms; {players} clients with {workers} workers each, {minutes} minutes of play", vs_net_protocol::TURN_MS);
+    println!("server at {url}, turn every {} ms; {players} clients with {workers} workers each, {minutes} minutes of play on {}", vs_net_protocol::TURN_MS, vs_sim::maps::presets().get(map as usize).map_or("?", |p| p.name));
 
     let names = ["Ann", "Bea", "Cy", "Di", "Ed", "Flo", "Gus", "Hal"];
     let tasks: Vec<_> = (0..players as usize)
@@ -295,7 +426,7 @@ async fn main() {
                 if host.is_none() {
                     tokio::time::sleep(Duration::from_millis(300)).await;
                 }
-                client(url, host, name, minutes, workers).await
+                client(url, host, name, minutes, workers, map).await
             })
         })
         .collect();
@@ -314,7 +445,15 @@ async fn main() {
         println!("  {}", r.page_kb.line("page frame", "KB"));
         println!("  {}", r.rtt_ms.line("round trip (server's measure)", "ms"));
         println!("  {}", r.gap_ms.line("between frames", "ms"));
-        println!("  actions: {} done, refused: {:?}", r.done, r.refused);
+        println!("  actions: {} done, refused: {:?}; {} jobs left", r.done, r.refused, r.jobs_left);
+        for l in &r.left {
+            println!("    {l}");
+        }
+        match (r.crossing, r.crossed_at) {
+            (Some(x), Some(at)) => println!("  the {:?} over {} blocks of water: walkable {at:.0} s into the match", x.kind, x.water),
+            (Some(x), None) => println!("  the {:?} over {} blocks of water: NOT walkable by the end", x.kind, x.water),
+            (None, _) => println!("  no crossing"),
+        }
     }
     if let Some(r) = reports.first() {
         let census: Vec<String> = r.census.iter().enumerate().map(|(p, (w, s, j))| format!("p{p} {w} workers, {s} soldiers, {j} jobs")).collect();
