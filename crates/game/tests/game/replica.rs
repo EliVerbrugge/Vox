@@ -25,8 +25,14 @@ fn said(core: &mut SimCore) -> (Vec<Frame>, Vec<ServerMsg>) {
     (frames, rest)
 }
 
-fn check_same(sim: &mut App, mirror: &mut App, when: &str) {
-    let (a, b) = (fingerprint(&mut sim.world), fingerprint(&mut mirror.world));
+/// The mirror shows what the simulation has: all of it (`player` `None`: frames for everyone),
+/// or what that player sees of it (frames made for them: fog of war).
+fn check_same(sim: &mut App, mirror: &mut App, player: Option<usize>, when: &str) {
+    let a = match player {
+        Some(p) => vs_game::replica::fingerprint_for(&mut sim.world, p),
+        None => fingerprint(&mut sim.world),
+    };
+    let b = fingerprint(&mut mirror.world);
     let only_sim: Vec<_> = a.0.keys().filter(|k| !b.0.contains_key(k)).collect();
     let only_mirror: Vec<_> = b.0.keys().filter(|k| !a.0.contains_key(k)).collect();
     assert!(only_sim.is_empty() && only_mirror.is_empty(), "{when}: entities only in the simulation {only_sim:?}, only in the mirror {only_mirror:?}");
@@ -35,9 +41,13 @@ fn check_same(sim: &mut App, mirror: &mut App, when: &str) {
     for ((ta, va), (tb, vb)) in a.1.iter().zip(&b.1) {
         assert_eq!((ta, va), (tb, vb), "{when}: resource {ta} differs");
     }
-    // Every block either side changed is the same on both.
+    // Every block either side changed is the same on both (where the player looks now).
     let (sw, mw) = (sim.world.resource::<VoxelWorld>(), mirror.world.resource::<VoxelWorld>());
-    let changed: Vec<_> = sw.changes().chain(mw.changes()).map(|(p, _)| p).collect();
+    let vision = sim.world.resource::<vs_game::vision::Vision>();
+    let mut changed: Vec<_> = sw.changes().chain(mw.changes()).map(|(p, _)| p).collect();
+    if let Some(p) = player {
+        changed.retain(|c| vision.sees(vs_game::players::PlayerId(p as u8), [c.x, c.z]));
+    }
     let differ: Vec<_> = changed.iter().filter(|p| sw.get(**p) != mw.get(**p)).collect();
     assert!(differ.is_empty(), "{when}: {} blocks differ, e.g. {:?}", differ.len(), differ.first());
 }
@@ -73,7 +83,7 @@ fn a_mirror_fed_frames_matches_the_simulation() {
             mirror.run_frame(1.0 / 60.0, 0.0);
         }
         if t % 1500 == 0 {
-            check_same(&mut sim, &mut mirror, &format!("tick {t}"));
+            check_same(&mut sim, &mut mirror, None, &format!("tick {t}"));
         }
     }
     let per_sec = bytes_sent as f64 / (6000.0 / vs_game::FIXED_HZ as f64);
@@ -99,7 +109,7 @@ fn a_mirror_of_a_loaded_game_matches_too() {
             Mirror::apply(&mut mirror.world, &f).unwrap();
         }
     }
-    check_same(core.app().unwrap(), &mut mirror, "after loading");
+    check_same(core.app().unwrap(), &mut mirror, Some(0), "after loading");
 }
 
 #[test]
@@ -124,7 +134,7 @@ fn the_sim_core_runs_a_game_for_a_mirror_through_messages() {
     let tick = core.app().unwrap().world.resource::<vs_core::Time>().tick;
     assert!((640..=650).contains(&tick), "30 ticks a second of real time ({tick})");
     assert_eq!(mirror.world.resource::<vs_core::Time>().tick, tick);
-    check_same(core.app().unwrap(), &mut mirror, "sim core");
+    check_same(core.app().unwrap(), &mut mirror, Some(0), "sim core");
     // The action was answered, as the server answers.
     assert_eq!(answers.iter().map(|a| a.seq()).collect::<Vec<_>>(), vec![1], "{answers:?}");
     // Paused: no ticks.

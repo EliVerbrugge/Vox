@@ -104,11 +104,12 @@ fn update_minimap(
     mut map: ResMut<Minimap>,
     units: Query<(&CharacterBody, Option<&Worker>, Option<&Soldier>, Option<&Enemy>, Option<&crate::transport::Cart>)>,
     boats: Query<&vs_core::Position, With<crate::transport::Boat>>,
+    fog: Option<Res<crate::vision::Fog>>,
 ) {
     let m = &mut *map;
     if m.last_draw.is_none_or(|t| time.elapsed - t >= REDRAW_SECS) {
         m.last_draw = Some(time.elapsed);
-        draw_terrain(m, &nav, &world, &reg);
+        draw_terrain(m, &nav, &world, &reg, fog.as_deref());
         m.live_deposits = deposits
             .0
             .iter()
@@ -156,7 +157,9 @@ fn update_minimap(
     m.view = [f[0], f[1], half * 1.6, half];
 }
 
-fn draw_terrain(m: &mut Minimap, nav: &Navigation, world: &VoxelWorld, reg: &BlockRegistry) {
+/// The terrain picture: ground colour, lighter higher up; under fog of war (`fog`) unseen ground
+/// dark and explored ground greyed, as the world is drawn.
+fn draw_terrain(m: &mut Minimap, nav: &Navigation, world: &VoxelWorld, reg: &BlockRegistry, fog: Option<&crate::vision::Fog>) {
     let n = SIZE as usize;
     m.pixels.resize(n * n * 4, 0);
     let step = m.extent / SIZE as f32;
@@ -175,6 +178,14 @@ fn draw_terrain(m: &mut Minimap, nav: &Navigation, world: &VoxelWorld, reg: &Blo
                     [c[0] * shade, c[1] * shade, c[2] * shade]
                 }
                 None => [0.1, 0.1, 0.12],
+            };
+            let rgb = match fog.map(|f| f.state([x, z])) {
+                Some(crate::vision::UNSEEN) => rgb.map(|c| c * 0.1),
+                Some(crate::vision::EXPLORED) => {
+                    let grey = rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114;
+                    [grey * 0.55; 3]
+                }
+                _ => rgb,
             };
             let i = (px + py * n) * 4;
             for k in 0..3 {

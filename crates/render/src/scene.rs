@@ -201,6 +201,24 @@ pub struct RenderQueue {
     pub(crate) lights: Vec<PointLight>,
     /// Cut away world geometry inside this (an x-ray view); stays until changed.
     pub cutaway: Option<Cutaway>,
+    /// A new ground mask for the renderer to take (`Some(None)`: none any more).
+    pub(crate) ground_mask: Option<Option<GroundMask>>,
+}
+
+/// A picture laid over the world from above, a byte per texel: how much of the world geometry
+/// beneath shows (255 as lit, 128 dimmed and greyed, 0 almost black; in between blends). E.g.
+/// fog of war. Only geometry drawn with colour variation (the world) is masked; units and
+/// objects aren't. Outside it, the nearest edge texel applies.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroundMask {
+    /// World x and z of the first texel's corner.
+    pub origin: [f32; 2],
+    /// World units per texel.
+    pub texel: f32,
+    pub width: u32,
+    pub height: u32,
+    /// Row by row (z), `width` bytes a row.
+    pub data: Vec<u8>,
 }
 
 /// A vertical cylinder of world geometry not drawn: everything above `top` within `radius` of
@@ -247,13 +265,19 @@ impl RenderQueue {
         self.draws.push((mesh, instance));
     }
 
-    /// Draw `mesh` see-through this frame (e.g. a blueprint), `opacity` from 0 to 1. The
-    /// instance's tint alpha is replaced by the opacity.
     /// Light the scene from `light` this frame.
     pub fn light(&mut self, light: PointLight) {
         self.lights.push(light);
     }
 
+    /// Lay `mask` over the world from now on (`None`: no mask; see [`GroundMask`]). It stays
+    /// until set again; setting it uploads it, so set it when it changes.
+    pub fn set_ground_mask(&mut self, mask: Option<GroundMask>) {
+        self.ground_mask = Some(mask);
+    }
+
+    /// Draw `mesh` see-through this frame (e.g. a blueprint), `opacity` from 0 to 1. The
+    /// instance's tint alpha is replaced by the opacity.
     pub fn draw_ghost(&mut self, mesh: MeshId, mut instance: Instance, opacity: f32) {
         instance.tint[3] = opacity.clamp(0.0, 1.0);
         self.ghosts.push((mesh, instance));

@@ -34,6 +34,7 @@ pub struct Frame {
     pub edits: Vec<(IVec3, u16)>,
     /// Entities (by `NetId`) whose replicated components changed: an encoded record each.
     pub entities: Vec<(u32, Vec<u8>)>,
+    /// Entities gone (or, in a player's frames, out of their sight).
     pub despawned: Vec<u32>,
     /// Resources that changed: tag and encoded value.
     pub resources: Vec<(u8, Vec<u8>)>,
@@ -41,6 +42,9 @@ pub struct Frame {
     /// them are sent each frame).
     pub projectiles: Vec<(Vec3, f32)>,
     pub effects: Vec<FxEvent>,
+    /// The player's sight (frames made for one player, [`Replicator::capture_players`]): all
+    /// of it in their first frame, then what changed. `None`: no change (or not filtered).
+    pub sight: Option<crate::vision::SightUpdate>,
 }
 
 impl Frame {
@@ -54,7 +58,7 @@ impl Frame {
 
     /// Nothing changed (worth skipping the message).
     pub fn is_empty(&self) -> bool {
-        self.edits.is_empty() && self.entities.is_empty() && self.despawned.is_empty() && self.resources.is_empty() && self.projectiles.is_empty() && self.effects.is_empty()
+        self.edits.is_empty() && self.entities.is_empty() && self.despawned.is_empty() && self.resources.is_empty() && self.projectiles.is_empty() && self.effects.is_empty() && self.sight.is_none()
     }
 }
 
@@ -151,16 +155,15 @@ entity_records! {
 /// Declares the replicated resources (tag, type) and generates capturing and applying them.
 macro_rules! replicated_resources {
     ($($tag:literal => $t:ty,)*) => {
-        fn capture_resources(world: &World, last: &mut BTreeMap<u8, Vec<u8>>, out: &mut Vec<(u8, Vec<u8>)>) {
-            $(
-                if resource_due($tag, world) {
-                    let bytes = postcard::to_allocvec(world.resource::<$t>()).expect("resources always encode");
-                    if last.get(&$tag) != Some(&bytes) {
-                        last.insert($tag, bytes.clone());
-                        out.push(($tag, bytes));
-                    }
-                }
-            )*
+        /// Every replicated resource's tag, in order.
+        const RESOURCE_TAGS: &[u8] = &[$($tag),*];
+
+        /// The resource with this tag, encoded.
+        fn encode_resource(world: &World, tag: u8) -> Vec<u8> {
+            match tag {
+                $($tag => postcard::to_allocvec(world.resource::<$t>()).expect("resources always encode"),)*
+                _ => unreachable!("unknown resource {tag}"),
+            }
         }
 
         fn apply_resource(world: &mut World, tag: u8, bytes: &[u8]) -> Result<(), String> {
@@ -195,6 +198,116 @@ replicated_resources! {
     13 => crate::exchange::Offers,
 }
 
+/// The resources that changed since `last` (which is brought up to date).
+fn capture_resources(world: &World, last: &mut BTreeMap<u8, Vec<u8>>, out: &mut Vec<(u8, Vec<u8>)>) {
+    for &tag in RESOURCE_TAGS {
+        if resource_due(tag, world) {
+            let bytes = encode_resource(world, tag);
+            if last.get(&tag) != Some(&bytes) {
+                last.insert(tag, bytes.clone());
+                out.push((tag, bytes));
+            }
+        }
+    }
+}
+
+/// A resource as player `p` is told it, if it holds what's every player's own business (their
+/// stockpile, job board, orders, turret upgrades): theirs, the others' left blank.
+fn encode_private(world: &World, tag: u8, p: usize) -> Option<Vec<u8>> {
+    fn own<T: Default + Serialize>(all: &PerPlayer<T>, p: usize) -> Vec<u8> {
+        let blank = T::default();
+        // (Encodes as the `PerPlayer` itself would: a newtype is its contents.)
+        let each: Vec<&T> = all.0.iter().enumerate().map(|(i, t)| if i == p { t } else { &blank }).collect();
+        postcard::to_allocvec(&each).expect("resources always encode")
+    }
+    Some(match tag {
+        2 => own(world.resource::<PerPlayer<crate::resources::Stockpile>>(), p),
+        3 => own(world.resource::<PerPlayer<crate::workers::Jobs>>(), p),
+        4 => own(world.resource::<PerPlayer<crate::orders::Orders>>(), p),
+        10 => own(world.resource::<PerPlayer<crate::workshop::TurretUpgrades>>(), p),
+        _ => return None,
+    })
+}
+
+/// Where a thing is, for who sees it: whose it is, and the tile (or area) it stands on.
+#[derive(Clone, Copy)]
+struct Place {
+    owner: Option<u8>,
+    spot: Spot,
+}
+
+#[derive(Clone, Copy)]
+enum Spot {
+    /// Nowhere on the map (seen by everyone).
+    Nowhere,
+    Tile([i32; 2]),
+    Area([i32; 2], [i32; 2]),
+}
+
+fn place_of(world: &World, e: Entity) -> Place {
+    let r = world.entity(e);
+    let owner = r.get::<crate::players::Owner>().map(|o| o.0.0);
+    let spot = if let Some(b) = r.get::<crate::buildings::Building>() {
+        let (lo, hi) = b.footprint();
+        Spot::Area(lo.to_array(), hi.to_array())
+    } else if let Some(p) = r.get::<vs_core::Position>() {
+        Spot::Tile(tile_of(p.0))
+    } else {
+        Spot::Nowhere
+    };
+    Place { owner, spot }
+}
+
+fn tile_of(p: Vec3) -> [i32; 2] {
+    [p.x.floor() as i32, p.z.floor() as i32]
+}
+
+/// Who sees what player `p` sees: their allies and themselves (by player index).
+fn allies_of(world: &World, p: usize, players: usize) -> Vec<bool> {
+    let config = world.resource::<crate::maps::GameConfig>();
+    let team = crate::military::team_of(config, crate::players::PlayerId(p as u8));
+    (0..players).map(|q| crate::military::team_of(config, crate::players::PlayerId(q as u8)) == team).collect()
+}
+
+/// Does player `p` (with these allies) see a thing at `place`: theirs or an ally's, or in sight.
+fn sees(vision: &crate::vision::Vision, p: usize, allies: &[bool], place: Place) -> bool {
+    let pid = crate::players::PlayerId(p as u8);
+    place.owner.is_some_and(|o| allies.get(o as usize).copied().unwrap_or(false))
+        || match place.spot {
+            Spot::Nowhere => true,
+            Spot::Tile(t) => vision.sees(pid, t),
+            Spot::Area(lo, hi) => vision.sees_area(pid, lo, hi),
+        }
+}
+
+/// More sight changes than this in a frame go as the player's whole sight instead.
+const SIGHT_CHANGES_MAX: usize = 4096;
+
+/// Blocks, as `(x, y, z)`.
+type Cells = std::collections::BTreeSet<(i32, i32, i32)>;
+
+/// What one player was last told (frames filtered by what they see, [`Replicator::capture_players`]).
+#[derive(Default)]
+struct PlayerView {
+    entities: BTreeMap<u32, Vec<u8>>,
+    resources: BTreeMap<u8, Vec<u8>>,
+    started: bool,
+    /// Blocks changed out of their sight, by column: told once it comes into sight.
+    unseen_edits: BTreeMap<(i32, i32), Cells>,
+}
+
+/// One capture's encodings, shared by every player's frame.
+struct Shared {
+    tick: u64,
+    edits: Vec<(IVec3, u16)>,
+    /// Every entity: id, record, where it is.
+    entities: Vec<(u32, Vec<u8>, Place)>,
+    /// Every resource due, encoded as everyone is told it.
+    resources: Vec<(u8, Vec<u8>)>,
+    projectiles: Vec<(Vec3, f32)>,
+    effects: Vec<FxEvent>,
+}
+
 /// The simulating side's memory of what it last sent.
 #[derive(Default)]
 pub struct Replicator {
@@ -202,6 +315,8 @@ pub struct Replicator {
     resources: BTreeMap<u8, Vec<u8>>,
     /// Sent the first (full) frame.
     started: bool,
+    /// Per player, what they were told (frames filtered by sight).
+    views: Vec<PlayerView>,
 }
 
 impl Replicator {
@@ -258,6 +373,142 @@ impl Replicator {
         frame.projectiles = q.iter(world).map(|(p, pos)| (pos.0, p.aoe_radius)).collect();
         frame
     }
+}
+
+impl Replicator {
+    /// Everything that changed since the last call, as each player sees it (fog of war, see
+    /// `vision`): one frame per player, in order. A player is told their own and their allies'
+    /// things, and of the rest only what's in their sight; things leaving their sight go as
+    /// despawned (they're out of their picture). Blocks changed out of sight are told when the
+    /// column comes into sight, effects and projectiles only where seen, and the stockpiles, job
+    /// boards and orders of other players not at all. Each frame carries the player's sight:
+    /// all of it in their first, then what changed (`sight`: each player's changes since the
+    /// last call, from `vision::refresh`).
+    ///
+    /// (Don't mix with [`Replicator::capture`] on one replicator: both take the block edit log.)
+    pub fn capture_players(&mut self, world: &mut World, sight: Option<&[Vec<crate::vision::Change>]>) -> Vec<Frame> {
+        crate::vision::ensure(world);
+        let shared = Self::shared(world, true);
+        let players = crate::players::count(world);
+        if self.views.len() < players {
+            self.views.resize_with(players, PlayerView::default);
+        }
+        (0..players).map(|p| self.frame_for(world, &shared, p, sight.and_then(|s| s.get(p)).map(|c| c.as_slice()))).collect()
+    }
+
+    /// A frame starting player `p` over (someone rejoining, who loads a save made now): every
+    /// entity and resource they see as they are now, and their whole sight. Their frames after
+    /// it apply on top. Leaves the block edit log and the effects alone.
+    pub fn restart_player(&mut self, world: &mut World, p: usize) -> Frame {
+        crate::vision::ensure(world);
+        let shared = Self::shared(world, false);
+        if self.views.len() <= p {
+            self.views.resize_with(p + 1, PlayerView::default);
+        }
+        // (The save holds the world as it is: no blocks are owed.)
+        self.views[p] = PlayerView::default();
+        self.frame_for(world, &shared, p, None)
+    }
+
+    /// Encode everything once for every player's frame (`take`: take the block edits and
+    /// effects since last time; else none).
+    fn shared(world: &mut World, take: bool) -> Shared {
+        let tick = world.resource::<Time>().tick;
+        let edits = if take { world.resource_mut::<VoxelWorld>().take_replica_log().into_iter().map(|(p, b)| (p, b.0)).collect() } else { Vec::new() };
+        let mut q = world.query::<(Entity, &NetId)>();
+        let mut alive: Vec<(u32, Entity)> = q.iter(world).map(|(e, id)| (id.0, e)).collect();
+        alive.sort_unstable_by_key(|(id, _)| *id);
+        let entities = alive.into_iter().map(|(id, e)| (id, capture_entity(world, e), place_of(world, e))).collect();
+        let resources = RESOURCE_TAGS.iter().filter(|&&t| resource_due(t, world)).map(|&t| (t, encode_resource(world, t))).collect();
+        let mut q = world.query::<(&vs_combat::Projectile, &vs_core::Position)>();
+        let projectiles = q.iter(world).map(|(p, pos)| (pos.0, p.aoe_radius)).collect();
+        let effects = if take { world.resource_mut::<Effects>().drain_events() } else { Vec::new() };
+        Shared { tick, edits, entities, resources, projectiles, effects }
+    }
+
+    fn frame_for(&mut self, world: &World, shared: &Shared, p: usize, sight: Option<&[crate::vision::Change]>) -> Frame {
+        let vision = world.resource::<crate::vision::Vision>();
+        let pid = crate::players::PlayerId(p as u8);
+        let players = self.views.len();
+        let allies = allies_of(world, p, players);
+        let view = &mut self.views[p];
+        let mut frame = Frame { tick: shared.tick, full: !view.started, ..Default::default() };
+        // (Many changes at once, e.g. the whole map coming into sight when the game is over, go
+        // as the whole sight: runs are far smaller.)
+        if !view.started || sight.is_some_and(|c| c.len() > SIGHT_CHANGES_MAX) {
+            frame.sight = vision.full(pid);
+        } else if let Some(c) = sight.filter(|c| !c.is_empty()) {
+            frame.sight = Some(crate::vision::SightUpdate::Changes(c.to_vec()));
+        }
+        // Blocks: what changed out of sight earlier, now that it's in sight (as it is now)…
+        if let Some(changes) = sight {
+            let vw = world.resource::<VoxelWorld>();
+            for &(at, st) in changes {
+                if st == crate::vision::VISIBLE
+                    && let Some(cells) = view.unseen_edits.remove(&(at[0], at[1]))
+                {
+                    frame.edits.extend(cells.into_iter().map(|(x, y, z)| {
+                        let c = IVec3::new(x, y, z);
+                        (c, vw.get(c).0)
+                    }));
+                }
+            }
+        }
+        // …then this capture's, those in sight.
+        for &(c, b) in &shared.edits {
+            if vision.sees(pid, [c.x, c.z]) {
+                frame.edits.push((c, b));
+            } else {
+                view.unseen_edits.entry((c.x, c.z)).or_default().insert((c.x, c.y, c.z));
+            }
+        }
+        let mut seen = BTreeMap::new();
+        for (id, bytes, place) in &shared.entities {
+            if !sees(vision, p, &allies, *place) {
+                continue;
+            }
+            if view.entities.get(id) != Some(bytes) {
+                frame.entities.push((*id, bytes.clone()));
+            }
+            seen.insert(*id, bytes.clone());
+        }
+        frame.despawned = view.entities.keys().filter(|id| !seen.contains_key(id)).copied().collect();
+        view.entities = seen;
+        for (tag, bytes) in &shared.resources {
+            let own = encode_private(world, *tag, p);
+            let bytes = own.as_ref().unwrap_or(bytes);
+            if view.resources.get(tag) != Some(bytes) {
+                view.resources.insert(*tag, bytes.clone());
+                frame.resources.push((*tag, bytes.clone()));
+            }
+        }
+        frame.projectiles = shared.projectiles.iter().filter(|(pos, _)| vision.sees(pid, tile_of(*pos))).copied().collect();
+        frame.effects = shared
+            .effects
+            .iter()
+            .filter(|e| match e {
+                FxEvent::Poof { pos, .. } => vision.sees(pid, tile_of(*pos)),
+                FxEvent::Arrow { from, to } => vision.sees(pid, tile_of(*from)) || vision.sees(pid, tile_of(*to)),
+            })
+            .cloned()
+            .collect();
+        view.started = true;
+        frame
+    }
+}
+
+/// Every replicated entity record and resource as player `p` is told them (what the frames
+/// [`Replicator::capture_players`] makes for them add up to, for checking a mirror against).
+pub fn fingerprint_for(world: &mut World, p: usize) -> Fingerprint {
+    crate::vision::ensure(world);
+    let players = crate::players::count(world);
+    let allies = allies_of(world, p, players);
+    let mut q = world.query::<(Entity, &NetId)>();
+    let ids: Vec<(u32, Entity)> = q.iter(world).map(|(e, id)| (id.0, e)).collect();
+    let vision = world.resource::<crate::vision::Vision>();
+    let entities = ids.into_iter().filter(|&(_, e)| sees(vision, p, &allies, place_of(world, e))).map(|(id, e)| (id, capture_entity(world, e))).collect();
+    let resources = RESOURCE_TAGS.iter().map(|&t| (t, encode_private(world, t, p).unwrap_or_else(|| encode_resource(world, t)))).collect();
+    (entities, resources)
 }
 
 /// The drawing side's map from the simulation's units to its own entities.
@@ -334,6 +585,9 @@ impl Mirror {
             world.spawn((p, vs_core::Position(pos)));
         }
         world.resource_mut::<Effects>().replay(&frame.effects);
+        if let Some(sight) = &frame.sight {
+            world.get_resource_or_insert_with(crate::vision::Fog::default).apply(sight);
+        }
         Ok(())
     }
 }

@@ -17,7 +17,7 @@ a client only shows it. Clients can be written in any language: nothing here nee
 ## Connecting
 
 ```json
-{"Hello": {"protocol": 24}}
+{"Hello": {"protocol": 25}}
 ```
 
 `protocol` must be the server's (`vs_net_protocol::PROTOCOL`), or the server answers
@@ -199,8 +199,12 @@ structure's sight is in the rules). The feeds tell them only that:
 - The first `State` lists only what the player sees, with their whole view (`sight`: runs of
   `[0 unseen | 1 explored | 2 visible, count]`); later ones carry `sight_changes`. A thing
   leaving sight comes in `hidden` (keep a ghost of a building where it was last seen), one
-  that's gone in `gone`. Events come only where the player can see them.
+  that's gone in `gone`. Events come only where the player can see them. A later `State`
+  can carry `sight` too, instead of a very long `sight_changes` (the whole map coming into
+  sight when a player's game is over): replace the view with it.
 - A player whose game is over sees everything.
+- In survival and co-op matches everyone is on one side, so everyone sees what anyone sees.
 
-(The binary frames our own client mirrors the simulation from aren't filtered, so fog of war
-binds clients of these feeds only, until ours moves onto them.)
+The binary frames our own client mirrors the game from are filtered the same way (each
+player's carries their sight; another player's stockpile, job board and orders are left
+blank), with one gap: someone rejoining a match gets a save of the whole game to start from.

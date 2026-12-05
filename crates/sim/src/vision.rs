@@ -2,12 +2,12 @@
 //! player, unseen, explored (seen before) or visible (seen now): visible within sight of their
 //! units, buildings and keep, and their allies'. A player whose game is over sees everything.
 //!
-//! It filters what the documented feeds tell a player (`view`, `tiles`); no gameplay reads it.
-//! Like the tile map it costs nothing until it's first used, then it's worked out again every
-//! [`EVERY`] ticks, when asked ([`refresh`]).
+//! It filters what each player is told: the documented feeds (`view`, `tiles`) and the frames
+//! our own client mirrors the game from (`replica`); no gameplay reads it. It costs nothing
+//! until it's first used, then it's worked out again every [`EVERY`] ticks, when asked
+//! ([`refresh`]).
 //!
-//! (The binary frames our own client mirrors the simulation from aren't filtered: fog of war
-//! only binds clients of the feeds until our client moves onto them.)
+//! A mirror keeps its player's sight as a [`Fog`] (from the frames), for drawing.
 
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec2, Vec3};
@@ -43,6 +43,71 @@ struct Grid {
 /// A tile of a player's view that changed: the tile and its state now.
 pub type Change = ([i32; 2], u8);
 
+/// A player's sight as a frame tells it: all of it (the first frame), or what changed.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum SightUpdate {
+    /// Runs of `[state, count]` row by row from `origin`, the map's north-west corner.
+    Full { origin: [i32; 2], width: u32, depth: u32, runs: Vec<[u32; 2]> },
+    Changes(Vec<Change>),
+}
+
+/// The local player's sight, on the drawing side (a mirror; written from the frames): a state
+/// per tile, row by row. Absent: no fog (everything is seen).
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct Fog {
+    pub origin: IVec2,
+    pub width: i32,
+    pub depth: i32,
+    pub tiles: Vec<u8>,
+    /// Bumped on every change (for redrawing what depends on it).
+    pub version: u32,
+}
+
+impl Fog {
+    /// The state of tile `[x, z]` (off the map: unseen).
+    pub fn state(&self, at: [i32; 2]) -> u8 {
+        let (x, z) = (at[0] - self.origin.x, at[1] - self.origin.y);
+        if (0..self.width).contains(&x) && (0..self.depth).contains(&z) { self.tiles[(z * self.width + x) as usize] } else { UNSEEN }
+    }
+
+    pub fn sees(&self, at: [i32; 2]) -> bool {
+        self.state(at) == VISIBLE
+    }
+
+    /// All of it, as a frame tells it.
+    pub fn whole(&self) -> SightUpdate {
+        let mut runs: Vec<[u32; 2]> = Vec::new();
+        for &t in &self.tiles {
+            match runs.last_mut() {
+                Some(r) if r[0] == t as u32 => r[1] += 1,
+                _ => runs.push([t as u32, 1]),
+            }
+        }
+        SightUpdate::Full { origin: self.origin.to_array(), width: self.width as u32, depth: self.depth as u32, runs }
+    }
+
+    /// Take in a frame's sight.
+    pub fn apply(&mut self, update: &SightUpdate) {
+        match update {
+            SightUpdate::Full { origin, width, depth, runs } => {
+                self.origin = IVec2::from(*origin);
+                (self.width, self.depth) = (*width as i32, *depth as i32);
+                self.tiles = runs.iter().flat_map(|&[s, n]| std::iter::repeat_n(s as u8, n as usize)).collect();
+                self.tiles.resize((self.width * self.depth).max(0) as usize, UNSEEN);
+            }
+            SightUpdate::Changes(list) => {
+                for &(at, st) in list {
+                    let (x, z) = (at[0] - self.origin.x, at[1] - self.origin.y);
+                    if (0..self.width).contains(&x) && (0..self.depth).contains(&z) {
+                        self.tiles[(z * self.width + x) as usize] = st;
+                    }
+                }
+            }
+        }
+        self.version = self.version.wrapping_add(1);
+    }
+}
+
 impl Vision {
     /// Player `p`'s state of tile `[x, z]` (off the map, or not worked out yet: unseen).
     pub fn state(&self, p: PlayerId, at: [i32; 2]) -> u8 {
@@ -57,6 +122,12 @@ impl Vision {
     /// Does player `p` see anything of the area from `min` to `max` (tiles, both included)?
     pub fn sees_area(&self, p: PlayerId, min: [i32; 2], max: [i32; 2]) -> bool {
         (min[1]..=max[1]).any(|z| (min[0]..=max[0]).any(|x| self.sees(p, [x, z])))
+    }
+
+    /// Player `p`'s whole view, for a frame starting them off.
+    pub fn full(&self, p: PlayerId) -> Option<SightUpdate> {
+        let g = self.grid.as_ref()?;
+        Some(SightUpdate::Full { origin: g.origin.to_array(), width: g.width as u32, depth: g.depth as u32, runs: self.runs(p) })
     }
 
     /// Player `p`'s whole view, as runs of `[state, count]` row by row from the map's
@@ -135,6 +206,11 @@ pub fn refresh(world: &mut World) -> Option<Vec<Vec<Change>>> {
     let tile = |g: &Grid, i: u32| [g.origin.x + i as i32 % g.width, g.origin.y + i as i32 / g.width];
     #[allow(clippy::needless_range_loop)] // (each player's view, its sources and its changes)
     for p in 0..players {
+        // (A player whose game is over sees everything: once that's so, nothing changes.)
+        let all = (g.width * g.depth) as usize;
+        if over.get(p).copied().unwrap_or(false) && g.visible[p].len() == all {
+            continue;
+        }
         // What they saw dims; what they see now (theirs and their allies' sight) lights up.
         let before = std::mem::take(&mut g.visible[p]);
         for &i in &before {

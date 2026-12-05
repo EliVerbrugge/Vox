@@ -445,7 +445,7 @@ impl Room {
         log::info!("{} rejoined {} as player {i}", m.name, self.code);
         if let Some(sim) = &self.sim {
             // A save and a full frame from the match's thread (see `sim_out`).
-            sim.join(conn);
+            sim.join(conn, i as u8);
         }
         Ok(self.presence())
     }
@@ -539,11 +539,16 @@ impl Room {
         out
     }
 
-    /// Output from the match's thread: a frame for everyone here, or what someone
-    /// joining needs.
+    /// Output from the match's thread: each player's frame, or what someone joining needs.
     pub fn sim_out(&mut self, out: crate::sim::SimOut) -> Vec<Out> {
         match out {
-            crate::sim::SimOut::Frame(bytes) => vec![Out { to: self.conns(), msg: ServerMsg::Frame(bytes) }],
+            // Each player gets theirs (as they see the game).
+            crate::sim::SimOut::Frame(per) => per
+                .into_iter()
+                .zip(&self.members)
+                .filter(|(_, m)| m.present)
+                .map(|(bytes, m)| Out::one(m.conn, ServerMsg::Frame(bytes)))
+                .collect(),
             // Each player hears about their own commands.
             crate::sim::SimOut::Answers(answers) => {
                 let mut by_player: std::collections::BTreeMap<PlayerId, Vec<vs_sim::commands::Answer>> = std::collections::BTreeMap::new();

@@ -20,11 +20,24 @@ struct Globals {
     light_color: array<vec4<f32>, 48>,
     // x, z = centre, y = radius (0: none), w = top: world geometry inside isn't drawn (x-ray)
     cutaway: vec4<f32>,
+    // The ground mask: xy = world x, z of its corner, zw = 1 / its world width, depth (0: none)
+    ground_mask: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
+@group(2) @binding(0) var ground_mask: texture_2d<f32>;
+@group(2) @binding(1) var ground_sampler: sampler;
+
+// How much of the world shows at `p` under the ground mask: 1 lit, 0.5 dimmed, 0 dark.
+fn mask_at(p: vec3<f32>) -> f32 {
+    if (g.ground_mask.z <= 0.0) {
+        return 1.0;
+    }
+    let uv = (p.xz - g.ground_mask.xy) * g.ground_mask.zw;
+    return textureSampleLevel(ground_mask, ground_sampler, uv, 0.0).r;
+}
 
 struct VsIn {
     @location(0) position: vec3<f32>,
@@ -373,6 +386,14 @@ fn shade(i: VsOut, variation: f32) -> vec3<f32> {
     } else {
         let ndl = max(dot(n, sun), 0.0);
         rgb = albedo * (ambient * ao + g.sun_color.rgb * ndl * vis * (0.55 + 0.45 * ao) + point_lights(i.world_pos, n) * (0.6 + 0.4 * ao));
+    }
+
+    // Under the ground mask (the world only): greyed and dimmed where it's half, nearly black
+    // where it's nothing.
+    if (variation > 0.0) {
+        let m = mask_at(i.world_pos);
+        let grey = vec3<f32>(dot(rgb, vec3<f32>(0.299, 0.587, 0.114)));
+        rgb = mix(grey, rgb, smoothstep(0.55, 1.0, m)) * mix(0.1, 1.0, m);
     }
 
     let dist = distance(i.world_pos, g.camera_pos.xyz);

@@ -63,6 +63,13 @@ impl Effects {
         self.poofs.iter().map(|p| (p.pos, p.age, p.color))
     }
 
+    /// The effects started since they were last drained (left in place).
+    pub fn events(&self) -> Vec<FxEvent> {
+        let poofs = self.poofs.iter().map(|p| FxEvent::Poof { pos: p.pos, color: p.color });
+        let arrows = self.arrows.iter().map(|a| FxEvent::Arrow { from: a.from, to: a.to });
+        poofs.chain(arrows).collect()
+    }
+
     /// Take every effect started so far, as events to show elsewhere (the simulation thread
     /// hands them to the one that draws). Only for a host that doesn't draw them itself.
     pub fn drain_events(&mut self) -> Vec<FxEvent> {

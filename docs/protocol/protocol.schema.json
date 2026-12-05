@@ -5003,7 +5003,7 @@
           ]
         },
         "sight": {
-          "description": "The player's whole view of the map (`full` updates).",
+          "description": "The player's whole view of the map (`full` updates, and any with too many changes to list).",
           "anyOf": [
             {
               "$ref": "#/$defs/SightMap"

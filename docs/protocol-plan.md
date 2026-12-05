@@ -362,9 +362,9 @@ Each step is shippable on its own.
    `sight` and `sight_changes`, events only where seen) and so are the tiles (`null` for unseen
    tiles in the first map; changes only in sight, plus tiles coming into sight). A player whose
    game is over sees everything. The 2D client draws the fog and keeps ghosts of buildings. As
-   built: the binary frames (our client) aren't filtered, so fog binds feed clients only until
-   step 8c; actions naming unseen ids aren't refused yet (every action's ids are the player's
-   own things, which they always see); single player has no fog until step 8b.
+   built: actions naming unseen ids aren't refused yet (every action's ids are the player's
+   own things, which they always see). Our client's frames and single player came under fog
+   with steps 8b and 8c.
 8. **Single player through the same protocol.** The browser's simulation worker already plays
    "server" to the page. Make it speak the protocol too, so single player and multiplayer are one
    client path. In parts:
@@ -378,12 +378,24 @@ Each step is shippable on its own.
      for in one run (the server: two a turn); pause, save, load and the development aids stay
      single player's own (they aren't in the protocol); the page's own fallback (`?worker=0`)
      still runs the game directly.
-   - **8b. Fog for our client.** The local player's sight replicated to the mirror; the 3D
-     client darkens unseen and explored ground and hides others' units out of sight, in single
-     player and multiplayer.
-   - **8c. Frames filtered per player.** The server (and the local match) captures a frame per
-     player that leaves out what they can't see (things leaving sight go as hidden), so hidden
-     state stops reaching our client too and fog binds every client.
+   - **8b. Fog for our client (done).** Each player's frames carry their sight (all of it
+     first, then the changes; a big change, like the whole map at the end, whole), which the
+     mirror keeps as `vision::Fog`. The 3D client lays it over the world as the renderer's
+     ground mask (`vs_render::GroundMask`, a texture sampled where the world is shaded):
+     unseen ground nearly black, explored ground greyed and dimmed. The minimap too. In
+     multiplayer the worker passes the sight on from its own mirror. As built: the page's own
+     fallback (`?worker=0`) has no fog; the status line counts the enemies in sight.
+   - **8c. Frames filtered per player (done).** `Replicator::capture_players` encodes every
+     entity once, then makes each player's frame from what they see, by the feeds' rules
+     (theirs and their allies' always; other units on a tile in sight, buildings when any of
+     their area is). Things leaving sight go as despawned (out of the mirror; the blocks of a
+     building stay as last seen); blocks changed out of sight are held back per column and
+     sent, as they are then, when it comes into sight; projectiles and effects only where
+     seen; other players' stockpiles, job boards, orders and turret upgrades blank. The server
+     sends each player theirs; joining resets theirs (`restart_player`). Sight is now worked
+     out for every match (about 0.1 ms a turn for four players; filtering the four frames
+     about 0.25 ms). Protocol 25. As built: a rejoining player still starts from a save of the
+     whole game, and block damage (`BlockDamage`) isn't filtered.
    - **8d. Our client on the records.** HUD, drawing and controls read the feeds' records
      instead of mirrored components, one panel at a time, until frames can go.
 

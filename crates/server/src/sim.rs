@@ -24,11 +24,13 @@ fn orders_summary(cmds: &[Order]) -> String {
 }
 
 
-/// What a match's thread sends back: a turn's frame for everyone, the answers to the turn's
-/// commands (by player), or what someone joining needs (a save and a full frame).
+/// What a match's thread sends back: a turn's frames (one per player, as each sees the game),
+/// the answers to the turn's commands (by player), or what someone joining needs (a save and a
+/// full frame).
 #[derive(Debug)]
 pub enum SimOut {
-    Frame(Vec<u8>),
+    /// Encoded frames, in player order.
+    Frame(Vec<Vec<u8>>),
     Answers(Vec<(u8, Answer)>),
     /// The answer to a player's plan request: (player, seq, plan).
     Planned(u8, u32, vs_sim::actions::Plan),
@@ -49,7 +51,8 @@ pub type SimSink = std::sync::Arc<dyn Fn(&str, SimOut) + Send + Sync>;
 
 enum SimIn {
     Turn(Vec<Order>),
-    Join(crate::room::ConnId),
+    /// A connection joining as this player.
+    Join(crate::room::ConnId, u8),
     Plan(u8, u32, vs_sim::actions::Action),
     Map(crate::room::ConnId, u8),
     State(crate::room::ConnId, u8),
@@ -163,16 +166,17 @@ impl SimHandle {
                     SimIn::Turn(cmds) => {
                         let orders = orders_summary(&cmds);
                         let t = std::time::Instant::now();
-                        let frame = sim.turn(cmds);
-                        let bytes = frame.encode();
+                        let frames: Vec<Vec<u8>> = sim.turn(cmds).iter().map(|f| f.encode()).collect();
                         let ms = t.elapsed().as_secs_f64() * 1000.0;
-                        if let Some(line) = load.turn(ms, bytes.len() as f64 / 1024.0, &orders, || sim.census()) {
+                        // (A frame's size: the biggest player's.)
+                        let kb = frames.iter().map(Vec::len).max().unwrap_or(0) as f64 / 1024.0;
+                        if let Some(line) = load.turn(ms, kb, &orders, || sim.census()) {
                             log::warn!("match {code}: {line}");
                         }
                         if let Some(report) = load.report(|| sim.census()) {
                             log::info!("match {code}: {report}");
                         }
-                        sink(&code, SimOut::Frame(bytes));
+                        sink(&code, SimOut::Frame(frames));
                         let answers = sim.answers();
                         if !answers.is_empty() {
                             sink(&code, SimOut::Answers(answers));
@@ -198,8 +202,8 @@ impl SimHandle {
                         let state = sim.full_state(player);
                         sink(&code, SimOut::FullState { conn, state: Box::new(state) });
                     }
-                    SimIn::Join(conn) => {
-                        let (save, full) = sim.join();
+                    SimIn::Join(conn, player) => {
+                        let (save, full) = sim.join(player);
                         sink(&code, SimOut::Joined { conn, save, full: full.encode() });
                     }
                 }
@@ -233,9 +237,9 @@ impl SimHandle {
         let _ = self.tx.send(SimIn::State(conn, player));
     }
 
-    /// Someone is joining on this connection: the save and full frame they need.
-    pub fn join(&self, conn: crate::room::ConnId) {
-        let _ = self.tx.send(SimIn::Join(conn));
+    /// Someone is joining on this connection as `player`: the save and full frame they need.
+    pub fn join(&self, conn: crate::room::ConnId, player: u8) {
+        let _ = self.tx.send(SimIn::Join(conn, player));
     }
 }
 
@@ -245,7 +249,7 @@ mod tests {
     use vs_core::App;
     use vs_sim::commands::PlayerCommand;
     use vs_sim::players::PlayerId as Player;
-    use vs_sim::replica::{Frame, Mirror, fingerprint};
+    use vs_sim::replica::{Frame, Mirror, fingerprint_for};
 
     #[test]
     fn a_match_logs_slow_turns_at_once_and_its_load_once_a_minute() {
@@ -268,26 +272,42 @@ mod tests {
     fn config() -> vs_sim::maps::GameConfig {
         vs_sim::maps::GameConfig {
             players: 2,
+            // (Rivals: in survival and co-op everyone shares sight.)
+            mode: vs_sim::maps::MatchMode::LastKeepStanding,
             world: vs_sim::maps::WorldSettings { half_chunks: 6, river_x: 60.0, river_amplitude: 18.0, river_wavelength: 240.0, spawn_radius: 100.0, extra_rivers: 1, ..Default::default() },
             ..Default::default()
         }
     }
 
-    fn same(server: &mut MatchSim, client: &mut App, when: &str) {
-        let (a, b) = (fingerprint(server.world()), fingerprint(&mut client.world));
+    /// The client shows player `p` exactly what they see of the server's game: the things in
+    /// their sight (and theirs), their resources, the blocks where they look, their sight.
+    fn same(server: &mut MatchSim, client: &mut App, p: u8, when: &str) {
+        let a = fingerprint_for(server.world(), p as usize);
+        let mut q = client.world.query::<(bevy_ecs::entity::Entity, &vs_core::NetId)>();
+        let ids: Vec<u32> = q.iter(&client.world).map(|(_, id)| id.0).collect();
+        let b = vs_sim::replica::fingerprint(&mut client.world);
         let differ: Vec<_> = a.0.keys().chain(b.0.keys()).filter(|k| a.0.get(k) != b.0.get(k)).collect();
-        assert!(differ.is_empty(), "{when}: entities differ: {differ:?}");
+        assert!(differ.is_empty(), "{when}: entities differ: {differ:?} (client has {})", ids.len());
         assert_eq!(a.1, b.1, "{when}: resources differ");
-        // Every block either side changed is the same on both.
-        let blocks = |w: &bevy_ecs::world::World, ps: &[vs_core::glam::IVec3]| ps.iter().map(|p| w.resource::<vs_voxel::VoxelWorld>().get(*p)).collect::<Vec<_>>();
-        let mut changed: Vec<_> = server.world().resource::<vs_voxel::VoxelWorld>().changes().map(|(p, _)| p).collect();
+        // Every block either side changed is the same on both, where the player looks now.
+        let w = server.world();
+        let mut changed: Vec<_> = w.resource::<vs_voxel::VoxelWorld>().changes().map(|(p, _)| p).collect();
         changed.extend(client.world.resource::<vs_voxel::VoxelWorld>().changes().map(|(p, _)| p));
+        let vision = w.resource::<vs_sim::vision::Vision>();
+        changed.retain(|c| vision.sees(Player(p), [c.x, c.z]));
+        let blocks = |w: &bevy_ecs::world::World, ps: &[vs_core::glam::IVec3]| ps.iter().map(|p| w.resource::<vs_voxel::VoxelWorld>().get(*p)).collect::<Vec<_>>();
         assert_eq!(blocks(server.world(), &changed), blocks(&client.world, &changed), "{when}: blocks differ");
+        // Their sight: the server's, tile for tile.
+        let fog = client.world.resource::<vs_sim::vision::Fog>().clone();
+        let vision = server.world().resource::<vs_sim::vision::Vision>();
+        let wrong = (0..fog.depth).flat_map(|z| (0..fog.width).map(move |x| [fog.origin.x + x, fog.origin.y + z])).filter(|&t| fog.state(t) != vision.state(Player(p), t)).count();
+        assert_eq!(wrong, 0, "{when}: sight differs on {wrong} tiles");
     }
 
     /// Two players' orders go to the server; one client mirrors from the start (built from the
-    /// config), another joins halfway (from a save and a full frame). Both end up showing
-    /// exactly what the server has, from frames alone.
+    /// config), another joins halfway (from a save and a full frame). Each ends up showing
+    /// exactly what their player sees of the server's game, from their frames alone, and not
+    /// what they don't.
     #[test]
     fn clients_fed_only_frames_show_the_server_s_game() {
         let config = config();
@@ -308,23 +328,30 @@ mod tests {
             }
             if turn == 300 {
                 // Bea joins: the game as a save, then everything as it is.
-                let (save, full) = server.join();
+                let (save, full) = server.join(1);
                 let mut app = vs_game::save::load_json(&save).expect("the save loads");
                 vs_sim::players::set_local(&mut app.world, Player(1));
                 Mirror::apply(&mut app.world, &Frame::decode(&full.encode()).unwrap()).unwrap();
                 bea = Some(app);
             }
-            let bytes = server.turn(cmds).encode();
-            let frame = Frame::decode(&bytes).unwrap();
-            Mirror::apply(&mut ann.world, &frame).unwrap();
+            let frames = server.turn(cmds);
+            Mirror::apply(&mut ann.world, &Frame::decode(&frames[0].encode()).unwrap()).unwrap();
             if let Some(b) = bea.as_mut() {
-                Mirror::apply(&mut b.world, &frame).unwrap();
+                Mirror::apply(&mut b.world, &Frame::decode(&frames[1].encode()).unwrap()).unwrap();
             }
             if turn == 299 || turn == 599 {
-                same(&mut server, &mut ann, &format!("Ann at turn {turn}"));
+                same(&mut server, &mut ann, 0, &format!("Ann at turn {turn}"));
             }
         }
-        same(&mut server, bea.as_mut().unwrap(), "Bea, who joined halfway");
+        let bea = bea.as_mut().unwrap();
+        same(&mut server, bea, 1, "Bea, who joined halfway");
+        // Fog hid things: Bea's mirror has fewer of the game's units than the server, none of
+        // Ann's, and nothing of Ann's stockpile.
+        let owned = |w: &mut bevy_ecs::world::World, p: u8| w.query::<&vs_sim::players::Owner>().iter(w).filter(|o| o.0 == Player(p)).count();
+        assert!(owned(server.world(), 0) > 0 && owned(&mut bea.world, 0) == 0, "Ann's things are out of Bea's sight");
+        let stock = |w: &bevy_ecs::world::World| w.resource::<vs_sim::players::PerPlayer<vs_sim::resources::Stockpile>>()[Player(0)].clone();
+        assert_ne!(stock(server.world()), stock(&bea.world), "Ann's stockpile isn't Bea's business");
+        assert_eq!(stock(&bea.world), Default::default());
         assert!(server.tick() >= 1200);
         // (Something happened worth mirroring: the dig changed blocks, the workers were trained.)
         let dug = server.world().resource::<vs_voxel::VoxelWorld>().changes().count();

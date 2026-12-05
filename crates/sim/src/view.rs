@@ -316,7 +316,7 @@ pub struct State {
     /// ghost of a building where it was last seen). They come back as `spawned`.
     #[serde(default)]
     pub hidden: Vec<u32>,
-    /// The player's whole view of the map (`full` updates).
+    /// The player's whole view of the map (`full` updates, and any with too many changes to list).
     #[serde(default)]
     pub sight: Option<SightMap>,
     /// Tiles whose sight changed (other updates).
@@ -608,13 +608,21 @@ fn ensure_sight(world: &mut World) {
     crate::vision::ensure(world);
 }
 
+/// More sight changes than this in an update go as the player's whole sight instead.
+const SIGHT_CHANGES_MAX: usize = 4096;
+
+/// Player `p`'s whole sight.
+fn sight_map(world: &World, p: PlayerId) -> SightMap {
+    let b = *world.resource::<crate::world::WorldBounds>();
+    let (lo, hi) = (b.min_block(), b.max_block());
+    SightMap { origin: [lo.x, lo.z], width: (hi.x - lo.x + 1) as u32, depth: (hi.z - lo.z + 1) as u32, runs: world.resource::<crate::vision::Vision>().runs(p) }
+}
+
 /// Everything as it is now, for `p` starting to watch.
 pub fn full(world: &mut World, p: PlayerId) -> State {
     ensure_sight(world);
     let all = things(world);
-    let b = *world.resource::<crate::world::WorldBounds>();
-    let (lo, hi) = (b.min_block(), b.max_block());
-    let sight = SightMap { origin: [lo.x, lo.z], width: (hi.x - lo.x + 1) as u32, depth: (hi.z - lo.z + 1) as u32, runs: world.resource::<crate::vision::Vision>().runs(p) };
+    let sight = sight_map(world, p);
     State {
         tick: world.resource::<Time>().tick,
         full: true,
@@ -702,7 +710,11 @@ impl Viewer {
                 }
             }
             *known = now;
-            let sight_changes = sight.and_then(|s| s.get(p.index())).map_or_else(Vec::new, |c| c.iter().map(|&(at, st)| SightChange { at, sight: Sight::of(st) }).collect());
+            // (Many changes at once, e.g. the whole map coming into sight when the game is over,
+            // go as the whole sight: runs are far smaller.)
+            let mine = sight.and_then(|s| s.get(p.index()));
+            let whole = mine.is_some_and(|c| c.len() > SIGHT_CHANGES_MAX).then(|| sight_map(world, p));
+            let sight_changes = if whole.is_some() { Vec::new() } else { mine.map_or_else(Vec::new, |c| c.iter().map(|&(at, st)| SightChange { at, sight: Sight::of(st) }).collect()) };
 
             let (pl, ord) = (player(world, p), orders(world, p));
             let mut player_changed = None;
@@ -729,7 +741,7 @@ impl Viewer {
                     (player_changed, orders_changed) = (Some(pl), Some(ord));
                 }
             }
-            out.push(State { tick, full: false, spawned, changed, gone, hidden, sight: None, sight_changes, player: player_changed, orders: orders_changed, events });
+            out.push(State { tick, full: false, spawned, changed, gone, hidden, sight: whole, sight_changes, player: player_changed, orders: orders_changed, events });
         }
         out
     }

@@ -104,6 +104,10 @@ performance line shows page CPU per frame and the worker's ms per tick and frame
 hidden or embedded pane throttles fps, so trust the CPU numbers there). Browser builds use
 wasm SIMD (`.cargo/config.toml`); `?mode=hashcheck` must still say PASS after changes to it.
 
+Frames are made per player and filtered by what they see (fog of war, `vs_sim::vision`;
+`Replicator::capture_players`): a mirror holds only its player's view, and its sight as
+`vision::Fog`. Tests that compare a mirror with the simulation use `replica::fingerprint_for`.
+
 State that presentation or input reads must be replicated:
 
 - component: derive serde, add it to `entity_records!` in `replica.rs` (`#[serde(skip)]`

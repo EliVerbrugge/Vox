@@ -4,7 +4,7 @@
 // (client.js) and the headless bot (bot.mjs); runs in browsers and in Node.
 
 // Must match the server's (vs_net_protocol::PROTOCOL; a test checks).
-export const PROTOCOL = 24;
+export const PROTOCOL = 25;
 
 // The game as the client knows it: the map's tiles, the things on it, the player's own state.
 export class Game {

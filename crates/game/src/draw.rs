@@ -33,6 +33,7 @@ impl Plugin for DrawPlugin {
         rq.upload(mesh, MeshData::cube([255, 255, 255, 255]));
         app.world.insert_resource(UnitMesh(mesh));
         app.frame.add_systems((draw_units, draw_turrets, draw_jobs, draw_cursor, draw_buildings, draw_doors, draw_ladders, draw_keep_colours, draw_effects, draw_selection, draw_pallets, draw_slabs, draw_vehicles, draw_blueprints, draw_charges).in_set(FrameSet::Draw));
+        app.frame.add_systems(draw_fog.in_set(FrameSet::Draw));
     }
 }
 
@@ -742,4 +743,46 @@ fn draw_effects(time: Res<vs_core::FrameTime>, mut fx: ResMut<crate::effects::Ef
             cube(&mut rq, mesh.0, pos, Vec3::splat(size), Quat::from_rotation_y(a + t * 3.0), color);
         }
     }
+}
+
+/// Largest ground mask edge sent to the renderer (WebGL2 guarantees 2048): a bigger map's fog
+/// is drawn a texel per few blocks.
+const FOG_MASK_MAX: i32 = 2048;
+
+/// Fog of war over the ground (the local player's sight, `vision::Fog`, from the frames):
+/// unseen ground nearly black, explored ground greyed and dimmed, what's in sight as lit. Laid
+/// over the world as the renderer's ground mask, again whenever the sight changes; none
+/// without a sight (the page's own simulation, `?worker=0`, sees everything).
+fn draw_fog(fog: Option<Res<crate::vision::Fog>>, mut rq: ResMut<RenderQueue>, mut drawn: Local<Option<Option<u32>>>) {
+    let version = fog.as_ref().map(|f| f.version);
+    if *drawn == Some(version) {
+        return;
+    }
+    *drawn = Some(version);
+    let Some(fog) = fog.filter(|f| f.width > 0 && f.depth > 0) else {
+        rq.set_ground_mask(None);
+        return;
+    };
+    // (Blocks per texel; a texel shows the most anyone sees of its blocks.)
+    let step = ((fog.width.max(fog.depth) + FOG_MASK_MAX - 1) / FOG_MASK_MAX).max(1);
+    let (w, h) = ((fog.width + step - 1) / step, (fog.depth + step - 1) / step);
+    let level = |s: u8| match s {
+        crate::vision::VISIBLE => 255u8,
+        crate::vision::EXPLORED => 128,
+        _ => 0,
+    };
+    let mut data = vec![0u8; (w * h) as usize];
+    if step == 1 {
+        for (d, &s) in data.iter_mut().zip(&fog.tiles) {
+            *d = level(s);
+        }
+    } else {
+        for z in 0..fog.depth {
+            for x in 0..fog.width {
+                let d = &mut data[((z / step) * w + x / step) as usize];
+                *d = (*d).max(level(fog.tiles[(z * fog.width + x) as usize]));
+            }
+        }
+    }
+    rq.set_ground_mask(Some(vs_render::GroundMask { origin: [fog.origin.x as f32, fog.origin.y as f32], texel: step as f32, width: w as u32, height: h as u32, data }));
 }

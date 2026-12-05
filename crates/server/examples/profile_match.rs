@@ -105,14 +105,15 @@ fn main() {
             }
         }
         let t = Instant::now();
-        let frame = sim.turn_timed(cmds, &mut tick_ms);
+        let frames = sim.turn_timed(cmds, &mut tick_ms);
         let ticks_done = t.elapsed().as_secs_f64() * 1000.0;
         let t = Instant::now();
-        let bytes = frame.encode();
+        // (One frame per player, as each sees the game: the size is the biggest's.)
+        let biggest = frames.iter().map(|f| f.encode().len()).max().unwrap_or(0);
         let encode = t.elapsed().as_secs_f64() * 1000.0;
         turn_ms.0.push(ticks_done + encode);
         frame_ms.0.push(encode);
-        frame_kb.0.push(bytes.len() as f64 / 1024.0);
+        frame_kb.0.push(biggest as f64 / 1024.0);
         for (name, st) in vs_core::profile::take() {
             let e = systems.entry(name).or_default();
             e.0 += st.total_ms;

@@ -126,7 +126,12 @@ pub enum Game {
     Local(vs_net_protocol::host::LocalMatch),
     /// Multiplayer: a mirror of the server's match, brought up to date by its frames (the host
     /// applies them), replicated on to the drawing side.
-    Mirror { app: vs_core::App, replicator: Replicator },
+    Mirror {
+        app: vs_core::App,
+        replicator: Replicator,
+        /// The version of the mirror's sight last passed on (`vision::Fog`).
+        sight: Option<u32>,
+    },
 }
 
 /// The simulation side, minus the thread: holds the game, runs it on its own clock (single
@@ -155,7 +160,7 @@ impl SimCore {
     pub fn set_mirror(&mut self, mut app: vs_core::App) -> FromSim {
         let world = FromSim::World(Box::new(WorldSnapshot::capture(&app.world)));
         let replicator = Replicator::new(&mut app.world);
-        self.start(Game::Mirror { app, replicator });
+        self.start(Game::Mirror { app, replicator, sight: None });
         world
     }
 
@@ -276,9 +281,18 @@ impl SimCore {
 
     /// Multiplayer: what changed in the mirror since its last frame (after the server's frames
     /// were applied to it).
+    ///
+    /// (The server's frames were the player's own: the mirror holds only what they see, and
+    /// passes their sight on whenever it changed, whole.)
     pub fn capture(&mut self) -> Option<Frame> {
-        let Some(Game::Mirror { app, replicator }) = &mut self.game else { return None };
-        let frame = replicator.capture(&mut app.world);
+        let Some(Game::Mirror { app, replicator, sight }) = &mut self.game else { return None };
+        let mut frame = replicator.capture(&mut app.world);
+        if let Some(fog) = app.world.get_resource::<crate::vision::Fog>()
+            && *sight != Some(fog.version)
+        {
+            *sight = Some(fog.version);
+            frame.sight = Some(fog.whole());
+        }
         (!frame.is_empty() || frame.tick > 0).then_some(frame)
     }
 }

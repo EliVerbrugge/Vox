@@ -4,7 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use vs_core::glam::{Mat4, Vec3, Vec4Swizzles};
 use wgpu::util::DeviceExt;
 
-use crate::scene::{Instance, MAX_LIGHTS, MeshData, MeshId, MeshOp, RenderQueue, Vertex};
+use crate::scene::{GroundMask, Instance, MAX_LIGHTS, MeshData, MeshId, MeshOp, RenderQueue, Vertex};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -45,6 +45,18 @@ struct Globals {
     light_color: [[f32; 4]; MAX_LIGHTS],
     /// x, z = centre, y = radius (0: none), w = top of the cutaway.
     cutaway: [f32; 4],
+    /// The ground mask: x, y = world x, z of its corner; z, w = 1 / its world width, depth
+    /// (0: no mask).
+    ground_mask: [f32; 4],
+}
+
+/// The ground mask on the GPU (see `GroundMask`): its texture's bind group and placement.
+struct GpuMask {
+    bind: wgpu::BindGroup,
+    texture: wgpu::Texture,
+    size: (u32, u32),
+    /// As `Globals::ground_mask`.
+    place: [f32; 4],
 }
 
 struct GpuMesh {
@@ -77,6 +89,9 @@ pub struct Renderer {
     shadow_bind: wgpu::BindGroup,
     shadow_layout: wgpu::BindGroupLayout,
     shadow_sampler: wgpu::Sampler,
+    mask_layout: wgpu::BindGroupLayout,
+    mask_sampler: wgpu::Sampler,
+    mask: GpuMask,
     quality: Quality,
     /// Which graphics API and adapter this renders with (e.g. "WebGPU · …", "WebGL2 · …").
     backend_name: String,
@@ -208,6 +223,37 @@ impl Renderer {
         });
         let (shadow_view, shadow_bind) = create_shadow_map(&device, &shadow_layout, &shadow_sampler, SHADOW_SIZE);
 
+        // Group 2: the ground mask (main pass; a lit 1x1 texel until one is set).
+        let mask_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ground mask sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let mask_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ground mask layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let mask = create_mask(&device, &mask_layout, &mask_sampler, 1, 1);
+        queue.write_texture(mask.texture.as_image_copy(), &[255], wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(1), rows_per_image: None }, wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 });
+
         let vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 2 => Unorm8x4];
         let instance_attrs = wgpu::vertex_attr_array![
             3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4
@@ -227,7 +273,7 @@ impl Renderer {
 
         let main_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh layout"),
-            bind_group_layouts: &[Some(&globals_layout), Some(&shadow_layout)],
+            bind_group_layouts: &[Some(&globals_layout), Some(&shadow_layout), Some(&mask_layout)],
             immediate_size: 0,
         });
         // (The x-ray variant draws the backs of faces too, dark: where the world is cut away,
@@ -347,6 +393,9 @@ impl Renderer {
             shadow_bind,
             shadow_layout,
             shadow_sampler,
+            mask_layout,
+            mask_sampler,
+            mask,
             quality: Quality::default(),
             backend_name,
             submitted: 0,
@@ -429,8 +478,36 @@ impl Renderer {
         Mat4::from_translation((snapped - o).extend(0.0)) * vp
     }
 
+    /// Take a new ground mask (`None`: lit everywhere again).
+    fn set_mask(&mut self, mask: Option<GroundMask>) {
+        let Some(m) = mask.filter(|m| m.width > 0 && m.height > 0 && m.data.len() >= (m.width * m.height) as usize) else {
+            self.mask.place = [0.0; 4];
+            return;
+        };
+        // (Within what the GPU can take: larger masks are left out rather than failing.)
+        let max = self.device.limits().max_texture_dimension_2d;
+        if m.width > max || m.height > max {
+            log::warn!("ground mask {}x{} is over the GPU's {max}: not drawn", m.width, m.height);
+            self.mask.place = [0.0; 4];
+            return;
+        }
+        if self.mask.size != (m.width, m.height) {
+            self.mask = create_mask(&self.device, &self.mask_layout, &self.mask_sampler, m.width, m.height);
+        }
+        self.queue.write_texture(
+            self.mask.texture.as_image_copy(),
+            &m.data[..(m.width * m.height) as usize],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(m.width), rows_per_image: None },
+            wgpu::Extent3d { width: m.width, height: m.height, depth_or_array_layers: 1 },
+        );
+        self.mask.place = [m.origin[0], m.origin[1], 1.0 / (m.width as f32 * m.texel), 1.0 / (m.height as f32 * m.texel)];
+    }
+
     /// Apply queued mesh changes, draw everything requested this frame, and clear the requests.
     pub fn render(&mut self, rq: &mut RenderQueue) {
+        if let Some(mask) = rq.ground_mask.take() {
+            self.set_mask(mask);
+        }
         for op in rq.mesh_ops.drain(..) {
             match op {
                 MeshOp::Upload(id, data) => self.upload(id, &data),
@@ -492,6 +569,7 @@ impl Renderer {
             light_pos,
             light_color,
             cutaway: rq.cutaway.map_or([0.0; 4], |c| [c.x, c.radius, c.z, c.top]),
+            ground_mask: self.mask.place,
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -550,6 +628,7 @@ impl Renderer {
             pass.set_pipeline(if rq.cutaway.is_some() { &self.xray_pipeline } else { &self.pipeline });
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_bind_group(1, &self.shadow_bind, &[]);
+            pass.set_bind_group(2, &self.mask.bind, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             self.draw_batches(&mut pass, 0..solid, Some(&mut stats));
             if solid < self.scratch.len() {
@@ -661,4 +740,28 @@ fn create_shadow_map(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, samp
         ],
     });
     (view, bind)
+}
+
+/// A ground mask texture of this size (contents to be written) and its bind group.
+fn create_mask(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, width: u32, height: u32) -> GpuMask {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ground mask"),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ground mask bind"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    });
+    GpuMask { bind, texture, size: (width, height), place: [0.0; 4] }
 }
