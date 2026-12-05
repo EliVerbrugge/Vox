@@ -847,7 +847,7 @@ mod tests {
         let to = |out: Vec<Out>| out.into_iter().flat_map(|o| o.to).collect::<Vec<_>>();
         assert!(room.sim_out(changes()).is_empty(), "nobody is watching");
         room.message(2, ClientMsg::Watch(Feed::Tiles));
-        let map = vs_sim::tiles::Map { tick: 3, origin: [0, 0], width: 0, depth: 0, region: 32, regions: Vec::new() };
+        let map = vs_sim::tiles::Map { tick: 3, lattice: vs_sim::tiles::LatticeInfo::of(&vs_core::lattice::Lattice::SQUARE8), origin: [0, 0], width: 0, depth: 0, region: 32, regions: Vec::new() };
         let out = room.sim_out(crate::sim::SimOut::Map { conn: 2, map });
         assert!(matches!(out.as_slice(), [Out { to, msg: ServerMsg::Map(_) }] if to == &[2]), "{out:?}");
         assert_eq!(to(room.sim_out(changes())), vec![2], "Bea has the map: she gets the changes");

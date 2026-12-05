@@ -3160,6 +3160,32 @@
         "fallen"
       ]
     },
+    "LatticeInfo": {
+      "description": "The map's lattice (`vs_core::lattice`): its name, and the steps from a cell to its\nneighbours (`[dx, dz]`), in the order the game walks them.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "\"square8\": square cells, each next to the eight round it.",
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "maxItems": 2,
+            "minItems": 2
+          }
+        }
+      },
+      "required": [
+        "name",
+        "steps"
+      ]
+    },
     "LineKind": {
       "description": "What a [`Action::BuildLine`] builds along its line.",
       "oneOf": [
@@ -3414,6 +3440,10 @@
           "format": "uint32",
           "minimum": 0
         },
+        "lattice": {
+          "description": "The cells and their neighbours (how a client draws them is its own choice: see\n`docs/protocol/README.md`, \"Drawing the map\").",
+          "$ref": "#/$defs/LatticeInfo"
+        },
         "origin": {
           "description": "The map's north-west tile (smallest x and z).",
           "type": "array",
@@ -3451,6 +3481,7 @@
       },
       "required": [
         "tick",
+        "lattice",
         "origin",
         "width",
         "depth",

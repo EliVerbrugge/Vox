@@ -17,7 +17,7 @@ a client only shows it. Clients can be written in any language: nothing here nee
 ## Connecting
 
 ```json
-{"Hello": {"protocol": 23}}
+{"Hello": {"protocol": 24}}
 ```
 
 `protocol` must be the server's (`vs_net_protocol::PROTOCOL`), or the server answers
@@ -166,3 +166,24 @@ something, what changed (`{"Unwatch": "State"}` stops them; after rejoining, ask
   each sent when it changed.
 - `events`: `Arrow`, `Poof`, `WaveStarted`, `Built`, `Destroyed`, `GameOver`.
 - Positions are `[x, y, z]` with `y` the height, rounded to hundredths; health to tenths.
+
+## Drawing the map
+
+The map is a lattice of cells (`Map`'s `lattice`): today `"square8"`, square cells `[x, z]`
+each next to the eight round it (`steps`, in the order the game walks them). Units move on it
+that way whatever a client draws. How a client draws it is its own choice; three shapes are
+defined so that every client puts every cell and unit in the same place (`vs_core::lattice` in
+Rust, `../../clients/2d/layout.js` in JavaScript, checked against each other by a test):
+
+- **Squares**: cell `[x, z]` is the unit square from `(x, z)` to `(x + 1, z + 1)`.
+- **Octagons**: the same squares with their corners cut back by `(1 − 1/(1 + √2)) / 2` ≈ 0.2929,
+  and a small square (a diamond) filling each corner gap (the gap at a cell's south-east corner
+  belongs to that cell). Side neighbours share an edge, diagonal ones meet across a gap: it
+  shows eight-way movement as it is.
+- **Hexagons**: pointy-topped, one block across, odd rows (`z` odd) shifted half a cell east,
+  rows `√3/2` apart: cell `[x, z]`'s middle is at `(x + 0.5 + shift(z), (z + 0.5)·√3/2)`. A
+  hexagon shows six neighbours; the game's diagonal steps to the other two cross a corner.
+  Positions (units) map with the shift blended linearly between row middles, so a unit moving
+  across rows glides; `fromPlane` undoes it, and `cellAt` finds the hexagon under a point.
+
+The 2D reference client switches between them (`?shape=hex`, or the picker by its tools).

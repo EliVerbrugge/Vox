@@ -254,12 +254,53 @@ async fn the_javascript_bot_plays_a_match() {
     assert!(out.status.success(), "the bot failed: {stdout}{stderr}");
 }
 
+/// The JavaScript layout (`clients/2d/layout.js`) draws the map exactly as the game's own
+/// (`vs_core::lattice`): every shape, cells and points all over (negative ones too). Needs Node;
+/// without it, says so and passes.
+#[test]
+fn the_javascript_layout_matches_the_games() {
+    use vs_core::glam::{IVec2, Vec2};
+    use vs_core::lattice::{self, Shape};
+    if std::process::Command::new("node").arg("--version").output().is_err() {
+        eprintln!("node isn't installed: skipping the layout check");
+        return;
+    }
+    let p = |v: Vec2| [v.x, v.y];
+    let mut cases = Vec::new();
+    for shape in Shape::ALL {
+        for z in -5..5 {
+            for x in -5..5 {
+                let cell = IVec2::new(x, z);
+                let point = Vec2::new(x as f32 + 0.37, z as f32 + 0.81);
+                let plane = Vec2::new(x as f32 * 0.93 + 0.21, z as f32 * 0.77 + 0.49);
+                cases.push(serde_json::json!({
+                    "shape": shape.name(), "cell": [x, z], "point": p(point), "plane": p(plane),
+                    "center": p(lattice::center(shape, cell)),
+                    "polygon": lattice::polygon(shape, cell).into_iter().map(p).collect::<Vec<_>>(),
+                    "gap": lattice::gap(shape, cell).map(|g| g.into_iter().map(p).collect::<Vec<_>>()),
+                    "to_plane": p(lattice::to_plane(shape, point)),
+                    "from_plane": p(lattice::from_plane(shape, plane)),
+                    "cell_at": lattice::cell_at(shape, plane).to_array(),
+                }));
+            }
+        }
+    }
+    use std::io::Write;
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../clients/2d/layout_check.mjs");
+    let mut child = std::process::Command::new("node").arg(script).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().expect("node runs");
+    child.stdin.take().unwrap().write_all(serde_json::to_string(&cases).unwrap().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    println!("{stdout}");
+    assert!(out.status.success(), "the layouts differ: {stdout}{stderr}");
+}
+
 /// The 2D client's page and scripts are served at /2d/.
 #[tokio::test]
 async fn the_2d_client_is_served() {
     let url = start_server(50, creative()).await;
     let http = url.replace("ws://", "").replace("/ws", "");
-    for (path, has) in [("/2d/", "<canvas"), ("/2d/client.js", "applyState"), ("/2d/protocol.js", "PROTOCOL")] {
+    for (path, has) in [("/2d/", "<canvas"), ("/2d/client.js", "applyState"), ("/2d/protocol.js", "PROTOCOL"), ("/2d/layout.js", "cellAt")] {
         let mut s = tokio::net::TcpStream::connect(&http).await.unwrap();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         s.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();

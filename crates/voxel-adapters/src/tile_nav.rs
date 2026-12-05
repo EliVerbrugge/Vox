@@ -276,7 +276,8 @@ pub struct TileNavView<'a> {
     max_drop: i32,
 }
 
-const DIRS: [IVec2; 8] = [IVec2::new(1, 0), IVec2::new(-1, 0), IVec2::new(0, 1), IVec2::new(0, -1), IVec2::new(1, 1), IVec2::new(1, -1), IVec2::new(-1, 1), IVec2::new(-1, -1)];
+/// The steps to a cell's neighbours: the map's lattice (`vs_core::lattice`), in its order.
+const DIRS: &[IVec2] = vs_core::lattice::Lattice::SQUARE8.steps;
 
 impl TileNavView<'_> {
     /// The edges from `node` (in grid column `col`) into the neighbouring column `col + d`.
@@ -342,7 +343,7 @@ impl NavGraph for TileNavView<'_> {
             return; // an empty slot
         }
         let col = self.g.node_column(node) - self.g.origin;
-        for d in DIRS {
+        for &d in DIRS {
             self.edges_toward(node, col, d, out);
         }
     }
@@ -356,7 +357,7 @@ impl NavGraph for TileNavView<'_> {
         }
         let col = g.node_column(node) - g.origin;
         let mut buf = Vec::new();
-        for d in DIRS {
+        for &d in DIRS {
             let Some(ni) = g.col_index(col + d) else { continue };
             for m in g.column_nodes(ni) {
                 buf.clear();

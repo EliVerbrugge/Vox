@@ -121,10 +121,11 @@ pub async fn serve(listener: tokio::net::TcpListener, opts: Options) -> std::io:
 }
 
 /// The 2D reference client's files, built into the server.
-const TWO_D: [(&str, &str, &str); 3] = [
+const TWO_D: [(&str, &str, &str); 4] = [
     ("index.html", "text/html; charset=utf-8", include_str!("../../../clients/2d/index.html")),
     ("client.js", "text/javascript; charset=utf-8", include_str!("../../../clients/2d/client.js")),
     ("protocol.js", "text/javascript; charset=utf-8", include_str!("../../../clients/2d/protocol.js")),
+    ("layout.js", "text/javascript; charset=utf-8", include_str!("../../../clients/2d/layout.js")),
 ];
 
 async fn two_d(axum::extract::Path(file): axum::extract::Path<String>) -> Response {

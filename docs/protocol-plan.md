@@ -361,6 +361,16 @@ Each step is shippable on its own.
    "server" to the page. Make it speak the protocol too, so single player and multiplayer are one
    client path.
 
+9. **The lattice and its shapes (done).** `vs_core::lattice` is the one definition of the map's
+   cells and neighbours (`Lattice::SQUARE8`, which navigation takes its steps from, in the same
+   order: routes and the golden hashes are unchanged), and of three ways to draw it: squares,
+   octagons (with corner gaps: eight-way adjacency as it is) and offset hexagons (six drawn
+   neighbours; the diagonal steps cross a corner). `Map` names the lattice (protocol 24); the
+   layouts are specified in `docs/protocol/README.md` and implemented in Rust and in
+   `clients/2d/layout.js`, checked against each other. The 2D client draws any of the three.
+   Presentation only: hex matches that move on six neighbours would be a gameplay change, for
+   which this module is the place to add a `HEX6` lattice.
+
 ## 7. Decisions
 
 - **Lockstep is retired** (step 0). Every multiplayer match runs on the server.

@@ -4,6 +4,7 @@
 // Served by vs-server at /2d/. Connects to the same server, or to ?server=ws://host:port/ws.
 
 import { Game, PROTOCOL, tileColor, variant } from "./protocol.js";
+import { SHAPES, HEX_ROW, toPlane, fromPlane, cellAt, polygon, gap } from "./layout.js";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("map");
@@ -17,7 +18,9 @@ let me = null; // my player number, once the match starts
 let names = [];
 let lobby = null;
 let terrain = null; // an offscreen canvas, one pixel per tile
-// The view: the tile at the middle of the screen, and pixels per tile.
+// How the map is drawn: squares, octagons or hexagons (layout.js; the game is the same).
+let shape = SHAPES.includes(params.get("shape")) ? params.get("shape") : "square";
+// The view: the point of the drawing plane at the middle of the screen, and pixels per block.
 const view = { x: 0, z: 0, scale: 3 };
 let selected = new Set();
 let tool = null; // "dig" | "house" | null
@@ -195,6 +198,13 @@ $("refresh").onclick = () => say("ListLobbies");
 
 // --- Drawing -----------------------------------------------------------------------------
 
+// Up close the map is drawn shape by shape, a region of CHUNK×CHUNK tiles at a time into a
+// canvas of PX pixels a block, kept until one of its tiles changes (at most MAX_CHUNKS kept).
+// Further out (or as squares) it's one picture with a pixel per tile.
+const CHUNK = 32, PX = 8, MAX_CHUNKS = 400, SHAPES_FROM = 4;
+const chunks = new Map(); // "cx,cz" -> { canvas, ox, oz, used }
+let frameNo = 0;
+
 function paintTerrain() {
   const m = game.map;
   terrain = new OffscreenCanvas(m.width, m.depth);
@@ -205,6 +215,7 @@ function paintTerrain() {
     img.data.set([r, g, b, 255], i * 4);
   }
   tctx.putImageData(img, 0, 0);
+  chunks.clear();
   game.takeChangedTiles();
 }
 
@@ -212,51 +223,156 @@ function repaintTiles() {
   if (!terrain) return;
   const tctx = terrain.getContext("2d");
   const px = tctx.createImageData(1, 1);
+  const [ox, oz] = game.map.origin;
   for (const [x, z] of game.takeChangedTiles()) {
     const [r, g, b] = tileColor(game.tile(x, z));
     px.data.set([r, g, b, 255]);
-    tctx.putImageData(px, x - game.map.origin[0], z - game.map.origin[1]);
+    tctx.putImageData(px, x - ox, z - oz);
+    chunks.delete(`${Math.floor((x - ox) / CHUNK)},${Math.floor((z - oz) / CHUNK)}`);
   }
 }
 
-// Screen pixel <-> tile coordinates (continuous: tile [x, z] spans x..x+1, z..z+1).
-function toScreen(x, z) {
-  return [(x - view.x) * view.scale + canvas.width / 2, (z - view.z) * view.scale + canvas.height / 2];
+// How far apart rows are on the plane (hex rows are closer).
+const rowStep = () => (shape === "hex" ? HEX_ROW : 1);
+
+// One region's tiles, drawn in the current shape (with thin outlines so the shape shows).
+function chunk(cx, cz) {
+  const key = `${cx},${cz}`;
+  let c = chunks.get(key);
+  if (c) {
+    c.used = frameNo;
+    return c;
+  }
+  const m = game.map;
+  const x0 = m.origin[0] + cx * CHUNK, z0 = m.origin[1] + cz * CHUNK;
+  const x1 = Math.min(x0 + CHUNK, m.origin[0] + m.width), z1 = Math.min(z0 + CHUNK, m.origin[1] + m.depth);
+  const ox = x0 - 1, oz = (z0 - 1) * rowStep();
+  const canvas = new OffscreenCanvas(Math.ceil((x1 - x0 + 2.5) * PX), Math.ceil((z1 - z0 + 2) * rowStep() * PX));
+  const g = canvas.getContext("2d");
+  const path = (pts) => {
+    g.beginPath();
+    pts.forEach(([px, pz], i) => (i ? g.lineTo : g.moveTo).call(g, (px - ox) * PX, (pz - oz) * PX));
+    g.closePath();
+  };
+  g.lineWidth = 1;
+  g.strokeStyle = "rgba(0, 0, 0, 0.22)";
+  for (let z = z0; z < z1; z++) {
+    for (let x = x0; x < x1; x++) {
+      const [r, gr, b] = tileColor(game.tile(x, z));
+      path(polygon(shape, [x, z]));
+      g.fillStyle = `rgb(${r},${gr},${b})`;
+      g.fill();
+      g.stroke();
+      const corner = gap(shape, [x, z]);
+      if (corner) {
+        path(corner);
+        g.fillStyle = `rgb(${r * 0.7},${gr * 0.7},${b * 0.7})`;
+        g.fill();
+      }
+    }
+  }
+  c = { canvas, ox, oz, used: frameNo };
+  chunks.set(key, c);
+  if (chunks.size > MAX_CHUNKS) {
+    const oldest = [...chunks.entries()].sort((a, b) => a[1].used - b[1].used)[0][0];
+    chunks.delete(oldest);
+  }
+  return c;
 }
-function toWorld(sx, sy) {
+
+function drawTerrain(w, h) {
+  if (!terrain) return;
+  const m = game.map, s = view.scale;
+  if (shape === "square" || s < SHAPES_FROM) {
+    ctx.imageSmoothingEnabled = false;
+    const [sx, sy] = planeToScreen(m.origin[0], m.origin[1] * rowStep());
+    ctx.drawImage(terrain, sx, sy, m.width * s, m.depth * s * rowStep());
+    return;
+  }
+  // The regions on screen.
+  const [ax, az] = screenToPlane(0, 0), [bx, bz] = screenToPlane(w, h);
+  const span = (lo, hi, origin, size) => [Math.max(0, Math.floor((lo - origin) / CHUNK) - 1), Math.min(Math.ceil(size / CHUNK) - 1, Math.floor((hi - origin) / CHUNK) + 1)];
+  const [cx0, cx1] = span(ax, bx, m.origin[0], m.width);
+  const [cz0, cz1] = span(az / rowStep(), bz / rowStep(), m.origin[1], m.depth);
+  ctx.imageSmoothingEnabled = true;
+  for (let cz = cz0; cz <= cz1; cz++) {
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const c = chunk(cx, cz);
+      const [sx, sy] = planeToScreen(c.ox, c.oz);
+      ctx.drawImage(c.canvas, sx, sy, (c.canvas.width / PX) * s, (c.canvas.height / PX) * s);
+    }
+  }
+}
+
+// The drawing plane (layout.js) <-> screen pixels, and world positions through it.
+function planeToScreen(px, pz) {
+  return [(px - view.x) * view.scale + canvas.width / 2, (pz - view.z) * view.scale + canvas.height / 2];
+}
+function screenToPlane(sx, sy) {
   return [(sx - canvas.width / 2) / view.scale + view.x, (sy - canvas.height / 2) / view.scale + view.z];
 }
+function toScreen(x, z) {
+  return planeToScreen(...toPlane(shape, [x, z]));
+}
+function toWorld(sx, sy) {
+  return fromPlane(shape, screenToPlane(sx, sy));
+}
 function tileAt(sx, sy) {
-  return toWorld(sx, sy).map(Math.floor);
+  return cellAt(shape, screenToPlane(sx, sy));
+}
+
+// The outline of tile [x, z] on screen, as the current path.
+function tilePath(x, z) {
+  ctx.beginPath();
+  polygon(shape, [x, z]).forEach(([px, pz], i) => {
+    const [sx, sy] = planeToScreen(px, pz);
+    i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy);
+  });
+  ctx.closePath();
+}
+
+// Every tile of an area (a building, the keep) filled, outlined, or both.
+function drawArea(area, fill, stroke, alpha) {
+  for (let z = area.min[1]; z <= area.max[1]; z++) {
+    for (let x = area.min[0]; x <= area.max[0]; x++) {
+      tilePath(x, z);
+      if (fill) {
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.stroke();
+      }
+    }
+  }
+}
+
+// Where to put an area's label: over its top middle.
+function areaTop(area) {
+  const [x, y] = toScreen((area.min[0] + area.max[0] + 1) / 2, area.min[1]);
+  return [x, y - 3];
 }
 
 function draw() {
+  frameNo++;
   const dpr = window.devicePixelRatio || 1;
   const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
   if (canvas.width !== w || canvas.height !== h) [canvas.width, canvas.height] = [w, h];
   ctx.fillStyle = "#0d0f13";
   ctx.fillRect(0, 0, w, h);
-  if (terrain) {
-    ctx.imageSmoothingEnabled = false;
-    const [sx, sy] = toScreen(game.map.origin[0], game.map.origin[1]);
-    ctx.drawImage(terrain, sx, sy, game.map.width * view.scale, game.map.depth * view.scale);
-  }
+  drawTerrain(w, h);
   const s = view.scale;
   for (const t of game.things.values()) {
     const color = t.owner == null ? ENEMY : COLORS[t.owner % COLORS.length];
     if (t.type === "Building") {
-      const [x0, y0] = toScreen(t.area.min[0], t.area.min[1]);
-      const [x1, y1] = toScreen(t.area.max[0] + 1, t.area.max[1] + 1);
       const stage = variant(t.stage);
-      ctx.globalAlpha = stage === "Done" ? 0.75 : 0.35;
-      ctx.fillStyle = stage === "Ruin" ? "#555" : color;
-      ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = color;
       ctx.setLineDash(stage === "Done" ? [] : [4, 3]);
-      ctx.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0 - 1, y1 - y0 - 1);
+      drawArea(t.area, stage === "Ruin" ? "#555" : color, s >= 6 ? color : null, stage === "Done" ? 0.75 : 0.35);
       ctx.setLineDash([]);
-      if (s >= 8) label(variant(t.kind) + (stage === "Building" ? ` ${t.stage.Building}%` : ""), (x0 + x1) / 2, y0 - 3);
+      if (s >= 8) label((t.structure ?? variant(t.kind)).replace(/_/g, " ") + (stage === "Building" ? ` ${t.stage.Building}%` : ""), ...areaTop(t.area));
     } else if (t.type === "Unit") {
       const [x, y] = toScreen(t.pos[0], t.pos[2]);
       const r = Math.max(2, s * (t.kind === "brute" ? 0.7 : 0.4));
@@ -289,13 +405,10 @@ function draw() {
   }
   if (game.player) {
     const k = game.player.keep.area;
-    const [x0, y0] = toScreen(k.min[0], k.min[1]);
-    const [x1, y1] = toScreen(k.max[0] + 1, k.max[1] + 1);
-    ctx.strokeStyle = COLORS[me % COLORS.length];
     ctx.lineWidth = 2;
-    ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    drawArea(k, COLORS[me % COLORS.length], COLORS[me % COLORS.length], 0.3);
     ctx.lineWidth = 1;
-    if (s >= 4) label("Keep", (x0 + x1) / 2, y0 - 3);
+    if (s >= 4) label("Keep", ...areaTop(k));
   }
   if (drag && drag.kind !== "pan") {
     const [ax, ay] = drag.from, [bx, by] = drag.to;
@@ -319,9 +432,16 @@ function label(text, x, y) {
 function home() {
   homed = true;
   const k = game.player.keep.area;
-  view.x = (k.min[0] + k.max[0] + 1) / 2;
-  view.z = (k.min[1] + k.max[1] + 1) / 2;
+  [view.x, view.z] = toPlane(shape, [(k.min[0] + k.max[0] + 1) / 2, (k.min[1] + k.max[1] + 1) / 2]);
   view.scale = 8;
+}
+
+// Draw the map in another shape, keeping the same place in the middle of the screen.
+function setShape(next) {
+  const middle = fromPlane(shape, [view.x, view.z]);
+  shape = next;
+  [view.x, view.z] = toPlane(shape, middle);
+  chunks.clear();
 }
 
 function updateHud() {
@@ -380,9 +500,9 @@ canvas.addEventListener("pointerup", () => {
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
   const at = pointer(e);
-  const before = toWorld(...at);
+  const before = screenToPlane(...at);
   view.scale = Math.min(48, Math.max(0.5, view.scale * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
-  const after = toWorld(...at);
+  const after = screenToPlane(...at);
   view.x += before[0] - after[0];
   view.z += before[1] - after[1];
 }, { passive: false });
@@ -397,13 +517,12 @@ window.addEventListener("keydown", (e) => {
 
 // My units (workers, soldiers, archers) inside the dragged box, or the nearest to a click.
 function select(a, b) {
-  const [x0, z0] = toWorld(Math.min(a[0], b[0]), Math.min(a[1], b[1]));
-  const [x1, z1] = toWorld(Math.max(a[0], b[0]), Math.max(a[1], b[1]));
-  const mine = game.list("Unit", me);
-  selected = new Set(mine.filter((u) => u.pos[0] >= x0 && u.pos[0] <= x1 && u.pos[2] >= z0 && u.pos[2] <= z1).map((u) => u.id));
+  // (On screen, so it's the same whatever shape the map is drawn in.)
+  const [x0, x1] = [Math.min(a[0], b[0]), Math.max(a[0], b[0])], [y0, y1] = [Math.min(a[1], b[1]), Math.max(a[1], b[1])];
+  const mine = game.list("Unit", me).map((u) => [u, toScreen(u.pos[0], u.pos[2])]);
+  selected = new Set(mine.filter(([, [x, y]]) => x >= x0 && x <= x1 && y >= y0 && y <= y1).map(([u]) => u.id));
   if (!selected.size) {
-    const [x, z] = toWorld(...a);
-    const near = mine.map((u) => [u, Math.hypot(u.pos[0] - x, u.pos[2] - z)]).filter(([, d]) => d < 12 / view.scale + 0.8).sort((p, q) => p[1] - q[1])[0];
+    const near = mine.map(([u, [x, y]]) => [u, Math.hypot(x - a[0], y - a[1])]).filter(([, d]) => d < 14 + view.scale * 0.6).sort((p, q) => p[1] - q[1])[0];
     if (near) selected.add(near[0].id);
   }
   updateHud();
@@ -453,6 +572,9 @@ for (const b of document.querySelectorAll("[data-act]")) {
     if (a === "home" && game.player) home();
   };
 }
+
+$("shape").value = shape;
+$("shape").onchange = () => setShape($("shape").value);
 
 connect();
 requestAnimationFrame(draw);

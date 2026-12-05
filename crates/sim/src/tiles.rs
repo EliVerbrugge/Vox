@@ -109,6 +109,9 @@ pub enum Feature {
 pub struct Map {
     /// The simulation tick it shows; [`TileChanges`] after it apply on top.
     pub tick: u64,
+    /// The cells and their neighbours (how a client draws them is its own choice: see
+    /// `docs/protocol/README.md`, "Drawing the map").
+    pub lattice: LatticeInfo,
     /// The map's north-west tile (smallest x and z).
     pub origin: [i32; 2],
     /// Tiles east-west (x) and north-south (z).
@@ -117,6 +120,22 @@ pub struct Map {
     /// Tiles a side of a region.
     pub region: u32,
     pub regions: Vec<Region>,
+}
+
+/// The map's lattice (`vs_core::lattice`): its name, and the steps from a cell to its
+/// neighbours (`[dx, dz]`), in the order the game walks them.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LatticeInfo {
+    /// "square8": square cells, each next to the eight round it.
+    pub name: String,
+    pub steps: Vec<[i32; 2]>,
+}
+
+impl LatticeInfo {
+    pub fn of(l: &vs_core::lattice::Lattice) -> Self {
+        Self { name: l.name.into(), steps: l.steps.iter().map(|d| d.to_array()).collect() }
+    }
 }
 
 /// One region of the [`Map`]: its tiles row by row from its north-west corner (x first, then
@@ -385,7 +404,7 @@ pub fn map(world: &mut World) -> Map {
             regions.push(Region { at: [g.origin.x + rx, g.origin.y + rz], size: [w as u32, d as u32], palette, runs });
         }
     }
-    Map { tick, origin: [g.origin.x, g.origin.y], width: g.width as u32, depth: g.depth as u32, region: REGION as u32, regions }
+    Map { tick, lattice: LatticeInfo::of(&vs_core::lattice::Lattice::SQUARE8), origin: [g.origin.x, g.origin.y], width: g.width as u32, depth: g.depth as u32, region: REGION as u32, regions }
 }
 
 /// The tiles that changed since the last call (or since [`map`]), in x, then z order. Nothing

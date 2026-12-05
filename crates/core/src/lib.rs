@@ -1,12 +1,13 @@
 //! Shared vocabulary for every crate in the workspace.
 //!
 //! Keep this crate small: math re-exports, geometric primitives, the app/plugin model,
-//! time and input. No subsystem logic belongs here.
+//! time, input and the map's lattice. No subsystem logic belongs here.
 
 pub mod app;
 pub mod dmath;
 pub mod geom;
 pub mod input;
+pub mod lattice;
 pub mod profile;
 pub mod time;
 
