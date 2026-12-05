@@ -270,6 +270,50 @@ fn losing_the_keep_ends_the_game() {
     assert!(rows.iter().any(|(k, _)| k == "Wood gathered"));
 }
 
+/// A lost game stays as it ended whoever drives it (the worker's single player match, the
+/// server's matches: they tick the simulation directly): the clock stands still and nothing
+/// moves, also after loading a save of it.
+#[test]
+fn a_finished_game_stands_still_for_every_driver() {
+    use vs_game::replica::{SimCore, ToSim};
+    let mut core = SimCore::default();
+    let _world = core.handle(ToSim::Start(vs_game::maps::GameConfig::default())).expect("a game");
+    let chop = vs_game::actions::Action::Chop { area: vs_game::actions::Rect { min: [-30, -30], max: [30, 30] } };
+    core.send(vs_net_protocol::ClientMsg::Actions(vec![(1, chop)]));
+    for _ in 0..90 {
+        core.run_ticks(1.0 / 30.0);
+    }
+    p0_mut::<Keep>(&mut core.app().unwrap().world).hp = 0.0;
+    for _ in 0..3 {
+        core.run_ticks(1.0 / 30.0);
+    }
+    let snapshot = |app: &mut App| {
+        let tick = app.world.resource::<vs_core::Time>().tick;
+        let mut q = app.world.query::<(&vs_core::NetId, &vs_physics::CharacterBody)>();
+        let mut at: Vec<(u32, [i32; 3])> = q.iter(&app.world).map(|(n, b)| (n.0, (b.position * 100.0).as_ivec3().to_array())).collect();
+        at.sort();
+        (tick, at)
+    };
+    let app = core.app().unwrap();
+    assert!(p0::<GameStats>(&app.world).over, "the keep fell");
+    let ended = snapshot(app);
+    assert!(ended.1.len() > 5, "units to watch");
+    for _ in 0..300 {
+        assert!(!core.run_ticks(1.0 / 30.0), "no ticks run (and none counted)");
+    }
+    assert_eq!(snapshot(core.app().unwrap()), ended, "ten seconds later: same tick, nobody has moved");
+    // A save of it loads finished.
+    let json = vs_game::save::to_json(&mut core.app().unwrap().world);
+    let mut loaded = vs_game::save::load_json(&json).unwrap();
+    let before = snapshot(&mut loaded);
+    for _ in 0..300 {
+        loaded.run_tick();
+    }
+    let after = snapshot(&mut loaded);
+    assert!(after.0 <= before.0 + 1, "the loaded game stops at once ({} -> {})", before.0, after.0);
+    assert_eq!(after.1, before.1, "nobody moves in the loaded game either");
+}
+
 #[test]
 fn soldiers_defend_their_spot() {
     use vs_game::military::{DEFEND_RADIUS, Soldier};

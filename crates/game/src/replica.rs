@@ -255,7 +255,8 @@ impl SimCore {
     pub fn run_ticks(&mut self, dt: f32) -> bool {
         let Some(Game::Local(m)) = &mut self.game else { return false };
         let fixed_dt = m.app().world.resource::<Time>().fixed_dt;
-        if self.paused {
+        // (A finished game stands still: no ticks to run, nothing to send.)
+        if self.paused || m.app().world.resource::<vs_core::SimControl>().paused {
             self.accumulator = 0.0;
         } else {
             self.accumulator = (self.accumulator + dt).min(fixed_dt * MAX_TICKS_PER_ADVANCE as f32);

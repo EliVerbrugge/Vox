@@ -380,7 +380,8 @@ pub fn ray_aabb(origin: Vec3, dir: Vec3, b: &Aabb) -> Option<f32> {
 /// Crops on farms, windmill sails, and an off marker on unpowered turrets.
 fn draw_buildings(
     mesh: Res<UnitMesh>,
-    time: Res<FrameTime>,
+    // (The clock, and whether the game is over: sails stop then.)
+    (time, stats): (Res<FrameTime>, Option<Res<crate::players::PerPlayer<crate::stats::GameStats>>>),
     mut rq: ResMut<RenderQueue>,
     farms: Query<(&Building, &Farm)>,
     mills: Query<&Building, With<Windmill>>,
@@ -406,7 +407,9 @@ fn draw_buildings(
             cube(&mut rq, m, c, Vec3::new(0.55, h, 0.55), Quat::IDENTITY, color);
         }
     }
-    let spin = time.elapsed as f32 * 1.6;
+    // (Still once the game is over: nothing runs any more.)
+    let over = stats.is_some_and(|s| !s.0.is_empty() && s.0.iter().all(|s| s.over));
+    let spin = if over { 0.0 } else { time.elapsed as f32 * 1.6 };
     for b in &mills {
         // An upgraded mill is two blocks taller, with longer sails.
         let (height, len) = if b.upgraded { (5.6, 1.45) } else { (3.6, 1.0) };

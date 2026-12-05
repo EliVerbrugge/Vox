@@ -1,4 +1,5 @@
-//! Running totals for the end-of-game screen, and ending the game when the keep falls.
+//! Running totals for the end-of-game screen, and ending the game when the keep falls: once
+//! it's over the simulation stops (`SimControl::paused`; `App::run_tick` then does nothing).
 
 use bevy_ecs::prelude::*;
 use vs_core::{App, Plugin, SimControl, Time};
@@ -18,7 +19,7 @@ pub struct GameStats {
     pub buildings_built: u32,
     pub soldiers_recruited: u32,
     pub soldiers_lost: u32,
-    /// Set once the keep has fallen; the simulation is paused from then on.
+    /// Set once the keep has fallen; once every player's game is over the simulation stops.
     pub over: bool,
     /// Simulated seconds survived (frozen at game over).
     pub survived_secs: f32,
@@ -47,7 +48,12 @@ fn end_game(
     mut stats: ResMut<PerPlayer<GameStats>>,
     mut sim: ResMut<SimControl>,
 ) {
-    if let Some(winners) = match_won(&config, &keeps, &waves) && !stats.0.iter().all(|s| s.over) {
+    // A finished game (loaded from a save) stays finished.
+    if stats.0.iter().all(|s| s.over) {
+        sim.paused = true;
+        return;
+    }
+    if let Some(winners) = match_won(&config, &keeps, &waves) {
         for (p, s) in stats.iter_mut() {
             if !s.over {
                 s.survived_secs = time.tick as f32 * time.fixed_dt;

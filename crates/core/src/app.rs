@@ -68,8 +68,13 @@ impl App {
 
     /// Run exactly one simulation tick. The only way the simulation advances; whoever drives
     /// the app (local clock, network turns, tests) decides when.
+    /// One simulation tick, unless [`SimControl::paused`] (a finished game stays as it ended,
+    /// whoever drives it: nothing moves, the clock stands still).
     pub fn run_tick(&mut self) {
         self.ensure_started();
+        if self.world.resource::<SimControl>().paused {
+            return;
+        }
         self.fixed.run(&mut self.world);
         self.world.resource_mut::<Time>().tick += 1;
     }
