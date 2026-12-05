@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 vs-core.workspace = true
+bevy_ecs.workspace = true
 # The messages carry the simulation's protocol types (actions, tiles, records); "schema" derives
 # their JSON Schema, which tests/schema.rs writes to docs/protocol/.
 vs-sim = { workspace = true, features = ["schema"] }

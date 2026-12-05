@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 vs-core.workspace = true
 vs-sim.workspace = true
+# (Single player runs its match as the server does, through the protocol: `replica::SimCore`.)
+vs-net-protocol.workspace = true
 bevy_ecs.workspace = true
 vs-voxel.workspace = true
 vs-mesh.workspace = true

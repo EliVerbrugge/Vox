@@ -20,6 +20,8 @@
 //!
 //! Messages are JSON text (easy to read in browser dev tools); frames are binary.
 
+pub mod host;
+
 use serde::{Deserialize, Serialize};
 use vs_core::App;
 use vs_sim::actions::{Action, ActionQueue, Plan};

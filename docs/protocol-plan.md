@@ -326,7 +326,7 @@ Each step is shippable on its own.
    what changed). Updates are per player (the player state and job panel; with fog of war the
    entities too). In the JSON Schema. Protocol 19. As built:
    - **`replica::Frame` stays on the wire** for our 3D client, which still mirrors the
-     simulation from it; it moves to the records in a later step (with step 8). Moving it means
+     simulation from it; it moves to the records in a later step (step 8d). Moving it means
      reworking its HUD, drawing and controls, which read 25 components and 14 resources the
      records deliberately leave out.
    - Changed things are sent whole, not field by field (records are small; simpler clients).
@@ -363,11 +363,29 @@ Each step is shippable on its own.
    tiles in the first map; changes only in sight, plus tiles coming into sight). A player whose
    game is over sees everything. The 2D client draws the fog and keeps ghosts of buildings. As
    built: the binary frames (our client) aren't filtered, so fog binds feed clients only until
-   step 8; actions naming unseen ids aren't refused yet (every action's ids are the player's
-   own things, which they always see); single player has no fog until step 8.
+   step 8c; actions naming unseen ids aren't refused yet (every action's ids are the player's
+   own things, which they always see); single player has no fog until step 8b.
 8. **Single player through the same protocol.** The browser's simulation worker already plays
    "server" to the page. Make it speak the protocol too, so single player and multiplayer are one
-   client path.
+   client path. In parts:
+   - **8a. The match, shared (done).** `MatchSim` (the game run for its players: frames,
+     answers, plans, the feeds with fog) moved from `vs-server` to `vs_net_protocol::host`.
+     Single player in the worker is a `LocalMatch`: the same match with one player, given
+     `ClientMsg`s and giving `ServerMsg`s like the server (actions answered as `Answers`, `Plan`
+     answered, both feeds watchable). Multiplayer's actions now go straight from the worker to
+     the server. Frames reach the page encoded, as the server sends them (single player's are
+     passed on as they are, without decoding them). As built: the worker runs as many ticks as real time asks
+     for in one run (the server: two a turn); pause, save, load and the development aids stay
+     single player's own (they aren't in the protocol); the page's own fallback (`?worker=0`)
+     still runs the game directly.
+   - **8b. Fog for our client.** The local player's sight replicated to the mirror; the 3D
+     client darkens unseen and explored ground and hides others' units out of sight, in single
+     player and multiplayer.
+   - **8c. Frames filtered per player.** The server (and the local match) captures a frame per
+     player that leaves out what they can't see (things leaving sight go as hidden), so hidden
+     state stops reaching our client too and fog binds every client.
+   - **8d. Our client on the records.** HUD, drawing and controls read the feeds' records
+     instead of mirrored components, one panel at a time, until frames can go.
 
 9. **The lattice and its shapes (done).** `vs_core::lattice` is the one definition of the map's
    cells and neighbours (`Lattice::SQUARE8`, which navigation takes its steps from, in the same

@@ -2704,8 +2704,8 @@ fn sim_frame(s: &mut State, dt: f32) {
     let Some(sim) = s.sim.as_mut() else { return };
     for msg in sim.poll() {
         match msg {
-            FromSim::Frame(f) => {
-                if let Err(e) = Mirror::apply(&mut s.app.world, &f) {
+            FromSim::Frame(bytes) => {
+                if let Err(e) = vs_game::replica::Frame::decode(&bytes).and_then(|f| Mirror::apply(&mut s.app.world, &f)) {
                     log::error!("{e}");
                 }
             }

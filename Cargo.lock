@@ -2240,6 +2240,7 @@ dependencies = [
  "vs-jobs",
  "vs-mesh",
  "vs-nav",
+ "vs-net-protocol",
  "vs-physics",
  "vs-power",
  "vs-render",
@@ -2275,6 +2276,7 @@ dependencies = [
 name = "vs-net-protocol"
 version = "0.20.0"
 dependencies = [
+ "bevy_ecs",
  "schemars",
  "serde",
  "serde_json",

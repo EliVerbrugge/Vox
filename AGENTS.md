@@ -57,7 +57,7 @@ meshes, cost grids and spatial queries, and the voxel world connects only throug
 | `voxel-adapters` | Implements `mesh`/`physics`/`nav` traits for the voxel world | `core`, `voxel`, those interfaces |
 | `sim` | The simulation: gameplay, commands, saves, replication; installs the modules. No drawing, HUD or controls (what the server runs) | everything but `render`'s GPU backend |
 | `game` | What the player sees and controls: drawing, HUD, controls, menus, chunk meshes, on top of `sim` (re-exports its modules) | anything |
-| `net-protocol` | Messages between clients and the server (lobbies, commands, frames) | `core`, `sim` |
+| `net-protocol` | Messages between clients and the server (lobbies, commands, frames), and the match both the server and single player run (`host`) | `core`, `sim` |
 | `server` | `vs-server`: lobbies, runs matches and streams them to clients | `sim`, `net-protocol` |
 | `web` | WASM entry, canvas, simulation worker, HTML UI bridge | `game` and what it wires up |
 
@@ -92,7 +92,8 @@ Semver is the workspace version (`vs_game::save::VERSION`). Newer builds must lo
 ## Simulation worker
 
 In the browser the simulation runs in a Web Worker (`crates/web/src/sim_worker.rs`,
-`js/sim_worker.js`). The page holds a **mirror** `App` whose fixed schedule never runs; each
+`js/sim_worker.js`). Single player there is a `vs_net_protocol::host::LocalMatch`, the server's match code spoken to
+through the same protocol. The page holds a **mirror** `App` whose fixed schedule never runs; each
 batch of ticks the worker sends a `replica::Frame` that `Mirror::apply` writes in, so drawing,
 HUD and controls read ordinary components and resources. Commands, pause, save and load go over
 as `ToSim`. `?worker=0` runs everything on the page thread.

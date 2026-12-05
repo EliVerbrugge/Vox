@@ -45,7 +45,8 @@ pub enum ToSim {
 pub enum FromSim {
     /// The worker is up and listening (messages sent before this may be lost).
     Ready,
-    Frame(Frame),
+    /// What changed in the game (an encoded [`Frame`], as the server sends it).
+    Frame(Vec<u8>),
     /// A save game, as asked for.
     Saved(String),
     /// The game's state for troubleshooting ([`capture`]): JSON.
@@ -115,15 +116,24 @@ impl FromSim {
     }
 }
 
-/// Most ticks run per [`SimCore::advance`] (so a stall doesn't turn into a long catch-up).
+/// Most ticks run per [`SimCore::run_ticks`] (so a stall doesn't turn into a long catch-up).
 const MAX_TICKS_PER_ADVANCE: u32 = 8;
 
-/// The simulation side, minus the thread: owns the game, runs it on its own clock (single
+/// The game the simulation side holds.
+pub enum Game {
+    /// Single player: the match runs here, and is spoken to through the protocol exactly as
+    /// the server's matches are (`vs_net_protocol::host`).
+    Local(vs_net_protocol::host::LocalMatch),
+    /// Multiplayer: a mirror of the server's match, brought up to date by its frames (the host
+    /// applies them), replicated on to the drawing side.
+    Mirror { app: vs_core::App, replicator: Replicator },
+}
+
+/// The simulation side, minus the thread: holds the game, runs it on its own clock (single
 /// player) and replicates it. The worker wraps this in message handling; tests use it directly.
 #[derive(Default)]
 pub struct SimCore {
-    pub app: Option<vs_core::App>,
-    replicator: Replicator,
+    pub game: Option<Game>,
     accumulator: f32,
     paused: bool,
     /// Ticks run so far by [`SimCore::run_ticks`] (for a host's per-tick timings).
@@ -133,29 +143,63 @@ pub struct SimCore {
 }
 
 impl SimCore {
-    /// Simulate `app` (freshly built or loaded) from now on. Returns its world, for the drawing
-    /// side to build its mirror from.
-    pub fn set_app(&mut self, mut app: vs_core::App) -> FromSim {
+    /// Play `app` (freshly built or loaded) here from now on: single player. Returns its world,
+    /// for the drawing side to build its mirror from.
+    pub fn set_local(&mut self, app: vs_core::App) -> FromSim {
         let world = FromSim::World(Box::new(WorldSnapshot::capture(&app.world)));
-        self.replicator = Replicator::new(&mut app.world);
-        self.app = Some(app);
+        self.start(Game::Local(vs_net_protocol::host::LocalMatch::new(app)));
+        world
+    }
+
+    /// Mirror the server's game, which `app` is the start of (multiplayer). Returns its world.
+    pub fn set_mirror(&mut self, mut app: vs_core::App) -> FromSim {
+        let world = FromSim::World(Box::new(WorldSnapshot::capture(&app.world)));
+        let replicator = Replicator::new(&mut app.world);
+        self.start(Game::Mirror { app, replicator });
+        world
+    }
+
+    fn start(&mut self, game: Game) {
+        self.game = Some(game);
         self.accumulator = 0.0;
         // Every chunk of the new world is still to be meshed.
         self.remesher = crate::chunks::ChunkRemesher::default();
-        world
+    }
+
+    /// The game held (either kind).
+    pub fn app(&mut self) -> Option<&mut vs_core::App> {
+        match self.game.as_mut()? {
+            Game::Local(m) => Some(m.app()),
+            Game::Mirror { app, .. } => Some(app),
+        }
+    }
+
+    /// The multiplayer mirror, to apply the server's frames to.
+    pub fn mirror(&mut self) -> Option<&mut vs_core::App> {
+        match self.game.as_mut()? {
+            Game::Mirror { app, .. } => Some(app),
+            Game::Local(_) => None,
+        }
     }
 
     /// Mesh changed chunks (nearest the drawing side's camera first) while `more()` says to go
     /// on; the meshes, ready to send.
     pub fn mesh_chunks(&mut self, mut more: impl FnMut() -> bool) -> Vec<RemoteMesh> {
-        let Some(app) = self.app.as_mut() else { return Vec::new() };
+        let remesher = &mut self.remesher;
+        let Some(app) = (match self.game.as_mut() {
+            Some(Game::Local(m)) => Some(m.app()),
+            Some(Game::Mirror { app, .. }) => Some(app),
+            None => None,
+        }) else {
+            return Vec::new();
+        };
         let world = &mut app.world;
         let mut out = Vec::new();
         world.resource_scope(|world, mut vw: Mut<VoxelWorld>| {
-            self.remesher.collect(&mut vw);
+            remesher.collect(&mut vw);
             let (reg, mesher) = (world.resource::<vs_voxel::BlockRegistry>(), world.resource::<crate::chunks::ActiveMesher>());
-            while !self.remesher.is_idle() && more() {
-                let Some((cp, mesh)) = self.remesher.next(&vw, reg, mesher.0.as_ref()) else { break };
+            while !remesher.is_idle() && more() {
+                let Some((cp, mesh)) = remesher.next(&vw, reg, mesher.0.as_ref()) else { break };
                 let (vertices, indices) = mesh.map_or((Vec::new(), Vec::new()), |m| (bytemuck::cast_slice(&m.vertices).to_vec(), m.indices));
                 out.push((cp, vertices, indices));
             }
@@ -163,75 +207,77 @@ impl SimCore {
         out
     }
 
-    /// Handle a request; anything to send back is returned.
+    /// Handle a request; anything to send back is returned. (Actions go to the single player
+    /// match; in multiplayer the host sends them to the server instead.)
     pub fn handle(&mut self, msg: ToSim) -> Option<FromSim> {
         match msg {
-            ToSim::Start(config) => return Some(self.set_app(crate::build_app_with(&config))),
+            ToSim::Start(config) => return Some(self.set_local(crate::build_app_with(&config))),
             ToSim::Load(json) => match crate::save::load_json(&json) {
-                Ok(app) => return Some(self.set_app(app)),
+                Ok(app) => return Some(self.set_local(app)),
                 Err(e) => return Some(FromSim::Failed(format!("Could not load that save: {e}"))),
             },
-            ToSim::Actions(actions) => {
-                if let Some(app) = &mut self.app {
-                    let mut q = app.world.resource_mut::<crate::actions::ActionQueue>();
-                    for (seq, a) in actions {
-                        q.push_seq(seq, a);
-                    }
-                }
-            }
+            ToSim::Actions(actions) => self.send(vs_net_protocol::ClientMsg::Actions(actions)),
             ToSim::Paused(p) => self.paused = p,
-            ToSim::Save => return self.app.as_mut().map(|app| FromSim::Saved(crate::save::to_json(&mut app.world))),
+            ToSim::Save => return self.app().map(|app| FromSim::Saved(crate::save::to_json(&mut app.world))),
             ToSim::Multiplayer(_) => return Some(FromSim::Failed("multiplayer needs a network host".into())),
             ToSim::Lobby(_) | ToSim::Rejoin(..) => {}
             ToSim::Focus(f) => self.remesher.set_focus(f),
             ToSim::Bench => {
-                if let Some(app) = &mut self.app {
+                if let Some(app) = self.app() {
                     crate::bench::busy(app);
                 }
             }
             // (The host does the waiting: see the web worker.)
             ToSim::Slowdown(_) => {}
-            ToSim::Capture => return self.app.as_mut().map(|app| FromSim::Captured(capture(&mut app.world))),
+            ToSim::Capture => return self.app().map(|app| FromSim::Captured(capture(&mut app.world))),
         }
         None
     }
 
-    /// Single player: run the ticks that fit in `dt` seconds of real time, then capture what
-    /// changed (`None` if nothing did).
-    pub fn advance(&mut self, dt: f32) -> Option<Frame> {
-        if self.run_ticks(dt) { self.capture() } else { None }
+    /// Single player: a message for the match, as the server would take it (multiplayer's go to
+    /// the server; ignored here).
+    pub fn send(&mut self, msg: vs_net_protocol::ClientMsg) {
+        if let Some(Game::Local(m)) = &mut self.game {
+            m.send(msg);
+        }
     }
 
-    /// Run the ticks `dt` seconds of play are worth (none while paused). True if any ran; the
-    /// frame is then [`SimCore::capture`]d separately (so a host can time the two).
+    /// Single player: what the match said since the last call, as the server says it.
+    pub fn poll(&mut self) -> Vec<vs_net_protocol::ServerMsg> {
+        match &mut self.game {
+            Some(Game::Local(m)) => m.poll(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Single player: run the ticks `dt` seconds of play are worth (none while paused). True if
+    /// any ran; what came of them is in [`SimCore::poll`].
     pub fn run_ticks(&mut self, dt: f32) -> bool {
-        let Some(app) = self.app.as_mut() else { return false };
-        let fixed_dt = app.world.resource::<Time>().fixed_dt;
+        let Some(Game::Local(m)) = &mut self.game else { return false };
+        let fixed_dt = m.app().world.resource::<Time>().fixed_dt;
         if self.paused {
             self.accumulator = 0.0;
         } else {
             self.accumulator = (self.accumulator + dt).min(fixed_dt * MAX_TICKS_PER_ADVANCE as f32);
         }
-        let mut ran = false;
+        let mut ticks = 0;
         while self.accumulator >= fixed_dt {
-            app.run_tick();
             self.accumulator -= fixed_dt;
-            self.ticks_run += 1;
-            ran = true;
+            ticks += 1;
         }
-        ran
+        if ticks == 0 {
+            return false;
+        }
+        m.run(ticks);
+        self.ticks_run += u64::from(ticks);
+        true
     }
 
-    /// The answers to the local player's commands since the last call.
-    pub fn answers(&mut self) -> Vec<crate::commands::Answer> {
-        let Some(app) = self.app.as_mut() else { return Vec::new() };
-        local_answers(&mut app.world)
-    }
-
-    /// What changed since the last frame (after ticks run some other way, e.g. network turns).
+    /// Multiplayer: what changed in the mirror since its last frame (after the server's frames
+    /// were applied to it).
     pub fn capture(&mut self) -> Option<Frame> {
-        let app = self.app.as_mut()?;
-        let frame = self.replicator.capture(&mut app.world);
+        let Some(Game::Mirror { app, replicator }) = &mut self.game else { return None };
+        let frame = replicator.capture(&mut app.world);
         (!frame.is_empty() || frame.tick > 0).then_some(frame)
     }
 }

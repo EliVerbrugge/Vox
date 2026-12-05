@@ -5,7 +5,25 @@
 use vs_core::App;
 use vs_game::commands::CommandQueue;
 use vs_game::replica::{Frame, FromSim, Mirror, SimCore, ToSim, WorldSnapshot, build_mirror, fingerprint};
+use vs_net_protocol::{ClientMsg, Feed, ServerMsg};
 use vs_voxel::VoxelWorld;
+
+/// What the single player match said after the last ticks: its frames (decoded as the page
+/// decodes them) and everything else.
+fn said(core: &mut SimCore) -> (Vec<Frame>, Vec<ServerMsg>) {
+    let mut frames = Vec::new();
+    let mut rest = Vec::new();
+    for msg in core.poll() {
+        match msg {
+            ServerMsg::Frame(bytes) => {
+                let FromSim::Frame(bytes) = FromSim::decode(&FromSim::Frame(bytes).encode()).unwrap() else { panic!("a frame") };
+                frames.push(Frame::decode(&bytes).unwrap());
+            }
+            m => rest.push(m),
+        }
+    }
+    (frames, rest)
+}
 
 fn check_same(sim: &mut App, mirror: &mut App, when: &str) {
     let (a, b) = (fingerprint(&mut sim.world), fingerprint(&mut mirror.world));
@@ -76,11 +94,12 @@ fn a_mirror_of_a_loaded_game_matches_too() {
     let Some(FromSim::World(snapshot)) = core.handle(ToSim::Load(json)) else { panic!("a world") };
     let mut mirror = build_mirror(*snapshot);
     for _ in 0..900 {
-        if let Some(f) = core.advance(1.0 / 30.0) {
-            Mirror::apply(&mut mirror.world, &Frame::decode(&f.encode()).unwrap()).unwrap();
+        core.run_ticks(1.0 / 30.0);
+        for f in said(&mut core).0 {
+            Mirror::apply(&mut mirror.world, &f).unwrap();
         }
     }
-    check_same(core.app.as_mut().unwrap(), &mut mirror, "after loading");
+    check_same(core.app().unwrap(), &mut mirror, "after loading");
 }
 
 #[test]
@@ -93,19 +112,25 @@ fn the_sim_core_runs_a_game_for_a_mirror_through_messages() {
     let chop = vs_game::actions::Action::Chop { area: vs_game::actions::Rect { min: [-30, -30], max: [30, 30] } };
     send(&mut core, ToSim::Actions(vec![(1, chop)]));
     // 21.6 s of real time in uneven steps, like a worker's timer.
+    let mut answers = Vec::new();
     for i in 0..1200 {
-        if let Some(f) = core.advance(if i % 3 == 0 { 0.03 } else { 0.012 }) {
-            let FromSim::Frame(f) = FromSim::decode(&FromSim::Frame(f).encode()).unwrap() else { panic!("a frame") };
+        core.run_ticks(if i % 3 == 0 { 0.03 } else { 0.012 });
+        let (frames, rest) = said(&mut core);
+        for f in frames {
             Mirror::apply(&mut mirror.world, &f).unwrap();
         }
+        answers.extend(rest.into_iter().filter_map(|m| if let ServerMsg::Answers(a) = m { Some(a) } else { None }).flatten());
     }
-    let tick = core.app.as_ref().unwrap().world.resource::<vs_core::Time>().tick;
+    let tick = core.app().unwrap().world.resource::<vs_core::Time>().tick;
     assert!((640..=650).contains(&tick), "30 ticks a second of real time ({tick})");
     assert_eq!(mirror.world.resource::<vs_core::Time>().tick, tick);
-    check_same(core.app.as_mut().unwrap(), &mut mirror, "sim core");
+    check_same(core.app().unwrap(), &mut mirror, "sim core");
+    // The action was answered, as the server answers.
+    assert_eq!(answers.iter().map(|a| a.seq()).collect::<Vec<_>>(), vec![1], "{answers:?}");
     // Paused: no ticks.
     send(&mut core, ToSim::Paused(true));
-    assert!(core.advance(1.0).is_none());
+    assert!(!core.run_ticks(1.0));
+    assert!(core.poll().is_empty());
     // A save comes back and loads.
     let Some(FromSim::Saved(json)) = send(&mut core, ToSim::Save) else { panic!("a save") };
     assert!(vs_game::save::load_json(&json).is_ok());
@@ -149,7 +174,7 @@ fn the_worker_meshes_every_chunk_then_just_the_ones_edits_touch() {
     assert!(core.mesh_chunks(|| true).is_empty(), "nothing left to mesh");
     // An edit: only its chunk (and neighbours whose faces it borders) again.
     {
-        let app = core.app.as_mut().unwrap();
+        let app = core.app().unwrap();
         let surface = app.world.resource::<vs_game::navigation::Navigation>().surface_at(vs_core::glam::IVec2::new(9, 9)).unwrap();
         app.world.resource_mut::<vs_voxel::VoxelWorld>().set(surface - IVec3::Y, vs_voxel::BlockId::AIR);
     }
@@ -174,4 +199,44 @@ fn a_captured_state_holds_the_workers_and_a_save_that_loads() {
     assert!(v["state"]["players"][0]["orders"].is_array(), "the orders");
     assert!(v["state"]["stalls"].is_array());
     vs_game::save::load_json(&v["save"].to_string()).expect("the save in it loads");
+}
+
+/// Single player is a match spoken to through the protocol, as the server's are: plans are
+/// answered, and the feeds (records and tiles) can be watched.
+#[test]
+fn single_player_speaks_the_protocol_feeds_and_plans_included() {
+    let mut core = SimCore::default();
+    let _world = core.handle(ToSim::Start(vs_game::maps::GameConfig::default())).expect("the world");
+    core.send(ClientMsg::Watch(Feed::State));
+    core.send(ClientMsg::Watch(Feed::Tiles));
+    let chop = vs_game::actions::Action::Chop { area: vs_game::actions::Rect { min: [-30, -30], max: [30, 30] } };
+    core.send(ClientMsg::Plan { seq: 4, action: chop.clone() });
+    let (_, first) = said(&mut core);
+    let full = first.iter().find_map(|m| if let ServerMsg::State(s) = m { Some(s) } else { None }).expect("the records, in full");
+    assert!(full.full && !full.spawned.is_empty(), "everything first");
+    assert!(first.iter().any(|m| matches!(m, ServerMsg::Map(_))), "the map");
+    assert!(first.iter().any(|m| matches!(m, ServerMsg::Planned { seq: 4, .. })), "the plan, under its number");
+    core.send(ClientMsg::Actions(vec![(9, chop)]));
+    let (mut updates, mut tiles, mut answered) = (0, 0, false);
+    for _ in 0..600 {
+        core.run_ticks(1.0 / 30.0);
+        for m in said(&mut core).1 {
+            match m {
+                ServerMsg::State(s) => {
+                    assert!(!s.full);
+                    updates += 1;
+                }
+                ServerMsg::Tiles(_) => tiles += 1,
+                ServerMsg::Answers(a) => answered |= a.iter().any(|a| a.seq() == 9),
+                _ => {}
+            }
+        }
+    }
+    assert!(answered, "the chop was answered");
+    assert!(updates > 10, "the records as they change ({updates})");
+    assert!(tiles > 0, "trees felled change tiles ({tiles})");
+    // Stop watching: no more records.
+    core.send(ClientMsg::Unwatch(Feed::State));
+    core.run_ticks(1.0);
+    assert!(!said(&mut core).1.iter().any(|m| matches!(m, ServerMsg::State(_))));
 }
