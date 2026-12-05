@@ -45,6 +45,7 @@ pub mod trade;
 pub mod transport;
 pub mod turrets;
 pub mod view;
+pub mod vision;
 pub mod water;
 pub mod workers;
 pub mod workshop;
@@ -125,6 +126,7 @@ pub fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut World), p
         .add_plugin(commands::CommandsPlugin)
         .add_plugin(effects::EffectsPlugin)
         .add_plugin(tiles::TilesPlugin);
+    app.world.init_resource::<vision::Vision>();
     presentation(&mut app);
     // Everything generated so far is reproducible from the config; track edits from here on.
     app.world.resource_mut::<vs_voxel::VoxelWorld>().start_tracking();

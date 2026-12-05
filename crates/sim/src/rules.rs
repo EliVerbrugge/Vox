@@ -171,6 +171,10 @@ pub struct UnitKind {
     pub size: [f32; 2],
     /// Heals when left alone (player units).
     pub heal: Option<Heal>,
+    /// How far it sees, blocks, for its player's fog of war (`None`: 8 for workers, 10 for
+    /// fighters hand to hand, their range for those that shoot, at least 12).
+    #[serde(default)]
+    pub sight: Option<f32>,
     /// What it attacks with: its first attack is used (a fighter needs one).
     pub attacks: Vec<Attack>,
 }
@@ -265,6 +269,10 @@ pub struct StructureKind {
     pub harvest: Option<u32>,
     #[serde(default)]
     pub grow_secs: Option<f32>,
+    /// How far it sees, blocks, for its player's fog of war (`None`: its base's; a turret's
+    /// range, 6 for other buildings).
+    #[serde(default)]
+    pub sight: Option<f32>,
     /// What it fires (a turret's first attack; buildings: none).
     #[serde(default)]
     pub attacks: Vec<Attack>,
@@ -426,6 +434,7 @@ impl Rules {
                 health: workers::WORKER_HP,
                 size: [workers::WORKER_HALF.x, workers::WORKER_HALF.y],
                 heal: Some(Heal { delay: workers::HEAL_DELAY, rate: workers::HEAL_RATE }),
+                sight: None,
                 attacks: Vec::new(),
             },
             UnitKind {
@@ -439,6 +448,7 @@ impl Rules {
                 health: military::SOLDIER_HP,
                 size: [military::SOLDIER_HALF.x, military::SOLDIER_HALF.y],
                 heal: Some(Heal { delay: military::HEAL_DELAY, rate: military::HEAL_RATE }),
+                sight: None,
                 attacks: vec![melee(military::DAMAGE, military::MELEE_RANGE, military::ATTACK_INTERVAL, Against { units: 1.0, structures: 1.0, keep: military::KEEP_DAMAGE / military::DAMAGE })],
             },
             UnitKind {
@@ -452,6 +462,7 @@ impl Rules {
                 health: military::ARCHER_HP,
                 size: [military::SOLDIER_HALF.x, military::SOLDIER_HALF.y],
                 heal: Some(Heal { delay: military::HEAL_DELAY, rate: military::HEAL_RATE }),
+                sight: None,
                 attacks: vec![ranged(military::ARROW_DAMAGE, military::ARCHER_RANGE, military::ARCHER_INTERVAL, Against { units: 1.0, structures: 1.0, keep: military::KEEP_DAMAGE * military::ARROW_KEEP_FACTOR / military::ARROW_DAMAGE })],
             },
             UnitKind {
@@ -465,6 +476,7 @@ impl Rules {
                 health: 1.0,
                 size: [enemy::ENEMY_HALF.x, enemy::ENEMY_HALF.y],
                 heal: None,
+                sight: None,
                 attacks: vec![melee(1.0, enemy::MELEE_REACH, enemy::ATTACK_INTERVAL, Against { units: 1.0, structures: 1.0, keep: enemy::KEEP_DAMAGE_FACTOR })],
             },
             UnitKind {
@@ -478,6 +490,7 @@ impl Rules {
                 health: enemy::ARCHER_HEALTH,
                 size: [enemy::ENEMY_HALF.x, enemy::ENEMY_HALF.y],
                 heal: None,
+                sight: None,
                 attacks: vec![ranged(1.0, enemy::ARCHER_RANGE, enemy::ARCHER_INTERVAL, Against { units: 1.0, structures: 1.0, keep: enemy::KEEP_DAMAGE_FACTOR })],
             },
             UnitKind {
@@ -491,6 +504,7 @@ impl Rules {
                 health: 1.0,
                 size: [enemy::BRUTE_HALF.x, enemy::BRUTE_HALF.y],
                 heal: None,
+                sight: None,
                 attacks: vec![melee(enemy::BRUTE_DAMAGE, enemy::MELEE_REACH, enemy::ATTACK_INTERVAL, Against { units: 1.0, structures: 2.0, keep: enemy::KEEP_DAMAGE_FACTOR })],
             },
         ];
@@ -507,6 +521,7 @@ impl Rules {
                     capacity: some(capacity),
                     harvest: some(harvest),
                     grow_secs: (grow > 0.0).then_some(grow),
+                    sight: None,
                     attacks: Vec::new(),
                     power: 0.0,
                     footprint: building_id(kind).map(|_| {
@@ -577,7 +592,7 @@ impl Rules {
         use crate::actions::Resource::{Stone, Wood};
         let mut r = Rules::standard();
         r.name = "outposts".into();
-        let own = |id: &str, base: &str| StructureKind { id: id.into(), base: Some(base.into()), cost: None, room: None, capacity: None, harvest: None, grow_secs: None, attacks: Vec::new(), power: 0.0, footprint: None };
+        let own = |id: &str, base: &str| StructureKind { id: id.into(), base: Some(base.into()), cost: None, room: None, capacity: None, harvest: None, grow_secs: None, sight: None, attacks: Vec::new(), power: 0.0, footprint: None };
         let longhouse = StructureKind { footprint: Some([4, 6]), room: Some(8), cost: Some(vec![(Wood, 40), (Stone, 10)]), ..own("longhouse", "house") };
         let mut bolt = r.structure("bolt_turret").expect("standard").attacks[0].clone();
         bolt.range = 20.0;
@@ -969,6 +984,8 @@ pub struct UnitStats {
     pub health: f32,
     pub half: vs_core::glam::Vec3,
     pub heal: Option<Heal>,
+    /// How far it sees (fog of war), blocks.
+    pub sight: f32,
     /// Its first attack (a worker's: none).
     pub attack: Option<Attack>,
 }
@@ -987,6 +1004,11 @@ impl UnitStats {
             health: u.health,
             half: vs_core::glam::Vec3::new(u.size[0], u.size[1], u.size[0]),
             heal: u.heal,
+            sight: u.sight.unwrap_or_else(|| match (u.role, u.attacks.first()) {
+                (Role::Worker, _) | (_, None) => 8.0,
+                (_, Some(a)) if a.kind == AttackKind::Melee => 10.0,
+                (_, Some(a)) => a.range.max(12.0),
+            }),
             attack: u.attacks.first().cloned(),
         }
     }
@@ -1033,6 +1055,8 @@ pub struct StructureStats {
     pub grow_secs: f32,
     /// Turrets: what they fire and the power they need.
     pub turret: Option<(vs_combat::TurretStats, f32)>,
+    /// How far it sees (fog of war), blocks.
+    pub sight: f32,
 }
 
 /// A building's structure kind: its place in [`RuleBook::structures`].
@@ -1071,7 +1095,12 @@ impl StructureStats {
             capacity: s.capacity.unwrap_or(capacity),
             harvest: s.harvest.unwrap_or(harvest),
             grow_secs: s.grow_secs.unwrap_or(grow),
-            turret: turret.or_else(|| fallback.and_then(|f| f.turret.clone())),
+            turret: turret.clone().or_else(|| fallback.and_then(|f| f.turret.clone())),
+            sight: s.sight.unwrap_or(match (&turret, fallback) {
+                (Some((t, _)), _) => t.range,
+                (None, Some(f)) => f.sight,
+                (None, None) => 6.0,
+            }),
         }
     }
 }

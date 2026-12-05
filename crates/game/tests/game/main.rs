@@ -11,6 +11,7 @@ mod determinism;
 mod economy;
 mod enemy_ai;
 mod features;
+mod fog;
 mod industry;
 mod logistics;
 mod meshing;

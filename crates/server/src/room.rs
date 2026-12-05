@@ -468,7 +468,7 @@ impl Room {
             ClientMsg::Watch(vs_net_protocol::Feed::Tiles) => {
                 // (They get the tiles' changes once the map has gone to them, see `sim_out`.)
                 if let Some(sim) = &self.sim {
-                    sim.map(self.members[from as usize].conn);
+                    sim.map(self.members[from as usize].conn, from);
                 }
                 vec![]
             }
@@ -571,10 +571,13 @@ impl Room {
                 .filter(|(s, m)| m.present && m.state && !s.is_empty())
                 .map(|(s, m)| Out::one(m.conn, ServerMsg::State(Box::new(s))))
                 .collect(),
-            crate::sim::SimOut::Tiles(changes) => {
-                let to: Vec<ConnId> = self.members.iter().filter(|m| m.present && m.tiles).map(|m| m.conn).collect();
-                if to.is_empty() { Vec::new() } else { vec![Out { to, msg: ServerMsg::Tiles(changes) }] }
-            }
+            // Each watching player gets the tiles as they see them.
+            crate::sim::SimOut::Tiles(per) => per
+                .into_iter()
+                .zip(&self.members)
+                .filter(|(t, m)| m.present && m.tiles && !t.tiles.is_empty())
+                .map(|(t, m)| Out::one(m.conn, ServerMsg::Tiles(t)))
+                .collect(),
         }
     }
 
@@ -839,11 +842,12 @@ mod tests {
     #[test]
     fn only_those_who_have_had_the_map_get_the_tiles_as_they_change() {
         use vs_net_protocol::Feed;
-        use vs_sim::tiles::TileChanges;
+        use vs_sim::tiles::{TileChange, TileChanges};
         let mut room = room(2, MatchMode::Coop { waves: 5 });
         room.join(2, "Bea").unwrap();
         room.start(1, &mut tokens()).unwrap();
-        let changes = || crate::sim::SimOut::Tiles(TileChanges { tick: 4, tiles: Vec::new() });
+        let one = TileChange { at: [1, 2], tile: vs_sim::tiles::Tile { height: 3, ground: vs_sim::tiles::Ground::Grass, water: 0, tree: false, feature: vs_sim::tiles::Feature::None, under: None } };
+        let changes = || crate::sim::SimOut::Tiles(vec![TileChanges { tick: 4, tiles: vec![one] }, TileChanges { tick: 4, tiles: vec![one] }]);
         let to = |out: Vec<Out>| out.into_iter().flat_map(|o| o.to).collect::<Vec<_>>();
         assert!(room.sim_out(changes()).is_empty(), "nobody is watching");
         room.message(2, ClientMsg::Watch(Feed::Tiles));
@@ -862,7 +866,7 @@ mod tests {
         let mut room = room(2, MatchMode::Coop { waves: 5 });
         room.join(2, "Bea").unwrap();
         room.start(1, &mut tokens()).unwrap();
-        let state = |tick: u64| State { tick, full: false, spawned: Vec::new(), changed: Vec::new(), gone: vec![tick as u32], player: None, orders: None, events: Vec::new() };
+        let state = |tick: u64| State { tick, full: false, spawned: Vec::new(), changed: Vec::new(), gone: vec![tick as u32], hidden: Vec::new(), sight: None, sight_changes: Vec::new(), player: None, orders: None, events: Vec::new() };
         assert!(room.sim_out(crate::sim::SimOut::State(vec![state(1), state(2)])).is_empty(), "nobody is watching");
         room.message(1, ClientMsg::Watch(Feed::State));
         room.message(2, ClientMsg::Watch(Feed::State));

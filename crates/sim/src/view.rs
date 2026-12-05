@@ -312,6 +312,16 @@ pub struct State {
     pub changed: Vec<Thing>,
     /// Things that are gone (by id).
     pub gone: Vec<u32>,
+    /// Things that went out of sight (by id): still there as far as anyone knows (keep a
+    /// ghost of a building where it was last seen). They come back as `spawned`.
+    #[serde(default)]
+    pub hidden: Vec<u32>,
+    /// The player's whole view of the map (`full` updates).
+    #[serde(default)]
+    pub sight: Option<SightMap>,
+    /// Tiles whose sight changed (other updates).
+    #[serde(default)]
+    pub sight_changes: Vec<SightChange>,
     /// The player's own state, when it changed.
     pub player: Option<Player>,
     /// The job panel, when it changed.
@@ -322,8 +332,49 @@ pub struct State {
 impl State {
     /// Nothing to tell.
     pub fn is_empty(&self) -> bool {
-        self.spawned.is_empty() && self.changed.is_empty() && self.gone.is_empty() && self.player.is_none() && self.orders.is_none() && self.events.is_empty()
+        self.spawned.is_empty() && self.changed.is_empty() && self.gone.is_empty() && self.hidden.is_empty() && self.sight_changes.is_empty() && self.player.is_none() && self.orders.is_none() && self.events.is_empty()
     }
+}
+
+/// What a player sees of a tile (fog of war).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Sight {
+    /// Never seen.
+    Unseen,
+    /// Seen before: as it was then.
+    Explored,
+    /// In sight now.
+    Visible,
+}
+
+impl Sight {
+    fn of(s: u8) -> Self {
+        match s {
+            crate::vision::VISIBLE => Sight::Visible,
+            crate::vision::EXPLORED => Sight::Explored,
+            _ => Sight::Unseen,
+        }
+    }
+}
+
+/// A player's whole view: runs of `[sight, count]` (0 unseen, 1 explored, 2 visible) over the
+/// map's tiles row by row from its north-west corner (`origin`), `width` to a row.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SightMap {
+    pub origin: [i32; 2],
+    pub width: u32,
+    pub depth: u32,
+    pub runs: Vec<[u32; 2]>,
+}
+
+/// A tile whose sight changed.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SightChange {
+    pub at: [i32; 2],
+    pub sight: Sight,
 }
 
 fn round(v: f32, steps: f32) -> f32 {
@@ -527,77 +578,133 @@ fn players(world: &World) -> Vec<PlayerId> {
     (0..world.resource::<PerPlayer<crate::keep::Keep>>().0.len()).map(|i| PlayerId(i as u8)).collect()
 }
 
+/// Which players see what player `p` sees (their allies, and themselves).
+fn allies(world: &World, p: PlayerId) -> Vec<bool> {
+    let config = world.resource::<crate::maps::GameConfig>();
+    let n = world.resource::<PerPlayer<crate::keep::Keep>>().0.len();
+    let team = crate::military::team_of(config, p);
+    (0..n).map(|q| crate::military::team_of(config, PlayerId(q as u8)) == team).collect()
+}
+
+/// Does player `p` see thing `t`: theirs or an ally's, or on a tile in their sight.
+fn seen(vision: &crate::vision::Vision, p: PlayerId, allies: &[bool], t: &Thing) -> bool {
+    let ally = |o: Option<u8>| o.is_some_and(|o| allies.get(o as usize).copied().unwrap_or(false));
+    let tile = |q: &Pos| [q[0].floor() as i32, q[2].floor() as i32];
+    match t {
+        Thing::Unit(u) => ally(u.owner) || vision.sees(p, tile(&u.pos)),
+        Thing::Vehicle(v) => ally(v.owner) || vision.sees(p, tile(&v.pos)),
+        Thing::Building(b) => ally(Some(b.owner)) || vision.sees_area(p, b.area.min, b.area.max),
+        Thing::Charge(c) => ally(Some(c.owner)) || vision.sees(p, c.at),
+    }
+}
+
+/// The things player `p` sees, of `all`.
+fn seen_by(world: &World, p: PlayerId, all: &BTreeMap<u32, Thing>) -> BTreeMap<u32, Thing> {
+    let (vision, allies) = (world.resource::<crate::vision::Vision>(), allies(world, p));
+    all.iter().filter(|(_, t)| seen(vision, p, &allies, t)).map(|(id, t)| (*id, t.clone())).collect()
+}
+
+fn ensure_sight(world: &mut World) {
+    crate::vision::ensure(world);
+}
+
 /// Everything as it is now, for `p` starting to watch.
 pub fn full(world: &mut World, p: PlayerId) -> State {
+    ensure_sight(world);
+    let all = things(world);
+    let b = *world.resource::<crate::world::WorldBounds>();
+    let (lo, hi) = (b.min_block(), b.max_block());
+    let sight = SightMap { origin: [lo.x, lo.z], width: (hi.x - lo.x + 1) as u32, depth: (hi.z - lo.z + 1) as u32, runs: world.resource::<crate::vision::Vision>().runs(p) };
     State {
         tick: world.resource::<Time>().tick,
         full: true,
-        spawned: things(world).into_values().collect(),
+        spawned: seen_by(world, p, &all).into_values().collect(),
         changed: Vec::new(),
         gone: Vec::new(),
+        hidden: Vec::new(),
+        sight: Some(sight),
+        sight_changes: Vec::new(),
         player: Some(player(world, p)),
         orders: Some(orders(world, p)),
         events: Vec::new(),
     }
 }
 
-/// Remembers what it last told the players, to tell them what changed.
+/// Remembers what it last told each player, to tell them what changed.
 pub struct Viewer {
-    things: BTreeMap<u32, Thing>,
+    /// Per player, the things they were last told of (in their sight, or theirs).
+    known: Vec<BTreeMap<u32, Thing>>,
     players: Vec<(Player, Vec<Order>)>,
 }
 
 impl Viewer {
-    /// Start from the game as it is now (what [`full`] gives a player now).
+    /// Start from the game as it is now (what [`full`] gives each player now).
     pub fn new(world: &mut World) -> Self {
-        let players = players(world).into_iter().map(|p| (player(world, p), orders(world, p))).collect();
-        Self { things: things(world), players }
+        ensure_sight(world);
+        let all = things(world);
+        let ps = players(world);
+        let known = ps.iter().map(|&p| seen_by(world, p, &all)).collect();
+        let players = ps.into_iter().map(|p| (player(world, p), orders(world, p))).collect();
+        Self { known, players }
     }
 
-    /// What changed since the last call (or since [`Viewer::new`]), for each player in order.
-    /// `effects`: the effects started meanwhile (the simulation's `Effects`, drained by
-    /// whoever drains them).
-    pub fn update(&mut self, world: &mut World, effects: &[FxEvent]) -> Vec<State> {
+    /// What changed since the last call (or since [`Viewer::new`]), for each player in order:
+    /// only what they see. `effects`: the effects started meanwhile (drained by whoever drains
+    /// them); `sight`: each player's sight changes since last time (`vision::refresh`), if any.
+    pub fn update(&mut self, world: &mut World, effects: &[FxEvent], sight: Option<&[Vec<crate::vision::Change>]>) -> Vec<State> {
         let tick = world.resource::<Time>().tick;
-        let now = things(world);
-        let (mut spawned, mut changed, mut gone, mut events) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for e in effects {
-            events.push(match *e {
-                FxEvent::Arrow { from, to } => Event::Arrow { from: pos(from), to: pos(to) },
-                FxEvent::Poof { pos: at, .. } => Event::Poof { at: pos(at) },
-            });
-        }
-        for (id, t) in &now {
-            match self.things.get(id) {
-                None => spawned.push(t.clone()),
-                Some(old) if old != t => {
-                    if let (Thing::Building(a), Thing::Building(b)) = (old, t) {
-                        if b.stage == Stage::Done && a.stage != Stage::Done {
-                            events.push(Event::Built { id: *id });
-                        }
-                        if b.stage == Stage::Ruin && a.stage != Stage::Ruin {
-                            events.push(Event::Destroyed { id: *id });
-                        }
-                    }
-                    changed.push(t.clone());
-                }
-                Some(_) => {}
-            }
-        }
-        for (id, old) in &self.things {
-            if !now.contains_key(id) {
-                gone.push(*id);
-                if matches!(old, Thing::Building(b) if b.stage != Stage::Ruin) {
-                    events.push(Event::Destroyed { id: *id });
-                }
-            }
-        }
-        self.things = now;
-
+        let all = things(world);
         let mut out = Vec::new();
         for p in players(world) {
+            let now = seen_by(world, p, &all);
+            let vision = world.resource::<crate::vision::Vision>();
+            let tile = |q: Pos| [q[0].floor() as i32, q[2].floor() as i32];
+            let mut events: Vec<Event> = effects
+                .iter()
+                .filter_map(|e| match *e {
+                    FxEvent::Arrow { from, to } => (vision.sees(p, tile(pos(from))) || vision.sees(p, tile(pos(to)))).then(|| Event::Arrow { from: pos(from), to: pos(to) }),
+                    FxEvent::Poof { pos: at, .. } => vision.sees(p, tile(pos(at))).then(|| Event::Poof { at: pos(at) }),
+                })
+                .collect();
+            if self.known.len() <= p.index() {
+                self.known.resize(p.index() + 1, BTreeMap::new());
+            }
+            let known = &mut self.known[p.index()];
+            let (mut spawned, mut changed, mut gone, mut hidden) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            for (id, t) in &now {
+                match known.get(id) {
+                    None => spawned.push(t.clone()),
+                    Some(old) if old != t => {
+                        if let (Thing::Building(a), Thing::Building(b)) = (old, t) {
+                            if b.stage == Stage::Done && a.stage != Stage::Done {
+                                events.push(Event::Built { id: *id });
+                            }
+                            if b.stage == Stage::Ruin && a.stage != Stage::Ruin {
+                                events.push(Event::Destroyed { id: *id });
+                            }
+                        }
+                        changed.push(t.clone());
+                    }
+                    Some(_) => {}
+                }
+            }
+            for (id, old) in known.iter() {
+                if now.contains_key(id) {
+                    continue;
+                }
+                if all.contains_key(id) {
+                    hidden.push(*id);
+                } else {
+                    gone.push(*id);
+                    if matches!(old, Thing::Building(b) if b.stage != Stage::Ruin) {
+                        events.push(Event::Destroyed { id: *id });
+                    }
+                }
+            }
+            *known = now;
+            let sight_changes = sight.and_then(|s| s.get(p.index())).map_or_else(Vec::new, |c| c.iter().map(|&(at, st)| SightChange { at, sight: Sight::of(st) }).collect());
+
             let (pl, ord) = (player(world, p), orders(world, p));
-            let mut events = events.clone();
             let mut player_changed = None;
             let mut orders_changed = None;
             match self.players.get_mut(p.index()) {
@@ -622,7 +729,7 @@ impl Viewer {
                     (player_changed, orders_changed) = (Some(pl), Some(ord));
                 }
             }
-            out.push(State { tick, full: false, spawned: spawned.clone(), changed: changed.clone(), gone: gone.clone(), player: player_changed, orders: orders_changed, events });
+            out.push(State { tick, full: false, spawned, changed, gone, hidden, sight: None, sight_changes, player: player_changed, orders: orders_changed, events });
         }
         out
     }

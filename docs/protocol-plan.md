@@ -355,8 +355,16 @@ Each step is shippable on its own.
 6. **A 2D reference client (started in 4b).** A small canvas page that draws tiles by height and ground, and units
    as dots, and sends actions. It proves nothing depends on our renderer, and makes a good
    debugging view of the server.
-7. **Fog of war.** Sight radii, the per-player visibility grid, and per-player filtering of the
-   state stream (needs step 4's typed state).
+7. **Fog of war (done, for the feeds).** `vs_sim::vision`: each player's grid of unseen,
+   explored and visible tiles, from their (and their allies') units, buildings and keep, each
+   with a sight in the rules (defaults as §4), worked out every 10 ticks once anyone watches.
+   The state feed is filtered per player (`hidden` for things leaving sight, the player's
+   `sight` and `sight_changes`, events only where seen) and so are the tiles (`null` for unseen
+   tiles in the first map; changes only in sight, plus tiles coming into sight). A player whose
+   game is over sees everything. The 2D client draws the fog and keeps ghosts of buildings. As
+   built: the binary frames (our client) aren't filtered, so fog binds feed clients only until
+   step 8; actions naming unseen ids aren't refused yet (every action's ids are the player's
+   own things, which they always see); single player has no fog until step 8.
 8. **Single player through the same protocol.** The browser's simulation worker already plays
    "server" to the page. Make it speak the protocol too, so single player and multiplayer are one
    client path.

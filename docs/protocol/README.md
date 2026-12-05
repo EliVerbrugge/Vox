@@ -187,3 +187,20 @@ Rust, `../../clients/2d/layout.js` in JavaScript, checked against each other by 
   across rows glides; `fromPlane` undoes it, and `cellAt` finds the hexagon under a point.
 
 The 2D reference client switches between them (`?shape=hex`, or the picker by its tools).
+
+## Fog of war
+
+Each player sees what their units, buildings and keep see (and their allies'; a unit's or
+structure's sight is in the rules). The feeds tell them only that:
+
+- The first `Map` holds the tiles the player has seen; the rest are `null` in the palette.
+  `Tiles` come only for tiles in sight, and for every tile that has just come into sight (as it
+  is now). A tile out of sight stays, for the player, as it was when last seen.
+- The first `State` lists only what the player sees, with their whole view (`sight`: runs of
+  `[0 unseen | 1 explored | 2 visible, count]`); later ones carry `sight_changes`. A thing
+  leaving sight comes in `hidden` (keep a ghost of a building where it was last seen), one
+  that's gone in `gone`. Events come only where the player can see them.
+- A player whose game is over sees everything.
+
+(The binary frames our own client mirrors the simulation from aren't filtered, so fog of war
+binds clients of these feeds only, until ours moves onto them.)

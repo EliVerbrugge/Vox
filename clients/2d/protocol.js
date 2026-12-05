@@ -16,6 +16,7 @@ export class Game {
     this.orders = []; // the job panel
     this.tick = 0;
     this.changedTiles = []; // tiles changed since the last takeChangedTiles(), as [x, z]
+    this.sight = null; // fog of war: per tile 0 unseen, 1 explored, 2 visible (row by row)
   }
 
   // A `Map` message: every tile, in regions of palette indices and runs.
@@ -58,10 +59,49 @@ export class Game {
       this.things.set(record.id, { type, ...record });
     }
     for (const id of s.gone) this.things.delete(id);
+    // Out of sight: buildings stay as ghosts where they were last seen; the rest are forgotten.
+    for (const id of s.hidden ?? []) {
+      const t = this.things.get(id);
+      if (t?.type === "Building") t.ghost = true;
+      else this.things.delete(id);
+    }
+    if (s.sight) {
+      const m = s.sight;
+      this.sightMap = { origin: m.origin, width: m.width, depth: m.depth };
+      this.sight = new Uint8Array(m.width * m.depth);
+      let i = 0;
+      for (const [state, n] of m.runs) {
+        this.sight.fill(state, i, i + n);
+        i += n;
+      }
+      this.changedTiles.push("all");
+    }
+    for (const { at, sight } of s.sight_changes ?? []) {
+      const i = this.sightIndex(at[0], at[1]);
+      if (i >= 0) {
+        this.sight[i] = { Unseen: 0, Explored: 1, Visible: 2 }[sight];
+        this.changedTiles.push(at);
+      }
+    }
     if (s.player) this.player = s.player;
     if (s.orders) this.orders = s.orders;
     this.tick = Math.max(this.tick, s.tick);
     return s.events;
+  }
+
+  sightIndex(x, z) {
+    const m = this.sightMap;
+    if (!m || !this.sight) return -1;
+    const lx = x - m.origin[0], lz = z - m.origin[1];
+    return lx >= 0 && lz >= 0 && lx < m.width && lz < m.depth ? lz * m.width + lx : -1;
+  }
+
+  // What the player sees of tile [x, z]: 0 unseen, 1 explored, 2 visible (no fog known yet:
+  // visible if its tile is known).
+  seen(x, z) {
+    const i = this.sightIndex(x, z);
+    if (i >= 0) return this.sight[i];
+    return this.tile(x, z) ? 2 : 0;
   }
 
   index(x, z) {

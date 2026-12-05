@@ -430,7 +430,9 @@ async fn a_client_sees_the_world_as_tiles_and_its_digging_in_them() {
                 ServerMsg::Map(m) => {
                     for r in &m.regions {
                         for (i, t) in r.tiles().enumerate() {
-                            tiles.insert([r.at[0] + i as i32 % r.size[0] as i32, r.at[1] + i as i32 / r.size[0] as i32], t);
+                            if let Some(t) = t {
+                                tiles.insert([r.at[0] + i as i32 % r.size[0] as i32, r.at[1] + i as i32 / r.size[0] as i32], t);
+                            }
                         }
                     }
                     // The keep's east edge, then a 3×3 pit eight tiles past it.
@@ -460,7 +462,8 @@ async fn a_client_sees_the_world_as_tiles_and_its_digging_in_them() {
     .await
     .expect("the pit shows in the tiles");
     let map = map.unwrap();
-    assert_eq!(tiles.len(), (map.width * map.depth) as usize, "every tile came in the map");
+    // Fog of war: the map came with what the player has seen (round its keep), not all of it.
+    assert!(tiles.len() > 500 && tiles.len() < (map.width * map.depth) as usize / 2, "{} of {} tiles seen", tiles.len(), map.width * map.depth);
 }
 
 /// A client that knows nothing of the simulation's components: it watches the records, sees

@@ -147,13 +147,14 @@ pub struct Region {
     pub at: [i32; 2],
     /// Tiles east-west and north-south (`region` both ways, less at the map's edge).
     pub size: [u32; 2],
-    pub palette: Vec<Tile>,
+    /// The different tiles in it; `null` for tiles the player hasn't seen (fog of war).
+    pub palette: Vec<Option<Tile>>,
     pub runs: Vec<[u32; 2]>,
 }
 
 impl Region {
-    /// Its tiles, row by row (x first).
-    pub fn tiles(&self) -> impl Iterator<Item = Tile> + '_ {
+    /// Its tiles, row by row (x first); `None` where unseen.
+    pub fn tiles(&self) -> impl Iterator<Item = Option<Tile>> + '_ {
         self.runs.iter().flat_map(|&[i, n]| std::iter::repeat_n(self.palette[i as usize], n as usize))
     }
 }
@@ -375,19 +376,35 @@ fn refresh(world: &mut World) {
 /// [`take_changes`] may repeat tiles already in it (others may be watching too); tiles are
 /// absolute, so applying one again does no harm.
 pub fn map(world: &mut World) -> Map {
+    map_seen(world, None)
+}
+
+/// [`map`] as player `p` knows it: the tiles they've seen (explored or in sight; the rest
+/// unseen, `None`).
+pub fn map_for(world: &mut World, p: crate::players::PlayerId) -> Map {
+    crate::vision::ensure(world);
+    map_seen(world, Some(p))
+}
+
+fn map_seen(world: &mut World, seen_by: Option<crate::players::PlayerId>) -> Map {
     refresh(world);
     let tick = world.resource::<vs_core::Time>().tick;
     let tm = world.resource::<TileMap>();
+    let vision = world.resource::<crate::vision::Vision>();
     let g = tm.grid.as_ref().expect("refresh builds the map");
     let mut regions = Vec::new();
     for rz in (0..g.depth).step_by(REGION as usize) {
         for rx in (0..g.width).step_by(REGION as usize) {
             let (w, d) = (REGION.min(g.width - rx), REGION.min(g.depth - rz));
-            let mut palette: Vec<Tile> = Vec::new();
+            let mut palette: Vec<Option<Tile>> = Vec::new();
             let mut runs: Vec<[u32; 2]> = Vec::new();
             for z in rz..rz + d {
                 for x in rx..rx + w {
-                    let t = g.tiles[(z * g.width + x) as usize];
+                    let at = [g.origin.x + x, g.origin.y + z];
+                    let t = match seen_by {
+                        Some(p) if vision.state(p, at) == crate::vision::UNSEEN => None,
+                        _ => Some(g.tiles[(z * g.width + x) as usize]),
+                    };
                     let i = match palette.iter().position(|p| *p == t) {
                         Some(i) => i,
                         None => {
@@ -426,4 +443,23 @@ pub fn take_changes(world: &mut World) -> TileChanges {
 pub fn tile_at(world: &mut World, at: [i32; 2]) -> Option<Tile> {
     refresh(world);
     world.resource::<TileMap>().get(at)
+}
+
+/// Of the tiles that changed (`all`, from [`take_changes`]), what player `p` is told: those in
+/// their sight, and every tile that has just come into sight (`sight`, from `vision::refresh`),
+/// as it is now. (A tile out of sight keeps, for them, how it was when last seen.)
+pub fn changes_for(world: &mut World, all: &TileChanges, p: crate::players::PlayerId, sight: Option<&[crate::vision::Change]>) -> TileChanges {
+    let vision = world.resource::<crate::vision::Vision>();
+    let mut tiles: Vec<TileChange> = all.tiles.iter().filter(|c| vision.sees(p, c.at)).copied().collect();
+    let newly: Vec<[i32; 2]> = sight.map_or_else(Vec::new, |s| s.iter().filter(|(_, st)| *st == crate::vision::VISIBLE).map(|(at, _)| *at).collect());
+    let tm = world.resource::<TileMap>();
+    for at in newly {
+        if !tiles.iter().any(|c| c.at == at)
+            && let Some(tile) = tm.get(at)
+        {
+            tiles.push(TileChange { at, tile });
+        }
+    }
+    tiles.sort_by_key(|c| (c.at[0], c.at[1]));
+    TileChanges { tick: all.tick, tiles }
 }

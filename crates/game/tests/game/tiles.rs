@@ -36,6 +36,7 @@ fn tiles_stand_where_the_walking_graph_does_except_under_trees() {
     let (mut checked, mut differ) = (0, Vec::new());
     for r in &map.regions {
         for (i, t) in r.tiles().enumerate() {
+            let t = t.expect("the whole map, unfogged");
             let at = IVec2::new(r.at[0] + i as i32 % r.size[0] as i32, r.at[1] + i as i32 / r.size[0] as i32);
             if t.tree {
                 continue;
@@ -124,7 +125,7 @@ fn the_map_s_regions_hold_every_tile() {
     let r = &map.regions[map.regions.len() / 2 + map.width as usize / 64];
     for (i, t) in r.tiles().enumerate().step_by(37) {
         let at = [r.at[0] + i as i32 % r.size[0] as i32, r.at[1] + i as i32 / r.size[0] as i32];
-        assert_eq!(Some(t), vs_game::tiles::tile_at(&mut app.world, at), "{at:?}");
+        assert_eq!(t, vs_game::tiles::tile_at(&mut app.world, at), "{at:?}");
     }
     let json = serde_json::to_string(&map).unwrap();
     let palette: usize = map.regions.iter().map(|r| r.palette.len()).sum();

@@ -96,6 +96,7 @@ function handle(kind, body) {
       break;
     case "State": {
       const events = game.applyState(body);
+      repaintTiles();
       for (const ev of events) if (variant(ev) === "WaveStarted" && ev.WaveStarted.player === me) toast(`Wave ${ev.WaveStarted.wave} is coming`);
       for (const id of selected) if (!game.things.has(id)) selected.delete(id);
       if (!homed && game.player) home();
@@ -205,14 +206,26 @@ const CHUNK = 32, PX = 8, MAX_CHUNKS = 400, SHAPES_FROM = 4;
 const chunks = new Map(); // "cx,cz" -> { canvas, ox, oz, used }
 let frameNo = 0;
 
+// A tile's colour as the player sees it: black where unseen, dimmed where only explored
+// (as it was when last seen).
+function shade(x, z) {
+  const seen = game.seen(x, z), tile = game.tile(x, z);
+  if (!tile || seen === 0) return [12, 14, 18];
+  const c = tileColor(tile);
+  return seen === 1 ? c.map((v) => Math.round(v * 0.5)) : c;
+}
+
 function paintTerrain() {
   const m = game.map;
+  if (!m) return;
   terrain = new OffscreenCanvas(m.width, m.depth);
   const tctx = terrain.getContext("2d");
   const img = tctx.createImageData(m.width, m.depth);
-  for (let i = 0; i < game.tiles.length; i++) {
-    const [r, g, b] = tileColor(game.tiles[i]);
-    img.data.set([r, g, b, 255], i * 4);
+  for (let z = 0; z < m.depth; z++) {
+    for (let x = 0; x < m.width; x++) {
+      const [r, g, b] = shade(m.origin[0] + x, m.origin[1] + z);
+      img.data.set([r, g, b, 255], (z * m.width + x) * 4);
+    }
   }
   tctx.putImageData(img, 0, 0);
   chunks.clear();
@@ -221,11 +234,13 @@ function paintTerrain() {
 
 function repaintTiles() {
   if (!terrain) return;
+  const changed = game.takeChangedTiles();
+  if (changed.includes("all")) return paintTerrain();
   const tctx = terrain.getContext("2d");
   const px = tctx.createImageData(1, 1);
   const [ox, oz] = game.map.origin;
-  for (const [x, z] of game.takeChangedTiles()) {
-    const [r, g, b] = tileColor(game.tile(x, z));
+  for (const [x, z] of changed) {
+    const [r, g, b] = shade(x, z);
     px.data.set([r, g, b, 255]);
     tctx.putImageData(px, x - ox, z - oz);
     chunks.delete(`${Math.floor((x - ox) / CHUNK)},${Math.floor((z - oz) / CHUNK)}`);
@@ -258,7 +273,7 @@ function chunk(cx, cz) {
   g.strokeStyle = "rgba(0, 0, 0, 0.22)";
   for (let z = z0; z < z1; z++) {
     for (let x = x0; x < x1; x++) {
-      const [r, gr, b] = tileColor(game.tile(x, z));
+      const [r, gr, b] = shade(x, z);
       path(polygon(shape, [x, z]));
       g.fillStyle = `rgb(${r},${gr},${b})`;
       g.fill();
@@ -369,8 +384,9 @@ function draw() {
     const color = t.owner == null ? ENEMY : COLORS[t.owner % COLORS.length];
     if (t.type === "Building") {
       const stage = variant(t.stage);
-      ctx.setLineDash(stage === "Done" ? [] : [4, 3]);
-      drawArea(t.area, stage === "Ruin" ? "#555" : color, s >= 6 ? color : null, stage === "Done" ? 0.75 : 0.35);
+      ctx.setLineDash(stage === "Done" && !t.ghost ? [] : [4, 3]);
+      // (A ghost: where a building was last seen, out of sight now.)
+      drawArea(t.area, t.ghost ? "#777" : stage === "Ruin" ? "#555" : color, s >= 6 ? color : null, t.ghost ? 0.25 : stage === "Done" ? 0.75 : 0.35);
       ctx.setLineDash([]);
       if (s >= 8) label((t.structure ?? variant(t.kind)).replace(/_/g, " ") + (stage === "Building" ? ` ${t.stage.Building}%` : ""), ...areaTop(t.area));
     } else if (t.type === "Unit") {

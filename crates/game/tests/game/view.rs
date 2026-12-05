@@ -26,7 +26,8 @@ impl Client {
         for t in s.spawned.into_iter().chain(s.changed) {
             self.things.insert(t.id(), t);
         }
-        for id in s.gone {
+        // (Out of sight: a real client might keep a ghost; this one forgets it.)
+        for id in s.gone.into_iter().chain(s.hidden) {
             self.things.remove(&id);
         }
         if let Some(p) = s.player {
@@ -49,7 +50,8 @@ fn play(app: &mut App, viewer: &mut Viewer, client: &mut Client, secs: f32) {
         app.run_tick();
         app.run_tick();
         let fx = effects(app);
-        client.apply(viewer.update(&mut app.world, &fx).remove(0));
+        let sight = vs_game::vision::refresh(&mut app.world);
+        client.apply(viewer.update(&mut app.world, &fx, sight.as_deref()).remove(0));
     }
 }
 
@@ -114,6 +116,7 @@ fn a_quiet_turn_tells_nothing() {
     hold_off_waves(&mut app);
     run(&mut app, 2.0);
     let mut viewer = Viewer::new(&mut app.world);
-    let s = viewer.update(&mut app.world, &[]).remove(0);
+    let sight = vs_game::vision::refresh(&mut app.world);
+    let s = viewer.update(&mut app.world, &[], sight.as_deref()).remove(0);
     assert!(s.is_empty(), "{s:?}");
 }

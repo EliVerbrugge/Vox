@@ -1843,7 +1843,8 @@
                 "harvest": null,
                 "id": "lumber_camp",
                 "power": 0.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [],
@@ -1867,7 +1868,8 @@
                 "harvest": null,
                 "id": "mining_camp",
                 "power": 0.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [],
@@ -1887,7 +1889,8 @@
                 "harvest": 10,
                 "id": "farm",
                 "power": 0.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [],
@@ -1908,7 +1911,8 @@
                 "harvest": null,
                 "id": "windmill",
                 "power": 0.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [
@@ -1944,7 +1948,8 @@
                 "harvest": null,
                 "id": "bolt_turret",
                 "power": 0.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [
@@ -1987,7 +1992,8 @@
                 "harvest": null,
                 "id": "frost_turret",
                 "power": 2.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [
@@ -2038,7 +2044,8 @@
                 "harvest": null,
                 "id": "blast_turret",
                 "power": 3.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [
@@ -2078,7 +2085,8 @@
                 "harvest": null,
                 "id": "sniper_tower",
                 "power": 3.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [
@@ -2118,7 +2126,8 @@
                 "harvest": null,
                 "id": "naval_turret",
                 "power": 0.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [],
@@ -2135,7 +2144,8 @@
                 "harvest": null,
                 "id": "pallet",
                 "power": 0.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [],
@@ -2159,7 +2169,8 @@
                 "harvest": null,
                 "id": "cart_depot",
                 "power": 0.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [],
@@ -2183,7 +2194,8 @@
                 "harvest": null,
                 "id": "dock",
                 "power": 0.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [],
@@ -2207,7 +2219,8 @@
                 "harvest": null,
                 "id": "house",
                 "power": 0.0,
-                "room": 5
+                "room": 5,
+                "sight": null
               },
               {
                 "attacks": [],
@@ -2231,7 +2244,8 @@
                 "harvest": null,
                 "id": "trading_post",
                 "power": 0.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [],
@@ -2259,7 +2273,8 @@
                 "harvest": null,
                 "id": "workshop",
                 "power": 0.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [],
@@ -2280,7 +2295,8 @@
                 "harvest": null,
                 "id": "lamp",
                 "power": 0.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [],
@@ -2305,7 +2321,8 @@
                 "harvest": null,
                 "id": "blacksmith",
                 "power": 0.0,
-                "room": null
+                "room": null,
+                "sight": null
               },
               {
                 "attacks": [],
@@ -2337,7 +2354,8 @@
                 "harvest": null,
                 "id": "town_center",
                 "power": 0.0,
-                "room": 10
+                "room": 10,
+                "sight": null
               },
               {
                 "attacks": [],
@@ -2369,7 +2387,8 @@
                 "harvest": null,
                 "id": "fortress",
                 "power": 0.0,
-                "room": null
+                "room": null,
+                "sight": null
               }
             ],
             "units": [
@@ -2391,6 +2410,7 @@
                 "mobile": true,
                 "role": "Worker",
                 "side": "Player",
+                "sight": null,
                 "size": [
                   0.30000001192092896,
                   0.6000000238418579
@@ -2434,6 +2454,7 @@
                 "mobile": true,
                 "role": "Fighter",
                 "side": "Player",
+                "sight": null,
                 "size": [
                   0.3499999940395355,
                   0.800000011920929
@@ -2477,6 +2498,7 @@
                 "mobile": true,
                 "role": "Fighter",
                 "side": "Player",
+                "sight": null,
                 "size": [
                   0.3499999940395355,
                   0.800000011920929
@@ -2508,6 +2530,7 @@
                 "mobile": true,
                 "role": "Fighter",
                 "side": "Enemy",
+                "sight": null,
                 "size": [
                   0.3499999940395355,
                   0.800000011920929
@@ -2539,6 +2562,7 @@
                 "mobile": true,
                 "role": "Fighter",
                 "side": "Enemy",
+                "sight": null,
                 "size": [
                   0.3499999940395355,
                   0.800000011920929
@@ -2570,6 +2594,7 @@
                 "mobile": true,
                 "role": "Fighter",
                 "side": "Enemy",
+                "sight": null,
                 "size": [
                   0.44999998807907104,
                   1.5
@@ -4167,9 +4192,17 @@
           "minItems": 2
         },
         "palette": {
+          "description": "The different tiles in it; `null` for tiles the player hasn't seen (fog of war).",
           "type": "array",
           "items": {
-            "$ref": "#/$defs/Tile"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Tile"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "runs": {
@@ -4752,6 +4785,92 @@
         }
       ]
     },
+    "Sight": {
+      "description": "What a player sees of a tile (fog of war).",
+      "oneOf": [
+        {
+          "description": "Never seen.",
+          "type": "string",
+          "const": "Unseen"
+        },
+        {
+          "description": "Seen before: as it was then.",
+          "type": "string",
+          "const": "Explored"
+        },
+        {
+          "description": "In sight now.",
+          "type": "string",
+          "const": "Visible"
+        }
+      ]
+    },
+    "SightChange": {
+      "description": "A tile whose sight changed.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "sight": {
+          "$ref": "#/$defs/Sight"
+        }
+      },
+      "required": [
+        "at",
+        "sight"
+      ]
+    },
+    "SightMap": {
+      "description": "A player's whole view: runs of `[sight, count]` (0 unseen, 1 explored, 2 visible) over the\nmap's tiles row by row from its north-west corner (`origin`), `width` to a row.",
+      "type": "object",
+      "properties": {
+        "depth": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "origin": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "maxItems": 2,
+            "minItems": 2
+          }
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "origin",
+        "width",
+        "depth",
+        "runs"
+      ]
+    },
     "Stage": {
       "oneOf": [
         {
@@ -4852,6 +4971,16 @@
             "minimum": 0
           }
         },
+        "hidden": {
+          "description": "Things that went out of sight (by id): still there as far as anyone knows (keep a\nghost of a building where it was last seen). They come back as `spawned`.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
         "orders": {
           "description": "The job panel, when it changed.",
           "type": [
@@ -4872,6 +5001,26 @@
               "type": "null"
             }
           ]
+        },
+        "sight": {
+          "description": "The player's whole view of the map (`full` updates).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SightMap"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sight_changes": {
+          "description": "Tiles whose sight changed (other updates).",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SightChange"
+          }
         },
         "spawned": {
           "description": "New things.",
@@ -5001,6 +5150,15 @@
           "format": "uint32",
           "default": null,
           "minimum": 0
+        },
+        "sight": {
+          "description": "How far it sees, blocks, for its player's fog of war (`None`: its base's; a turret's\nrange, 6 for other buildings).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float",
+          "default": null
         }
       },
       "required": [
@@ -5324,6 +5482,15 @@
         },
         "side": {
           "$ref": "#/$defs/Side"
+        },
+        "sight": {
+          "description": "How far it sees, blocks, for its player's fog of war (`None`: 8 for workers, 10 for\nfighters hand to hand, their range for those that shoot, at least 12).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float",
+          "default": null
         },
         "size": {
           "description": "Body size, blocks: half its width and half its height.",

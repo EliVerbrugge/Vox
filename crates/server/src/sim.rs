@@ -37,8 +37,8 @@ pub enum SimOut {
     Joined { conn: crate::room::ConnId, save: String, full: Vec<u8> },
     /// The whole map as tiles, for a connection that started watching them.
     Map { conn: crate::room::ConnId, map: vs_sim::tiles::Map },
-    /// The tiles a turn changed, for everyone watching them.
-    Tiles(vs_sim::tiles::TileChanges),
+    /// The tiles a turn changed, as each player sees them (in player order).
+    Tiles(Vec<vs_sim::tiles::TileChanges>),
     /// The whole game as records, for a connection (playing as this player) that started
     /// watching them.
     FullState { conn: crate::room::ConnId, state: Box<vs_sim::view::State> },
@@ -53,7 +53,7 @@ enum SimIn {
     Turn(Vec<Order>),
     Join(crate::room::ConnId),
     Plan(u8, u32, vs_sim::actions::Action),
-    Map(crate::room::ConnId),
+    Map(crate::room::ConnId, u8),
     State(crate::room::ConnId, u8),
 }
 
@@ -182,8 +182,7 @@ impl SimHandle {
                         if let Some(states) = sim.state_changes() {
                             sink(&code, SimOut::State(states));
                         }
-                        let tiles = sim.tile_changes();
-                        if !tiles.tiles.is_empty() {
+                        if let Some(tiles) = sim.tile_changes() {
                             sink(&code, SimOut::Tiles(tiles));
                         }
                     }
@@ -191,9 +190,9 @@ impl SimHandle {
                         let plan = sim.plan(player, &action);
                         sink(&code, SimOut::Planned(player, seq, plan));
                     }
-                    SimIn::Map(conn) => {
+                    SimIn::Map(conn, player) => {
                         let t = std::time::Instant::now();
-                        let map = sim.map();
+                        let map = sim.map(player);
                         log::info!("match {code}: tile map for a watcher in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
                         sink(&code, SimOut::Map { conn, map });
                     }
@@ -224,9 +223,10 @@ impl SimHandle {
         let _ = self.tx.send(SimIn::Plan(player, seq, action));
     }
 
-    /// This connection starts watching the tiles: the whole map (answered with [`SimOut::Map`]).
-    pub fn map(&self, conn: crate::room::ConnId) {
-        let _ = self.tx.send(SimIn::Map(conn));
+    /// This connection (playing as `player`) starts watching the tiles: the map as they know
+    /// it (answered with [`SimOut::Map`]).
+    pub fn map(&self, conn: crate::room::ConnId, player: u8) {
+        let _ = self.tx.send(SimIn::Map(conn, player));
     }
 
     /// This connection (playing as `player`) starts watching the records: everything (answered
@@ -250,6 +250,10 @@ pub struct MatchSim {
     viewer: Option<vs_sim::view::Viewer>,
     /// The last turn's changes as records (one per player), not yet taken.
     states: Option<Vec<vs_sim::view::State>>,
+    /// Someone has watched the tiles (from then on each turn's changes are worked out).
+    tiles_watched: bool,
+    /// The last turn's tile changes, as each player sees them (not yet taken).
+    tiles: Option<Vec<vs_sim::tiles::TileChanges>>,
 }
 
 impl MatchSim {
@@ -257,7 +261,7 @@ impl MatchSim {
     pub fn new(config: &vs_sim::maps::GameConfig, turn_ticks: u32) -> Self {
         let mut app = vs_sim::build_app_with(config);
         let replicator = Replicator::new(&mut app.world);
-        Self { app, replicator, turn_ticks: turn_ticks.max(1), players: vs_sim::players::count_in(config), viewer: None, states: None }
+        Self { app, replicator, turn_ticks: turn_ticks.max(1), players: vs_sim::players::count_in(config), viewer: None, states: None, tiles_watched: false, tiles: None }
     }
 
     /// One turn: these orders (each for the player who sent it), then the turn's ticks. What
@@ -273,9 +277,18 @@ impl MatchSim {
     /// The turn's frame, and its changes as records if anyone watches them.
     fn capture(&mut self) -> Frame {
         let frame = self.replicator.capture(&mut self.app.world);
+        // Each player's sight, once anyone watches a feed (the same changes for both).
+        let sight = if self.viewer.is_some() || self.tiles_watched { vs_sim::vision::refresh(&mut self.app.world) } else { None };
         if let Some(v) = &mut self.viewer {
             let _scope = vs_core::profile::scope("state records");
-            self.states = Some(v.update(&mut self.app.world, &frame.effects));
+            self.states = Some(v.update(&mut self.app.world, &frame.effects, sight.as_deref()));
+        }
+        if self.tiles_watched {
+            let world = &mut self.app.world;
+            let all = vs_sim::tiles::take_changes(world);
+            let per: Vec<vs_sim::tiles::TileChanges> =
+                (0..self.players).map(|p| vs_sim::tiles::changes_for(world, &all, Player(p as u8), sight.as_ref().and_then(|s| s.get(p)).map(|v| v.as_slice()))).collect();
+            self.tiles = per.iter().any(|t| !t.tiles.is_empty()).then_some(per);
         }
         frame
     }
@@ -331,14 +344,17 @@ impl MatchSim {
         self.app.world.resource_mut::<CommandAnswers>().take().into_iter().map(|(p, a)| (p.0, a)).collect()
     }
 
-    /// The whole map as tiles (built the first time someone asks; kept up to date from then on).
-    pub fn map(&mut self) -> vs_sim::tiles::Map {
-        vs_sim::tiles::map(&mut self.app.world)
+    /// The map as tiles, as `player` knows it (fog of war; built the first time someone asks,
+    /// kept up to date from then on).
+    pub fn map(&mut self, player: u8) -> vs_sim::tiles::Map {
+        self.tiles_watched = true;
+        vs_sim::tiles::map_for(&mut self.app.world, Player(player.min(self.players.saturating_sub(1) as u8)))
     }
 
-    /// The tiles changed since the last call (none until someone has asked for the map).
-    pub fn tile_changes(&mut self) -> vs_sim::tiles::TileChanges {
-        vs_sim::tiles::take_changes(&mut self.app.world)
+    /// The last turn's tile changes, as each player sees them (`None`: nobody watches, or
+    /// nothing changed).
+    pub fn tile_changes(&mut self) -> Option<Vec<vs_sim::tiles::TileChanges>> {
+        self.tiles.take()
     }
 
     /// For someone joining now: a save of the game and a frame listing everything, then the
