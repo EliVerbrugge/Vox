@@ -10,6 +10,10 @@ a client only shows it. Clients can be written in any language: nothing here nee
   from it for your language (e.g. quicktype, json-schema-to-typescript, datamodel-code-generator).
 - Messages are JSON text. Enums are a string (`"Idle"`) or an object with one key
   (`{"Working": "Dig"}`); pairs and fixed-size tuples are arrays.
+- A client that says `"compress": true` in its hello gets the bigger messages (512 bytes of
+  JSON and up) compressed: a binary WebSocket frame holding the message's JSON as raw DEFLATE
+  (RFC 1951; in a browser, `new DecompressionStream("deflate-raw")`; anywhere zlib's inflate
+  without a header). The rest still come as text. Busy turns' records shrink about tenfold.
 - `../../clients/2d/` is a reference client in plain JavaScript: a page that draws the map and
   sends actions (served by the server at `/2d/`), and a headless bot (`bot.mjs`) the server's
   tests run. Start there.
@@ -17,7 +21,7 @@ a client only shows it. Clients can be written in any language: nothing here nee
 ## Connecting
 
 ```json
-{"Hello": {"protocol": 26}}
+{"Hello": {"protocol": 27}}
 ```
 
 `protocol` must be the server's (`vs_net_protocol::PROTOCOL`), or the server answers
@@ -145,14 +149,17 @@ something, what changed (`{"Unwatch": "State"}` stops them; after rejoining, ask
                                      "area": {"min": [9, -1], "max": [11, 1]}, "floor": 27,
                                      "stage": {"Building": 35}, "upgraded": false, "powered": null,
                                      "store": [], "demand": []}}],
+           "moved": [[51, [3.75, 27.0, -2.25]], [12, [40.1, 26.0, 7.5]]],
            "gone": [17],
+           "sight_changes": {"visible": [4, -9, 5, -9], "explored": [-12, 3]},
            "player": null, "orders": null,
            "events": [{"Built": {"id": 38}}, {"Arrow": {"from": [..], "to": [..]}}]}}
 ```
 
 - **Things** are `Unit`, `Building`, `Vehicle` (carts, boats, trade carts) and `Charge`, each with
-  an `id`. `spawned` are new, `changed` are sent whole, `gone` are ids to forget. A `full`
-  update lists every thing: forget any it doesn't list.
+  an `id`. `spawned` are new, `changed` are sent whole, `gone` are ids to forget. A unit
+  whose only change is where it is comes in `moved` instead, as `[id, [x, y, z]]` (most
+  changes are units walking). A `full` update lists every thing: forget any it doesn't list.
 - A unit's `kind` is its kind's id in the match's rules ("worker", "soldier", "archer", "enemy",
   "enemy_archer", "brute", or a kind of the rules' own; the rules come in `Start`'s config).
   Train one with `{"Train": {"unit": "spearman", "at": null}}`.
@@ -224,7 +231,8 @@ structure's sight is in the rules). The feeds tell them only that:
   the map comes into sight at once (a player whose game is over sees everything), a whole
   `Map` comes instead of the `Tiles`: apply it as the first one.
 - The first `State` lists only what the player sees, with their whole view (`sight`: runs of
-  `[0 unseen | 1 explored | 2 visible, count]`); later ones carry `sight_changes`. A thing
+  `[0 unseen | 1 explored | 2 visible, count]`); later ones carry `sight_changes`: the tiles
+  that are now `visible`, `explored` or `unseen`, each list `[x, z, x, z, …]`. A thing
   leaving sight comes in `hidden` (keep a ghost of a building where it was last seen), one
   that's gone in `gone`. Events come only where the player can see them. A later `State`
   can carry `sight` too, instead of a very long `sight_changes` (the whole map coming into

@@ -71,7 +71,7 @@ fn the_state_feed_tells_only_what_is_in_sight() {
     let mut app = rivals();
     let keep = p0::<vs_game::keep::Keep>(&app.world).base;
     let (e, id) = rival_worker(&mut app);
-    let listed = |s: &vs_game::view::State| s.spawned.iter().chain(&s.changed).any(|t| matches!(t, Thing::Unit(u) if u.id == id.0));
+    let listed = |s: &vs_game::view::State| s.spawned.iter().chain(&s.changed).any(|t| matches!(t, Thing::Unit(u) if u.id == id.0)) || s.moved.iter().any(|m| m.0 == id.0);
     let full = vs_game::view::full(&mut app.world, PlayerId(0));
     assert!(!listed(&full), "a rival's worker across the map isn't sent");
     assert!(full.sight.as_ref().is_some_and(|s| !s.runs.is_empty()), "the player's view comes with it");

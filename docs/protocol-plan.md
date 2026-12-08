@@ -436,6 +436,18 @@ Each step is shippable on its own.
      Single player still hands the page a snapshot of the whole world at the start
      (`WorldSnapshot`, worker to page, not the protocol), and the worker meshes the game's
      own world, so fog doesn't hide blocks there.
+   - **8f. Smaller feeds (done).** Measured on the horde (`cargo bot horde --profile`, which
+     now breaks the records down by field): units sent whole every turn they moved were 77% of
+     the bytes, sight changes 19.5%. Protocol 27:
+     - `State.moved`: a unit that only moved goes as `[id, [x, y, z]]` (about 27 bytes, not
+       160). 94% of unit changes were that.
+     - `sight_changes` is three lists of `[x, z, …]` (`visible`, `explored`, `unseen`): about
+       a quarter of the size.
+     - `"compress": true` in the hello: messages of 512 bytes and up come as binary frames of
+       raw-DEFLATE JSON (level 6: 10× on busy records, 0.8 ms per 100 KB); our 3D client and
+       the bot ask, the 2D client doesn't.
+     Records over the horde's 248 s, every player's: 658 MB → 166 MB of JSON; the biggest
+     player's mean a turn 26.5 KB → 6.8 KB.
 
 9. **The lattice and its shapes (done).** `vs_core::lattice` is the one definition of the map's
    cells and neighbours (`Lattice::SQUARE8`, which navigation takes its steps from, in the same

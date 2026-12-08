@@ -1576,12 +1576,16 @@
       "description": "How a client moves through the server: it connects and says [`ClientMsg::Hello`], browses\nlobbies, creates or joins one, and the lobby's host starts the match. From then on the\nlobby is a match: the server sends the feeds the client watches and the client sends its player's commands.",
       "oneOf": [
         {
-          "description": "First message after connecting. `protocol` must be the server's [`PROTOCOL`].\n`version`: the game's build, for a client that builds the world from the match's config\nitself (ours) and watches [`Feed::Blocks`]: it must then be the server's [`version`].\nOther clients leave it out.",
+          "description": "First message after connecting. `protocol` must be the server's [`PROTOCOL`].\n`version`: the game's build, for a client that builds the world from the match's config\nitself (ours) and watches [`Feed::Blocks`]: it must then be the server's [`version`].\nOther clients leave it out. `compress`: send the bigger messages compressed (see\n[`deflate`]): binary WebSocket frames of the message's JSON, raw DEFLATE (RFC 1951, what\nbrowsers' `DecompressionStream(\"deflate-raw\")` reads). Small ones still come as text.",
           "type": "object",
           "properties": {
             "Hello": {
               "type": "object",
               "properties": {
+                "compress": {
+                  "type": "boolean",
+                  "default": false
+                },
                 "protocol": {
                   "type": "integer",
                   "format": "uint32",
@@ -3918,6 +3922,28 @@
         }
       ]
     },
+    "Moved": {
+      "description": "A unit that only moved: its id and where it is now (`[id, [x, y, z]]`).",
+      "type": "array",
+      "maxItems": 2,
+      "minItems": 2,
+      "prefixItems": [
+        {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        }
+      ]
+    },
     "NeutralRules": {
       "description": "Units of the neutral side, out in the wilds: they fight every player (not the waves).",
       "type": "object",
@@ -5281,47 +5307,35 @@
         }
       ]
     },
-    "Sight": {
-      "description": "What a player sees of a tile (fog of war).",
-      "oneOf": [
-        {
-          "description": "Never seen.",
-          "type": "string",
-          "const": "Unseen"
-        },
-        {
-          "description": "Seen before: as it was then.",
-          "type": "string",
-          "const": "Explored"
-        },
-        {
-          "description": "In sight now.",
-          "type": "string",
-          "const": "Visible"
-        }
-      ]
-    },
-    "SightChange": {
-      "description": "A tile whose sight changed.",
+    "SightChanges": {
+      "description": "Tiles whose sight changed, by what they are now: each list is the tiles' `x, z` one after\nanother (`[x, z, x, z, …]`), in z, then x order.",
       "type": "object",
       "properties": {
-        "at": {
+        "explored": {
           "type": "array",
+          "default": [],
           "items": {
             "type": "integer",
             "format": "int32"
-          },
-          "maxItems": 2,
-          "minItems": 2
+          }
         },
-        "sight": {
-          "$ref": "#/$defs/Sight"
+        "unseen": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "visible": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          }
         }
-      },
-      "required": [
-        "at",
-        "sight"
-      ]
+      }
     },
     "SightMap": {
       "description": "A player's whole view: runs of `[sight, count]` (0 unseen, 1 explored, 2 visible) over the\nmap's tiles row by row from its north-west corner (`origin`), `width` to a row.",
@@ -5469,7 +5483,7 @@
       "type": "object",
       "properties": {
         "changed": {
-          "description": "Things that changed, each in full.",
+          "description": "Things that changed, each in full (units that only moved come in `moved` instead).",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Thing"
@@ -5519,6 +5533,14 @@
             "type": "integer",
             "format": "uint32",
             "minimum": 0
+          }
+        },
+        "moved": {
+          "description": "Units that only moved since last told: `[id, pos]`.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Moved"
           }
         },
         "orders": {
@@ -5578,10 +5600,11 @@
         },
         "sight_changes": {
           "description": "Tiles whose sight changed (other updates).",
-          "type": "array",
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/SightChange"
+          "$ref": "#/$defs/SightChanges",
+          "default": {
+            "explored": [],
+            "unseen": [],
+            "visible": []
           }
         },
         "spawned": {

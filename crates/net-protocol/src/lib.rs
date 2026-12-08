@@ -34,7 +34,7 @@ use vs_sim::commands::Answer;
 use vs_sim::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 26;
+pub const PROTOCOL: u32 = 27;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -66,11 +66,15 @@ pub enum ClientMsg {
     /// First message after connecting. `protocol` must be the server's [`PROTOCOL`].
     /// `version`: the game's build, for a client that builds the world from the match's config
     /// itself (ours) and watches [`Feed::Blocks`]: it must then be the server's [`version`].
-    /// Other clients leave it out.
+    /// Other clients leave it out. `compress`: send the bigger messages compressed (see
+    /// [`deflate`]): binary WebSocket frames of the message's JSON, raw DEFLATE (RFC 1951, what
+    /// browsers' `DecompressionStream("deflate-raw")` reads). Small ones still come as text.
     Hello {
         protocol: u32,
         #[serde(default)]
         version: String,
+        #[serde(default)]
+        compress: bool,
     },
     /// Ask for the open public lobbies (answered with [`ServerMsg::Lobbies`]).
     ListLobbies,
@@ -319,6 +323,28 @@ pub fn encode<T: Serialize>(msg: &T) -> String {
 pub fn decode<T: for<'de> Deserialize<'de>>(text: &str) -> Result<T, String> {
     serde_json::from_str(text).map_err(|e| format!("bad message: {e}"))
 }
+
+/// Messages to a client that asked for compression ([`ClientMsg::Hello`]'s `compress`) are
+/// sent compressed from this size of JSON (bytes) up; smaller ones gain little.
+pub const COMPRESS_FROM: usize = 512;
+/// How hard [`deflate`] works (miniz levels 0 to 10). Measured on busy turns' records: 6
+/// makes them 10× smaller at 0.8 ms per 100 KB of JSON; 2 only 8.7× (0.3 ms), 9 no smaller
+/// than 6 (1.4 ms).
+const DEFLATE_LEVEL: u8 = 6;
+
+/// A message's JSON, compressed as a client that asked for it gets it: raw DEFLATE.
+pub fn deflate(json: &str) -> Vec<u8> {
+    miniz_oxide::deflate::compress_to_vec(json.as_bytes(), DEFLATE_LEVEL)
+}
+
+/// A compressed message's JSON (see [`deflate`]).
+pub fn inflate(bytes: &[u8]) -> Result<String, String> {
+    let raw = miniz_oxide::inflate::decompress_to_vec_with_limit(bytes, MAX_INFLATED).map_err(|e| format!("bad compressed message: {e:?}"))?;
+    String::from_utf8(raw).map_err(|e| format!("bad compressed message: {e}"))
+}
+
+/// The most a compressed message may hold (bytes of JSON).
+const MAX_INFLATED: usize = 256 << 20;
 
 /// The game version clients must match (save-format semver; see `vs_sim::save`).
 pub fn version() -> String {

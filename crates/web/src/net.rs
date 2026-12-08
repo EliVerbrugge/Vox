@@ -227,14 +227,21 @@ fn open_socket(
     rejoin: &Rc<RefCell<Option<(String, String)>>>,
 ) -> Result<WebSocket, String> {
     let ws = WebSocket::new(url).map_err(|e| format!("can't open {url}: {e:?}"))?;
+    ws.set_binary_type(web_sys::BinaryType::Arraybuffer);
     {
         let inbox = inbox.clone();
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
-            if let Some(text) = e.data().as_string() {
-                match decode::<ServerMsg>(&text) {
-                    Ok(m) => inbox.borrow_mut().push_back(m),
-                    Err(err) => log::warn!("{err}"),
-                }
+            // (Bigger messages come compressed: we ask for that in the hello.)
+            let text = match e.data().as_string() {
+                Some(text) => Ok(text),
+                None => match e.data().dyn_into::<js_sys::ArrayBuffer>() {
+                    Ok(buf) => vs_net_protocol::inflate(&js_sys::Uint8Array::new(&buf).to_vec()),
+                    Err(_) => return,
+                },
+            };
+            match text.and_then(|t| decode::<ServerMsg>(&t)) {
+                Ok(m) => inbox.borrow_mut().push_back(m),
+                Err(err) => log::warn!("{err}"),
             }
         });
         ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
@@ -246,7 +253,7 @@ fn open_socket(
         let ws2 = ws.clone();
         let on_open = Closure::<dyn FnMut()>::new(move || {
             open.set(true);
-            let _ = ws2.send_with_str(&encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version() }));
+            let _ = ws2.send_with_str(&encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version(), compress: true }));
             if let Some((code, token)) = rejoin.borrow().clone() {
                 let _ = ws2.send_with_str(&encode(&ClientMsg::Rejoin { code, token }));
             }

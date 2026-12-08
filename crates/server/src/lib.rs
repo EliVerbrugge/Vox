@@ -151,7 +151,7 @@ fn send(clients: &Clients, out: Vec<Out>) {
 /// need to speak the protocol.
 fn check_hello(hello: &ClientMsg) -> Result<bool, String> {
     match hello {
-        ClientMsg::Hello { protocol, version } => {
+        ClientMsg::Hello { protocol, version, .. } => {
             if *protocol != PROTOCOL {
                 return Err(format!("protocol {protocol}, server speaks {PROTOCOL}"));
             }
@@ -235,6 +235,7 @@ async fn connection(socket: WebSocket, events: mpsc::UnboundedSender<Event>, sil
         _ => return,
     };
     let Ok(hello) = hello else { return };
+    let compress = matches!(hello, ClientMsg::Hello { compress: true, .. });
     let build = match check_hello(&hello) {
         Ok(build) => build,
         Err(why) => {
@@ -266,7 +267,12 @@ async fn connection(socket: WebSocket, events: mpsc::UnboundedSender<Event>, sil
                 wire = out_rx.recv() => {
                     let Some(wire) = wire else { break };
                     let Wire::Text(text) = wire;
-                    let msg = Message::Text(text.into());
+                    // (Compressed here, on the connection's own task, not the hub's.)
+                    let msg = if compress && text.len() >= vs_net_protocol::COMPRESS_FROM {
+                        Message::Binary(vs_net_protocol::deflate(&text).into())
+                    } else {
+                        Message::Text(text.into())
+                    };
                     if sink.send(msg).await.is_err() {
                         break;
                     }

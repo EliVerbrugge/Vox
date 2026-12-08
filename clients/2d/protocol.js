@@ -4,7 +4,7 @@
 // (client.js) and the headless bot (bot.mjs); runs in browsers and in Node.
 
 // Must match the server's (vs_net_protocol::PROTOCOL; a test checks).
-export const PROTOCOL = 26;
+export const PROTOCOL = 27;
 
 // The game as the client knows it: the map's tiles, the things on it, the player's own state.
 export class Game {
@@ -58,6 +58,11 @@ export class Game {
       const [type, record] = Object.entries(t)[0];
       this.things.set(record.id, { type, ...record });
     }
+    // Units that only moved: [id, [x, y, z]].
+    for (const [id, pos] of s.moved ?? []) {
+      const t = this.things.get(id);
+      if (t) t.pos = pos;
+    }
     for (const id of s.gone) this.things.delete(id);
     // Out of sight: buildings stay as ghosts where they were last seen; the rest are forgotten.
     for (const id of s.hidden ?? []) {
@@ -76,11 +81,16 @@ export class Game {
       }
       this.changedTiles.push("all");
     }
-    for (const { at, sight } of s.sight_changes ?? []) {
-      const i = this.sightIndex(at[0], at[1]);
-      if (i >= 0) {
-        this.sight[i] = { Unseen: 0, Explored: 1, Visible: 2 }[sight];
-        this.changedTiles.push(at);
+    // Tiles whose sight changed, by what they are now: [x, z, x, z, …].
+    const changes = s.sight_changes ?? {};
+    for (const [list, state] of [[changes.unseen, 0], [changes.explored, 1], [changes.visible, 2]]) {
+      for (let k = 0; k + 1 < (list?.length ?? 0); k += 2) {
+        const at = [list[k], list[k + 1]];
+        const i = this.sightIndex(at[0], at[1]);
+        if (i >= 0) {
+          this.sight[i] = state;
+          this.changedTiles.push(at);
+        }
       }
     }
     if (s.player) this.player = s.player;

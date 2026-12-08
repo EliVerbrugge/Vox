@@ -903,7 +903,7 @@ mod tests {
         let mut room = room(2, MatchMode::Coop { waves: 5 });
         room.join(2, "Bea").unwrap();
         room.start(1, &mut tokens()).unwrap();
-        let state = |tick: u64| State { tick, full: false, spawned: Vec::new(), changed: Vec::new(), gone: vec![tick as u32], hidden: Vec::new(), sight: None, sight_changes: Vec::new(), player: None, orders: None, events: Vec::new(), players: None, jobs: Vec::new(), jobs_done: Vec::new(), shots: None };
+        let state = |tick: u64| State { tick, full: false, spawned: Vec::new(), changed: Vec::new(), moved: Vec::new(), gone: vec![tick as u32], hidden: Vec::new(), sight: None, sight_changes: Default::default(), player: None, orders: None, events: Vec::new(), players: None, jobs: Vec::new(), jobs_done: Vec::new(), shots: None };
         assert!(room.sim_out(crate::sim::SimOut::State(vec![state(1), state(2)])).is_empty(), "nobody is watching");
         room.message(1, ClientMsg::Watch(Feed::State));
         room.message(2, ClientMsg::Watch(Feed::State));

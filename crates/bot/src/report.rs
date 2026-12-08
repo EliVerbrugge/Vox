@@ -130,6 +130,13 @@ pub struct Costs {
     pub blocks_kb: Stat,
     /// The biggest player's records a turn, JSON, KB.
     pub records_kb: Stat,
+    /// The server runner: the records and blocks as they came over the wire (compressed), KB.
+    pub records_wire_kb: Stat,
+    pub blocks_wire_kb: Stat,
+    /// What the records are made of, every player's together: (part, KB, times), biggest
+    /// first. Parts are the update's fields (`changed`, …), a list's things by kind
+    /// (`changed.Unit`) and their fields (`changed.Unit.pos`, the bytes of `"pos":[…]`).
+    pub records_parts: Vec<(String, f64, u64)>,
     /// Where the ticks' time goes: (scope, share of the run's wall time %, total ms, times, worst ms).
     pub systems: Vec<(String, f64, f64, u32, f64)>,
     /// The server runner's clients: ticks behind the server's clock, round trips, between
@@ -186,9 +193,18 @@ impl fmt::Display for Report {
             writeln!(f, "{}", c.rtt_ms.line("round trip (the server's measure)", "ms"))?;
             writeln!(f, "{}", c.gap_ms.line("between records updates", "ms"))?;
             writeln!(f, "{}", c.records_kb.line("records update, JSON", "KB"))?;
+            writeln!(f, "{}", c.records_wire_kb.line("records update, as sent (compressed)", "KB"))?;
             if c.apply_ms.n > 0 {
                 writeln!(f, "{}", c.blocks_kb.line("blocks update, JSON", "KB"))?;
+                writeln!(f, "{}", c.blocks_wire_kb.line("blocks update, as sent (compressed)", "KB"))?;
                 writeln!(f, "{}", c.apply_ms.line("mirror: apply blocks", "ms"))?;
+            }
+        }
+        if !c.records_parts.is_empty() {
+            let all: f64 = c.records_parts.iter().filter(|(k, ..)| !k.contains('.')).map(|(_, kb, _)| kb).sum();
+            writeln!(f, "\nwhat the records are made of (every player's, {:.0} KB in all):", all)?;
+            for (k, kb, n) in c.records_parts.iter().filter(|(_, kb, _)| *kb >= all * 0.002) {
+                writeln!(f, "  {k:<34} {:>5.1}%  {kb:>9.0} KB  {n:>8} times", kb / all * 100.0)?;
             }
         }
         if !c.systems.is_empty() {
@@ -231,4 +247,40 @@ impl fmt::Display for Report {
             Ok(())
         }
     }
+}
+
+/// Add what a `State` message's JSON is made of to `parts` (see `Costs::records_parts`).
+pub fn count_parts(json: &str, parts: &mut std::collections::BTreeMap<String, (f64, u64)>) {
+    let Ok(serde_json::Value::Object(msg)) = serde_json::from_str::<serde_json::Value>(json) else { return };
+    let Some(serde_json::Value::Object(state)) = msg.get("State") else { return };
+    let mut add = |k: String, bytes: usize| {
+        let e = parts.entry(k).or_default();
+        e.0 += bytes as f64 / 1024.0;
+        e.1 += 1;
+    };
+    let size = |v: &serde_json::Value| serde_json::to_string(v).map_or(0, |s| s.len());
+    for (field, v) in state {
+        // (`"field":` and a comma, as in the message.)
+        add(field.clone(), size(v) + field.len() + 4);
+        let serde_json::Value::Array(list) = v else { continue };
+        for item in list {
+            let serde_json::Value::Object(o) = item else { continue };
+            // A thing: `{"Unit": {…}}`.
+            for (kind, inner) in o {
+                add(format!("{field}.{kind}"), size(inner) + kind.len() + 5);
+                if let serde_json::Value::Object(fields) = inner {
+                    for (name, x) in fields {
+                        add(format!("{field}.{kind}.{name}"), size(x) + name.len() + 4);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `parts` biggest first.
+pub fn sorted_parts(parts: std::collections::BTreeMap<String, (f64, u64)>) -> Vec<(String, f64, u64)> {
+    let mut v: Vec<_> = parts.into_iter().map(|(k, (kb, n))| (k, kb, n)).collect();
+    v.sort_by(|a, b| b.1.total_cmp(&a.1));
+    v
 }

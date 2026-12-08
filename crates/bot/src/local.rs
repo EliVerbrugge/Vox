@@ -38,6 +38,7 @@ pub fn run(s: &Scenario, o: &Options) -> Result<Report, String> {
     let (mut turn_ms, mut tick_ms, mut blocks_kb, mut records_kb) = <(Samples, Samples, Samples, Samples)>::default();
     let mut systems: BTreeMap<&'static str, (f64, f64, u32)> = BTreeMap::new();
     let mut census = Vec::new();
+    let mut parts: BTreeMap<String, (f64, u64)> = BTreeMap::new();
     let quarter = (until / 4).max(1);
     let _ = vs_core::profile::take();
     loop {
@@ -48,7 +49,11 @@ pub fn run(s: &Scenario, o: &Options) -> Result<Report, String> {
             for msg in m.poll_as(p) {
                 if o.profile {
                     match &msg {
-                        ServerMsg::State(_) => biggest_records = biggest_records.max(vs_net_protocol::encode(&msg).len()),
+                        ServerMsg::State(_) => {
+                            let json = vs_net_protocol::encode(&msg);
+                            biggest_records = biggest_records.max(json.len());
+                            crate::report::count_parts(&json, &mut parts);
+                        }
                         ServerMsg::Blocks(_) => biggest_blocks = biggest_blocks.max(vs_net_protocol::encode(&msg).len()),
                         _ => {}
                     }
@@ -100,6 +105,7 @@ pub fn run(s: &Scenario, o: &Options) -> Result<Report, String> {
         tick_ms: tick_ms.stat(),
         blocks_kb: blocks_kb.stat(),
         records_kb: records_kb.stat(),
+        records_parts: crate::report::sorted_parts(parts),
         systems: if o.profile { rows } else { Vec::new() },
         ..Default::default()
     };

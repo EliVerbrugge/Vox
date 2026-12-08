@@ -525,8 +525,11 @@ pub struct State {
     pub full: bool,
     /// New things.
     pub spawned: Vec<Thing>,
-    /// Things that changed, each in full.
+    /// Things that changed, each in full (units that only moved come in `moved` instead).
     pub changed: Vec<Thing>,
+    /// Units that only moved since last told: `[id, pos]`.
+    #[serde(default)]
+    pub moved: Vec<Moved>,
     /// Things that are gone (by id).
     pub gone: Vec<u32>,
     /// Things that went out of sight (by id): still there as far as anyone knows (keep a
@@ -538,7 +541,7 @@ pub struct State {
     pub sight: Option<SightMap>,
     /// Tiles whose sight changed (other updates).
     #[serde(default)]
-    pub sight_changes: Vec<SightChange>,
+    pub sight_changes: SightChanges,
     /// The player's own state, when it changed.
     pub player: Option<Player>,
     /// The job panel, when it changed.
@@ -562,6 +565,7 @@ impl State {
     pub fn is_empty(&self) -> bool {
         self.spawned.is_empty()
             && self.changed.is_empty()
+            && self.moved.is_empty()
             && self.gone.is_empty()
             && self.hidden.is_empty()
             && self.sight.is_none()
@@ -641,12 +645,58 @@ fn rgba(c: [f32; 4]) -> [u8; 4] {
     c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
-/// A tile whose sight changed.
+/// A unit that only moved: its id and where it is now (`[id, [x, y, z]]`).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct SightChange {
-    pub at: [i32; 2],
-    pub sight: Sight,
+pub struct Moved(pub u32, pub Pos);
+
+/// Tiles whose sight changed, by what they are now: each list is the tiles' `x, z` one after
+/// another (`[x, z, x, z, …]`), in z, then x order.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SightChanges {
+    #[serde(default)]
+    pub visible: Vec<i32>,
+    #[serde(default)]
+    pub explored: Vec<i32>,
+    #[serde(default)]
+    pub unseen: Vec<i32>,
+}
+
+impl SightChanges {
+    fn of(changes: &[crate::vision::Change]) -> Self {
+        let mut s = Self::default();
+        for &(at, st) in changes {
+            let list = match Sight::of(st) {
+                Sight::Visible => &mut s.visible,
+                Sight::Explored => &mut s.explored,
+                Sight::Unseen => &mut s.unseen,
+            };
+            list.extend(at);
+        }
+        s
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.visible.is_empty() && self.explored.is_empty() && self.unseen.is_empty()
+    }
+
+    /// Every tile listed, with what it is now.
+    pub fn iter(&self) -> impl Iterator<Item = ([i32; 2], Sight)> + '_ {
+        fn tiles(v: &[i32], s: Sight) -> impl Iterator<Item = ([i32; 2], Sight)> + '_ {
+            v.as_chunks::<2>().0.iter().map(move |&c| (c, s))
+        }
+        tiles(&self.visible, Sight::Visible).chain(tiles(&self.explored, Sight::Explored)).chain(tiles(&self.unseen, Sight::Unseen))
+    }
+}
+
+impl Thing {
+    /// Move it to `pos` (a unit: see [`State::moved`]; other things don't move this way).
+    pub fn move_to(&mut self, pos: Pos) {
+        if let Thing::Unit(u) = self {
+            u.pos = pos;
+        }
+    }
 }
 
 fn round(v: f32, steps: f32) -> f32 {
@@ -1068,10 +1118,11 @@ pub fn full(world: &mut World, p: PlayerId) -> State {
         full: true,
         spawned: seen_by(world, p, &all).into_values().collect(),
         changed: Vec::new(),
+        moved: Vec::new(),
         gone: Vec::new(),
         hidden: Vec::new(),
         sight: Some(sight),
-        sight_changes: Vec::new(),
+        sight_changes: SightChanges::default(),
         player: Some(player(world, p)),
         orders: Some(orders(world, p)),
         events: Vec::new(),
@@ -1136,7 +1187,7 @@ impl Viewer {
                 self.known.resize(p.index() + 1, BTreeMap::new());
             }
             let known = &mut self.known[p.index()];
-            let (mut spawned, mut changed, mut gone, mut hidden) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let (mut spawned, mut changed, mut moved, mut gone, mut hidden) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
             for (id, t) in &now {
                 match known.get(id) {
                     None => spawned.push(t.clone()),
@@ -1149,7 +1200,11 @@ impl Viewer {
                                 events.push(Event::Destroyed { id: *id });
                             }
                         }
-                        changed.push(t.clone());
+                        // (Most changes are units walking: those go as just where they are.)
+                        match (old, t) {
+                            (Thing::Unit(a), Thing::Unit(b)) if Unit { pos: a.pos, ..b.clone() } == *a => moved.push(Moved(*id, b.pos)),
+                            _ => changed.push(t.clone()),
+                        }
                     }
                     Some(_) => {}
                 }
@@ -1172,7 +1227,7 @@ impl Viewer {
             // go as the whole sight: runs are far smaller.)
             let mine = sight.and_then(|s| s.get(p.index()));
             let whole = mine.is_some_and(|c| c.len() > SIGHT_CHANGES_MAX).then(|| sight_map(world, p));
-            let sight_changes = if whole.is_some() { Vec::new() } else { mine.map_or_else(Vec::new, |c| c.iter().map(|&(at, st)| SightChange { at, sight: Sight::of(st) }).collect()) };
+            let sight_changes = if whole.is_some() { SightChanges::default() } else { mine.map_or_else(SightChanges::default, |c| SightChanges::of(c)) };
 
             let (pl, ord) = (player(world, p), orders(world, p));
             let mut player_changed = None;
@@ -1221,6 +1276,7 @@ impl Viewer {
                 full: false,
                 spawned,
                 changed,
+                moved,
                 gone,
                 hidden,
                 sight: whole,

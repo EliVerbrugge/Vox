@@ -33,9 +33,12 @@ struct Measured {
     /// Between the records' updates, ms.
     gap_ms: Samples,
     records_kb: Samples,
+    /// The records as they came (compressed).
+    records_wire_kb: Samples,
     /// The mirror (`mirror`): applying blocks, and their size (JSON).
     apply_ms: Samples,
     blocks_kb: Samples,
+    blocks_wire_kb: Samples,
     notices: Vec<String>,
 }
 
@@ -92,6 +95,8 @@ async fn play(s: &Scenario, o: &Options, url: Option<&str>) -> Result<Report, St
         all.rtt_ms.extend(m.rtt_ms.0);
         all.gap_ms.extend(m.gap_ms.0);
         all.records_kb.extend(m.records_kb.0);
+        all.records_wire_kb.extend(m.records_wire_kb.0);
+        all.blocks_wire_kb.extend(m.blocks_wire_kb.0);
         all.apply_ms.extend(m.apply_ms.0);
         all.blocks_kb.extend(m.blocks_kb.0);
         notes.extend(m.notices.into_iter().map(|n| format!("player {}: {n}", p.view.me)));
@@ -100,6 +105,8 @@ async fn play(s: &Scenario, o: &Options, url: Option<&str>) -> Result<Report, St
         turn_clock_ms: o.turn_ms.unwrap_or(vs_net_protocol::TURN_MS),
         records_kb: all.records_kb.stat(),
         blocks_kb: all.blocks_kb.stat(),
+        records_wire_kb: all.records_wire_kb.stat(),
+        blocks_wire_kb: all.blocks_wire_kb.stat(),
         behind_ticks: all.behind.stat(),
         rtt_ms: all.rtt_ms.stat(),
         gap_ms: all.gap_ms.stat(),
@@ -124,7 +131,7 @@ async fn say(ws: &mut Socket, msg: &ClientMsg) -> Result<(), String> {
 async fn client(i: u8, players: u8, s: &Scenario, o: &Options, url: &str, until: u64, code_tx: watch::Sender<Option<String>>, mut code_rx: watch::Receiver<Option<String>>) -> Result<Played, String> {
     let name = NAMES[i as usize % NAMES.len()].to_string();
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| format!("{name}: {e}"))?;
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: vs_net_protocol::version() }).await?;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: vs_net_protocol::version(), compress: true }).await?;
     let host = i == 0;
     let mut m = Measured::default();
     let (mut asked, mut joined, mut started) = (false, false, false);
@@ -158,7 +165,13 @@ async fn client(i: u8, players: u8, s: &Scenario, o: &Options, url: &str, until:
             }
             _ = timer.tick() => None,
         };
-        if let Some(Message::Text(text)) = msg {
+        // (Bigger messages come compressed, as our 3D client asks for them: `wire` is what came.)
+        let got = match msg {
+            Some(Message::Text(text)) => Some((text.len(), text.to_string())),
+            Some(Message::Binary(bytes)) => Some((bytes.len(), vs_net_protocol::inflate(&bytes)?)),
+            _ => None,
+        };
+        if let Some((wire, text)) = got {
             {
                 let msg: ServerMsg = decode(&text)?;
                 match msg {
@@ -204,6 +217,7 @@ async fn client(i: u8, players: u8, s: &Scenario, o: &Options, url: &str, until:
                     ServerMsg::Blocks(b) => {
                         if let Some(app) = mirror.as_mut() {
                             m.blocks_kb.push(text.len() as f64 / 1024.0);
+                            m.blocks_wire_kb.push(wire as f64 / 1024.0);
                             let t = Instant::now();
                             vs_sim::replica::apply_blocks(&mut app.world, &b);
                             m.apply_ms.push(t.elapsed().as_secs_f64() * 1000.0);
@@ -216,6 +230,7 @@ async fn client(i: u8, players: u8, s: &Scenario, o: &Options, url: &str, until:
                         }
                         last_records = Some(now);
                         m.records_kb.push(text.len() as f64 / 1024.0);
+                        m.records_wire_kb.push(wire as f64 / 1024.0);
                         if let Some((v, _)) = game.as_mut() {
                             v.take(msg);
                         }

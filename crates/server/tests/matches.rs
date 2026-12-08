@@ -105,13 +105,19 @@ async fn client(url: String, role: Role, name: &'static str, play: impl Play, dr
 async fn answered_client(url: String, role: Role, name: &'static str, mut play: impl Play, drop_at: Option<u64>) -> (u8, App, Vec<Answer>) {
     let (mut seq, mut answers) = (0u32, Vec::new());
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    // (Compressed, as our own client asks: the bigger messages come as binary frames.)
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), compress: true }).await;
     let mut lobbying = Lobbying::new(role, name);
     let (mut app, mut me, mut code, mut token, mut dropped) = (None::<App>, 0u8, String::new(), String::new(), false);
     loop {
         let Some(Ok(msg)) = ws.next().await else { panic!("{name}: connection closed") };
+        let (msg, binary) = match msg {
+            Message::Binary(b) => (Message::Text(vs_net_protocol::inflate(&b).unwrap().into()), true),
+            m => (m, false),
+        };
         match msg {
             Message::Text(t) => {
+                assert_eq!(binary, t.len() >= vs_net_protocol::COMPRESS_FROM, "{name}: big messages (only) come compressed");
                 let msg = decode::<ServerMsg>(&t).unwrap();
                 lobbying.on(&mut ws, &msg).await;
                 match msg {
@@ -161,7 +167,7 @@ async fn answered_client(url: String, role: Role, name: &'static str, mut play: 
             tokio::time::sleep(Duration::from_millis(200)).await;
             let (w, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
             ws = w;
-            say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+            say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), compress: true }).await;
             say(&mut ws, &ClientMsg::Rejoin { code: code.clone(), token: token.clone() }).await;
             app = None;
             continue;
@@ -327,7 +333,7 @@ async fn the_2d_client_is_served() {
 async fn wrong_versions_are_refused() {
     let url = start_server(50, creative()).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: "0.0.1".into() }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: "0.0.1".into(), compress: false }).await;
     let Some(Ok(Message::Text(t))) = ws.next().await else { panic!("no reply") };
     assert!(matches!(decode::<ServerMsg>(&t).unwrap(), ServerMsg::Refused(_)));
 }
@@ -381,7 +387,7 @@ async fn each_player_hears_what_came_of_their_commands() {
 async fn plans_come_back_without_anything_being_done() {
     let url = start_server(10, creative()).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), compress: false }).await;
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;
     let mut plans: Vec<(u32, Plan)> = Vec::new();
     let (mut started, mut asked) = (false, false);
@@ -423,7 +429,7 @@ async fn a_client_sees_the_world_as_tiles_and_its_digging_in_them() {
     use vs_game::tiles::{Ground, Map, Tile};
     let url = start_server(10, creative()).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), compress: false }).await;
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;
     let mut tiles: std::collections::BTreeMap<[i32; 2], Tile> = Default::default();
     let mut map: Option<Map> = None;
@@ -485,7 +491,7 @@ async fn a_client_sees_the_game_as_records_and_its_new_worker_in_them() {
     use vs_game::view::Thing;
     let url = start_server(10, creative()).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), compress: false }).await;
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;
     let mut things: std::collections::BTreeMap<u32, Thing> = Default::default();
     let mut started = false;
@@ -507,6 +513,11 @@ async fn a_client_sees_the_game_as_records_and_its_new_worker_in_them() {
                     }
                     for t in s.spawned.into_iter().chain(s.changed) {
                         things.insert(t.id(), t);
+                    }
+                    for vs_game::view::Moved(id, pos) in s.moved {
+                        if let Some(t) = things.get_mut(&id) {
+                            t.move_to(pos);
+                        }
                     }
                     for id in s.gone {
                         things.remove(&id);
@@ -629,7 +640,7 @@ async fn a_match_everyone_has_silently_left_closes() {
     options.silent_limit = Duration::from_millis(900);
     tokio::spawn(vs_server::serve(listener, options));
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), compress: false }).await;
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 2, mode: MatchMode::Coop { waves: 5 }, private: false }).await;
     let (mut code, mut token) = (String::new(), String::new());
     while token.is_empty() {
@@ -662,7 +673,7 @@ async fn a_match_everyone_has_silently_left_closes() {
     drop(ws);
     // Back with the token: the match is gone.
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), compress: false }).await;
     say(&mut ws, &ClientMsg::Rejoin { code, token }).await;
     let answer = tokio::time::timeout(Duration::from_secs(5), async {
         loop {

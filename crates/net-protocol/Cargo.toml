@@ -14,3 +14,4 @@ vs-sim = { workspace = true, features = ["schema"] }
 schemars = "1"
 serde.workspace = true
 serde_json.workspace = true
+miniz_oxide.workspace = true

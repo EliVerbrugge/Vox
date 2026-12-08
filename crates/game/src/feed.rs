@@ -65,7 +65,7 @@ pub fn take_state(world: &mut World, state: &vs_sim::view::State) {
     if !state.sight_changes.is_empty()
         && let Some(mut fog) = world.get_resource_mut::<crate::vision::Fog>()
     {
-        fog.change(state.sight_changes.iter().map(|c| (c.at, c.sight.state())));
+        fog.change(state.sight_changes.iter().map(|(at, sight)| (at, sight.state())));
     }
     let v = |p: vs_sim::view::Pos| vs_core::glam::Vec3::from(p);
     let mut fx = world.resource_mut::<crate::effects::Effects>();
