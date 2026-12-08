@@ -332,29 +332,18 @@ impl Room {
                 return Err("everyone is on the same team: someone has to be on another side".into());
             }
         }
-        // A keep each: the map (unless the server was given one) grows with the players.
-        let mut config = self.config.clone();
-        config.players = players;
-        // The host's map and difficulty.
-        if let Some(p) = self.map.and_then(|m| vs_sim::maps::presets().into_iter().nth(m as usize)) {
-            config.map = match p.map {
-                vs_sim::maps::MapChoice::RiverValley => vs_sim::maps::MapWire::RiverValley,
-                vs_sim::maps::MapChoice::Painted(m) => vs_sim::maps::MapWire::Painted(m.to_digits()),
-            };
-        }
-        if let Some((_, e)) = self.difficulty.and_then(|d| vs_sim::maps::EnemySettings::presets().get(d as usize).copied()) {
-            config.enemies = e;
-        }
-        if let Some((_, digits)) = &self.custom_map {
-            config.map = vs_sim::maps::MapWire::Painted(digits.clone());
-        }
-        config.start = self.start;
-        config.rules = self.rules.clone();
-        config.creative = self.creative;
-        if config.world == vs_sim::maps::WorldSettings::default() {
-            config.world = vs_sim::maps::WorldSettings::for_players(players);
-        }
-        config.teams = if config.mode == MatchMode::LastKeepStanding { self.members.iter().map(|m| m.team).collect() } else { Vec::new() };
+        // (The lobby's choices on top of the server's config: see `MatchSetup`.)
+        let setup = vs_net_protocol::MatchSetup {
+            mode: self.config.mode,
+            map: self.map,
+            difficulty: self.difficulty,
+            custom_map: self.custom_map.clone(),
+            start: self.start,
+            rules: self.rules.clone(),
+            creative: self.creative,
+            teams: self.members.iter().map(|m| m.team).collect(),
+        };
+        let mut config = setup.config(&self.config, players);
         for m in &mut self.members {
             m.token = token();
         }

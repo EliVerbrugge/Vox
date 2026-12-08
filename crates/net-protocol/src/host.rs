@@ -205,50 +205,81 @@ impl MatchSim {
 }
 
 
-/// A match on this machine with one player at it, spoken to through the protocol as the
-/// server is: [`ClientMsg`]s in ([`LocalMatch::send`]), [`ServerMsg`]s out
-/// ([`LocalMatch::poll`]). Single player in the browser's simulation worker. The lobby side of
-/// the protocol has no meaning here (there's no lobby): those messages are ignored, and so are
-/// the frames' timing (the match runs when [`LocalMatch::run`] says, as many ticks as it says).
+/// A match on this machine, spoken to through the protocol as the server is: [`ClientMsg`]s in
+/// ([`LocalMatch::send_as`]), [`ServerMsg`]s out ([`LocalMatch::poll_as`]), a seat for each
+/// player. Single player in the browser's simulation worker uses its local player's seat
+/// ([`LocalMatch::send`], [`LocalMatch::poll`]); the headless client (`crates/bot`) plays every
+/// seat. The lobby side of the protocol has no meaning here (there's no lobby): those messages
+/// are ignored, and so is the server's turn clock (the match runs when [`LocalMatch::run`]
+/// says, as many ticks as it says).
 pub struct LocalMatch {
     sim: MatchSim,
+    /// The local player (whose seat [`LocalMatch::send`] and [`LocalMatch::poll`] use).
     player: u8,
     /// Actions sent since the last run, as orders for it.
     orders: Vec<Order>,
+    seats: Vec<Seat>,
+}
+
+/// What one player is told, and what they asked for.
+struct Seat {
     out: VecDeque<ServerMsg>,
+    /// Their frames (our own client mirrors the game from them; the local player's only).
+    frames: bool,
     /// Feeds watched.
     tiles: bool,
     state: bool,
 }
 
 impl LocalMatch {
-    /// The game `app` holds, played by its local player.
+    /// The game `app` holds, played by its local player (who gets frames) and anyone else at the
+    /// other seats.
     pub fn new(app: App) -> Self {
         let player = app.world.resource::<CommandQueue>().local.0;
-        Self { sim: MatchSim::from_app(app, 1), player, orders: Vec::new(), out: VecDeque::new(), tiles: false, state: false }
+        let sim = MatchSim::from_app(app, 1);
+        let seats = (0..sim.players).map(|p| Seat { out: VecDeque::new(), frames: p == player as usize, tiles: false, state: false }).collect();
+        Self { sim, player, orders: Vec::new(), seats }
     }
 
-    /// A message from the player, as the server would take it.
+    /// Whether player `p` gets frames (a client mirroring the game; the local player does from
+    /// the start, the others don't).
+    pub fn set_frames(&mut self, p: u8, on: bool) {
+        if let Some(seat) = self.seats.get_mut(p as usize) {
+            seat.frames = on;
+        }
+    }
+
+    /// Players (seats) in the match.
+    pub fn players(&self) -> u8 {
+        self.seats.len() as u8
+    }
+
+    /// A message from the local player, as the server would take it.
     pub fn send(&mut self, msg: ClientMsg) {
-        let p = self.player;
+        self.send_as(self.player, msg);
+    }
+
+    /// A message from player `p` (a seat past the match's players: ignored).
+    pub fn send_as(&mut self, p: u8, msg: ClientMsg) {
+        let Some(seat) = self.seats.get_mut(p as usize) else { return };
         match msg {
             ClientMsg::Actions(actions) => self.orders.extend(actions.into_iter().map(|(seq, a)| (p, seq, a.command()))),
             ClientMsg::Plan { seq, action } => {
                 let plan = self.sim.plan(p, &action);
-                self.out.push_back(ServerMsg::Planned { seq, plan });
+                seat.out.push_back(ServerMsg::Planned { seq, plan });
             }
             ClientMsg::Watch(Feed::Tiles) => {
-                self.tiles = true;
+                seat.tiles = true;
                 let map = self.sim.map(p);
-                self.out.push_back(ServerMsg::Map(map));
+                seat.out.push_back(ServerMsg::Map(map));
             }
             ClientMsg::Watch(Feed::State) => {
-                self.state = true;
+                seat.state = true;
                 let state = self.sim.full_state(p);
-                self.out.push_back(ServerMsg::State(Box::new(state)));
+                seat.out.push_back(ServerMsg::State(Box::new(state)));
             }
-            ClientMsg::Unwatch(Feed::Tiles) => self.tiles = false,
-            ClientMsg::Unwatch(Feed::State) => self.state = false,
+            ClientMsg::Unwatch(Feed::Tiles) => seat.tiles = false,
+            ClientMsg::Unwatch(Feed::State) => seat.state = false,
             // (No lobby, no connection to measure, nobody to chat with or rejoin.)
             ClientMsg::Hello { .. }
             | ClientMsg::ListLobbies
@@ -267,37 +298,54 @@ impl LocalMatch {
         }
     }
 
-    /// Run `ticks` ticks, the actions sent since the last run going in first; what the player
-    /// is told about them waits in [`LocalMatch::poll`]: the frame, the answers, and the feeds
-    /// they watch, as the server sends them after a turn.
+    /// Run `ticks` ticks, the actions sent since the last run going in first; what each player
+    /// is told about them waits in [`LocalMatch::poll_as`]: their frame, their answers, and the
+    /// feeds they watch, as the server sends them after a turn.
     pub fn run(&mut self, ticks: u32) {
-        let p = self.player;
         let frames = self.sim.run(std::mem::take(&mut self.orders), ticks);
-        if let Some(frame) = frames.get(p as usize) {
-            self.out.push_back(ServerMsg::Frame(frame.encode()));
-        }
-        let answers: Vec<Answer> = self.sim.answers().into_iter().filter(|(q, _)| *q == p).map(|(_, a)| a).collect();
-        if !answers.is_empty() {
-            self.out.push_back(ServerMsg::Answers(answers));
-        }
-        // (Worked out for every player once watched; ours is the one there is.)
-        let states = self.sim.state_changes();
-        if let Some(s) = states.and_then(|s| s.into_iter().nth(p as usize)).filter(|s| self.state && !s.is_empty()) {
-            self.out.push_back(ServerMsg::State(Box::new(s)));
-        }
-        let tiles = self.sim.tile_changes();
-        if let Some(t) = tiles.and_then(|t| t.into_iter().nth(p as usize)).filter(|t| self.tiles && !t.tiles.is_empty()) {
-            self.out.push_back(ServerMsg::Tiles(t));
+        let answers = self.sim.answers();
+        // (Worked out for every player once anyone watches.)
+        let mut states = self.sim.state_changes().map(|s| s.into_iter());
+        let mut tiles = self.sim.tile_changes().map(|t| t.into_iter());
+        for (p, (seat, frame)) in self.seats.iter_mut().zip(frames).enumerate() {
+            if seat.frames {
+                seat.out.push_back(ServerMsg::Frame(frame.encode()));
+            }
+            let mine: Vec<Answer> = answers.iter().filter(|(q, _)| *q as usize == p).map(|(_, a)| a.clone()).collect();
+            if !mine.is_empty() {
+                seat.out.push_back(ServerMsg::Answers(mine));
+            }
+            if let Some(s) = states.as_mut().and_then(|s| s.next()).filter(|s| seat.state && !s.is_empty()) {
+                seat.out.push_back(ServerMsg::State(Box::new(s)));
+            }
+            if let Some(t) = tiles.as_mut().and_then(|t| t.next()).filter(|t| seat.tiles && !t.tiles.is_empty()) {
+                seat.out.push_back(ServerMsg::Tiles(t));
+            }
         }
     }
 
-    /// What the match said since the last call.
+    /// What the match told the local player since the last call.
     pub fn poll(&mut self) -> Vec<ServerMsg> {
-        self.out.drain(..).collect()
+        self.poll_as(self.player)
+    }
+
+    /// What the match told player `p` since the last call.
+    pub fn poll_as(&mut self, p: u8) -> Vec<ServerMsg> {
+        self.seats.get_mut(p as usize).map_or_else(Vec::new, |s| s.out.drain(..).collect())
     }
 
     pub fn player(&self) -> u8 {
         self.player
+    }
+
+    /// The game's tick.
+    pub fn tick(&self) -> u64 {
+        self.sim.tick()
+    }
+
+    /// The match itself (to profile it).
+    pub fn sim(&mut self) -> &mut MatchSim {
+        &mut self.sim
     }
 
     /// The game (to save it, mesh its chunks, …).

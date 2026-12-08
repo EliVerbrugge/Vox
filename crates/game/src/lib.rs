@@ -12,7 +12,8 @@ pub mod draw;
 pub mod hud;
 pub mod menu;
 pub mod minimap;
-pub mod records;
+/// The game as the feeds' records tell it (`vs_net_protocol::client`), which the HUD reads.
+pub use vs_net_protocol::client as records;
 pub mod replica;
 pub mod tech;
 

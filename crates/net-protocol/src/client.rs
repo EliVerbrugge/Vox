@@ -1,15 +1,16 @@
-//! The game as the documented feed's records tell it (`vs_sim::view`), on the drawing side:
-//! what the local player sees, kept up to date from the match's `State` messages (watched in
-//! single player and in multiplayer alike).
+//! A client's model of the match, kept up to date from the feeds: the records ([`Records`],
+//! from `State` messages) and the map ([`Tiles`], from `Map` and `Tiles`). What it holds is what
+//! the protocol tells a player, nothing more: any client could keep the same.
 //!
-//! Our client is moving onto these from the mirrored components, one panel at a time
-//! (`docs/protocol-plan.md`, step 8d): what reads [`Records`] reads only what any client of the
-//! protocol could. Until a game's first `State` arrives there are none ([`Records::player`] is
-//! `None`), and readers fall back to the mirror.
+//! Our page keeps its [`Records`] (`vs_game::records`) and reads more of the HUD from them as it
+//! moves off the mirror (`docs/protocol-plan.md`, step 8d); the headless client (`crates/bot`)
+//! plays from both. Until a game's first `State` arrives there are no records
+//! ([`Records::player`] is `None`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_ecs::prelude::*;
+use vs_sim::tiles::{Map, Tile, TileChanges};
 use vs_sim::view::{Building, Order, Player, State, Thing, Unit};
 
 /// What the records say (see the module docs).
@@ -100,4 +101,67 @@ pub struct Census {
     pub workers: u32,
     pub soldiers: u32,
     pub enemies: u32,
+}
+
+/// The map as the player knows it: every tile they have seen, as they last saw it.
+#[derive(Debug, Default, Clone)]
+pub struct Tiles {
+    /// The tick of the last `Map` or `Tiles` taken in.
+    pub tick: u64,
+    /// The north-west tile (smallest x and z), and tiles east-west and north-south.
+    pub origin: [i32; 2],
+    pub width: u32,
+    pub depth: u32,
+    /// The lattice's steps to a cell's neighbours (`[dx, dz]`), in the order the game walks them.
+    pub steps: Vec<[i32; 2]>,
+    /// Row by row (x first); `None`: never seen.
+    tiles: Vec<Option<Tile>>,
+    /// Bumped with every `Map` or `Tiles` taken in.
+    pub version: u32,
+}
+
+impl Tiles {
+    /// Start over from the whole map.
+    pub fn apply_map(&mut self, m: &Map) {
+        self.tick = m.tick;
+        self.origin = m.origin;
+        (self.width, self.depth) = (m.width, m.depth);
+        self.steps = m.lattice.steps.clone();
+        self.tiles = vec![None; m.width as usize * m.depth as usize];
+        for r in &m.regions {
+            for (i, t) in r.tiles().enumerate() {
+                let (dx, dz) = (i as i32 % r.size[0] as i32, i as i32 / r.size[0] as i32);
+                if let Some(slot) = self.index(r.at[0] + dx, r.at[1] + dz) {
+                    self.tiles[slot] = t;
+                }
+            }
+        }
+        self.version = self.version.wrapping_add(1);
+    }
+
+    /// Take in the tiles that changed.
+    pub fn apply(&mut self, c: &TileChanges) {
+        self.tick = c.tick;
+        for t in &c.tiles {
+            if let Some(slot) = self.index(t.at[0], t.at[1]) {
+                self.tiles[slot] = Some(t.tile);
+            }
+        }
+        self.version = self.version.wrapping_add(1);
+    }
+
+    /// The tile `[x, z]` as last seen (`None`: off the map, or never seen).
+    pub fn get(&self, at: [i32; 2]) -> Option<Tile> {
+        self.index(at[0], at[1]).and_then(|i| self.tiles[i])
+    }
+
+    /// Has a map come yet?
+    pub fn loaded(&self) -> bool {
+        !self.tiles.is_empty()
+    }
+
+    fn index(&self, x: i32, z: i32) -> Option<usize> {
+        let (lx, lz) = (x - self.origin[0], z - self.origin[1]);
+        ((0..self.width as i32).contains(&lx) && (0..self.depth as i32).contains(&lz)).then(|| (lz * self.width as i32 + lx) as usize)
+    }
 }

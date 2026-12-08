@@ -20,7 +20,11 @@
 //!
 //! Messages are JSON text (easy to read in browser dev tools); frames are binary.
 
+pub mod client;
 pub mod host;
+mod setup;
+
+pub use setup::MatchSetup;
 
 use serde::{Deserialize, Serialize};
 use vs_core::App;
