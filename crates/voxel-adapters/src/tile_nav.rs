@@ -350,6 +350,65 @@ impl TileNavView<'_> {
             out.push((m, len + DIG_COST_PER_BLOCK * (rise - 1) as f32));
         }
     }
+
+    /// The edge from `node` (in grid column `col`) into `target`, in the column `col + d`
+    /// whose nodes are `targets`, if there is one: what [`edges_toward`](Self::edges_toward)
+    /// gives for it, without working out the edges to the column's other nodes (a field asks
+    /// for every node's incoming edges, so this is most of its time).
+    fn edge_into(&self, node: NodeId, col: IVec2, d: IVec2, target: NodeId, targets: std::ops::Range<NodeId>) -> Option<f32> {
+        let g = self.g;
+        let from = g.nodes[node as usize];
+        let to = g.nodes[target as usize];
+        let diagonal = d.x != 0 && d.y != 0;
+        let len = if diagonal { std::f32::consts::SQRT_2 } else { 1.0 };
+        let corners_clear = || {
+            !diagonal || {
+                let flat = |c: IVec2| g.node_at(c + g.origin, from.y).is_some_and(|n| g.nodes[n as usize].headroom >= STAND_HEADROOM);
+                flat(col + IVec2::new(d.x, 0)) && flat(col + IVec2::new(0, d.y))
+            }
+        };
+        // Is there a walk (or ladder) edge to `m`, and what does it cost? (None: no edge, and
+        // the bool says whether that column node counts as walked to.)
+        let walk = |m: NodeId| -> (bool, Option<f32>) {
+            let to = g.nodes[m as usize];
+            if self.dry && to.water && !from.water {
+                return (false, None);
+            }
+            if g.walk_edge(from, to, self.max_drop) {
+                if diagonal && (to.y != from.y || !corners_clear()) {
+                    return (false, None);
+                }
+                let mut cost = len + 0.25 * (to.y - from.y).unsigned_abs() as f32;
+                if to.water {
+                    cost *= WATER_COST;
+                }
+                return (true, Some(cost));
+            }
+            if diagonal || to.headroom < STAND_HEADROOM {
+                return (false, None);
+            }
+            match g.ladder_cost(node, to.y).or_else(|| g.ladder_cost(m, from.y)) {
+                Some(c) => (true, Some(c)),
+                None => (false, None),
+            }
+        };
+        let (walked, cost) = walk(target);
+        if walked {
+            return cost;
+        }
+        // Diggers tunnel through to the first place on top of the obstacle, when nothing in
+        // that column could be walked to.
+        if !self.dig || diagonal || to.y <= from.y + 1 {
+            return None;
+        }
+        if targets.clone().find(|&m| g.nodes[m as usize].y > from.y + 1) != Some(target) {
+            return None;
+        }
+        if targets.into_iter().any(|m| m != target && walk(m).0) {
+            return None;
+        }
+        Some(len + DIG_COST_PER_BLOCK * (to.y - from.y - 1) as f32)
+    }
 }
 
 impl NavGraph for TileNavView<'_> {
@@ -375,13 +434,14 @@ impl NavGraph for TileNavView<'_> {
             return;
         }
         let col = g.node_column(node) - g.origin;
-        let mut buf = Vec::new();
+        let Some(here) = g.col_index(col) else { return };
+        let targets = g.column_nodes(here);
         for &d in DIRS {
             let Some(ni) = g.col_index(col + d) else { continue };
             for m in g.column_nodes(ni) {
-                buf.clear();
-                self.edges_toward(m, col + d, -d, &mut buf);
-                out.extend(buf.iter().filter(|(to, _)| *to == node).map(|&(_, c)| (m, c)));
+                if let Some(c) = self.edge_into(m, col + d, -d, node, targets.clone()) {
+                    out.push((m, c));
+                }
             }
         }
     }

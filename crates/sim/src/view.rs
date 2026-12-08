@@ -1093,6 +1093,12 @@ fn seen(vision: &crate::vision::Vision, p: PlayerId, allies: &[bool], t: &Thing)
 }
 
 /// The things player `p` sees, of `all`.
+/// Is `b` just `a` somewhere else? (Field by field: no copy of the unit to compare.)
+fn only_moved(a: &Unit, b: &Unit) -> bool {
+    let Unit { id, kind, owner, pos: _, hp, max_hp, state, carrying, effects, guard } = b;
+    (*id, owner, *hp, *max_hp, state, carrying, guard) == (a.id, &a.owner, a.hp, a.max_hp, &a.state, &a.carrying, &a.guard) && *kind == a.kind && *effects == a.effects
+}
+
 fn seen_by(world: &World, p: PlayerId, all: &BTreeMap<u32, Thing>) -> BTreeMap<u32, Thing> {
     let (vision, allies) = (world.resource::<crate::vision::Vision>(), allies(world, p));
     all.iter().filter(|(_, t)| seen(vision, p, &allies, t)).map(|(id, t)| (*id, t.clone())).collect()
@@ -1210,8 +1216,7 @@ impl Viewer {
                 out.push(State { tick, ..Default::default() });
                 continue;
             }
-            let now = seen_by(world, p, &all);
-            let vision = world.resource::<crate::vision::Vision>();
+            let (vision, allies) = (world.resource::<crate::vision::Vision>(), allies(world, p));
             let tile = |q: Pos| [q[0].floor() as i32, q[2].floor() as i32];
             let mut events: Vec<Event> = effects
                 .iter()
@@ -1225,11 +1230,20 @@ impl Viewer {
             }
             let known = &mut self.known[p.index()];
             let (mut spawned, mut changed, mut moved, mut gone, mut hidden) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            for (id, t) in &now {
-                match known.get(id) {
-                    None => spawned.push(t.clone()),
+            // What they see now, compared with what they were told, which is brought up to date
+            // as it goes: only what's new or changed is copied (most of a big game stands still
+            // or only moves, and a copy of every unit for every player each turn was most of
+            // the records' time).
+            let mut now_ids: Vec<u32> = Vec::new();
+            for (id, t) in all.iter().filter(|(_, t)| seen(vision, p, &allies, t)) {
+                now_ids.push(*id);
+                match known.get_mut(id) {
+                    None => {
+                        spawned.push(t.clone());
+                        known.insert(*id, t.clone());
+                    }
                     Some(old) if old != t => {
-                        if let (Thing::Building(a), Thing::Building(b)) = (old, t) {
+                        if let (Thing::Building(a), Thing::Building(b)) = (&*old, t) {
                             if b.stage == Stage::Done && a.stage != Stage::Done {
                                 events.push(Event::Built { id: *id });
                             }
@@ -1238,17 +1252,19 @@ impl Viewer {
                             }
                         }
                         // (Most changes are units walking: those go as just where they are.)
-                        match (old, t) {
-                            (Thing::Unit(a), Thing::Unit(b)) if Unit { pos: a.pos, ..b.clone() } == *a => moved.push(Moved(*id, b.pos)),
+                        match (&*old, t) {
+                            (Thing::Unit(a), Thing::Unit(b)) if only_moved(a, b) => moved.push(Moved(*id, b.pos)),
                             _ => changed.push(t.clone()),
                         }
+                        *old = t.clone();
                     }
                     Some(_) => {}
                 }
             }
-            for (id, old) in known.iter() {
-                if now.contains_key(id) {
-                    continue;
+            // (`now_ids` is in id order, as the map is.)
+            known.retain(|id, old| {
+                if now_ids.binary_search(id).is_ok() {
+                    return true;
                 }
                 if all.contains_key(id) {
                     hidden.push(*id);
@@ -1258,8 +1274,8 @@ impl Viewer {
                         events.push(Event::Destroyed { id: *id });
                     }
                 }
-            }
-            *known = now;
+                false
+            });
             // (Many changes at once, e.g. the whole map coming into sight when the game is over,
             // go as the whole sight: runs are far smaller.)
             let mine = sight.and_then(|s| s.get(p.index()));

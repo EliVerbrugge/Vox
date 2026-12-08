@@ -193,3 +193,59 @@ fn without_ladders_or_stacks_it_is_the_layered_graph() {
         }
     }
 }
+
+/// Every node's incoming edges, as `predecessors` gives them, are exactly the edges into it
+/// that its neighbours give: over rough ground with walls, decks, ladders, water and drops,
+/// for each kind of unit.
+#[test]
+fn predecessors_are_the_edges_neighbours_give() {
+    let mut reg = BlockRegistry::new();
+    assert_eq!(reg.register(BlockDef::solid("stone", [0.5; 3], 1)), STONE);
+    let ladder = ladder_block(&mut reg);
+    let water = reg.register(BlockDef { solid: false, opaque: false, liquid: true, ..BlockDef::solid("water", [0.2, 0.3, 0.8], 1) });
+    let mut w = VoxelWorld::new();
+    // (Fixed rolling ground, steps of one to three, and a cliff ten high along x = 9.)
+    let h = |x: i32, z: i32| (x + z) / 3 + (x * z) % 3 + if x >= 9 { 10 } else { 0 };
+    for z in 0..12 {
+        for x in 0..12 {
+            for y in 0..=h(x, z) {
+                w.set(IVec3::new(x, y, z), STONE);
+            }
+        }
+    }
+    // A deck over a gap, a ladder up a cliff, a pond.
+    for x in 3..7 {
+        w.set(IVec3::new(x, 12, 6), STONE);
+    }
+    for y in 1..9 {
+        w.set(IVec3::new(9, y, 2), ladder);
+    }
+    for (x, z) in [(1, 9), (2, 9), (1, 10), (2, 10)] {
+        let top = h(x, z);
+        w.set(IVec3::new(x, top, z), water);
+        w.set(IVec3::new(x, top - 1, z), water);
+    }
+    let g = graph(&w, &reg);
+    for view in [g.diggers(), g.walkers(), g.dry_walkers()] {
+        let mut expected: Vec<Vec<(u32, f32)>> = vec![Vec::new(); view.node_count()];
+        let mut out = Vec::new();
+        for n in 0..view.node_count() as u32 {
+            out.clear();
+            view.neighbors(n, &mut out);
+            for &(to, c) in &out {
+                expected[to as usize].push((n, c));
+            }
+        }
+        let mut edges = 0;
+        for n in 0..view.node_count() as u32 {
+            let mut got = Vec::new();
+            view.predecessors(n, &mut got);
+            let mut want = expected[n as usize].clone();
+            got.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            want.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            assert_eq!(got, want, "into node {n}");
+            edges += got.len();
+        }
+        assert!(edges > 300, "a graph with plenty of edges ({edges})");
+    }
+}

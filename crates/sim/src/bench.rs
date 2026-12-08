@@ -34,9 +34,10 @@ pub fn busy(app: &mut App) {
 
 /// The enemies of the biggest game we aim to run well: waves of hundreds (60 enemies a player,
 /// then 40 more each wave; archers from the second, brutes from the third). The headless
-/// client's `horde` scenario plays them too.
+/// client's `horde` scenario plays them too. (Its speed is pinned, not the default, so a
+/// balance change doesn't change the load it measures.)
 pub fn horde_enemies() -> crate::maps::EnemySettings {
-    crate::maps::EnemySettings { first_wave: 60, per_wave: 40, health: 6.0, health_per_wave: 1.0, archers_from: 2, brutes_from: 3, ..Default::default() }
+    crate::maps::EnemySettings { first_wave: 60, per_wave: 40, health: 6.0, health_per_wave: 1.0, archers_from: 2, brutes_from: 3, speed: 3.5, ..Default::default() }
 }
 
 /// Workers each player starts with in the horde.

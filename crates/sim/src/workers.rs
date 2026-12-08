@@ -58,9 +58,10 @@ pub enum WorkJob {
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Jobs {
     pub board: JobBoard<WorkJob>,
-    /// Lookup only (never iterated), so a HashSet doesn't affect determinism.
+    /// Lookup only (never iterated), so a HashSet doesn't affect determinism. (Idle workers look
+    /// here every tick, so a fast hasher.)
     #[serde(skip)]
-    pub(crate) reserved: HashSet<IVec3>,
+    pub(crate) reserved: vs_core::hash::FastHashSet<IVec3>,
 }
 
 impl Jobs {
@@ -505,6 +506,12 @@ pub(crate) fn worker_ai(
     let mut occupied: Vec<Aabb> = others.iter().map(|b| b.aabb()).collect();
     occupied.extend(workers.iter().filter(|(w, ..)| !w.sheltered).map(|(_, b, ..)| b.aabb()));
     dig_cache.resize_with(all_jobs.len(), || None);
+    // Where each worker is, by agent id (to see who is nearer to a job), and by column (to keep
+    // out of each other's way): as the tick begins. (Made once for every player's workers, not
+    // again for each player: with eight players of 200 that was a fifth of the workers' time.)
+    let positions: std::collections::BTreeMap<u64, Vec3> = workers.iter().map(|(_, b, _, _, id, _)| (id.0 as u64, b.position)).collect();
+    let crowd = Crowd::new(positions.iter().map(|(&id, &p)| (id, p)));
+    let mut near = Vec::new();
 
     // Each player's workers work from that player's job board, stores and orders.
     for pi in 0..all_jobs.len() {
@@ -559,10 +566,6 @@ pub(crate) fn worker_ai(
     }
     // Where this player's workers with nothing to do are standing (to leave a job to the nearest).
     let idle_at: Vec<Vec3> = workers.iter().filter(|(w, _, _, _, _, o)| o.0 == player && w.task == Task::Idle && !w.sheltered && w.carrying.is_none()).map(|(_, b, ..)| b.position).collect();
-    // Where each worker is, by agent id (to see who is nearer to a job).
-    let positions: std::collections::BTreeMap<u64, Vec3> = workers.iter().map(|(_, b, _, _, id, _)| (id.0 as u64, b.position)).collect();
-    let crowd = Crowd::new(positions.iter().map(|(&id, &p)| (id, p)));
-    let mut near = Vec::new();
     // Builders with a load for their order (order, where, what): its blocks there are theirs
     // to build, rather than for others to walk all the way from storage for.
     let loaded: Vec<(u32, Vec3, ResourceId)> = workers
@@ -695,7 +698,9 @@ pub(crate) fn worker_ai(
             }
         }
         let geo = VoxelGeometry { world: &world, registry: &reg, passable: &[blocks.door] };
-        let step = {
+        let step = if wish == Vec2::ZERO && !afloat && !laddered && crate::physics::at_rest(&body, &geo) {
+            crate::physics::Step { swimming: false, climbing: false }
+        } else {
             let _p = vs_core::profile::scope("workers: physics");
             crate::physics::walk(&mut body, &mut wish, w.path.first().copied(), &GAIT, &geo, physics.gravity, dt, &mut scratch)
         };
@@ -1418,14 +1423,15 @@ impl Crowd {
         const { assert!(PERSONAL_SPACE <= 1.0, "the columns round a unit hold everyone in its space") };
         out.clear();
         let c = column(here);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let k = (c.0 + dx, c.1 + dz);
-                let from = self.at.partition_point(|e| e.0 < k);
-                out.extend(self.at[from..].iter().take_while(|e| e.0 == k).map(|e| (e.1, e.2)));
-            }
+        // (Columns sort by x then z: each x's three columns lie side by side.)
+        for dx in -1..=1 {
+            let (lo, hi) = ((c.0 + dx, c.1 - 1), (c.0 + dx, c.1 + 1));
+            let from = self.at.partition_point(|e| e.0 < lo);
+            out.extend(self.at[from..].iter().take_while(|e| e.0 <= hi).map(|e| (e.1, e.2)));
         }
-        out.sort_unstable_by_key(|e| e.0);
+        if out.len() > 1 {
+            out.sort_unstable_by_key(|e| e.0);
+        }
     }
 }
 

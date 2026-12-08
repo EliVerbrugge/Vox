@@ -199,6 +199,10 @@ pub fn refresh(world: &mut World) -> Option<Vec<Vec<Change>>> {
         } else if let Some(seen) = by_team.get(&team(p)) {
             now.clone_from(seen);
         } else {
+            // Tiles in sight marked on the map, then read off it in order. (A list of every
+            // source's tiles, sorted and made unique, was most of the time: a big colony's
+            // sources overlap, half a million tiles for a few tens of thousands seen.)
+            let mut seen = vec![false; all];
             for q in (0..players).filter(|&q| q == p || team(q) == team(p)) {
                 for &(c, r) in &sources[q] {
                     let (cx, cz, ri) = (c.x.floor() as i32, c.z.floor() as i32, r.ceil() as i32);
@@ -207,15 +211,14 @@ pub fn refresh(world: &mut World) -> Option<Vec<Vec<Change>>> {
                             if ((dx * dx + dz * dz) as f32) <= r * r
                                 && let Some(i) = g.index([cx + dx, cz + dz])
                             {
-                                now.push(i as u32);
+                                seen[i] = true;
                             }
                         }
                     }
                 }
             }
+            now.extend(seen.iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| i as u32));
         }
-        now.sort_unstable();
-        now.dedup();
         if !over.get(p).copied().unwrap_or(false) {
             by_team.entry(team(p)).or_insert_with(|| now.clone());
         }

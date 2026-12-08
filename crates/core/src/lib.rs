@@ -6,6 +6,7 @@
 pub mod app;
 pub mod dmath;
 pub mod geom;
+pub mod hash;
 pub mod input;
 pub mod lattice;
 pub mod profile;

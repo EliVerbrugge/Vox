@@ -88,6 +88,22 @@ pub struct Step {
     pub climbing: bool,
 }
 
+/// Standing still on solid ground (it came to rest last step, and the ground is still there):
+/// a step with nowhere to go would leave it just as it is, so it can be skipped. (Most of a
+/// big colony stands idle most of the time.)
+pub fn at_rest(body: &CharacterBody, geo: &VoxelGeometry) -> bool {
+    if !body.grounded || body.velocity != Vec3::ZERO {
+        return false;
+    }
+    let b = body.aabb();
+    let y = (b.min.y - 0.05).floor() as i32;
+    let solid = |x: i32, z: i32| {
+        let id = geo.world.get(vs_core::glam::IVec3::new(x, y, z));
+        geo.registry.is_solid(id) && !geo.passable.contains(&id)
+    };
+    (b.min.x.floor() as i32..=b.max.x.floor() as i32).any(|x| (b.min.z.floor() as i32..=b.max.z.floor() as i32).any(|z| solid(x, z)))
+}
+
 /// Move `body` one tick of `dt` seconds: at `wish` across the ground (slowed in deep water, so
 /// `wish` comes back as the speed actually asked for), falling under `gravity`, up the ladder
 /// towards `next` (the next waypoint), and jumping when a block is in the way.
