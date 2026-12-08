@@ -368,7 +368,7 @@ fn unreachable_order_searches() {
         far - IVec2::new(toward * 10, 0)
     };
     let floor = app.world.resource::<Navigation>().surface_at(far).unwrap().y - 1;
-    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::DigArea { min: far - IVec2::splat(10), max: far + IVec2::splat(10), floor });
+    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::DigArea { min: far - IVec2::splat(10), max: far + IVec2::splat(10), floor, steps: true });
     run(&mut app, 0.5);
     let _ = vs_core::profile::take();
     let mut worst = 0.0f64;

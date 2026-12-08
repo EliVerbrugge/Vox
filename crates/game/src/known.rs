@@ -84,6 +84,7 @@ pub fn keep(s: &PlayerSummary, own: Option<&crate::view::Keep>) -> Keep {
         max_hp: s.max_hp,
         level: own.map_or(1, |k| k.level),
         upgrading: own.and_then(|k| k.upgrading).map(|s| s as f32),
+        muster: own.and_then(|k| k.muster).map(IVec2::from_array),
     }
 }
 
@@ -97,7 +98,7 @@ pub fn keeps(r: &Records) -> Vec<Keep> {
 pub fn my_keep(r: &Records) -> Keep {
     let me = me(r);
     r.players.iter().find(|s| s.player == me.0).map(|s| keep(s, r.player.as_ref().map(|p| &p.keep)))
-        .unwrap_or(Keep { base: IVec3::ZERO, half: 3, height: 6, hp: 1.0, max_hp: 1.0, level: 1, upgrading: None })
+        .unwrap_or(Keep { base: IVec3::ZERO, half: 3, height: 6, hp: 1.0, max_hp: 1.0, level: 1, upgrading: None, muster: None })
 }
 
 /// The player's job board as far as planning goes: the cells its jobs hold.

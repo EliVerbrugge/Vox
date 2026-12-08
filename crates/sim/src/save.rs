@@ -355,6 +355,9 @@ pub struct SaveGame {
     /// Turret upgrades bought at the workshop.
     #[serde(default)]
     turret_upgrades: crate::workshop::TurretUpgrades,
+    /// Player 0's muster point (older games had none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    muster: Option<[i32; 2]>,
     /// Players after the first (0.7.0): a multiplayer game. Player 0's share is the fields above.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     other_players: Vec<SavedPlayer>,
@@ -379,6 +382,9 @@ struct SavedPlayer {
     /// Their wave count and phase (0.7.0).
     #[serde(default)]
     waves: Option<Waves>,
+    /// Where fighters trained at their keep muster (older games had no muster point).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    muster: Option<[i32; 2]>,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -649,6 +655,7 @@ pub fn save(world: &mut World) -> SaveGame {
         water: world.resource::<crate::water::WaterSim>().active.iter().map(|&(x, y, z)| [x, y, z]).collect(),
         market: world.resource::<crate::trade::Market>().clone(),
         turret_upgrades: first.turret_upgrades,
+        muster: first.muster,
         other_players,
     };
     let owner_of = |o: Option<&Owner>| o.map_or(0, |o| o.0.0);
@@ -790,6 +797,7 @@ fn save_player(world: &mut World, p: PlayerId) -> SavedPlayer {
         keep_store,
         turret_upgrades: world.resource::<PerPlayer<crate::workshop::TurretUpgrades>>()[p],
         waves: Some(world.resource::<PerPlayer<Waves>>()[p].clone()),
+        muster: keep.muster.map(|m| m.to_array()),
     }
 }
 
@@ -803,6 +811,7 @@ fn load_player(world: &mut World, p: PlayerId, s: &SavedPlayer) {
         keep.max_hp = s.keep_max_hp.max(1.0);
         keep.level = s.keep_level.clamp(1, crate::keep::MAX_LEVEL);
         keep.upgrading = s.keep_upgrading;
+        keep.muster = s.muster.map(vs_core::glam::IVec2::from_array);
     }
     world.resource_mut::<PerPlayer<GameStats>>()[p] = s.stats.clone();
     world.resource_mut::<PerPlayer<WorkerOrders>>()[p].recall = s.recall;
@@ -927,6 +936,7 @@ pub fn load_with(save: &SaveGame, build: impl FnOnce(&GameConfig) -> App) -> Res
         keep_store: save.keep_store.clone(),
         turret_upgrades: save.turret_upgrades,
         waves: None,
+        muster: save.muster,
     };
     let players = crate::players::count(world);
     for (i, s) in std::iter::once(&first).chain(&save.other_players).enumerate().take(players) {

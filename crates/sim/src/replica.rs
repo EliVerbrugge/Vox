@@ -93,7 +93,7 @@ impl WorldSnapshot {
             markets: Default::default(),
             doors: Default::default(),
             ladders: Default::default(),
-            keep: PerPlayer(vec![crate::keep::Keep { base: IVec3::new(0, 30, 0), half: w.keep_half, height: w.keep_height, hp: w.keep_hp, max_hp: w.keep_hp, level: 1, upgrading: None }]),
+            keep: PerPlayer(vec![crate::keep::Keep { base: IVec3::new(0, 30, 0), half: w.keep_half, height: w.keep_height, hp: w.keep_hp, max_hp: w.keep_hp, level: 1, upgrading: None, muster: None }]),
             local: Default::default(),
         }
     }

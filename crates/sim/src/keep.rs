@@ -39,6 +39,9 @@ pub struct Keep {
     pub level: u8,
     /// Seconds left on an upgrade in progress.
     pub upgrading: Option<f32>,
+    /// Where fighters trained here go and stand guard (`None`: they stay by the keep).
+    #[serde(default)]
+    pub muster: Option<vs_core::glam::IVec2>,
 }
 
 /// What upgrading the keep to `level` costs, and what it unlocks (`None` past the top level).
@@ -176,6 +179,7 @@ impl Plugin for KeepPlugin {
             max_hp: settings.keep_hp,
             level: 1,
             upgrading: None,
+            muster: None,
         };
 
         let mut world = app.world.resource_mut::<VoxelWorld>();
@@ -207,6 +211,27 @@ impl Plugin for KeepPlugin {
 
 /// Command handler: order the next keep upgrade if affordable. The goods are brought to the
 /// keep (instantly from its own cellar); the upgrade starts when they're all there.
+/// Command handler: fighters trained at the keep go to `at` and stand guard there (`None`:
+/// they stay by the keep).
+pub fn set_muster(world: &mut World, player: PlayerId, at: Option<vs_core::glam::IVec2>) -> crate::commands::Outcome {
+    use crate::commands::{RefusalCode, refuse};
+    if let Some(c) = at
+        && world.resource::<crate::navigation::Navigation>().surface_at(c).is_none()
+    {
+        return refuse(RefusalCode::Blocked, "Nowhere to stand there");
+    }
+    world.resource_mut::<PerPlayer<Keep>>()[player].muster = at;
+    Ok(())
+}
+
+/// A fighter just trained at `player`'s keep goes to its muster point, if it has one.
+pub fn send_to_muster(world: &mut World, player: PlayerId, unit: vs_core::NetId) {
+    if let Some(at) = world.resource::<PerPlayer<Keep>>()[player].muster {
+        // (A muster point that's since been dug away or flooded: it stays by the keep.)
+        let _ = crate::military::order_defend(world, player, &[unit], at);
+    }
+}
+
 pub fn upgrade(world: &mut World, player: PlayerId) -> crate::commands::Outcome {
     use crate::commands::{RefusalCode, refuse};
     let Some(keep) = world.resource::<PerPlayer<Keep>>().get(player) else { return refuse(RefusalCode::NotFound, "No such player") };

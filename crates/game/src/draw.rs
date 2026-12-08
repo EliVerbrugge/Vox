@@ -76,7 +76,66 @@ fn resource_color(r: vs_economy::ResourceId) -> [f32; 4] {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_units(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation>, mut rq: ResMut<RenderQueue>, records: Res<Records>, book: Option<Res<crate::rules::RuleBook>>) {
+/// How fast units turn to face where they're going (fraction of the way per second).
+const TURN_RATE: f32 = 12.0;
+
+/// Which way each unit faces, worked out on the page from how it moves (the records carry no
+/// heading): it turns toward wherever it last went. Presentation only.
+#[derive(Default)]
+pub struct Facings {
+    /// By unit id: where it was when it last moved, its yaw now, and the frame it was last drawn.
+    units: std::collections::HashMap<u32, (Vec3, f32, u64)>,
+    frame: u64,
+}
+
+impl Facings {
+    /// The rotation to draw unit `id` at `at` with (a body's front is -z).
+    fn face(&mut self, id: u32, at: Vec3, turn: f32) -> Quat {
+        let frame = self.frame;
+        let e = self.units.entry(id).or_insert((at, 0.0, frame));
+        e.2 = frame;
+        let d = at - e.0;
+        let flat = vs_core::glam::Vec2::new(d.x, d.z);
+        if flat.length_squared() > 0.04 * 0.04 {
+            let want = f32::atan2(-flat.x, -flat.y);
+            // The short way round.
+            let mut delta = want - e.1;
+            delta = (delta + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            e.1 += delta * turn;
+            e.0 = at;
+        } else if d.length_squared() > 1.0 {
+            // (Moved straight up or down a long way, e.g. a ladder or a fall: keep its heading.)
+            e.0 = at;
+        }
+        Quat::from_rotation_y(e.1)
+    }
+
+    /// Forget units that weren't drawn this frame (gone, or out of sight).
+    fn forget_unseen(&mut self) {
+        let frame = self.frame;
+        self.units.retain(|_, e| e.2 == frame);
+    }
+}
+
+/// Two eyes on the front of a body (its -z face), so you can tell which way it faces.
+fn eyes(rq: &mut RenderQueue, m: MeshId, c: Vec3, half: Vec3, rot: Quat, colour: [f32; 4]) {
+    let y = half.y * 0.55;
+    for x in [-0.13, 0.13] {
+        cube(rq, m, c + rot * Vec3::new(x, y, -half.z - 0.01), Vec3::new(0.1, 0.1, 0.04), rot, colour);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_units(
+    mesh: Res<UnitMesh>,
+    controls: Res<Controls>,
+    nav: Res<Navigation>,
+    mut rq: ResMut<RenderQueue>,
+    records: Res<Records>,
+    book: Option<Res<crate::rules::RuleBook>>,
+    frame: Res<FrameTime>,
+    mut facings: Local<Facings>,
+) {
     let _profile = vs_core::profile::scope("page: draw_units");
     let m = mesh.0;
     let Some(book) = book else { return };
@@ -101,10 +160,13 @@ fn draw_units(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation>
     };
     let selected = |u: &crate::view::Unit| controls.selection.contains(&vs_core::NetId(u.id));
     let any_selected = !controls.selection.is_empty();
+    facings.frame += 1;
+    let turn = (frame.frame_dt * TURN_RATE).min(1.0);
     for u in records.units() {
         let Some(s) = known::stats(&book, u) else { continue };
         let body = known::body(&book, u);
         let (c, half) = (body.center(), s.half);
+        let rot = facings.face(u.id, c, turn);
         let hurt = (u.hp / u.max_hp.max(1.0)).clamp(0.0, 1.0);
         match (u.owner, s.role) {
             (Some(_), crate::rules::Role::Worker) => {
@@ -112,10 +174,11 @@ fn draw_units(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation>
                     continue;
                 }
                 let tint = look(u, hurt).unwrap_or([1.0, 0.82 * hurt + 0.1, 0.30 * hurt, 1.0]);
-                cube(&mut rq, m, c, half * 2.0, Quat::IDENTITY, tint);
+                cube(&mut rq, m, c, half * 2.0, rot, tint);
+                eyes(&mut rq, m, c, half, rot, [0.1, 0.08, 0.06, 1.0]);
                 hat(&mut rq, c, half.y, u.owner);
                 if let Some((r, _)) = u.carrying {
-                    cube(&mut rq, m, c + Vec3::new(0.0, half.y + 0.2, 0.0), Vec3::splat(0.4), Quat::IDENTITY, resource_color(r.id()));
+                    cube(&mut rq, m, c + rot * Vec3::new(0.0, half.y + 0.2, 0.0), Vec3::splat(0.4), rot, resource_color(r.id()));
                 }
                 if selected(u) {
                     let ring = c - Vec3::Y * (half.y - 0.03);
@@ -131,28 +194,29 @@ fn draw_units(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation>
                 } else {
                     [0.30 + 0.5 * (1.0 - hurt), 0.42 * hurt + 0.1, 0.85 * hurt + 0.1, 1.0]
                 });
-                cube(&mut rq, m, c, half * 2.0, Quat::IDENTITY, tint);
+                cube(&mut rq, m, c, half * 2.0, rot, tint);
+                eyes(&mut rq, m, c, half, rot, [0.1, 0.08, 0.06, 1.0]);
                 let helmet = c + Vec3::Y * (half.y + 0.12);
                 let cap = if archer { [0.5, 0.33, 0.18, 1.0] } else { [0.75, 0.78, 0.85, 1.0] };
-                cube(&mut rq, m, helmet, Vec3::new(0.62, 0.25, 0.62), Quat::IDENTITY, cap);
+                cube(&mut rq, m, helmet, Vec3::new(0.62, 0.25, 0.62), rot, cap);
                 // (A plume on the helmet in the player's colour.)
                 if multiplayer {
                     let [r, g, b] = colour(u.owner);
-                    cube(&mut rq, m, helmet + Vec3::Y * 0.22, Vec3::new(0.2, 0.22, 0.5), Quat::IDENTITY, [r, g, b, 1.0]);
+                    cube(&mut rq, m, helmet + Vec3::Y * 0.22, Vec3::new(0.2, 0.22, 0.5), rot, [r, g, b, 1.0]);
                 }
                 if archer {
                     // A bow: a tall curve of wood (three pieces) with its string.
                     let wood = [0.55, 0.36, 0.18, 1.0];
-                    let bow = c + Vec3::new(0.48, 0.15, 0.0);
-                    cube(&mut rq, m, bow, Vec3::new(0.08, 0.7, 0.08), Quat::IDENTITY, wood);
-                    cube(&mut rq, m, bow + Vec3::new(-0.08, 0.4, 0.0), Vec3::new(0.08, 0.25, 0.08), Quat::IDENTITY, wood);
-                    cube(&mut rq, m, bow + Vec3::new(-0.08, -0.4, 0.0), Vec3::new(0.08, 0.25, 0.08), Quat::IDENTITY, wood);
-                    cube(&mut rq, m, bow + Vec3::new(-0.16, 0.0, 0.0), Vec3::new(0.02, 1.0, 0.02), Quat::IDENTITY, [0.9, 0.88, 0.8, 1.0]);
+                    let bow = c + rot * Vec3::new(0.48, 0.15, 0.0);
+                    cube(&mut rq, m, bow, Vec3::new(0.08, 0.7, 0.08), rot, wood);
+                    cube(&mut rq, m, bow + rot * Vec3::new(-0.08, 0.4, 0.0), Vec3::new(0.08, 0.25, 0.08), rot, wood);
+                    cube(&mut rq, m, bow + rot * Vec3::new(-0.08, -0.4, 0.0), Vec3::new(0.08, 0.25, 0.08), rot, wood);
+                    cube(&mut rq, m, bow + rot * Vec3::new(-0.16, 0.0, 0.0), Vec3::new(0.02, 1.0, 0.02), rot, [0.9, 0.88, 0.8, 1.0]);
                     // A quiver on its back.
-                    cube(&mut rq, m, c + Vec3::new(-0.2, 0.25, 0.38), Vec3::new(0.22, 0.5, 0.16), Quat::IDENTITY, [0.45, 0.28, 0.14, 1.0]);
+                    cube(&mut rq, m, c + rot * Vec3::new(-0.2, 0.25, 0.38), Vec3::new(0.22, 0.5, 0.16), rot, [0.45, 0.28, 0.14, 1.0]);
                 } else {
                     let blade_len = if u.state == crate::view::UnitState::Fighting { 1.1 } else { 0.8 };
-                    cube(&mut rq, m, c + Vec3::new(0.45, 0.1, 0.0), Vec3::new(0.08, blade_len, 0.08), Quat::IDENTITY, [0.9, 0.9, 0.95, 1.0]);
+                    cube(&mut rq, m, c + rot * Vec3::new(0.45, 0.1, 0.0), Vec3::new(0.08, blade_len, 0.08), rot, [0.9, 0.9, 0.95, 1.0]);
                 }
                 if selected(u) {
                     let ring = c - Vec3::Y * (half.y - 0.03);
@@ -181,19 +245,20 @@ fn draw_units(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation>
                 if u.effects.contains(&crate::view::UnitEffect::Poisoned) {
                     tint[1] = 0.8;
                 }
-                cube(&mut rq, m, c, half * 2.0, Quat::IDENTITY, tint);
+                cube(&mut rq, m, c, half * 2.0, rot, tint);
+                eyes(&mut rq, m, c, half, rot, [1.0, 0.85, 0.2, 1.0]);
                 if big {
                     // Broad shoulders and a dark horned helm.
-                    cube(&mut rq, m, c + Vec3::Y * (half.y * 0.45), Vec3::new(1.5, 0.5, 0.8), Quat::IDENTITY, [0.3, 0.08, 0.08, 1.0]);
-                    cube(&mut rq, m, c + Vec3::Y * (half.y + 0.1), Vec3::new(0.7, 0.35, 0.7), Quat::IDENTITY, [0.15, 0.12, 0.12, 1.0]);
+                    cube(&mut rq, m, c + Vec3::Y * (half.y * 0.45), Vec3::new(1.5, 0.5, 0.8), rot, [0.3, 0.08, 0.08, 1.0]);
+                    cube(&mut rq, m, c + Vec3::Y * (half.y + 0.1), Vec3::new(0.7, 0.35, 0.7), rot, [0.15, 0.12, 0.12, 1.0]);
                     for side in [-0.4, 0.4] {
-                        cube(&mut rq, m, c + Vec3::new(side, half.y + 0.4, 0.0), Vec3::new(0.12, 0.4, 0.12), Quat::IDENTITY, [0.9, 0.88, 0.8, 1.0]);
+                        cube(&mut rq, m, c + rot * Vec3::new(side, half.y + 0.4, 0.0), Vec3::new(0.12, 0.4, 0.12), rot, [0.9, 0.88, 0.8, 1.0]);
                     }
                 }
                 if ranged {
                     // A bow at its side: a tall thin stave and its string.
-                    cube(&mut rq, m, c + Vec3::new(0.48, 0.15, 0.0), Vec3::new(0.08, 1.3, 0.12), Quat::IDENTITY, [0.45, 0.3, 0.15, 1.0]);
-                    cube(&mut rq, m, c + Vec3::new(0.6, 0.15, 0.0), Vec3::new(0.02, 1.2, 0.02), Quat::IDENTITY, [0.9, 0.9, 0.85, 1.0]);
+                    cube(&mut rq, m, c + rot * Vec3::new(0.48, 0.15, 0.0), Vec3::new(0.08, 1.3, 0.12), rot, [0.45, 0.3, 0.15, 1.0]);
+                    cube(&mut rq, m, c + rot * Vec3::new(0.6, 0.15, 0.0), Vec3::new(0.02, 1.2, 0.02), rot, [0.9, 0.9, 0.85, 1.0]);
                 }
                 // Hurt enemies show how much they have left.
                 if u.hp < u.max_hp && any_selected {
@@ -202,6 +267,7 @@ fn draw_units(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation>
             }
         }
     }
+    facings.forget_unseen();
 }
 
 fn draw_turrets(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, records: Res<Records>, projectiles: Query<(&Projectile, &Position)>) {
@@ -457,6 +523,18 @@ fn draw_keep_colours(mesh: Res<UnitMesh>, records: Res<Records>, nav: Res<Naviga
             let size = across * 1.0 + d.abs() * 0.06;
             cube(&mut rq, m, at + Vec3::Y * (top - 1.2), size + Vec3::Y * 2.4, Quat::IDENTITY, cloth);
             cube(&mut rq, m, at + d * 0.01 + Vec3::Y * (top - 2.55), size + Vec3::Y * 0.3, Quat::IDENTITY, trim);
+        }
+    }
+    // The keep's muster point (our own): a small flag on the ground in our colour.
+    if let Some(at) = records.player.as_ref().and_then(|p| p.keep.muster) {
+        let col = IVec2::from_array(at);
+        if let Some(ground) = nav.surface_at(col) {
+            let [r, g, b] = crate::players::color(known::me(&records));
+            let foot = ground.as_vec3() + Vec3::new(0.5, 1.0, 0.5);
+            cube(&mut rq, m, foot + Vec3::Y * 1.0, Vec3::new(0.1, 2.0, 0.1), Quat::IDENTITY, [0.45, 0.32, 0.2, 1.0]);
+            let wave = (t * 3.0).sin() * 0.15;
+            cube(&mut rq, m, foot + Vec3::new(0.4, 1.7, 0.0), Vec3::new(0.75, 0.5, 0.05), Quat::from_rotation_y(wave), [r, g, b, 1.0]);
+            cube(&mut rq, m, foot + Vec3::Y * 0.03, Vec3::new(0.9, 0.06, 0.9), Quat::IDENTITY, [r * 0.6, g * 0.6, b * 0.6, 1.0]);
         }
     }
 }

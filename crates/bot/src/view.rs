@@ -157,9 +157,19 @@ impl View {
         self.act(Action::Chop { area })
     }
 
-    /// Dig `area` down to standing height `floor`.
+    /// Dig `area` down to standing height `floor` (with steps down into a deep pit).
     pub fn dig(&mut self, area: Rect, floor: i32) -> u32 {
-        self.act(Action::Dig { area, floor })
+        self.act(Action::Dig { area, floor, steps: true })
+    }
+
+    /// Dig `area` down to standing height `floor`, sheer: no steps.
+    pub fn dig_sheer(&mut self, area: Rect, floor: i32) -> u32 {
+        self.act(Action::Dig { area, floor, steps: false })
+    }
+
+    /// Fighters trained at the keep go to `at` and stand guard (`None`: by the keep).
+    pub fn set_muster(&mut self, at: Option<At>) -> u32 {
+        self.act(Action::SetMuster { at })
     }
 
     /// A wall `height` blocks tall from `from` to `to`.
@@ -266,6 +276,11 @@ impl View {
             down += self.tiles.get(at).is_some_and(|t| (t.height as i32) <= floor) as u32;
         }
         down * 10 >= all * 9
+    }
+
+    /// Is every tile of `area` down to `floor` (a sheer pit: no steps left in it)?
+    pub fn dug_everywhere(&self, area: Rect, floor: i32) -> bool {
+        tiles_of(area).all(|at| self.tiles.get(at).is_some_and(|t| (t.height as i32) <= floor))
     }
 
     /// Do the tiles from `from` to `to` (a straight line) show a built wall?

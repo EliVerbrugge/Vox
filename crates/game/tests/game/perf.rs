@@ -118,7 +118,7 @@ fn replication_cost() {
     send(m.app(), PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: IVec2::new(-60, -60), max: IVec2::new(60, 60) });
     send(m.app(), PlayerCommand::CallWave);
     measure("wave of 40 + chopping", &mut m, 600);
-    send(m.app(), PlayerCommand::DigArea { min: IVec2::new(-70, -70), max: IVec2::new(-10, -10), floor: 10 });
+    send(m.app(), PlayerCommand::DigArea { min: IVec2::new(-70, -70), max: IVec2::new(-10, -10), floor: 10, steps: true });
     measure("huge dig order", &mut m, 150);
 }
 
@@ -251,8 +251,8 @@ fn carriers() {
         let ground = app.world.resource::<vs_game::navigation::Navigation>().surface_at(IVec2::new(30, 0)).map_or(20, |s| s.y);
         for c in [
             PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-120, -120), max: IVec2::new(120, 120) },
-            PlayerCommand::DigArea { min: IVec2::new(24, -8), max: IVec2::new(40, 8), floor: ground - 3 },
-            PlayerCommand::DigArea { min: IVec2::new(-60, 30), max: IVec2::new(-44, 46), floor: ground - 2 },
+            PlayerCommand::DigArea { min: IVec2::new(24, -8), max: IVec2::new(40, 8), floor: ground - 3, steps: true },
+            PlayerCommand::DigArea { min: IVec2::new(-60, 30), max: IVec2::new(-44, 46), floor: ground - 2, steps: true },
         ] {
             app.world.resource_mut::<CommandQueue>().push(c);
         }

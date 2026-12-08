@@ -194,7 +194,7 @@ pub fn script(app: &mut App) -> Vec<(u64, PlayerCommand)> {
     let floor = nav.surface_at(IVec2::new(9, 0)).map_or(20, |s| s.y - 2);
     vec![
         (1, PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-40, -40), max: IVec2::new(23, 23) }),
-        (30, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(12, 3), floor }),
+        (30, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(12, 3), floor, steps: true }),
         (60, PlayerCommand::BuildWall { from: IVec2::new(-6, -4), to: IVec2::new(-6, 4), height: 3, material: crate::materials::Material::StoneWall }),
         (90, PlayerCommand::PlaceBuilding { kind: BuildingKind::Farm, column: IVec2::new(8, 8) }),
         (120, PlayerCommand::CallWave),

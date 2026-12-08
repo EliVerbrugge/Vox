@@ -68,7 +68,7 @@ fn deep_digs_go_layer_by_layer() {
     let mut app = vs_game::build_app();
     run(&mut app, 0.5);
     let ground = app.world.resource::<Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
-    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(12, 3), floor: ground - 4 });
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(12, 3), floor: ground - 4, steps: true });
     // While digging, neighbouring columns inside the pit never differ by more than a short step.
     // (x = 7 is the access ramp along the edge nearest the keep; its side is meant to be tall.)
     for _ in 0..12 {
@@ -147,7 +147,7 @@ fn job_orders_have_priorities_caps_and_cancel() {
     send(&mut app, PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: IVec2::new(-40, -40), max: IVec2::new(23, 23) });
     // (A big, deep pit that outlasts the test, with room for steps down: a 7x7 rim has 24.)
     let ground = app.world.resource::<Navigation>().surface_at(IVec2::new(10, -4)).unwrap().y;
-    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -7), max: IVec2::new(13, -1), floor: ground - 18 });
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -7), max: IVec2::new(13, -1), floor: ground - 18, steps: true });
     run(&mut app, 0.2);
     let ids: Vec<u32> = p0::<Orders>(&app.world).list.iter().filter(|o| !o.permanent).map(|o| o.id).collect();
     assert_eq!(ids.len(), 2, "one order per command");
@@ -180,8 +180,8 @@ fn raising_a_job_moves_workers_to_it_even_when_the_jobs_are_alike() {
     // Two digs of the same kind side by side (a worker with a half load digs whatever is near).
     let floor = |app: &App, c: IVec2| app.world.resource::<Navigation>().surface_at(c).unwrap().y - 8;
     let (fa, fb) = (floor(&app, IVec2::new(9, -6)), floor(&app, IVec2::new(9, 4)));
-    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -9), max: IVec2::new(11, -4), floor: fa });
-    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, 1), max: IVec2::new(11, 6), floor: fb });
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -9), max: IVec2::new(11, -4), floor: fa, steps: true });
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, 1), max: IVec2::new(11, 6), floor: fb, steps: true });
     run(&mut app, 0.2);
     let ids: Vec<u32> = p0::<Orders>(&app.world).list.iter().filter(|o| !o.permanent).map(|o| o.id).collect();
     let (top, first) = (ids[0], ids[1]); // newest first
@@ -237,7 +237,7 @@ fn save_games_round_trip_and_keep_playing() {
     vs_game::storage::add_to_keep(&mut app.world, WOOD, 80);
     run(&mut app, 0.5);
     let ground = app.world.resource::<Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
-    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(10, 0), floor: ground - 2 });
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(10, 0), floor: ground - 2, steps: true });
     send(&mut app, PlayerCommand::BuildWall { from: IVec2::new(-8, -4), to: IVec2::new(-8, 4), height: 3, material: vs_game::materials::Material::StoneWall });
     send(&mut app, PlayerCommand::PlaceBuilding { kind: BuildingKind::Turret(vs_game::turrets::TurretKind::Bolt), column: IVec2::new(-6, 8) });
     send(&mut app, PlayerCommand::CallWave);
@@ -664,7 +664,7 @@ fn digs_go_down_a_layer_at_a_time() {
     let mut app = vs_game::build_app();
     run(&mut app, 0.5);
     let ground = app.world.resource::<Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
-    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(12, 3), floor: ground - 4 });
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(12, 3), floor: ground - 4, steps: true });
     run(&mut app, 0.2);
     let mut layers_seen = std::collections::BTreeSet::new();
     for _ in 0..240 {
@@ -690,7 +690,7 @@ fn jobs_keep_their_reserved_workers_and_respect_their_max() {
     let mut app = vs_game::build_app();
     run(&mut app, 0.5);
     send(&mut app, PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: IVec2::new(-60, -60), max: IVec2::new(60, 60) });
-    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(6, -6), max: IVec2::new(12, 6), floor: 0 });
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(6, -6), max: IVec2::new(12, 6), floor: 0, steps: true });
     run(&mut app, 0.2);
     let ids: Vec<u32> = p0::<Orders>(&app.world).list.iter().filter(|o| !o.permanent).map(|o| o.id).collect();
     let (dig, chop) = (ids[0], ids[1]); // newest (digging) on top

@@ -32,6 +32,8 @@ pub enum PlayerCommand {
     /// Soldiers walk to a column and defend it: they fight anything that comes within range
     /// of the spot, then return to it. (Workers in the list just move.)
     DefendSpot { units: Vec<NetId>, at: IVec2 },
+    /// Where fighters trained at the keep go and stand guard (`None`: by the keep).
+    SetMuster { at: Option<IVec2> },
     /// Start the next keep upgrade (see [`crate::keep::Keep::next_upgrade`]).
     UpgradeKeep,
     /// Build a cart at this cart depot, or a boat at this dock.
@@ -41,7 +43,8 @@ pub enum PlayerCommand {
     /// Mark work in the world-space column rectangle `min..=max` (x, z).
     Designate { kind: DesignationKind, min: IVec2, max: IVec2 },
     /// Excavate the rectangle down to height `floor`, leaving an access ramp for deep pits.
-    DigArea { min: IVec2, max: IVec2, floor: i32 },
+    /// (`steps`: leave a staircase down into a deep pit.)
+    DigArea { min: IVec2, max: IVec2, floor: i32, steps: bool },
     /// Remove designations and blueprints in the rectangle.
     Cancel { min: IVec2, max: IVec2 },
     /// Blueprint a shaped run of blocks (pillars, arches, battlements, windows) along the line
@@ -351,7 +354,8 @@ fn apply(world: &mut World, p: PlayerId, cmd: PlayerCommand) -> Outcome {
         }
         PlayerCommand::PlaceMany { kind, columns } => crate::buildings::place_many(world, p, kind, &columns),
         PlayerCommand::Designate { kind, min, max } => crate::world_edits::designate(world, p, kind, min, max),
-        PlayerCommand::DigArea { min, max, floor } => crate::world_edits::dig_area(world, p, min, max, floor),
+        PlayerCommand::DigArea { min, max, floor, steps } => crate::world_edits::dig_area(world, p, min, max, floor, steps),
+        PlayerCommand::SetMuster { at } => crate::keep::set_muster(world, p, at),
         PlayerCommand::LevelArea { min, max, height } => crate::world_edits::level_area(world, p, min, max, height),
         PlayerCommand::TrainAt { building } => {
             own(world, p, building)?;

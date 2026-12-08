@@ -1282,7 +1282,11 @@ fn frame(s: &mut State) {
                     class.push_str("blocked ");
                 }
                 if p.adjustable {
-                    class.push_str("adjustable");
+                    class.push_str("adjustable ");
+                }
+                if let Some(steps) = p.steps {
+                    class.push_str("has-steps");
+                    set_text("confirm-steps", if steps { "Steps: on" } else { "Steps: off" });
                 }
                 el.set_class_name(class.trim());
                 set_text("confirm-text", &p.text);

@@ -446,6 +446,14 @@ body.perf #hud-perf {
   display: inline-block;
 }
 
+#confirm #confirm-steps {
+  display: none;
+}
+
+#confirm.has-steps #confirm-steps {
+  display: inline-block;
+}
+
 #building-card {
   position: fixed;
   display: none;

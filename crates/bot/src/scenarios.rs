@@ -13,7 +13,7 @@ use crate::{Scenario, mins, secs};
 
 /// Every scenario, by name.
 pub fn all() -> Vec<Scenario> {
-    vec![smoke(), siege(), crossings(), horde()]
+    vec![smoke(), keep(), siege(), crossings(), horde()]
 }
 
 pub fn find(name: &str) -> Option<Scenario> {
@@ -46,6 +46,38 @@ pub fn smoke() -> Scenario {
         .expect("a worker more", mins(1.0), |v| v.marked("workers at start").is_some_and(|(_, n)| v.mine(Role::Worker).len() as i32 > n))
         .expect("wood came in", mins(2.0), |v| v.marked("wood at start").is_some_and(|(_, w)| v.stock(Resource::Wood) as i32 >= w + 20))
         .expect("pit dug", mins(3.0), |v| v.marked("pit").is_some_and(|(r, floor)| v.dug(r, floor)));
+    })
+}
+
+/// One player, no waves, the keep's own orders: a muster point where a new archer goes and
+/// stands guard, and a pit dug sheer (no steps down into it).
+pub fn keep() -> Scenario {
+    Scenario::new("keep", "one player sets the keep's muster point and recruits an archer who goes there, and digs a pit without steps (no waves)").creative().minutes(2.0, 2.0).each_player(|s, _| {
+        s.at(secs(2.0), "set a muster point and recruit an archer", |v| {
+            let at = v.from_keep(-9, 9);
+            v.set_muster(Some(at));
+            // (The newest unit so far: the recruit's id is higher.)
+            let newest = v.records.units().filter(|u| u.owner == Some(v.me)).map(|u| u.id).max().unwrap_or(0);
+            v.mark("muster", Rect { min: at, max: at }, newest as i32);
+            v.train("archer");
+        })
+        .must_succeed()
+        .at(secs(2.0), "dig a pit without steps", |v| {
+            let pit = v.near_keep([10, -3], [14, 3]);
+            let floor = v.ground(v.from_keep(12, 0)) - 3;
+            v.dig_sheer(pit, floor);
+            v.mark("pit", pit, floor);
+        })
+        .must_succeed()
+        .expect("the recruit stands at the muster point", mins(1.0), |v| {
+            v.marked("muster").is_some_and(|(r, newest)| {
+                v.records.units().any(|u| u.owner == Some(v.me) && u.id > newest as u32 && {
+                    let (dx, dz) = (u.pos[0] - r.min[0] as f32 - 0.5, u.pos[2] - r.min[1] as f32 - 0.5);
+                    dx * dx + dz * dz < 2.5 * 2.5
+                })
+            })
+        })
+        .expect("the pit dug sheer", mins(2.0), |v| v.marked("pit").is_some_and(|(r, floor)| v.dug_everywhere(r, floor)));
     })
 }
 

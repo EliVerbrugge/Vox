@@ -459,7 +459,7 @@ async fn a_client_sees_the_world_as_tiles_and_its_digging_in_them() {
                     pit = (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| [c[0] + dx, c[1] + dz])).map(|at| (at, tiles[&at].height)).collect();
                     let floor = pit.iter().map(|(_, h)| *h).min().unwrap() - 1;
                     let area = vs_game::actions::Rect { min: [c[0] - 1, c[1] - 1], max: [c[0] + 1, c[1] + 1] };
-                    say(&mut ws, &ClientMsg::Actions(vec![(1, Action::Dig { area, floor: floor as i32 })])).await;
+                    say(&mut ws, &ClientMsg::Actions(vec![(1, Action::Dig { area, floor: floor as i32, steps: true })])).await;
                     map = Some(m);
                 }
                 ServerMsg::Tiles(changes) => {

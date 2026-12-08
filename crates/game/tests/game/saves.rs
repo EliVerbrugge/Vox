@@ -86,6 +86,19 @@ fn enemy_settings_shape_the_waves() {
     assert_eq!(back.world.resource::<GameConfig>().enemies, enemies);
 }
 
+#[test]
+fn the_keeps_muster_point_is_saved_with_the_game() {
+    let mut app = vs_game::build_app();
+    run(&mut app, 0.5);
+    let k = p0::<vs_game::keep::Keep>(&app.world).base;
+    let at = IVec2::new(k.x - 9, k.z + 9);
+    send(&mut app, PlayerCommand::SetMuster { at: Some(at) });
+    run(&mut app, 0.1);
+    assert_eq!(p0::<vs_game::keep::Keep>(&app.world).muster, Some(at));
+    let back = save::load_json(&save::to_json(&mut app.world)).unwrap();
+    assert_eq!(p0::<vs_game::keep::Keep>(&back.world).muster, Some(at), "the muster point came back");
+}
+
 /// Run with `cargo tg -- --ignored saves::write_fixture` after a format change (minor bump)
 /// to add the new version's fixture. Commit it; never regenerate an existing one.
 #[test]
@@ -114,7 +127,7 @@ fn write_fixture_for_this_version() {
     let ground = app.world.resource::<vs_game::navigation::Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
     {
         let mut q = app.world.resource_mut::<CommandQueue>();
-        q.push(PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(10, 0), floor: ground - 2 });
+        q.push(PlayerCommand::DigArea { min: IVec2::new(7, -3), max: IVec2::new(10, 0), floor: ground - 2, steps: true });
         q.push(PlayerCommand::BuildWall { from: IVec2::new(-8, -4), to: IVec2::new(-8, 4), height: 3, material: vs_game::materials::Material::StoneWall });
         q.push(PlayerCommand::CallWave);
     }

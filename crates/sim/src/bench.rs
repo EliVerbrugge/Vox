@@ -26,8 +26,8 @@ pub fn busy(app: &mut App) {
     }
     q.push(PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-60, -60), max: IVec2::new(60, 60) });
     q.push(PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-60, 20), max: IVec2::new(0, 80) });
-    q.push(PlayerCommand::DigArea { min: IVec2::new(10, -6), max: IVec2::new(20, 6), floor: ground - 3 });
-    q.push(PlayerCommand::DigArea { min: IVec2::new(-24, -6), max: IVec2::new(-12, 6), floor: ground - 2 });
+    q.push(PlayerCommand::DigArea { min: IVec2::new(10, -6), max: IVec2::new(20, 6), floor: ground - 3, steps: true });
+    q.push(PlayerCommand::DigArea { min: IVec2::new(-24, -6), max: IVec2::new(-12, 6), floor: ground - 2, steps: true });
     q.push(PlayerCommand::BuildWall { from: IVec2::new(-8, 12), to: IVec2::new(8, 12), height: 2, material: crate::materials::Material::StoneWall });
     q.push(PlayerCommand::CallWave);
 }
@@ -72,7 +72,7 @@ pub fn horde(app: &mut App) {
         let me = crate::players::PlayerId(p as u8);
         let cmds = [
             PlayerCommand::Designate { kind: DesignationKind::Chop, min: k - IVec2::splat(60), max: k + IVec2::splat(60) },
-            PlayerCommand::DigArea { min: k + IVec2::new(10, -6), max: k + IVec2::new(20, 6), floor: ground - 3 },
+            PlayerCommand::DigArea { min: k + IVec2::new(10, -6), max: k + IVec2::new(20, 6), floor: ground - 3, steps: true },
             PlayerCommand::BuildWall { from: k + IVec2::new(-14, 16), to: k + IVec2::new(14, 16), height: 2, material: crate::materials::Material::StoneWall },
             PlayerCommand::CallWave,
         ];

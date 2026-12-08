@@ -210,7 +210,7 @@ fn huge_orders() {
     drain();
     let floor = app.world.resource::<vs_game::navigation::Navigation>().surface_at(IVec2::new(40, 40)).unwrap().y - 3;
     let send = |app: &mut vs_core::App, c| app.world.resource_mut::<CommandQueue>().push(c);
-    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(-380, -380), max: IVec2::new(380, 380), floor });
+    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(-380, -380), max: IVec2::new(380, 380), floor, steps: true });
     send(&mut app, PlayerCommand::Designate { kind: DesignationKind::Chop, min: IVec2::new(-380, -380), max: IVec2::new(380, 380) });
     let t = Instant::now();
     app.run_tick();

@@ -139,8 +139,9 @@ impl Planner<'_> {
     /// goes, so the whole area ends up level (lower parts of the area are dug too).
     ///
     /// Pits deeper than one block keep an earth staircase along the edge nearest the keep
-    /// (one block lower per column), so units can walk in and out.
-    pub fn dig_plan(&self, min: IVec2, max: IVec2, floor: i32) -> DigPlan {
+    /// (one block lower per column), so units can walk in and out, unless `steps` is false: then
+    /// the whole area goes down to the floor (workers left in the pit dig their own way out).
+    pub fn dig_plan(&self, min: IVec2, max: IVec2, floor: i32, steps: bool) -> DigPlan {
         let (lo, hi) = clamp_rect(min, max);
         let mut floors: Vec<(IVec2, i32)> = Vec::new();
         for z in lo.y..=hi.y {
@@ -175,8 +176,9 @@ impl Planner<'_> {
         let rim_len = rim_cells(lo, hi).len() as i32;
         let outside_y = self.nav.surface_at(start + outward).map(|s| s.y);
         let max_depth = rim_len;
-        let steps_ok = outside_y.is_none_or(|outside| outside - 1 - floor < rim_len);
-        if let Some(outside) = outside_y
+        let steps_ok = !steps || outside_y.is_none_or(|outside| outside - 1 - floor < rim_len);
+        if steps
+            && let Some(outside) = outside_y
             && outside - floor > 1
         {
             // The rim, walked round from `start` heading `along` first.
@@ -666,10 +668,10 @@ fn rim_cells(lo: IVec2, hi: IVec2) -> Vec<IVec2> {
 }
 
 /// Command handler: excavate the rectangle down to `floor` (with an access ramp).
-pub fn dig_area(world: &mut World, player: PlayerId, min: IVec2, max: IVec2, floor: i32) -> Outcome {
+pub fn dig_area(world: &mut World, player: PlayerId, min: IVec2, max: IVec2, floor: i32, steps: bool) -> Outcome {
     // (A pit too deep for steps to its floor is refused: see `DigPlan::steps_ok`.)
     posted(plan_and_post(world, player, "Dig", "Nothing to dig there", |_| {}, |p| {
-        let plan = p.dig_plan(min, max, floor);
+        let plan = p.dig_plan(min, max, floor, steps);
         if plan.steps_ok { Ok(plan.blocks.into_iter().map(WorkJob::Dig).collect()) } else { Err(Refusal::new(RefusalCode::Blocked, "Too deep for steps down to the floor: make the pit wider")) }
     }))
 }

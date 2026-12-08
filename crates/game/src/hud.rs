@@ -129,6 +129,9 @@ pub const UI_UPGRADE: u8 = 250;
 pub const UI_MATERIAL: u8 = 220;
 /// The Detonate button.
 pub const UI_DETONATE: u8 = 217;
+/// Keep card: pick its muster point; clear it.
+pub const UI_KEEP_MUSTER: u8 = 218;
+pub const UI_KEEP_MUSTER_CLEAR: u8 = 219;
 
 /// One player in the players panel.
 #[derive(Debug, Clone, PartialEq)]
@@ -242,6 +245,8 @@ pub struct PendingView {
     pub allowed: bool,
     /// Offer deeper/shallower buttons (dig orders).
     pub adjustable: bool,
+    /// A dig order: whether it leaves steps down into the pit (offers the toggle).
+    pub steps: Option<bool>,
     pub at: Option<[f32; 2]>,
 }
 
@@ -568,12 +573,14 @@ fn update_hud(mut hud: ResMut<HudState>, controls: Res<Controls>, menu: Res<Menu
             vehicle: None,
             repair: None,
             rebuild: None,
-            actions: Vec::new(),
+            actions: muster_buttons(controls.mustering, keep.muster.is_some()),
             moving: false,
             at: controls.selected_screen.map(|p| [p.x, p.y]),
         });
     }
-    if controls.routing.is_some() {
+    if controls.mustering {
+        h.hint = "Click where fighters trained at the keep should gather and stand guard · Esc or right-click to cancel".into();
+    } else if controls.routing.is_some() {
         h.hint = "Click the pallet, dock, camp or town center to ferry goods to · Esc or right-click to cancel".into();
     } else if controls.moving.is_some() {
         h.hint = "Click where to move it · Esc or right-click to cancel".into();
@@ -641,8 +648,24 @@ fn update_hud(mut hud: ResMut<HudState>, controls: Res<Controls>, menu: Res<Menu
         text: o.summary.clone(),
         allowed: o.allowed,
         adjustable: o.dig.is_some() || o.wall.is_some(),
+        steps: o.dig.filter(|d| !d.level).map(|d| d.steps),
         at: controls.pending_screen.map(|p| [p.x, p.y]),
     });
+}
+
+/// The keep card's muster point buttons.
+fn muster_buttons(picking: bool, set: bool) -> Vec<CardButton> {
+    if picking {
+        return vec![CardButton { code: UI_KEEP_MUSTER, label: "Click where fighters should muster… (Esc cancels)".into(), title: "Soldiers and archers trained at the keep walk there and stand guard".into(), style: "wide", available: false }];
+    }
+    let title = "Soldiers and archers trained at the keep walk there and stand guard (or right-click the ground with the keep selected)";
+    if !set {
+        return vec![CardButton { code: UI_KEEP_MUSTER, label: "🚩 Set muster point".into(), title: title.into(), style: "wide", available: true }];
+    }
+    vec![
+        CardButton { code: UI_KEEP_MUSTER, label: "🚩 Move muster point".into(), title: title.into(), style: "half", available: true },
+        CardButton { code: UI_KEEP_MUSTER_CLEAR, label: "Clear it".into(), title: "New fighters stay by the keep".into(), style: "half", available: true },
+    ]
 }
 
 /// A trading post's buttons: sell and buy for each good, at today's prices.

@@ -423,6 +423,9 @@ pub struct Keep {
     pub capacity: u32,
     #[serde(default)]
     pub space: Vec<Amount>,
+    /// Where fighters trained here go and stand guard (`None`: by the keep).
+    #[serde(default)]
+    pub muster: Option<[i32; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -924,6 +927,7 @@ fn player(world: &mut World, p: PlayerId) -> Player {
         store: cellar.as_ref().map(|s| amounts(&s.items)).unwrap_or_default(),
         capacity: cellar.as_ref().map_or(0, |s| s.capacity),
         space: cellar.as_ref().map(space).unwrap_or_default(),
+        muster: k.muster.map(|m| m.to_array()),
     };
     let waves = &world.resource::<PerPlayer<crate::enemy::Waves>>()[p];
     use crate::enemy::WavePhase as P;

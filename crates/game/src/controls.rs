@@ -124,7 +124,7 @@ impl Tool {
     pub fn hint(self) -> &'static str {
         match self {
             Tool::Select => "Click or drag to select workers and soldiers · Right-click to move them",
-            Tool::Dig => "Drag an area to dig it level · ↑/↓ change depth before confirming · Ctrl+drag cancels",
+            Tool::Dig => "Drag an area to dig it level · ↑/↓ change depth, F steps on/off before confirming · Ctrl+drag cancels",
             Tool::Level => "Drag an area to make it flat at the height you start on: higher ground is dug away, hollows filled with earth · ↑/↓ change the height",
             Tool::Chop => "Drag over trees to fell them for wood · Ctrl+drag cancels orders",
             Tool::Wall => "Drag a line for a wall (3 high; ↑/↓ change height before confirming) · M: material",
@@ -239,6 +239,8 @@ pub struct DigOrder {
     /// `start_y + 2 - depth` (depth 1: level with the top of the block the drag started on;
     /// lower depths raise it).
     pub level: bool,
+    /// Leave steps down into a deep pit (F toggles it).
+    pub steps: bool,
 }
 
 pub const MAX_DIG_DEPTH: i32 = 16;
@@ -296,6 +298,8 @@ pub struct Controls {
     pub defending: bool,
     /// The keep is selected (shows its card with the upgrade button).
     pub keep_selected: bool,
+    /// Waiting for a click on the ground: the keep's new muster point.
+    pub mustering: bool,
     /// What the Wall and Block tools build with (M cycles it).
     pub material: Material,
     /// The last thing clicked with the Select tool, of any player's: a tag says what it is and
@@ -353,6 +357,7 @@ impl Plugin for ControlsPlugin {
             selected_soldiers: 0,
             defending: false,
             keep_selected: false,
+            mustering: false,
             material: Material::default(),
             inspected: None,
             inspected_screen: None,
@@ -529,10 +534,10 @@ fn make_order(
     hover: Option<RayHit>,
 ) -> Option<PendingOrder> {
     if tool == Tool::Dig && !cancel {
-        return dig_order(DigOrder { a, b, start_y, depth: 1, level: false }, planner);
+        return dig_order(DigOrder { a, b, start_y, depth: 1, level: false, steps: true }, planner);
     }
     if tool == Tool::Level && !cancel {
-        return dig_order(DigOrder { a, b, start_y, depth: 1, level: true }, planner);
+        return dig_order(DigOrder { a, b, start_y, depth: 1, level: true, steps: true }, planner);
     }
     if tool.lays_blocks() && !cancel {
         let shape = if let Tool::Shape(s) = tool { s } else { crate::materials::Shape::Solid };
@@ -678,7 +683,7 @@ fn dig_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
         return level_order(d, planner);
     }
     let floor = d.start_y - d.depth + 1;
-    let plan = planner.dig_plan(d.a, d.b, floor);
+    let plan = planner.dig_plan(d.a, d.b, floor, d.steps);
     let n = plan.blocks.len();
     let ramp = plan.floors.iter().any(|&(_, f)| f != floor);
     let mut summary = if !plan.steps_ok {
@@ -690,6 +695,8 @@ fn dig_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
     };
     if ramp {
         summary.push_str(" · with ramp");
+    } else if !d.steps && d.depth > 1 {
+        summary.push_str(" · no steps");
     }
     if n >= crate::world_edits::MAX_DIG_BLOCKS {
         summary.push_str(" (capped)");
@@ -698,7 +705,7 @@ fn dig_order(d: DigOrder, planner: &Planner) -> Option<PendingOrder> {
     let center = (d.a + d.b) / 2;
     let anchor = planner.nav.surface_at(center).map_or(Vec3::ZERO, |s| s.as_vec3() + Vec3::new(0.5, 1.5, 0.5));
     Some(PendingOrder {
-        action: Action::Dig { area: rect(d.a, d.b), floor },
+        action: Action::Dig { area: rect(d.a, d.b), floor, steps: d.steps },
         summary,
         tool: Tool::Dig,
         preview,
@@ -879,6 +886,11 @@ pub fn tool_input(input: Res<Input>, rq: Res<RenderQueue>, pp: PlannerParams, mu
             c.pending = wall_order(WallOrder { height, ..w }, tool, &planner, &stock);
         }
     }
+    if input.key_pressed(Key::Char('F'))
+        && let Some(d) = c.pending.as_ref().and_then(|o| o.dig).filter(|d| !d.level)
+    {
+        c.pending = dig_order(DigOrder { steps: !d.steps, ..d }, &planner);
+    }
     if c.pending.is_some() {
         if input.key_pressed(Key::Enter) {
             let order = c.pending.take().unwrap();
@@ -890,6 +902,7 @@ pub fn tool_input(input: Res<Input>, rq: Res<RenderQueue>, pp: PlannerParams, mu
         }
     } else if input.key_pressed(Key::Escape) {
         if std::mem::take(&mut c.defending)
+            || std::mem::take(&mut c.mustering)
             || std::mem::take(&mut c.keep_selected)
             || c.moving.take().is_some()
             || c.routing.take().is_some()
@@ -1016,9 +1029,19 @@ pub fn tool_input(input: Res<Input>, rq: Res<RenderQueue>, pp: PlannerParams, mu
         if input.key_pressed(Key::Ui(crate::hud::UI_KEEP_UPGRADE)) {
             queue.push(Action::Upgrade { target: UpgradeTarget::Keep });
         }
+        if input.key_pressed(Key::Ui(crate::hud::UI_KEEP_MUSTER)) {
+            c.mustering = true;
+            c.pending = None;
+        }
+        if input.key_pressed(Key::Ui(crate::hud::UI_KEEP_MUSTER_CLEAR)) {
+            queue.push(Action::SetMuster { at: None });
+        }
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_CLOSE)) {
             c.keep_selected = false;
         }
+    }
+    if !c.keep_selected {
+        c.mustering = false;
     }
     for (i, &tool) in Tool::ALL.iter().enumerate() {
         let by_key = Tool::hotkey(i).is_some_and(|k| input.key_pressed(Key::Digit(k)));
@@ -1153,6 +1176,13 @@ pub fn tool_input(input: Res<Input>, rq: Res<RenderQueue>, pp: PlannerParams, mu
             let vp = view_proj(&rq, &input);
             if start_px.distance(input.cursor) <= CLICK_PIXELS {
                 let (origin, dir) = cursor_ray(&rq, &input);
+                if std::mem::take(&mut c.mustering) {
+                    // Picking the keep's muster point: the ground clicked (the card stays up).
+                    if let Some(col) = hover_col.filter(|&col| nav.surface_at(col).is_some()) {
+                        queue.push(Action::SetMuster { at: Some(col.to_array()) });
+                    }
+                    return;
+                }
                 if let Some(from) = c.routing.take() {
                     // Picking a route's far end: the store building clicked (the card stays on
                     // the near end).
@@ -1234,6 +1264,8 @@ pub fn tool_input(input: Res<Input>, rq: Res<RenderQueue>, pp: PlannerParams, mu
             c.moving = None;
         } else if c.routing.is_some() {
             c.routing = None;
+        } else if std::mem::take(&mut c.mustering) {
+            // Right-click backs out of picking a muster point.
         } else if std::mem::take(&mut c.defending) {
             // Right-click backs out of defend mode.
         } else if c.tool != Tool::Select {
@@ -1243,6 +1275,11 @@ pub fn tool_input(input: Res<Input>, rq: Res<RenderQueue>, pp: PlannerParams, mu
             && nav.surface_at(col).is_some()
         {
             queue.push(Action::Move { units: c.selection.iter().map(|u| u.0).collect(), to: col.to_array() });
+        } else if let (true, true, Some(col)) = (c.selection.is_empty(), c.keep_selected, hover_col)
+            && nav.surface_at(col).is_some()
+        {
+            // The keep selected: right-click sets where its fighters muster.
+            queue.push(Action::SetMuster { at: Some(col.to_array()) });
         }
     }
 }

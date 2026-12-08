@@ -332,7 +332,7 @@ mod tests {
                 let at = vs_core::glam::IVec2::new(c.x as i32 + 10, c.z as i32);
                 let g = ground(&mut server, at.x, at.y);
                 cmds.push((0, 0, PlayerCommand::TrainWorker));
-                cmds.push((0, 0, PlayerCommand::DigArea { min: at - vs_core::glam::IVec2::splat(2), max: at + vs_core::glam::IVec2::splat(2), floor: g - 2 }));
+                cmds.push((0, 0, PlayerCommand::DigArea { min: at - vs_core::glam::IVec2::splat(2), max: at + vs_core::glam::IVec2::splat(2), floor: g - 2, steps: true }));
                 cmds.push((1, 0, PlayerCommand::TrainWorker));
             }
             if turn == 300 {

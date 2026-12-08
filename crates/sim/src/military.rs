@@ -194,6 +194,9 @@ pub fn spawn_archer(world: &mut World, player: PlayerId, center: u32) {
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
     let hp = world.resource::<crate::rules::RuleBook>().archer.health;
     spawn_unit(world, player, id, pos, hp, true);
+    if center == 0 {
+        crate::keep::send_to_muster(world, player, id);
+    }
     world.resource_mut::<Effects>().poof(pos + Vec3::Y * 0.8, [0.75, 0.9, 0.7, 1.0]);
     world.resource_mut::<PerPlayer<GameStats>>()[player].soldiers_recruited += 1;
 }
@@ -242,6 +245,9 @@ pub fn spawn_trained_kind(world: &mut World, player: PlayerId, kind: u16, at: u3
     let pos = Vec3::new(pos.x, ground + 0.05, pos.z);
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
     spawn_fighter(world, player, id, pos, health, kind);
+    if at == 0 {
+        crate::keep::send_to_muster(world, player, id);
+    }
     world.resource_mut::<Effects>().poof(pos + Vec3::Y * 0.8, [0.75, 0.8, 0.95, 1.0]);
     world.resource_mut::<PerPlayer<GameStats>>()[player].soldiers_recruited += 1;
 }
@@ -257,6 +263,7 @@ pub fn spawn_recruit(world: &mut World, player: PlayerId) {
     let id = world.resource_mut::<vs_core::NetIds>().allocate();
     let hp = world.resource::<crate::rules::RuleBook>().soldier.health;
     spawn_soldier(world, player, id, pos, hp);
+    crate::keep::send_to_muster(world, player, id);
     world.resource_mut::<Effects>().poof(pos + Vec3::Y * 0.8, [0.75, 0.8, 0.95, 1.0]);
     world.resource_mut::<PerPlayer<GameStats>>()[player].soldiers_recruited += 1;
 }

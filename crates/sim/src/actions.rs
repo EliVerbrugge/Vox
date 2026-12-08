@@ -130,6 +130,8 @@ pub enum Action {
     Defend { units: Vec<u32>, at: Tile },
     /// Every worker into the keep (true), or back out to work (false).
     Shelter { on: bool },
+    /// Where fighters trained at the keep go and stand guard (`None`: they stay by the keep).
+    SetMuster { at: Option<Tile> },
     /// Train or recruit a unit of this kind (its id in the game's rules: "worker", "soldier",
     /// "archer", or a kind of the rules' own), at the keep or at this town center.
     Train { unit: String, at: Option<u32> },
@@ -154,8 +156,14 @@ pub enum Action {
     Rebuild { id: u32 },
 
     // --- Changing the world
-    /// Dig the area down to standing height `floor`, with steps down into deep pits.
-    Dig { area: Rect, floor: i32 },
+    /// Dig the area down to standing height `floor`, with steps down into deep pits (unless
+    /// `steps` is false: a sheer pit; workers left in it dig their own way out).
+    Dig {
+        area: Rect,
+        floor: i32,
+        #[serde(default = "yes")]
+        steps: bool,
+    },
     /// Level the area to standing height `height`: dig what's above, fill what's below.
     Level { area: Rect, height: i32 },
     /// Fell the trees in the area.
@@ -206,6 +214,10 @@ pub enum Action {
     CallWave,
 }
 
+fn yes() -> bool {
+    true
+}
+
 fn tile(t: Tile) -> IVec2 {
     IVec2::new(t[0], t[1])
 }
@@ -226,6 +238,7 @@ impl Action {
             Action::Move { units, to } => C::MoveUnits { units: ids(&units), to: tile(to) },
             Action::Defend { units, at } => C::DefendSpot { units: ids(&units), at: tile(at) },
             Action::Shelter { on } => C::SetRecall(on),
+            Action::SetMuster { at } => C::SetMuster { at: at.map(tile) },
             Action::Train { unit, at } => match (unit.as_str(), at) {
                 ("worker", None) => C::TrainWorker,
                 ("worker", Some(b)) => C::TrainAt { building: NetId(b) },
@@ -244,7 +257,7 @@ impl Action {
             Action::Relocate { id, to } => C::MoveBuilding { id: NetId(id), column: tile(to) },
             Action::Repair { id } => C::RepairBuilding { id: NetId(id) },
             Action::Rebuild { id } => C::RebuildBuilding { id: NetId(id) },
-            Action::Dig { area, floor } => C::DigArea { min: tile(area.min), max: tile(area.max), floor },
+            Action::Dig { area, floor, steps } => C::DigArea { min: tile(area.min), max: tile(area.max), floor, steps },
             Action::Level { area, height } => C::LevelArea { min: tile(area.min), max: tile(area.max), height },
             Action::Chop { area } => C::Designate { kind: DesignationKind::Chop, min: tile(area.min), max: tile(area.max) },
             Action::Deconstruct { area } => C::Designate { kind: DesignationKind::Deconstruct, min: tile(area.min), max: tile(area.max) },
@@ -373,8 +386,8 @@ pub fn plan(world: &mut World, player: PlayerId, action: &Action) -> Plan {
             }
             out.costing(&cost)
         }
-        Action::Dig { area, floor } => {
-            let d = with_planner(world, player, |p| p.dig_plan(tile(area.min), tile(area.max), *floor));
+        Action::Dig { area, floor, steps } => {
+            let d = with_planner(world, player, |p| p.dig_plan(tile(area.min), tile(area.max), *floor, *steps));
             let out = Plan::of_cells(d.blocks);
             if d.steps_ok { out } else { out.problem(RefusalCode::Blocked, "Too deep for steps down to the floor: make the pit wider") }
         }
@@ -519,7 +532,8 @@ mod tests {
         let json = serde_json::to_string(&Action::Move { units: vec![12, 13], to: [40, -8] }).unwrap();
         assert_eq!(json, r#"{"Move":{"units":[12,13],"to":[40,-8]}}"#);
         let back: Action = serde_json::from_str(r#"{"Dig":{"area":{"min":[0,0],"max":[3,3]},"floor":10}}"#).unwrap();
-        assert_eq!(back, Action::Dig { area: Rect { min: [0, 0], max: [3, 3] }, floor: 10 });
+        // (Steps down into it unless asked otherwise.)
+        assert_eq!(back, Action::Dig { area: Rect { min: [0, 0], max: [3, 3] }, floor: 10, steps: true });
         assert_eq!(serde_json::to_string(&Action::CallWave).unwrap(), r#""CallWave""#);
     }
 

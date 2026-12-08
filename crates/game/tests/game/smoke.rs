@@ -62,7 +62,7 @@ fn digging_levels_an_area_and_leaves_a_ramp() {
     let (lo, hi) = (IVec2::new(7, -3), IVec2::new(12, 3));
     let ground = app.world.resource::<Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
     let floor = ground - 3;
-    send(&mut app, PlayerCommand::DigArea { min: lo, max: hi, floor });
+    send(&mut app, PlayerCommand::DigArea { min: lo, max: hi, floor, steps: true });
     run(&mut app, 240.0);
 
     let nav = app.world.resource::<Navigation>();
@@ -151,7 +151,7 @@ fn diggers_do_not_queue_up_behind_the_last_block_of_a_layer() {
     run(&mut app, 0.5);
     let (lo, hi) = (IVec2::new(7, -8), IVec2::new(18, 8));
     let ground = app.world.resource::<vs_game::navigation::Navigation>().surface_at(IVec2::new(9, 0)).unwrap().y;
-    send(&mut app, PlayerCommand::DigArea { min: lo, max: hi, floor: ground - 4 });
+    send(&mut app, PlayerCommand::DigArea { min: lo, max: hi, floor: ground - 4, steps: true });
     run(&mut app, 3.0);
     for _ in 0..40 {
         run(&mut app, 3.0);
@@ -213,7 +213,7 @@ fn a_deep_narrow_pit_gets_dug_to_the_bottom_by_a_crowd() {
     let (lo, hi) = (IVec2::new(10, -2), IVec2::new(14, 2));
     let ground = app.world.resource::<vs_game::navigation::Navigation>().surface_at(IVec2::new(12, 0)).unwrap().y;
     let floor = ground - 12;
-    send(&mut app, PlayerCommand::DigArea { min: lo, max: hi, floor });
+    send(&mut app, PlayerCommand::DigArea { min: lo, max: hi, floor, steps: true });
     run(&mut app, 0.2);
     let digs = |app: &App| p0::<vs_game::workers::Jobs>(&app.world).board.iter().filter(|(_, j)| matches!(j.data, vs_game::workers::WorkJob::Dig(_))).count();
     let planned = digs(&app);
@@ -254,11 +254,11 @@ fn a_pit_too_deep_for_steps_is_refused() {
     let jobs = |app: &App| p0::<vs_game::workers::Jobs>(&app.world).board.iter().count();
     let before = jobs(&app);
     // 3x3: a rim of 8 columns, so at most 8 deep. 14 deep: refused.
-    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::DigArea { min: IVec2::new(12, -1), max: IVec2::new(14, 1), floor: ground - 14 });
+    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::DigArea { min: IVec2::new(12, -1), max: IVec2::new(14, 1), floor: ground - 14, steps: true });
     run(&mut app, 0.2);
     assert_eq!(jobs(&app), before, "too deep for steps: nothing posted");
     // 7 deep fits.
-    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::DigArea { min: IVec2::new(12, -1), max: IVec2::new(14, 1), floor: ground - 7 });
+    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::DigArea { min: IVec2::new(12, -1), max: IVec2::new(14, 1), floor: ground - 7, steps: true });
     run(&mut app, 0.2);
     assert!(jobs(&app) > before, "a pit that fits is dug");
 }
@@ -280,8 +280,8 @@ fn find_idle_workers() {
             let g = |app: &App, c: IVec2| app.world.resource::<vs_game::navigation::Navigation>().surface_at(c).map_or(20, |s| s.y);
             let (a, b) = (g(app, IVec2::new(30, 20)), g(app, IVec2::new(-30, -24)));
             for c in [
-                PlayerCommand::DigArea { min: IVec2::new(26, 16), max: IVec2::new(34, 24), floor: a - 6 },
-                PlayerCommand::DigArea { min: IVec2::new(-34, -28), max: IVec2::new(-26, -20), floor: b - 4 },
+                PlayerCommand::DigArea { min: IVec2::new(26, 16), max: IVec2::new(34, 24), floor: a - 6, steps: true },
+                PlayerCommand::DigArea { min: IVec2::new(-34, -28), max: IVec2::new(-26, -20), floor: b - 4, steps: true },
                 PlayerCommand::BuildWall { from: IVec2::new(-20, 30), to: IVec2::new(20, 30), height: 3, material: vs_game::materials::Material::StoneWall },
                 PlayerCommand::BuildStairs { from: IVec2::new(0, 26), to: IVec2::new(0, 29) },
             ] {
