@@ -382,3 +382,48 @@ fn unreachable_order_searches() {
     let (all, failed) = (get("path search"), get("path search: failed"));
     println!("3 minutes, {} jobs out of reach: {} path searches, {} failed ({:.0} ms); worst tick {worst:.1} ms", p0::<vs_game::workers::Jobs>(&app.world).board.len(), all.count, failed.count, failed.total_ms);
 }
+
+#[test]
+fn a_worker_in_the_water_swims_only_to_get_out_never_across_to_work() {
+    use vs_core::glam::Vec3;
+    use vs_game::navigation::Goal;
+    let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { creative: true, ..Default::default() });
+    run(&mut app, 0.5);
+    // East of the keep: a pond two deep with an island in it, its top level with the banks.
+    let base = p0::<Keep>(&app.world).base;
+    let g = base.y - 1;
+    let (water, stone) = {
+        let b = app.world.resource::<Blocks>();
+        (b.water, b.stone)
+    };
+    {
+        let mut w = app.world.resource_mut::<VoxelWorld>();
+        for z in -4..=4 {
+            for x in 12..=24 {
+                let island = (17..=19).contains(&x) && (-1..=1).contains(&z);
+                for y in g - 2..=g + 6 {
+                    let b = match y {
+                        _ if y > g => BlockId::AIR,
+                        _ if island || y == g - 2 => stone,
+                        _ => water,
+                    };
+                    w.set(IVec3::new(base.x + x, y, base.z + z), b);
+                }
+            }
+        }
+    }
+    run(&mut app, 0.5);
+    let nav = app.world.resource::<Navigation>();
+    let swimmer = Vec3::new((base.x + 13) as f32 + 0.5, g as f32 - 0.5, base.z as f32 + 0.5);
+    let on_island = IVec3::new(base.x + 18, g, base.z);
+    // Work on the island: from the water, no way there (it would mean swimming across).
+    assert!(nav.find_path(swimmer, Goal::Reach { block: on_island, beside: false }).is_none(), "no swimming across to the island");
+    // The way out is to the nearest bank, the west one.
+    let out = nav.way_out_of_water(swimmer).expect("a way out");
+    let end = out.last().expect("somewhere to go");
+    assert!(end.x < (base.x + 12) as f32, "out at the near bank, not the island: {end:?}");
+    // And work on the near bank is reached by getting out there.
+    let bank = IVec3::new(base.x + 10, g, base.z);
+    let path = nav.find_path(swimmer, Goal::Reach { block: bank, beside: true }).expect("a way to the bank");
+    assert!(path.iter().all(|p| p.x < (base.x + 15) as f32), "never out towards the island: {path:?}");
+}

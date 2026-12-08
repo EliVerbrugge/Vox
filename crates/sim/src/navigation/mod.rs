@@ -434,12 +434,48 @@ impl Navigation {
 
     /// [`Navigation::find_path`] with its own search budget (`max_expanded` nodes), for long
     /// trips across the map (trade carts).
+    ///
+    /// A body in the water swims only to get out: first the nearest way onto dry ground, then
+    /// on foot from there (never across the water to land on the far side).
     pub fn find_path_within(&self, from: Vec3, goal: Goal, max_expanded: usize) -> Option<Vec<Vec3>> {
         let _profile = vs_core::profile::scope("path search");
-        let started = vs_core::profile::now();
         let g = &self.graph;
         // (From where the body rests: its edge may be on a ledge with its middle over a drop.)
         let start = g.node_under_body(from, 0.3)?;
+        let view = g.dry_walkers();
+        let (out, shore) = if g.surface(start).water {
+            let out = self.way_out_from(start, max_expanded)?;
+            let shore = *out.last()?;
+            (out, shore)
+        } else {
+            (vec![start], start)
+        };
+        let rest = self.dry_search(shore, goal, max_expanded)?;
+        Some(out.into_iter().chain(rest.into_iter().skip(1)).skip(1).map(|n| view.position(n)).collect())
+    }
+
+    /// From a body in the water: the shortest swim onto dry ground, as waypoints (`None`: out of
+    /// the water already, or no way out within the search budget).
+    pub fn way_out_of_water(&self, from: Vec3) -> Option<Vec<Vec3>> {
+        let g = &self.graph;
+        let start = g.node_under_body(from, 0.3)?;
+        if !g.surface(start).water {
+            return None;
+        }
+        let view = g.dry_walkers();
+        Some(self.way_out_from(start, MAX_EXPANDED)?.into_iter().skip(1).map(|n| view.position(n)).collect())
+    }
+
+    /// The nodes of the shortest swim from `start` (in the water) to the nearest dry place.
+    fn way_out_from(&self, start: NodeId, max_expanded: usize) -> Option<Vec<NodeId>> {
+        let g = &self.graph;
+        astar(&g.dry_walkers(), start, &|n| !g.surface(n).water, &|_| 0.0, max_expanded)
+    }
+
+    /// A walking path's nodes from `start` (on dry ground) to `goal`, never into water.
+    fn dry_search(&self, start: NodeId, goal: Goal, max_expanded: usize) -> Option<Vec<NodeId>> {
+        let started = vs_core::profile::now();
+        let g = &self.graph;
         let (target, radius) = match goal {
             Goal::Reach { block, .. } => (IVec2::new(block.x, block.z), 1),
             Goal::ReachOver { block } | Goal::Rung { block } => (IVec2::new(block.x, block.z), 2),
@@ -505,7 +541,7 @@ impl Navigation {
             }
             return None;
         };
-        Some(nodes.into_iter().skip(1).map(|n| view.position(n)).collect())
+        Some(nodes)
     }
 
     /// Several path searches at once ([`Navigation::find_path_within`] each), on

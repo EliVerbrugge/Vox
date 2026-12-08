@@ -653,6 +653,11 @@ pub(crate) fn worker_ai(
         let mut wish = Vec2::ZERO;
         let laddered = crate::navigation::ladders::on_ladder(&world, &reg, &body);
         let afloat = crate::water::swimming(&world, &reg, &body);
+        // In the water with nowhere to go: out at the nearest bank (workers swim only to get out).
+        // (Once a second each: a search with no way out uses its whole budget.)
+        if afloat && w.path.is_empty() && matches!(w.task, Task::Idle | Task::Move) && !w.sheltered && (tick + net_id.0 as u64).is_multiple_of(30) {
+            w.path = nav.way_out_of_water(here).unwrap_or_default();
+        }
         // Right over a waypoint but well above it (on the ground over a tunnel): not there, and
         // going nowhere: counts as stuck, so it plans again from where it really is.
         let mut hovering = false;
