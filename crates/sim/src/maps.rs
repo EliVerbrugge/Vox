@@ -73,8 +73,9 @@ impl StartSettings {
     pub const SOLDIERS: [u8; 5] = [0, 2, 4, 8, 12];
     pub const GOODS: [(u8, &'static str); 4] = [(1, "Normal goods"), (2, "Double goods"), (5, "Five times the goods"), (20, "Plenty of goods")];
 
+    /// (Workers up to 200: more than the lobby offers, for the biggest games we measure.)
     pub fn sanitized(self) -> Self {
-        Self { workers: self.workers.clamp(1, 30), soldiers: self.soldiers.min(20), goods_times: self.goods_times.clamp(1, 20) }
+        Self { workers: self.workers.clamp(1, 200), soldiers: self.soldiers.min(20), goods_times: self.goods_times.clamp(1, 20) }
     }
 }
 

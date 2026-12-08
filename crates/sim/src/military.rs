@@ -401,7 +401,8 @@ fn soldier_ai(
     let mut keep_hits: Vec<(PlayerId, f32)> = Vec::new();
     let mut digs: Vec<vs_core::glam::IVec3> = Vec::new();
     // Where every soldier stands, in id order (they keep a little room between them).
-    let crowd: std::collections::BTreeMap<u64, Vec3> = set.p0().iter().map(|(.., b, _, _, id, _)| (id.0 as u64, b.position)).collect();
+    let crowd = crate::workers::Crowd::new(set.p0().iter().map(|(.., b, _, _, id, _)| (id.0 as u64, b.position)));
+    let mut close_by = Vec::new();
     // Marches' next legs to search, all at once after the soldiers have moved: (who, the
     // search, straight there if it finds nothing).
     let mut legs: Vec<(vs_core::NetId, crate::navigation::PathRequest, Vec3)> = Vec::new();
@@ -586,7 +587,8 @@ fn soldier_ai(
 
         // Standing still: don't stand on top of another soldier.
         if wish == Vec2::ZERO {
-            let push = crate::workers::safe_push(&nav, body.position, crate::workers::personal_space(my_id.0 as u64, body.position, &crowd));
+            crowd.near(body.position, &mut close_by);
+            let push = crate::workers::safe_push(&nav, body.position, crate::workers::personal_space(my_id.0 as u64, body.position, &close_by));
             if push.length() > 0.02 {
                 wish = push.normalize() * speed * 0.35;
             }

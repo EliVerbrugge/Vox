@@ -77,6 +77,7 @@ fn resource_color(r: vs_economy::ResourceId) -> [f32; 4] {
 
 #[allow(clippy::too_many_arguments)]
 fn draw_units(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation>, mut rq: ResMut<RenderQueue>, records: Res<Records>, book: Option<Res<crate::rules::RuleBook>>) {
+    let _profile = vs_core::profile::scope("page: draw_units");
     let m = mesh.0;
     let Some(book) = book else { return };
     // A kind of the rules' own is drawn in its colour (paler when hurt), else as the game's
@@ -204,6 +205,7 @@ fn draw_units(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation>
 }
 
 fn draw_turrets(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, records: Res<Records>, projectiles: Query<(&Projectile, &Position)>) {
+    let _profile = vs_core::profile::scope("page: draw_turrets");
     let m = mesh.0;
     for (b, _) in records.buildings() {
         // Fortress guns: bigger heads in their kind's colour, a heavy barrel.
@@ -231,6 +233,7 @@ fn draw_turrets(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, records: Res<R
 }
 
 fn draw_jobs(mesh: Res<UnitMesh>, records: Res<Records>, mut rq: ResMut<RenderQueue>) {
+    let _profile = vs_core::profile::scope("page: draw_jobs");
     use crate::view::JobKind as K;
     let m = mesh.0;
     // The blocks of unfinished buildings, which `draw_blueprints` draws (looked up only if needed).
@@ -273,6 +276,7 @@ fn draw_cursor(
     mut rq: ResMut<RenderQueue>,
     records: Res<Records>,
 ) {
+    let _profile = vs_core::profile::scope("page: draw_cursor");
     let m = mesh.0;
     let building = |id: u32| match records.things.get(&id) {
         Some(crate::view::Thing::Building(b)) => Some(b),
@@ -378,6 +382,7 @@ pub fn ray_aabb(origin: Vec3, dir: Vec3, b: &Aabb) -> Option<f32> {
 }
 
 fn draw_buildings(mesh: Res<UnitMesh>, time: Res<FrameTime>, mut rq: ResMut<RenderQueue>, records: Res<Records>, world: Res<vs_voxel::VoxelWorld>, blocks: Res<crate::world::Blocks>) {
+    let _profile = vs_core::profile::scope("page: draw_buildings");
     use crate::buildings::BuildingKind as B;
     let m = mesh.0;
     // (Still once the game is over: nothing runs any more.)
@@ -430,6 +435,7 @@ fn draw_buildings(mesh: Res<UnitMesh>, time: Res<FrameTime>, mut rq: ResMut<Rend
 /// Every keep in its player's colour: a flag on a pole above the roof, and a banner down the
 /// middle of each wall (darker trim at the bottom).
 fn draw_keep_colours(mesh: Res<UnitMesh>, records: Res<Records>, nav: Res<Navigation>, frame: Res<vs_core::FrameTime>, mut rq: ResMut<RenderQueue>) {
+    let _profile = vs_core::profile::scope("page: draw_keep_colours");
     let m = mesh.0;
     let t = frame.elapsed as f32;
     for s in records.players.iter().filter(|s| !s.fallen) {
@@ -464,6 +470,7 @@ fn draw_doors(
     mut rq: ResMut<RenderQueue>,
     records: Res<Records>,
 ) {
+    let _profile = vs_core::profile::scope("page: draw_doors");
     let m = mesh.0;
     let wood = [0.55, 0.36, 0.20, 1.0];
     let handle = [1.0, 0.82, 0.15, 1.0];
@@ -506,6 +513,7 @@ fn draw_ladders(
     blocks: Res<crate::world::Blocks>,
     mut rq: ResMut<RenderQueue>,
 ) {
+    let _profile = vs_core::profile::scope("page: draw_ladders");
     let m = mesh.0;
     let wood = [0.62, 0.42, 0.22, 1.0];
     for &(x, y, z) in &ladders.0 {
@@ -527,6 +535,7 @@ fn draw_ladders(
 
 /// Outline of the selected building, plus a turret's range as a ring on the ground.
 fn draw_selection(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation>, mut rq: ResMut<RenderQueue>, records: Res<Records>) {
+    let _profile = vs_core::profile::scope("page: draw_selection");
     let Some(id) = controls.selected_building else { return };
     let Some(crate::view::Thing::Building(b)) = records.things.get(&id.0) else { return };
     let m = mesh.0;
@@ -545,6 +554,7 @@ fn draw_selection(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigat
 
 /// Dynamite charges: a bundle of red sticks with a fuse; a lit one sparks.
 fn draw_charges(mesh: Res<UnitMesh>, time: Res<vs_core::FrameTime>, mut rq: ResMut<RenderQueue>, records: Res<Records>) {
+    let _profile = vs_core::profile::scope("page: draw_charges");
     let m = mesh.0;
     for t in records.things.values() {
         let crate::view::Thing::Charge(c) = t else { continue };
@@ -572,6 +582,7 @@ fn draw_charges(mesh: Res<UnitMesh>, time: Res<vs_core::FrameTime>, mut rq: ResM
 /// Goods on pallets: a stack of crates in the resource's colour, one crate per 25 units, so a
 /// full pallet (200) stands eight crates tall.
 fn draw_pallets(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, records: Res<Records>) {
+    let _profile = vs_core::profile::scope("page: draw_pallets");
     use crate::buildings::BuildingKind as B;
     let m = mesh.0;
     for (b, _) in records.buildings().filter(|(b, _)| b.stage == crate::view::Stage::Done) {
@@ -609,6 +620,7 @@ fn draw_pallets(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, records: Res<R
 /// Carts (a plank wagon on four wheels) and boats (a hull with crates on deck), each showing
 /// its cargo as crates.
 fn draw_vehicles(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, records: Res<Records>) {
+    let _profile = vs_core::profile::scope("page: draw_vehicles");
     use crate::view::VehicleKind as V;
     let m = mesh.0;
     let wood = [0.62, 0.45, 0.27, 1.0];
@@ -666,6 +678,7 @@ fn ghost(rq: &mut RenderQueue, mesh: MeshId, p: IVec3) {
 /// Buildings placed but not finished: every block not built yet, as a see-through blue cube
 /// (from the moment it's placed, while its materials are still on the way).
 fn draw_blueprints(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, records: Res<Records>) {
+    let _profile = vs_core::profile::scope("page: draw_blueprints");
     for (b, _) in records.buildings() {
         for &p in &b.plan {
             ghost(&mut rq, mesh.0, IVec3::from_array(p));
@@ -687,6 +700,7 @@ fn outline_filter(cols: impl Iterator<Item = IVec2> + Clone) -> impl Fn(IVec2) -
 /// Half-height blocks (crop beds, pallet boards): not meshed with the terrain, drawn here as
 /// slabs on the floor of their cell.
 fn draw_slabs(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, world: Res<vs_voxel::VoxelWorld>, reg: Res<vs_voxel::BlockRegistry>, blocks: Res<crate::world::Blocks>, records: Res<Records>) {
+    let _profile = vs_core::profile::scope("page: draw_slabs");
     let m = mesh.0;
     for (b, _) in records.buildings() {
         if !matches!(b.kind, crate::buildings::BuildingKind::Farm | crate::buildings::BuildingKind::Pallet) {
@@ -709,6 +723,7 @@ fn draw_slabs(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, world: Res<vs_vo
 
 /// Short-lived effects the simulation started: arrows in flight, puffs of smoke.
 fn draw_effects(time: Res<vs_core::FrameTime>, mut fx: ResMut<crate::effects::Effects>, mut rq: ResMut<RenderQueue>, mesh: Res<UnitMesh>) {
+    let _profile = vs_core::profile::scope("page: draw_effects");
     use crate::effects::{ARROW_SECS, POOF_SECS};
     fx.advance(time.frame_dt);
     for (from, to, age) in fx.arrows() {
@@ -745,6 +760,7 @@ const FOG_MASK_MAX: i32 = 2048;
 /// over the world as the renderer's ground mask, again whenever the sight changes; none
 /// without a sight (the page's own simulation, `?worker=0`, sees everything).
 fn draw_fog(fog: Option<Res<crate::vision::Fog>>, mut rq: ResMut<RenderQueue>, mut drawn: Local<Option<Option<u32>>>) {
+    let _profile = vs_core::profile::scope("page: draw_fog");
     let version = fog.as_ref().map(|f| f.version);
     if *drawn == Some(version) {
         return;

@@ -173,15 +173,15 @@ pub fn crossings() -> Scenario {
         })
 }
 
-/// The biggest game we aim to run well: eight players in co-op with 50 units each (30 workers
+/// The biggest game we aim to run well: eight players in co-op with 220 units each (200 workers
 /// and 20 soldiers), all of them felling, digging and walling round their keeps, and waves of
 /// hundreds: every player calls theirs at once, four times (60, 100, 140 and 180 enemies each,
 /// so 480 to 1440 in all), the soldiers meeting them at home.
 pub fn horde() -> Scenario {
-    Scenario::new("horde", "eight players with 50 units each, all at work, waves of hundreds called four times")
+    Scenario::new("horde", "eight players with 220 units each (200 workers), all at work, waves of hundreds called four times")
         .players(8)
         .mode(MatchMode::Coop { waves: 50 })
-        .start(StartSettings { workers: 30, soldiers: 20, goods_times: 20 })
+        .start(StartSettings { workers: vs_sim::bench::HORDE_WORKERS, soldiers: 20, goods_times: 20 })
         .enemies(vs_sim::bench::horde_enemies())
         .minutes(5.0, 1.5)
         .each_player(|s, _| {

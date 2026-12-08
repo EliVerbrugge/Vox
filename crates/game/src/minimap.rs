@@ -99,6 +99,7 @@ fn update_minimap(
     mut map: ResMut<Minimap>,
     fog: Option<Res<crate::vision::Fog>>,
 ) {
+    let _profile = vs_core::profile::scope("page: update_minimap");
     let me = crate::known::me(&records);
     let keeps = crate::players::PerPlayer(crate::known::keeps(&records));
     let keep = crate::known::my_keep(&records);

@@ -516,7 +516,7 @@ pub enum Event {
 
 /// What a player is told about the game: everything (`full`: the first update), or what
 /// changed since the last one.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct State {
     /// The simulation tick it shows.
@@ -1144,6 +1144,8 @@ pub struct Viewer {
     jobs: Vec<std::collections::BTreeSet<u32>>,
     /// Per player, the shots they were last told of.
     shots: Vec<Vec<Shot>>,
+    /// Per player, whether they're told anything (the others' updates aren't worked out).
+    watching: Vec<bool>,
 }
 
 impl Viewer {
@@ -1157,7 +1159,33 @@ impl Viewer {
         let players = ps.iter().copied().map(|p| (player(world, p), orders(world, p))).collect();
         let summaries = summaries(world);
         let shots = ps.iter().map(|&p| shots(world, p)).collect();
-        Self { known, players, summaries, jobs, shots }
+        let watching = vec![true; ps.len()];
+        Self { known, players, summaries, jobs, shots, watching }
+    }
+
+    /// A viewer for nobody yet: each player is added by [`Viewer::watch`] (a match's players,
+    /// of whom only those watching need their updates worked out).
+    pub fn watching_none(world: &mut World) -> Self {
+        ensure_sight(world);
+        let ps = players(world);
+        let players = ps.iter().copied().map(|p| (player(world, p), orders(world, p))).collect();
+        let n = ps.len();
+        Self { known: vec![BTreeMap::new(); n], players, summaries: summaries(world), jobs: vec![Default::default(); n], shots: vec![Vec::new(); n], watching: vec![false; n] }
+    }
+
+    /// From now on tell player `p` what changes, starting from the game as it is now (what
+    /// [`full`] gives them now).
+    pub fn watch(&mut self, world: &mut World, p: PlayerId) {
+        let i = p.index();
+        if i >= self.watching.len() {
+            return;
+        }
+        let all = things(world);
+        self.known[i] = seen_by(world, p, &all);
+        self.jobs[i] = job_sites(world, p).into_keys().collect();
+        self.players[i] = (player(world, p), orders(world, p));
+        self.shots[i] = shots(world, p);
+        self.watching[i] = true;
     }
 
     /// What changed since the last call (or since [`Viewer::new`]), for each player in order:
@@ -1173,6 +1201,11 @@ impl Viewer {
         });
         let mut out = Vec::new();
         for p in players(world) {
+            // (Nobody to tell: nothing worked out.)
+            if !self.watching.get(p.index()).copied().unwrap_or(true) {
+                out.push(State { tick, ..Default::default() });
+                continue;
+            }
             let now = seen_by(world, p, &all);
             let vision = world.resource::<crate::vision::Vision>();
             let tile = |q: Pos| [q[0].floor() as i32, q[2].floor() as i32];

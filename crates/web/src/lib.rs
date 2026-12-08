@@ -38,6 +38,11 @@ struct State {
     fps: f32,
     /// Milliseconds the page spends per frame on the main thread (smoothed).
     frame_cpu: f32,
+    /// This frame's main-thread time so far by part (ms): taking what came in (the feeds,
+    /// meshes), the game's frame (controls, drawing lists), rendering.
+    frame_parts: [f64; 3],
+    /// [`State::frame_parts`] and the rest (HUD and panels), smoothed (ms).
+    parts_avg: [f32; 4],
     hud_timer: f32,
     last_tool: Option<usize>,
     radial: Radial,
@@ -973,6 +978,8 @@ async fn run() -> Result<(), String> {
         last_time: now(),
         fps: 60.0,
         frame_cpu: 0.0,
+        frame_parts: [0.0; 3],
+        parts_avg: [0.0; 4],
         hud_timer: 0.0,
         last_tool: None,
         radial: Radial::default(),
@@ -1142,6 +1149,7 @@ fn frame(s: &mut State) {
         s.send_lobby(vs_net_protocol::ClientMsg::ListLobbies);
     }
 
+    s.frame_parts = [0.0; 3];
     if s.sim.is_some() {
         sim_frame(s, dt);
     } else {
@@ -1157,7 +1165,9 @@ fn frame(s: &mut State) {
             }
         }
     }
+    let t_render = now();
     s.renderer.render(&mut s.app.world.resource_mut::<RenderQueue>());
+    s.frame_parts[2] = now() - t_render;
     // GPU lag: how long after each frame is handed over the GPU reports it finished, and how
     // many frames it still has to finish.
     for ms in s.renderer.take_gpu_times() {
@@ -1595,7 +1605,12 @@ fn frame(s: &mut State) {
         }
     }
     // Main-thread time per frame (smoothed), next to fps: tells CPU-bound from GPU-bound.
-    s.frame_cpu += ((now() - t) as f32 - s.frame_cpu) * 0.05;
+    let total = now() - t;
+    s.frame_cpu += (total as f32 - s.frame_cpu) * 0.05;
+    let [feeds, app, render] = s.frame_parts;
+    for (avg, ms) in s.parts_avg.iter_mut().zip([feeds, app, render, total - feeds - app - render]) {
+        *avg += (ms as f32 - *avg) * 0.05;
+    }
 }
 
 fn escape(s: &str) -> String {
@@ -1685,6 +1700,7 @@ fn perf_text(s: &State, st: &vs_render::gpu::FrameStats) -> String {
     let g = s.graphics;
     let mut lines = vec![
         format!("Page    {:.0} fps · {interval:.1} ms a frame · {:.1} ms cpu ({:.0}% busy)", s.fps, s.frame_cpu, page_busy * 100.0),
+        format!("  cpu   feeds {:.1} · game {:.1} · render {:.1} · HUD {:.1} ms", s.parts_avg[0], s.parts_avg[1], s.parts_avg[2], s.parts_avg[3]),
         format!(
             "GPU     {} · {} · {}×{} ({}%) · shadows {} · lights {}",
             s.renderer.backend(),
@@ -2706,6 +2722,7 @@ fn net_pump(s: &mut State, session: &mut net::NetSession) {
 /// worker sent, pass on commands and pausing, then draw.
 fn sim_frame(s: &mut State, dt: f32) {
     use vs_game::replica::{FromSim, ToSim};
+    let t_feeds = now();
     let Some(sim) = s.sim.as_mut() else { return };
     for msg in sim.poll() {
         match msg {
@@ -2779,7 +2796,10 @@ fn sim_frame(s: &mut State, dt: f32) {
         sim.send(&ToSim::Focus(focus));
         s.sent_focus = Some(focus);
     }
+    let t_app = now();
+    s.frame_parts[0] = t_app - t_feeds;
     s.app.run_frame(dt, 0.0);
+    s.frame_parts[1] = now() - t_app;
 }
 
 /// One frame of a multiplayer game: draw, then pump (commands issued while drawing go out,
@@ -2798,8 +2818,12 @@ fn net_frame(s: &mut State, session: &mut net::NetSession, dt: f32) {
     // Smooth motion between ticks: how far into the next tick we are.
     let tick_ms = vs_net_protocol::TURN_MS as f64 / vs_net_protocol::TURN_TICKS as f64;
     let alpha = (((now() - session.last_turn_at) / tick_ms) as f32).clamp(0.0, 1.0);
+    let t_app = now();
     s.app.run_frame(dt, alpha);
+    let t_feeds = now();
+    s.frame_parts[1] = t_feeds - t_app;
     net_pump(s, session);
+    s.frame_parts[0] = now() - t_feeds;
 }
 
 /// While the tab is hidden, browsers stop animation frames and slow timers to about once a

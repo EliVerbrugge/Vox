@@ -26,8 +26,10 @@ you changed, then say exactly what you looked at and what you didn't.
 - URLs: `/` main menu - `?mode=survival[&map=N]` straight into a game - `?mode=mp&server=ws://127.0.0.1:9001/ws`
   multiplayer - `?mode=hashcheck` determinism check in the browser (must say PASS) -
   `&bench=horde` (with `?mode=survival`) the biggest game we aim to run well: eight players in
-  co-op with 50 units each, all at work, waves of hundreds (each calls theirs; `hud-perf` for
-  the cost; the display caps fps, so judge by ms of cpu and GPU a frame) -
+  co-op with 200 workers and 20 soldiers each, all at work, waves of hundreds (each calls
+  theirs; `hud-perf` for the cost, its `cpu` line splitting the page's time into feeds, game,
+  render and HUD; the display caps fps, so judge by ms of cpu and GPU a frame). Natively:
+  `perf::horde_worker` (the worker's ms a tick) and `perf::horde_page` (the page's frame) -
   `&worker=0` run the simulation on the page thread instead of the worker - `&time=<hour>` draw the
   lighting at that hour (`&time=0` midnight, `&time=18` dusk; lighting only, not the simulation).
 - The world takes a few seconds to generate ("Generating the world…"); wait before acting.

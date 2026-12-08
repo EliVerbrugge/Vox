@@ -120,6 +120,7 @@ impl Plugin for DaylightPlugin {
 }
 
 fn apply_daylight(time: Res<Time>, preview: Res<LightPreview>, day: Res<AlwaysDay>, mut rq: ResMut<RenderQueue>) {
+    let _profile = vs_core::profile::scope("page: apply_daylight");
     let (lighting, sky) = lighting_at(drawn_time(&time, &preview, &day));
     // Shadows stay however the renderer settings left them.
     rq.lighting = Lighting { shadows: rq.lighting.shadows, ..lighting };
@@ -162,6 +163,7 @@ fn place_lights(
     nav: Option<Res<crate::navigation::Navigation>>,
     mut rq: ResMut<RenderQueue>,
 ) {
+    let _profile = vs_core::profile::scope("page: place_lights");
     let keeps: Vec<crate::keep::Keep> = records.as_ref().map(|r| r.players.iter().filter(|s| !s.fallen).map(|s| crate::known::keep(s, None)).collect()).unwrap_or_default();
     let strength = lamp_strength(drawn_time(&time, &preview, &day));
     let t = frame.elapsed as f32;

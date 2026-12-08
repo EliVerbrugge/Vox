@@ -362,6 +362,7 @@ impl Plugin for ControlsPlugin {
 }
 
 fn camera_control(input: Res<Input>, time: Res<FrameTime>, nav: Res<Navigation>, mut cam: ResMut<RtsCamera>, mut rq: ResMut<RenderQueue>) {
+    let _profile = vs_core::profile::scope("page: camera_control");
     let dt = time.frame_dt;
     let fwd = Vec3::new(-cam.yaw.sin(), 0.0, -cam.yaw.cos());
     let right = Vec3::new(-fwd.z, 0.0, fwd.x);
@@ -439,6 +440,7 @@ fn cursor_ray(rq: &RenderQueue, input: &Input) -> (Vec3, Vec3) {
 }
 
 fn pick(input: Res<Input>, mut rq: ResMut<RenderQueue>, world: Res<VoxelWorld>, reg: Res<BlockRegistry>, menu: Res<Menu>, mut controls: ResMut<Controls>) {
+    let _profile = vs_core::profile::scope("page: pick");
     let (origin, dir) = cursor_ray(&rq, &input);
     // X-ray: V toggles it (cutting from just below the ground under the cursor), [ and ] move
     // the cut down and up. Everything above the cut round the cursor isn't drawn, and the
@@ -836,6 +838,7 @@ impl PlannerParams<'_> {
 
 #[allow(clippy::too_many_arguments)]
 pub fn tool_input(input: Res<Input>, rq: Res<RenderQueue>, pp: PlannerParams, mut controls: ResMut<Controls>, mut queue: ResMut<ActionQueue>, menu: Res<Menu>, hud: Res<crate::hud::HudState>) {
+    let _profile = vs_core::profile::scope("page: tool_input");
     let c = &mut *controls;
     if menu.open {
         c.drag = None;
@@ -1260,6 +1263,7 @@ fn ladder_face(h: RayHit, world: &VoxelWorld, reg: &BlockRegistry) -> Option<(IV
 /// Dynamite: a click with the tool puts a charge in the cell in front of the face clicked; X
 /// (or the Detonate button) sets off all of the player's charges.
 fn dynamite_input(input: Res<Input>, controls: Res<Controls>, menu: Res<Menu>, mut queue: ResMut<ActionQueue>) {
+    let _profile = vs_core::profile::scope("page: dynamite_input");
     if menu.open {
         return;
     }
@@ -1288,6 +1292,7 @@ fn inspect_click(
     book: Res<crate::rules::RuleBook>,
     nav: Res<Navigation>,
 ) {
+    let _profile = vs_core::profile::scope("page: inspect_click");
     // Players' units (not enemies), with their bodies.
     let units: Vec<(&crate::view::Unit, vs_core::Aabb)> = records.units().filter(|u| u.owner.is_some() && u.state != crate::view::UnitState::Sheltered).map(|u| (u, known::body(&book, u))).collect();
     let above = |b: &vs_core::Aabb| b.center() + Vec3::Y * ((b.max.y - b.min.y) * 0.5 + 1.0);
@@ -1340,6 +1345,7 @@ fn inspect_click(
 
 /// Keep the approval bubble attached to its spot in the world as the camera moves.
 fn place_bubble(input: Res<Input>, rq: Res<RenderQueue>, records: Res<Records>, mut controls: ResMut<Controls>) {
+    let _profile = vs_core::profile::scope("page: place_bubble");
     let vp = view_proj(&rq, &input);
     let keep = known::my_keep(&records);
     controls.pending_screen = controls.pending.as_ref().and_then(|o| world_to_screen(vp, &input, o.anchor));

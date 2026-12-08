@@ -561,6 +561,8 @@ pub(crate) fn worker_ai(
     let idle_at: Vec<Vec3> = workers.iter().filter(|(w, _, _, _, _, o)| o.0 == player && w.task == Task::Idle && !w.sheltered && w.carrying.is_none()).map(|(_, b, ..)| b.position).collect();
     // Where each worker is, by agent id (to see who is nearer to a job).
     let positions: std::collections::BTreeMap<u64, Vec3> = workers.iter().map(|(_, b, _, _, id, _)| (id.0 as u64, b.position)).collect();
+    let crowd = Crowd::new(positions.iter().map(|(&id, &p)| (id, p)));
+    let mut near = Vec::new();
     // Builders with a load for their order (order, where, what): its blocks there are theirs
     // to build, rather than for others to walk all the way from storage for.
     let loaded: Vec<(u32, Vec3, ResourceId)> = workers
@@ -681,7 +683,8 @@ pub(crate) fn worker_ai(
         // Arrived somewhere (a move order) or waiting for work: don't stand on top of another
         // worker. (Not while working: a builder must stay where it can reach its block.)
         if wish == Vec2::ZERO && !w.sheltered && matches!(w.task, Task::Idle | Task::Move) {
-            let push = safe_push(&nav, here, personal_space(net_id.0 as u64, here, &positions));
+            crowd.near(here, &mut near);
+            let push = safe_push(&nav, here, personal_space(net_id.0 as u64, here, &near));
             if push.length() > 0.02 {
                 wish = push.normalize() * speed * 0.35;
             }
@@ -1390,9 +1393,46 @@ pub(crate) fn safe_push(nav: &Navigation, here: Vec3, push: Vec2) -> Vec2 {
     if ok { push } else { Vec2::ZERO }
 }
 
-pub(crate) fn personal_space<'a>(me: u64, here: Vec3, crowd: impl IntoIterator<Item = (&'a u64, &'a Vec3)>) -> Vec2 {
+/// Where units stand, by block column, for [`personal_space`] without looking at everyone (it
+/// looked at every unit for every unit: 2.8 million looks a tick with 1600 workers).
+pub(crate) struct Crowd {
+    /// (column, id, where), in column then id order.
+    at: Vec<((i32, i32), u64, Vec3)>,
+}
+
+impl Crowd {
+    pub(crate) fn new(units: impl IntoIterator<Item = (u64, Vec3)>) -> Self {
+        let mut at: Vec<_> = units.into_iter().map(|(id, p)| (column(p), id, p)).collect();
+        at.sort_unstable_by_key(|&(c, id, _)| (c, id));
+        Self { at }
+    }
+
+    /// Everyone in the columns round `here` (all within [`PERSONAL_SPACE`] of it, and more),
+    /// in id order (as [`personal_space`] adds them up: the same sum as over everyone).
+    pub(crate) fn near(&self, here: Vec3, out: &mut Vec<(u64, Vec3)>) {
+        const { assert!(PERSONAL_SPACE <= 1.0, "the columns round a unit hold everyone in its space") };
+        out.clear();
+        let c = column(here);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let k = (c.0 + dx, c.1 + dz);
+                let from = self.at.partition_point(|e| e.0 < k);
+                out.extend(self.at[from..].iter().take_while(|e| e.0 == k).map(|e| (e.1, e.2)));
+            }
+        }
+        out.sort_unstable_by_key(|e| e.0);
+    }
+}
+
+fn column(p: Vec3) -> (i32, i32) {
+    (p.x.floor() as i32, p.z.floor() as i32)
+}
+
+/// How a unit at `here` is pushed away from those standing too close (`crowd`: units by id, in
+/// id order, as [`Crowd::near`] gives them).
+pub(crate) fn personal_space(me: u64, here: Vec3, crowd: &[(u64, Vec3)]) -> Vec2 {
     let mut push = Vec2::ZERO;
-    for (&other, &p) in crowd {
+    for &(other, p) in crowd {
         if other == me || (p.y - here.y).abs() > 1.5 {
             continue;
         }

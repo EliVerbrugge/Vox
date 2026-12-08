@@ -403,3 +403,80 @@ fn path_searches() {
         );
     }
 }
+
+/// The browser's horde (`?mode=survival&bench=horde`) as its simulation worker runs it: eight
+/// players with 200 workers each, all at work and their waves called, only player 0 watching
+/// (records and blocks). The worker's time per tick, the simulation's and the feeds', over the
+/// first 90 s.
+/// `cargo test --release -p vs-game --test game -- --ignored perf::horde_worker --nocapture --test-threads=1`
+#[test]
+#[ignore]
+fn horde_worker() {
+    let map = vs_game::maps::presets().into_iter().next().unwrap().map;
+    let mut m = vs_net_protocol::host::MatchSim::from_app(vs_game::build_app_with(&vs_game::bench::horde_config(map)), vs_net_protocol::TURN_TICKS);
+    let _ = (m.full_blocks(0), m.full_state(0));
+    vs_game::bench::horde(m.app());
+    let (mut tick_ms, mut total) = (Vec::new(), 0.0);
+    let turns = (90.0 * vs_game::FIXED_HZ / vs_net_protocol::TURN_TICKS as f32) as usize;
+    for _ in 0..turns {
+        let t = Instant::now();
+        m.turn_timed(Vec::new(), &mut tick_ms);
+        total += t.elapsed().as_secs_f64() * 1000.0;
+        let _ = (m.state_changes(), m.block_changes());
+    }
+    let (n, sim) = (tick_ms.len() as f64, tick_ms.iter().sum::<f64>());
+    println!("horde, the worker: {:.2} ms a tick ({:.2} simulating, {:.2} feeds) over {} ticks", total / n, sim / n, (total - sim) / n, tick_ms.len());
+}
+
+/// The page's side of the browser's horde: a mirror fed the feeds (only player 0 watching) and
+/// drawing at 60 frames a second, its camera where a game starts. Each frame's time (no GPU),
+/// and the costliest frame systems, over 20 s once the game is under way.
+/// `cargo test --release -p vs-game --test game -- --ignored perf::horde_page --nocapture --test-threads=1`
+#[test]
+#[ignore]
+fn horde_page() {
+    use vs_game::replica::{FromSim, WorldSnapshot};
+    use vs_net_protocol::{ClientMsg, Feed, ServerMsg};
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now);
+    vs_core::profile::set_clock(|| START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0));
+    let map = vs_game::maps::presets().into_iter().next().unwrap().map;
+    let sim = vs_game::build_app_with(&vs_game::bench::horde_config(map));
+    let FromSim::World(snapshot) = FromSim::decode(&FromSim::World(Box::new(WorldSnapshot::capture(&sim.world))).encode()).unwrap() else { panic!("a world") };
+    let mut page = vs_game::replica::build_mirror(*snapshot);
+    let mut m = vs_net_protocol::host::LocalMatch::new(sim);
+    m.send(ClientMsg::Watch(Feed::Blocks));
+    m.send(ClientMsg::Watch(Feed::State));
+    vs_game::bench::horde(m.app());
+    let (warm, measured) = (40.0 * 60.0, 20.0 * 60.0);
+    let mut frame_ms = Vec::new();
+    for frame in 0..(warm + measured) as usize {
+        // (A tick every other frame: 30 ticks a second.)
+        if frame % 2 == 0 {
+            m.run(1);
+            for msg in m.poll() {
+                match msg {
+                    ServerMsg::Blocks(b) => vs_game::feed::take_blocks(&mut page.world, &b),
+                    ServerMsg::State(s) => vs_game::feed::take_state(&mut page.world, &s),
+                    _ => {}
+                }
+            }
+        }
+        if frame == warm as usize {
+            let _ = vs_core::profile::take();
+        }
+        let t = Instant::now();
+        page.update(1.0 / 60.0);
+        if frame >= warm as usize {
+            frame_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    let n = frame_ms.len() as f64;
+    let units = page.world.resource::<vs_game::records::Records>().units().count();
+    println!("horde, the page: {:.2} ms a frame (cpu, no GPU), {units} units known", frame_ms.iter().sum::<f64>() / n);
+    let mut systems: Vec<_> = vs_core::profile::take().into_iter().filter(|(k, _)| k.starts_with("page: ")).collect();
+    systems.sort_by(|a, b| b.1.total_ms.total_cmp(&a.1.total_ms));
+    for (k, s) in systems.iter().take(12) {
+        println!("  {k:<32} {:>6.3} ms a frame (max {:.2})", s.total_ms / n, s.max_ms);
+    }
+}

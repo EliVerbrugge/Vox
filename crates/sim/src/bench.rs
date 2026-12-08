@@ -39,8 +39,11 @@ pub fn horde_enemies() -> crate::maps::EnemySettings {
     crate::maps::EnemySettings { first_wave: 60, per_wave: 40, health: 6.0, health_per_wave: 1.0, archers_from: 2, brutes_from: 3, ..Default::default() }
 }
 
+/// Workers each player starts with in the horde.
+pub const HORDE_WORKERS: u8 = 200;
+
 /// The biggest game we aim to run well (the browser's `?bench=horde`): eight players in co-op
-/// on `map`, 50 units each (30 workers, 20 soldiers) and plenty of goods, waves of hundreds.
+/// on `map`, 220 units each (200 workers, 20 soldiers) and plenty of goods, waves of hundreds.
 pub fn horde_config(map: crate::maps::MapChoice) -> crate::maps::GameConfig {
     let players = 8;
     crate::maps::GameConfig {
@@ -50,7 +53,7 @@ pub fn horde_config(map: crate::maps::MapChoice) -> crate::maps::GameConfig {
         players,
         mode: crate::maps::MatchMode::Coop { waves: 50 },
         start_seed: 1,
-        start: crate::maps::StartSettings { workers: 30, soldiers: 20, goods_times: 20 },
+        start: crate::maps::StartSettings { workers: HORDE_WORKERS, soldiers: 20, goods_times: 20 },
         ..Default::default()
     }
 }

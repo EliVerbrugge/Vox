@@ -310,6 +310,7 @@ pub fn summary(p: &crate::view::Player, workers_alive: u32) -> Vec<(String, Stri
 
 #[allow(clippy::too_many_arguments)]
 fn update_hud(mut hud: ResMut<HudState>, controls: Res<Controls>, menu: Res<Menu>, extra: HudExtra) {
+    let _profile = vs_core::profile::scope("page: update_hud");
     use crate::view::{Stage, Thing, WavePhase as Phase};
     let r = &*extra.records;
     let me = crate::known::me(r);

@@ -107,10 +107,11 @@ impl MatchSim {
     /// Everything as records, for `player` starting to watch them (the records of every turn
     /// after this one follow).
     pub fn full_state(&mut self, player: u8) -> vs_sim::view::State {
-        if self.viewer.is_none() {
-            self.viewer = Some(vs_sim::view::Viewer::new(&mut self.app.world));
-        }
-        vs_sim::view::full(&mut self.app.world, Player(player.min(self.players.saturating_sub(1) as u8)))
+        // (Only the players watching have their updates worked out.)
+        let world = &mut self.app.world;
+        let p = Player(player.min(self.players.saturating_sub(1) as u8));
+        self.viewer.get_or_insert_with(|| vs_sim::view::Viewer::watching_none(world)).watch(world, p);
+        vs_sim::view::full(world, p)
     }
 
     /// The last turn's changes as records, one per player (`None` if nobody watches, or nothing

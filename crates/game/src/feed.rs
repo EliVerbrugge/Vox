@@ -23,6 +23,7 @@ impl Plugin for FeedPlugin {
 /// The local player's records, brought up to date whenever the game moved on (a mirror's come
 /// from the feed instead).
 fn local_records(world: &mut World, mut viewer: Local<Option<(vs_sim::view::Viewer, u64)>>) {
+    let _profile = vs_core::profile::scope("page: local_records");
     if world.contains_resource::<crate::replica::MirrorApp>() || world.contains_resource::<FromFeed>() {
         return;
     }

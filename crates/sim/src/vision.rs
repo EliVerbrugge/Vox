@@ -177,6 +177,9 @@ pub fn refresh(world: &mut World) -> Option<Vec<Vec<Change>>> {
     });
     g.at = tick;
     let mut changes: Vec<Vec<Change>> = vec![Vec::new(); players];
+    // What each side sees (allies see the same: worked out once, not once for each of them;
+    // in co-op that's everyone).
+    let mut by_team: std::collections::BTreeMap<vs_combat::Team, Vec<u32>> = std::collections::BTreeMap::new();
     let tile = |g: &Grid, i: u32| [g.origin.x + i as i32 % g.width, g.origin.y + i as i32 / g.width];
     #[allow(clippy::needless_range_loop)] // (each player's view, its sources and its changes)
     for p in 0..players {
@@ -193,6 +196,8 @@ pub fn refresh(world: &mut World) -> Option<Vec<Vec<Change>>> {
         let mut now: Vec<u32> = Vec::new();
         if over.get(p).copied().unwrap_or(false) {
             now.extend(0..(g.width * g.depth) as u32);
+        } else if let Some(seen) = by_team.get(&team(p)) {
+            now.clone_from(seen);
         } else {
             for q in (0..players).filter(|&q| q == p || team(q) == team(p)) {
                 for &(c, r) in &sources[q] {
@@ -211,6 +216,9 @@ pub fn refresh(world: &mut World) -> Option<Vec<Vec<Change>>> {
         }
         now.sort_unstable();
         now.dedup();
+        if !over.get(p).copied().unwrap_or(false) {
+            by_team.entry(team(p)).or_insert_with(|| now.clone());
+        }
         for &i in &now {
             g.players[p][i as usize] = VISIBLE;
         }

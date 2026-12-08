@@ -114,6 +114,7 @@ fn remesh_dirty_chunks(
     mirror: Option<Res<crate::replica::MirrorApp>>,
     mut remesher: Local<ChunkRemesher>,
 ) {
+    let _profile = vs_core::profile::scope("page: remesh_dirty_chunks");
     // A mirror's meshes come from the simulation worker (`upload_incoming_meshes`).
     if mirror.is_some() {
         world.take_dirty_chunks();
@@ -129,6 +130,7 @@ fn remesh_dirty_chunks(
 
 /// Upload the meshes the simulation worker sent.
 fn upload_incoming_meshes(mut incoming: ResMut<IncomingMeshes>, mut meshes: ResMut<ChunkMeshes>, mut rq: ResMut<RenderQueue>) {
+    let _profile = vs_core::profile::scope("page: upload_incoming_meshes");
     for (cp, mesh) in incoming.0.drain(..) {
         put_mesh(&mut meshes, &mut rq, cp, mesh);
     }
@@ -151,6 +153,7 @@ fn put_mesh(meshes: &mut ChunkMeshes, rq: &mut RenderQueue, cp: ChunkPos, mesh: 
 /// Draw the chunks the camera can see. Chunks just outside the view are kept (by widening the
 /// test box) so their shadows still fall into it.
 fn draw_chunks(meshes: Res<ChunkMeshes>, input: Res<vs_core::Input>, mut rq: ResMut<RenderQueue>) {
+    let _profile = vs_core::profile::scope("page: draw_chunks");
     let aspect = if input.viewport.y > 0.0 { input.viewport.x / input.viewport.y } else { 16.0 / 9.0 };
     let frustum = Frustum::from_view_proj(rq.camera.view_proj(aspect));
     const MARGIN: f32 = 12.0;

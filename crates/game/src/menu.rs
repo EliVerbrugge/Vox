@@ -67,6 +67,7 @@ fn toggle_menu(
     mut menu: ResMut<Menu>,
     mut sim: ResMut<SimControl>,
 ) {
+    let _profile = vs_core::profile::scope("page: toggle_menu");
     if !input.key_pressed(Key::Escape) || records.player.as_ref().is_some_and(|p| p.over) {
         return;
     }
