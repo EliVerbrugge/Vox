@@ -73,47 +73,53 @@ fn mesher_speed() {
     println!("PaddedChunk::new: {:?} per chunk", t.elapsed() / chunks.len() as u32);
 }
 
-/// What the simulation worker spends per tick: the tick itself vs capturing the frame for the
-/// page (every entity and replicated resource serialized and compared), in a busy game and with
-/// a huge job order.
+/// Player 0's feeds of the last run (blocks and records), as JSON bytes.
+fn feeds_json(m: &mut vs_net_protocol::host::MatchSim) -> usize {
+    use vs_net_protocol::{ServerMsg, encode};
+    let blocks = m.block_changes().and_then(|b| b.into_iter().next()).filter(|b| !b.is_empty()).map_or(0, |b| encode(&ServerMsg::Blocks(Box::new(b))).len());
+    let state = m.state_changes().and_then(|s| s.into_iter().next()).filter(|s| !s.is_empty()).map_or(0, |s| encode(&ServerMsg::State(Box::new(s))).len());
+    blocks + state
+}
+
+/// What a match spends per tick: the tick itself vs working out a player's feeds (their sight,
+/// records and blocks), and the feeds' size, in a busy game and with a huge job order.
 #[test]
 #[ignore]
 fn replication_cost() {
     use crate::support::*;
     use vs_core::glam::IVec2;
     use vs_game::commands::PlayerCommand;
-    use vs_game::replica::Replicator;
+    use vs_net_protocol::host::MatchSim;
     let mut config = vs_game::maps::GameConfig::default();
     config.enemies.first_wave = 40;
-    let mut app = vs_game::build_app_with(&config);
-    let mut rep = Replicator::new(&mut app.world);
-    let measure = |label: &str, app: &mut vs_core::App, rep: &mut Replicator, ticks: usize| {
-        let (mut sim, mut cap, mut bytes) = (std::time::Duration::ZERO, std::time::Duration::ZERO, 0usize);
+    let mut m = MatchSim::from_app(vs_game::build_app_with(&config), 1);
+    let _ = (m.full_blocks(0), m.full_state(0));
+    let measure = |label: &str, m: &mut MatchSim, ticks: usize| {
+        let (mut tick_ms, mut total, mut bytes) = (Vec::new(), std::time::Duration::ZERO, 0usize);
         for _ in 0..ticks {
             let t = Instant::now();
-            app.run_tick();
-            sim += t.elapsed();
-            let t = Instant::now();
-            let f = rep.capture(&mut app.world);
-            cap += t.elapsed();
-            bytes += f.encode().len();
+            m.run_timed(Vec::new(), 1, &mut tick_ms);
+            total += t.elapsed();
+            bytes += feeds_json(m);
         }
         let n = ticks as f64;
+        let sim: f64 = tick_ms.iter().sum();
+        let app = m.app();
         println!(
-            "{label}: tick {:.2} ms, capture {:.2} ms, frame {:.1} KB (per tick, {} entities, {} jobs)",
-            sim.as_secs_f64() * 1000.0 / n,
-            cap.as_secs_f64() * 1000.0 / n,
+            "{label}: tick {:.2} ms, feeds {:.2} ms, {:.2} KB of JSON (per tick, player 0; {} entities, {} jobs)",
+            sim / n,
+            (total.as_secs_f64() * 1000.0 - sim) / n,
             bytes as f64 / n / 1024.0,
             app.world.query::<&vs_core::NetId>().iter(&app.world).count(),
             p0::<vs_game::workers::Jobs>(&app.world).board.len()
         );
     };
-    measure("quiet start", &mut app, &mut rep, 150);
-    send(&mut app, PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: IVec2::new(-60, -60), max: IVec2::new(60, 60) });
-    send(&mut app, PlayerCommand::CallWave);
-    measure("wave of 40 + chopping", &mut app, &mut rep, 600);
-    send(&mut app, PlayerCommand::DigArea { min: IVec2::new(-70, -70), max: IVec2::new(-10, -10), floor: 10 });
-    measure("huge dig order", &mut app, &mut rep, 150);
+    measure("quiet start", &mut m, 150);
+    send(m.app(), PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: IVec2::new(-60, -60), max: IVec2::new(60, 60) });
+    send(m.app(), PlayerCommand::CallWave);
+    measure("wave of 40 + chopping", &mut m, 600);
+    send(m.app(), PlayerCommand::DigArea { min: IVec2::new(-70, -70), max: IVec2::new(-10, -10), floor: 10 });
+    measure("huge dig order", &mut m, 150);
 }
 
 /// Starting a game in the browser: the worker captures the world and sends it to the page
@@ -181,8 +187,8 @@ fn nav_graph_build() {
     }
 }
 
-/// What a server-run match would send: the world snapshot a client joining mid-game needs, and
-/// the frames per second of a scripted session (as sent over a network: every 66 ms turn).
+/// What a match sends a player of a scripted session: the world snapshot the worker hands the
+/// page, and the feeds (blocks and records, JSON) per second and per turn.
 /// `cargo test --release -p vs-game --test game -- --ignored perf::network_sizes --nocapture`
 #[test]
 #[ignore]
@@ -192,27 +198,30 @@ fn network_sizes() {
     let mut sim = vs_game::build_app_with(&config);
     let snapshot = vs_game::replica::FromSim::World(Box::new(vs_game::replica::WorldSnapshot::capture(&sim.world))).encode();
     let save = vs_game::save::to_json(&mut sim.world);
-    let mut replicator = vs_game::replica::Replicator::new(&mut sim.world);
     let mut commands = vs_game::determinism::script(&mut sim);
     commands.reverse();
-    let (mut bytes, mut frames, mut biggest) = (0usize, 0usize, 0usize);
+    let mut m = vs_net_protocol::host::MatchSim::from_app(sim, 1);
+    let _ = (m.full_blocks(0), m.full_state(0));
+    let (mut bytes, mut turn, mut turns, mut biggest) = (0usize, 0usize, 0usize, 0usize);
     let ticks = 6000u64;
     for t in 1..=ticks {
         while commands.last().is_some_and(|(at, _)| *at == t) {
             let (_, c) = commands.pop().unwrap();
-            sim.world.resource_mut::<CommandQueue>().push(c);
+            m.app().world.resource_mut::<CommandQueue>().push(c);
         }
-        sim.run_tick();
+        m.run(Vec::new(), 1);
+        turn += feeds_json(&mut m);
+        // (A turn is two ticks.)
         if t % 2 == 0 {
-            let f = replicator.capture(&mut sim.world).encode();
-            bytes += f.len();
-            biggest = biggest.max(f.len());
-            frames += 1;
+            bytes += turn;
+            biggest = biggest.max(turn);
+            turns += 1;
+            turn = 0;
         }
     }
     let secs = ticks as f64 / vs_game::FIXED_HZ as f64;
     println!("world snapshot: {:.0} KB (save game {:.0} KB)", snapshot.len() as f64 / 1024.0, save.len() as f64 / 1024.0);
-    println!("frames: {frames} in {secs:.0} s, {:.1} KB/s, {:.0} bytes average, {:.1} KB biggest", bytes as f64 / secs / 1024.0, bytes as f64 / frames as f64, biggest as f64 / 1024.0);
+    println!("feeds: {turns} turns in {secs:.0} s, {:.1} KB/s, {:.0} bytes a turn on average, {:.1} KB biggest", bytes as f64 / secs / 1024.0, bytes as f64 / turns as f64, biggest as f64 / 1024.0);
 }
 
 /// Carriers going home along flow fields against a path search each trip: 200 workers chopping

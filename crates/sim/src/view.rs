@@ -498,8 +498,12 @@ pub struct Order {
 pub enum Event {
     /// An arrow or bolt flew (it has already hit).
     Arrow { from: Pos, to: Pos },
-    /// A puff of smoke: a unit appeared or vanished, a block broke.
-    Poof { at: Pos },
+    /// A puff of smoke: a unit appeared or vanished, a block broke. `color`: RGBA, 0-255.
+    Poof {
+        at: Pos,
+        #[serde(default)]
+        color: [u8; 4],
+    },
     /// A player's next wave started coming.
     WaveStarted { player: u8, wave: u32 },
     /// A building was finished.
@@ -548,12 +552,27 @@ pub struct State {
     pub jobs: Vec<JobSite>,
     #[serde(default)]
     pub jobs_done: Vec<u32>,
+    /// Every shot in flight that the player sees, when that changed (`[]`: none any more).
+    #[serde(default)]
+    pub shots: Option<Vec<Shot>>,
 }
 
 impl State {
     /// Nothing to tell.
     pub fn is_empty(&self) -> bool {
-        self.spawned.is_empty() && self.changed.is_empty() && self.gone.is_empty() && self.hidden.is_empty() && self.sight_changes.is_empty() && self.player.is_none() && self.orders.is_none() && self.events.is_empty()
+        self.spawned.is_empty()
+            && self.changed.is_empty()
+            && self.gone.is_empty()
+            && self.hidden.is_empty()
+            && self.sight.is_none()
+            && self.sight_changes.is_empty()
+            && self.player.is_none()
+            && self.orders.is_none()
+            && self.events.is_empty()
+            && self.players.is_none()
+            && self.jobs.is_empty()
+            && self.jobs_done.is_empty()
+            && self.shots.is_none()
     }
 }
 
@@ -577,6 +596,15 @@ impl Sight {
             _ => Sight::Unseen,
         }
     }
+
+    /// As `vision` numbers it.
+    pub fn state(self) -> u8 {
+        match self {
+            Sight::Unseen => crate::vision::UNSEEN,
+            Sight::Explored => crate::vision::EXPLORED,
+            Sight::Visible => crate::vision::VISIBLE,
+        }
+    }
 }
 
 /// A player's whole view: runs of `[sight, count]` (0 unseen, 1 explored, 2 visible) over the
@@ -588,6 +616,29 @@ pub struct SightMap {
     pub width: u32,
     pub depth: u32,
     pub runs: Vec<[u32; 2]>,
+}
+
+/// A shot in flight (an arrow, a bolt, a shell): where it is, and the radius it blasts when it
+/// lands (0: it hits one target).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Shot {
+    pub at: Pos,
+    pub blast: f32,
+}
+
+/// Every shot in flight that player `p` sees.
+fn shots(world: &mut World, p: PlayerId) -> Vec<Shot> {
+    let mut q = world.query::<(&vs_combat::Projectile, &vs_core::Position)>();
+    let vision = world.resource::<crate::vision::Vision>();
+    let mut out: Vec<Shot> = q.iter(world).filter(|(_, at)| vision.sees(p, [at.0.x.floor() as i32, at.0.z.floor() as i32])).map(|(s, at)| Shot { at: pos(at.0), blast: round(s.aoe_radius, 100.0) }).collect();
+    out.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
+/// A colour as 0-255 RGBA.
+fn rgba(c: [f32; 4]) -> [u8; 4] {
+    c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 /// A tile whose sight changed.
@@ -1027,6 +1078,7 @@ pub fn full(world: &mut World, p: PlayerId) -> State {
         players: Some(summaries(world)),
         jobs: job_sites(world, p).into_values().collect(),
         jobs_done: Vec::new(),
+        shots: Some(shots(world, p)),
     }
 }
 
@@ -1039,6 +1091,8 @@ pub struct Viewer {
     summaries: Vec<PlayerSummary>,
     /// Per player, the ids of the jobs on their board they were last told of.
     jobs: Vec<std::collections::BTreeSet<u32>>,
+    /// Per player, the shots they were last told of.
+    shots: Vec<Vec<Shot>>,
 }
 
 impl Viewer {
@@ -1049,9 +1103,10 @@ impl Viewer {
         let ps = players(world);
         let known = ps.iter().map(|&p| seen_by(world, p, &all)).collect();
         let jobs = ps.iter().map(|&p| job_sites(world, p).into_keys().collect()).collect();
-        let players = ps.into_iter().map(|p| (player(world, p), orders(world, p))).collect();
+        let players = ps.iter().copied().map(|p| (player(world, p), orders(world, p))).collect();
         let summaries = summaries(world);
-        Self { known, players, summaries, jobs }
+        let shots = ps.iter().map(|&p| shots(world, p)).collect();
+        Self { known, players, summaries, jobs, shots }
     }
 
     /// What changed since the last call (or since [`Viewer::new`]), for each player in order:
@@ -1074,7 +1129,7 @@ impl Viewer {
                 .iter()
                 .filter_map(|e| match *e {
                     FxEvent::Arrow { from, to } => (vision.sees(p, tile(pos(from))) || vision.sees(p, tile(pos(to)))).then(|| Event::Arrow { from: pos(from), to: pos(to) }),
-                    FxEvent::Poof { pos: at, .. } => vision.sees(p, tile(pos(at))).then(|| Event::Poof { at: pos(at) }),
+                    FxEvent::Poof { pos: at, color } => vision.sees(p, tile(pos(at))).then(|| Event::Poof { at: pos(at), color: rgba(color) }),
                 })
                 .collect();
             if self.known.len() <= p.index() {
@@ -1153,6 +1208,14 @@ impl Viewer {
             let jobs: Vec<JobSite> = sites.iter().filter(|(id, _)| !told.contains(id)).map(|(_, s)| *s).collect();
             let jobs_done: Vec<u32> = told.iter().filter(|id| !sites.contains_key(id)).copied().collect();
             *told = sites.into_keys().collect();
+            if self.shots.len() <= p.index() {
+                self.shots.resize(p.index() + 1, Vec::new());
+            }
+            let now_shots = shots(world, p);
+            let shots_changed = (now_shots != self.shots[p.index()]).then(|| {
+                self.shots[p.index()] = now_shots.clone();
+                now_shots
+            });
             out.push(State {
                 tick,
                 full: false,
@@ -1168,7 +1231,106 @@ impl Viewer {
                 players: summaries_changed.clone(),
                 jobs,
                 jobs_done,
+                shots: shots_changed,
             });
+        }
+        out
+    }
+}
+
+/// Blocks as a player is told them (the `Blocks` feed): on top of the world as the match's
+/// config generates it, each `[x, y, z, block]` (block ids as the game's block registry numbers
+/// them). The first (`full`) lists every block changed since then where the player sees; after
+/// that, each turn's changes where they see, and blocks that changed out of their sight once
+/// they come into sight (as they are then).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Blocks {
+    /// The simulation tick it shows.
+    pub tick: u64,
+    pub full: bool,
+    pub set: Vec<[i32; 4]>,
+}
+
+impl Blocks {
+    pub fn is_empty(&self) -> bool {
+        !self.full && self.set.is_empty()
+    }
+}
+
+/// Blocks, as `(x, y, z)`.
+type Cells = std::collections::BTreeSet<(i32, i32, i32)>;
+
+/// Remembers, for each player watching the blocks, which changed out of their sight (by
+/// column), to tell them once the column comes into sight.
+pub struct BlockViewer {
+    /// Per player: `None` until they watch.
+    owed: Vec<Option<BTreeMap<(i32, i32), Cells>>>,
+}
+
+impl BlockViewer {
+    /// From now on the world's block changes are logged for the players watching.
+    pub fn new(world: &mut World) -> Self {
+        ensure_sight(world);
+        world.resource_mut::<vs_voxel::VoxelWorld>().start_replica_log();
+        Self { owed: Vec::new() }
+    }
+
+    /// Every block changed so far that player `p` sees, for them starting to watch (the rest is
+    /// owed to them).
+    pub fn full(&mut self, world: &mut World, p: PlayerId) -> Blocks {
+        ensure_sight(world);
+        let (vw, vision) = (world.resource::<vs_voxel::VoxelWorld>(), world.resource::<crate::vision::Vision>());
+        let mut owed: BTreeMap<(i32, i32), Cells> = BTreeMap::new();
+        let mut set = Vec::new();
+        for (c, b) in vw.changes() {
+            if vision.sees(p, [c.x, c.z]) {
+                set.push([c.x, c.y, c.z, b.0 as i32]);
+            } else {
+                owed.entry((c.x, c.z)).or_default().insert((c.x, c.y, c.z));
+            }
+        }
+        if self.owed.len() <= p.index() {
+            self.owed.resize(p.index() + 1, None);
+        }
+        self.owed[p.index()] = Some(owed);
+        Blocks { tick: world.resource::<Time>().tick, full: true, set }
+    }
+
+    /// The blocks changed since the last call, as each player watching sees them (one per
+    /// player, in order; empty for those not watching). `sight`: each player's sight changes
+    /// since last time (`vision::refresh`).
+    pub fn update(&mut self, world: &mut World, sight: Option<&[Vec<crate::vision::Change>]>) -> Vec<Blocks> {
+        let tick = world.resource::<Time>().tick;
+        let edits = world.resource_mut::<vs_voxel::VoxelWorld>().take_replica_log();
+        let (vw, vision) = (world.resource::<vs_voxel::VoxelWorld>(), world.resource::<crate::vision::Vision>());
+        let players = crate::players::count(world);
+        if self.owed.len() < players {
+            self.owed.resize(players, None);
+        }
+        let mut out = Vec::with_capacity(players);
+        for (i, owed) in self.owed.iter_mut().enumerate().take(players) {
+            let mut b = Blocks { tick, full: false, set: Vec::new() };
+            if let Some(owed) = owed {
+                let p = PlayerId(i as u8);
+                // What changed out of sight earlier, now that it's in sight (as it is now)…
+                for &(at, st) in sight.and_then(|s| s.get(i)).map_or(&[][..], |c| c.as_slice()) {
+                    if st == crate::vision::VISIBLE
+                        && let Some(cells) = owed.remove(&(at[0], at[1]))
+                    {
+                        b.set.extend(cells.into_iter().map(|(x, y, z)| [x, y, z, vw.get(vs_core::glam::IVec3::new(x, y, z)).0 as i32]));
+                    }
+                }
+                // …then this turn's, those in sight.
+                for &(c, id) in &edits {
+                    if vision.sees(p, [c.x, c.z]) {
+                        b.set.push([c.x, c.y, c.z, id.0 as i32]);
+                    } else {
+                        owed.entry((c.x, c.z)).or_default().insert((c.x, c.y, c.z));
+                    }
+                }
+            }
+            out.push(b);
         }
         out
     }

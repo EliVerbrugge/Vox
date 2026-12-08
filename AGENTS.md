@@ -57,7 +57,7 @@ meshes, cost grids and spatial queries, and the voxel world connects only throug
 | `voxel-adapters` | Implements `mesh`/`physics`/`nav` traits for the voxel world | `core`, `voxel`, those interfaces |
 | `sim` | The simulation: gameplay, commands, saves, replication; installs the modules. No drawing, HUD or controls (what the server runs) | everything but `render`'s GPU backend |
 | `game` | What the player sees and controls: drawing, HUD, controls, menus, chunk meshes, on top of `sim` (re-exports its modules) | anything |
-| `net-protocol` | Messages between clients and the server (lobbies, commands, frames), and the match both the server and single player run (`host`) | `core`, `sim` |
+| `net-protocol` | Messages between clients and the server (lobbies, commands, feeds), and the match both the server and single player run (`host`) | `core`, `sim` |
 | `server` | `vs-server`: lobbies, runs matches and streams them to clients | `sim`, `net-protocol` |
 | `bot` | `vs-bot`: the headless client. Simulated players who play only through the protocol, scenarios with expectations, local and server runners | `sim`, `net-protocol`, `server` (never `game`) |
 | `web` | WASM entry, canvas, simulation worker, HTML UI bridge | `game` and what it wires up |
@@ -70,7 +70,7 @@ Rust lives in `%USERPROFILE%\.cargo\bin` (not always on PATH).
 - Tests: `cargo t` (all), `cargo tg <filter>` (game integration tests). Lint: `cargo lint`.
 - Headless client: `cargo bot list`, `cargo bot <scenario> [--short] [--profile]`, against a
   real server with `--server [URL]` (its own on a free port without a URL; `--turn-ms 5` plays
-  fast, `--mirror` also keeps each player's frame mirror) (`docs/headless-plan.md`). A feature a player can use gets a scenario step and an expectation
+  fast, `--mirror` also keeps each player's world from the blocks feed) (`docs/headless-plan.md`). A feature a player can use gets a scenario step and an expectation
   in `crates/bot/src/scenarios.rs`, played through the protocol; whole-match performance claims
   are measured with `scripts/profile-server.sh` (the `siege` scenario).
   Web compile check: `cargo cw`. Aliases live in `.cargo/config.toml`.
@@ -99,32 +99,32 @@ Semver is the workspace version (`vs_game::save::VERSION`). Newer builds must lo
 
 In the browser the simulation runs in a Web Worker (`crates/web/src/sim_worker.rs`,
 `js/sim_worker.js`). Single player there is a `vs_net_protocol::host::LocalMatch`, the server's match code spoken to
-through the same protocol. The page holds a **mirror** `App` whose fixed schedule never runs; each
-batch of ticks the worker sends a `replica::Frame` (blocks, projectiles, effects, sight) that
-`Mirror::apply` writes in, and the `State` feed's records, which drawing, HUD and controls read. Commands, pause, save and load go over
+through the same protocol. The page holds a **mirror** `App` whose fixed schedule never runs; it hears of the
+game only through the documented feeds, as any client does: the worker passes on the `Blocks`
+feed (its world) and the `State` feed (records, sight, effects, shots), which
+`vs_game::feed::{take_blocks, take_state}` write in, and drawing, HUD and controls read. Commands, pause, save and load go over
 as `ToSim`. `?worker=0` runs everything on the page thread.
 
 The worker also meshes changed chunks (`world::ChunkRemesher`, nearest the page's camera first,
 a few ms per wake) and sends them as `FromSim::Meshes`; a mirror never meshes itself. The page's
-performance line shows page CPU per frame and the worker's ms per tick and frame size (a
+performance line shows page CPU per frame and the worker's ms per tick and feed size (a
 hidden or embedded pane throttles fps, so trust the CPU numbers there). Browser builds use
 wasm SIMD (`.cargo/config.toml`); `?mode=hashcheck` must still say PASS after changes to it.
 
-Frames and records are made per player and filtered by what they see (fog of war,
-`vs_sim::vision`; `Replicator::capture_players`, `view::Viewer`): a mirror holds only the blocks
-its player has seen, and its sight as `vision::Fog`.
+The feeds are made per player and filtered by what they see (fog of war, `vs_sim::vision`;
+`view::Viewer`, `view::BlockViewer`): a multiplayer mirror holds only the blocks its player has
+seen, and its sight as `vision::Fog`.
 
-Presentation and input read the feeds' records (`vs_game::records::Records`, from
-`vs_sim::view`), never mirrored components: frames carry only the world (block edits,
-projectiles, effects, sight). State a player sees or uses:
+Presentation and input read the records (`vs_game::records::Records`, from `vs_sim::view`),
+never mirrored components. State a player sees or uses:
 
 - goes into a record in `view.rs` (`#[serde(default)]` only: postcard carries records through
   the worker, so no `skip_serializing_if`), then the schema;
 - shared algorithms needing simulation types get them built from records (`vs_game::known`);
 - effects started by the simulation go through `Effects`.
 
-`cargo tg replica` checks a mirror fed only frames has the simulation's world, and that the
-page's records are the game's as its player sees it.
+`cargo tg replica` checks a mirror fed only the feeds has the simulation's world and sight,
+and that the page's records are the game's as its player sees it.
 
 ## Conventions
 

@@ -13,14 +13,15 @@ fn every_seat_keeps_its_own_view_from_the_feeds() {
     let config: GameConfig = setup.config(&(&GameConfig::default()).into(), 2).to_config().unwrap();
     let mut m = LocalMatch::new(vs_sim::build_app_with(&config));
     assert_eq!(m.players(), 2);
-    // (Only our own 3D client mirrors the game from frames.)
-    m.set_frames(0, false);
     let mut views: Vec<(Records, Tiles)> = vec![Default::default(), Default::default()];
     for p in 0..2 {
         m.send_as(p, ClientMsg::Watch(Feed::State));
         m.send_as(p, ClientMsg::Watch(Feed::Tiles));
     }
-    let take = |m: &mut LocalMatch, views: &mut Vec<(Records, Tiles)>| {
+    // (Only a client that builds the world itself watches the blocks: here the first player.)
+    m.send_as(0, ClientMsg::Watch(Feed::Blocks));
+    let mut blocks_set = 0;
+    let mut take = |m: &mut LocalMatch, views: &mut Vec<(Records, Tiles)>| {
         for p in 0..2u8 {
             for msg in m.poll_as(p) {
                 let (r, t) = &mut views[p as usize];
@@ -28,7 +29,10 @@ fn every_seat_keeps_its_own_view_from_the_feeds() {
                     ServerMsg::State(s) => r.apply(&s),
                     ServerMsg::Map(map) => t.apply_map(&map),
                     ServerMsg::Tiles(c) => t.apply(&c),
-                    ServerMsg::Frame(_) => panic!("no frames for a seat that doesn't want them (player {p})"),
+                    ServerMsg::Blocks(b) => {
+                        assert_eq!(p, 0, "no blocks for a seat that doesn't watch them");
+                        blocks_set += b.set.len();
+                    }
                     _ => {}
                 }
             }
@@ -45,6 +49,7 @@ fn every_seat_keeps_its_own_view_from_the_feeds() {
         m.run(2);
         take(&mut m, &mut views);
     }
+    assert!(blocks_set > 0, "the felled trees' blocks were told");
     for p in 0..2u8 {
         let (records, tiles) = &views[p as usize];
         let now = m.sim().full_state(p);

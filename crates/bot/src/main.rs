@@ -6,8 +6,8 @@
 //!
 //! Locally by default (the match in this process, as fast as it runs). `--server`: against our
 //! own server in this process at the real turn clock, or the server at `URL`
-//! (`ws://host:port/ws`); `--mirror` also mirrors the game from frames per client, as our 3D
-//! client does; `--turn-ms N` runs our own server's clock faster (66 is real time).
+//! (`ws://host:port/ws`); `--mirror` also keeps each client's world from the blocks feed, as our
+//! 3D client does; `--turn-ms N` runs our own server's clock faster (66 is real time).
 //!
 //! Exits 1 if an expectation failed or a step that had to succeed was refused.
 

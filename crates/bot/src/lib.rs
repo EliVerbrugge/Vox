@@ -52,8 +52,8 @@ pub struct Options {
     pub server: Option<String>,
     /// Our own server's turn clock, ms (the tests run it faster than the real 66).
     pub turn_ms: Option<u64>,
-    /// Server runner: each client also mirrors the game from the binary frames, as our 3D
-    /// client's simulation worker does, to measure it.
+    /// Server runner: each client also keeps the world from the blocks feed, as our 3D client
+    /// does, to measure it.
     pub mirror: bool,
 }
 

@@ -55,12 +55,12 @@ what make a scenario a test.
 - *Local*: the match in this process (`vs_net_protocol::host::LocalMatch`, every seat played),
   as fast as it runs, deterministic. For tests and profiling.
 - *Server*: the real `vs-server` over WebSockets at its turn clock (its own on a free port, or
-  `--server URL`). `--mirror` also does our 3D client's frame work per client (apply and capture
-  frames) while frames exist.
+  `--server URL`). `--mirror` also keeps each client's world from the blocks feed, as our 3D client
+  does.
 
 **One command, one report.** `cargo bot <scenario> [--server[=URL]] [--players N] [--minutes M]
 [--profile] [--mirror] [--json out.json]`, `cargo bot list`. The report: the match's minute
-reports (turn times, costliest systems, frame and record sizes), and per player the actions done
+reports (turn times, costliest systems, record and block sizes), and per player the actions done
 and refused by reason, each expectation and when it was met, and the census from the records.
 
 **Scenarios are tests.** Each has a short form run locally by `cargo t`, its expectations
@@ -72,8 +72,8 @@ scenario), not as a second engine.
 ## 3. Using it
 
 A feature a player can use gets a scenario step and an expectation, played through the
-protocol. Anything the bot can't do from the records is missing from them, which is the same
-list the protocol plan's step 8d must fill before frames can go. Performance claims about whole
+protocol. Anything the bot can't do from the records is missing from them (and so from what
+our own client can show, which reads the same feeds). Performance claims about whole
 matches are measured with `cargo bot … --profile`.
 
 ## 4. Steps
@@ -93,7 +93,7 @@ matches are measured with `cargo bot … --profile`.
    WebSockets: the host opens a private lobby set up as the scenario says, the others join by
    its code; without a URL it starts its own server (`--turn-ms` for a faster clock). The report
    adds the clients' side: how far behind the server's clock they run, gaps between records
-   updates and their size, and with `--mirror` each frame mirror's apply and capture time.
+   updates and their size, and with `--mirror` the blocks' size and the time to apply them.
    Records aren't sent while nothing changes, so a client keeps time from the documented clock
    (a heartbeat or a tick in each turn would make that exact). `load_clients` became the
    `crossings` scenario: a `CrossWater` task looks for water near the keep that a short walk

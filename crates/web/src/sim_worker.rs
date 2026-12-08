@@ -1,11 +1,11 @@
-//! The simulation worker: runs the game off the main thread and sends each tick's changes to
-//! the page (which keeps a mirror to draw; see `vs_game::replica`).
+//! The simulation worker: runs the game off the main thread and passes its feeds (records and
+//! blocks) on to the page (which keeps a mirror to draw; see `vs_game::replica`).
 //!
 //! Either way it speaks the game protocol (`vs_net_protocol`): single player, to a match of its
 //! own (`vs_net_protocol::host::LocalMatch`, the server's match code) on its own clock; in
-//! multiplayer, to the game server, whose frames it applies to a mirror, so the game keeps up
-//! even while the page's tab is in the background (browsers throttle a worker's timers far less
-//! than a page's).
+//! multiplayer, to the game server, whose blocks it applies to its copy of the world (to mesh
+//! it), so the game keeps up even while the page's tab is in the background (browsers throttle
+//! a worker's timers far less than a page's).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -30,8 +30,8 @@ struct Worker {
     last: f64,
     /// Connection status last sent to the page.
     status: String,
-    /// Timings since the last report: ms simulating, ms capturing, frame bytes, ticks, and when
-    /// the report period started.
+    /// Timings since the last report: ms simulating, ms relaying the feeds, feed bytes, ticks,
+    /// and when the report period started.
     perf: (f64, f64, usize, u64, f64),
     /// This second's work in all (ms) and meshing (ms).
     busy: (f64, f64),
@@ -50,11 +50,19 @@ impl Worker {
     }
 
     fn post(&self, msg: &FromSim) {
-        let arr = js_sys::Uint8Array::from(msg.encode().as_slice());
+        self.post_counted(msg);
+    }
+
+    /// Send to the page; the bytes sent.
+    fn post_counted(&self, msg: &FromSim) -> usize {
+        let bytes = msg.encode();
+        let n = bytes.len();
+        let arr = js_sys::Uint8Array::from(bytes.as_slice());
         let transfer = js_sys::Array::of1(&arr.buffer());
         if let Err(e) = self.scope.post_message_with_transfer(&arr, &transfer) {
             log::error!("to the page: {e:?}");
         }
+        n
     }
 
     fn on_message(&mut self, msg: ToSim) {
@@ -109,16 +117,13 @@ impl Worker {
             None => self.core.run_ticks(dt),
         };
         let t_ticks = self.now();
-        // What the single player match said (its frame was made with its ticks), as the server
-        // would say it; in multiplayer, what the server's frames changed in the mirror.
+        // What the single player match said after its ticks, as the server would say it (in
+        // multiplayer, the server's messages went on as they came, in `pump`).
         for msg in self.core.poll() {
             self.from_game(msg);
         }
-        if ran && let Some(f) = self.core.capture() {
-            self.from_game(ServerMsg::Frame(f.encode()));
-        }
         let t_capture = self.now();
-        // Mesh changed chunks for the page (its frames stay free of it), a few ms a wake.
+        // Mesh changed chunks for the page (its feeds stay free of it), a few ms a wake.
         let perf = self.scope.performance();
         let start = perf.as_ref().map_or(0.0, |p| p.now());
         let meshes = self.core.mesh_chunks(|| perf.as_ref().is_some_and(|p| p.now() - start < MESH_MS));
@@ -163,15 +168,12 @@ impl Worker {
         }
     }
 
-    /// What the game said, for the page: frames and answers.
+    /// What the game said, for the page: its feeds and answers.
     fn from_game(&mut self, msg: ServerMsg) {
         match msg {
-            ServerMsg::Frame(bytes) => {
-                self.perf.2 += bytes.len();
-                self.post(&FromSim::Frame(bytes));
-            }
+            ServerMsg::Blocks(b) => self.perf.2 += self.post_counted(&FromSim::Blocks(b)),
             ServerMsg::Answers(list) => self.post(&FromSim::Answers(list)),
-            ServerMsg::State(s) => self.post(&FromSim::State(s)),
+            ServerMsg::State(s) => self.perf.2 += self.post_counted(&FromSim::State(s)),
             // (The page plans on its own copy of the world and doesn't watch the tiles.)
             _ => {}
         }
@@ -180,7 +182,7 @@ impl Worker {
     /// Multiplayer: handle what the server sent, send our commands, run the turns that are in.
     /// True if any ticks ran.
     fn pump(&mut self, session: &mut NetSession) -> bool {
-        let mut lobby_changed = false;
+        let (mut lobby_changed, mut ran) = (false, false);
         for msg in session.poll() {
             lobby_changed |= session.lobby.apply(&msg);
             for event in session.handle(msg, self.core.mirror()) {
@@ -192,7 +194,18 @@ impl Worker {
                     NetEvent::Rejoin(r) => self.post(&FromSim::Rejoin(r)),
                     NetEvent::Chat(from, player, text) => self.post(&FromSim::Chat(from, player, text)),
                     NetEvent::Answers(list) => self.from_game(ServerMsg::Answers(list)),
-                    NetEvent::State(s) => self.from_game(ServerMsg::State(s)),
+                    NetEvent::State(s) => {
+                        ran = true;
+                        self.from_game(ServerMsg::State(s));
+                    }
+                    NetEvent::Blocks(b) => {
+                        // Into our copy of the world (meshing follows), and on to the page.
+                        if let Some(app) = self.core.mirror() {
+                            vs_game::feed::take_blocks(&mut app.world, &b);
+                        }
+                        ran = true;
+                        self.from_game(ServerMsg::Blocks(b));
+                    }
                     NetEvent::BackToLobby => {
                         // No game to run until the next one starts.
                         self.core.game = None;
@@ -203,20 +216,6 @@ impl Worker {
         }
         if lobby_changed {
             self.post(&FromSim::Lobby(serde_json::to_string(&session.lobby).unwrap_or_default()));
-        }
-        let mut ran = false;
-        if session.started
-            && let Some(app) = self.core.mirror()
-        {
-            // (The player's actions went straight to the server: see `on_message`.)
-            // The server runs the game: bring this copy up to date with its frames (the usual
-            // capture then passes the changes on to the page, and meshing follows).
-            while let Some(f) = session.frames.pop_front() {
-                if let Err(e) = vs_game::replica::Mirror::apply(&mut app.world, &f) {
-                    log::warn!("{e}");
-                }
-                ran = true;
-            }
         }
         let status = if session.started {
             session.status_line()

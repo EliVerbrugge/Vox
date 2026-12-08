@@ -4,40 +4,53 @@
 
 use vs_core::App;
 use vs_game::commands::CommandQueue;
-use vs_game::replica::{Frame, FromSim, Mirror, SimCore, ToSim, WorldSnapshot, build_mirror};
+use vs_game::replica::{FromSim, SimCore, ToSim, WorldSnapshot, build_mirror};
 use vs_net_protocol::{ClientMsg, Feed, ServerMsg};
 use vs_voxel::VoxelWorld;
 
-/// What the single player match said after the last ticks: its frames (decoded as the page
-/// decodes them) and everything else.
-fn said(core: &mut SimCore) -> (Vec<Frame>, Vec<ServerMsg>) {
-    let mut frames = Vec::new();
-    let mut rest = Vec::new();
-    for msg in core.poll() {
-        match msg {
-            ServerMsg::Frame(bytes) => {
-                let FromSim::Frame(bytes) = FromSim::decode(&FromSim::Frame(bytes).encode()).unwrap() else { panic!("a frame") };
-                frames.push(Frame::decode(&bytes).unwrap());
-            }
-            m => rest.push(m),
-        }
-    }
-    (frames, rest)
+/// What the single player match said after the last ticks.
+fn said(core: &mut SimCore) -> Vec<ServerMsg> {
+    core.poll()
 }
 
-/// The mirror's world is the simulation's: all of it (`player` `None`: frames for everyone), or
-/// where that player looks (frames made for them: fog of war). (Units, buildings and the
-/// player's state reach the page in the records: see the last tests here.)
-fn check_same(sim: &mut App, mirror: &mut App, player: Option<usize>, when: &str) {
+/// A feed message into the page's mirror, as it gets there: posted by the worker.
+fn take(mirror: &mut App, msg: ServerMsg) -> Option<ServerMsg> {
+    match msg {
+        ServerMsg::Blocks(b) => {
+            let FromSim::Blocks(b) = FromSim::decode(&FromSim::Blocks(b).encode()).unwrap() else { panic!("blocks") };
+            vs_game::feed::take_blocks(&mut mirror.world, &b);
+            None
+        }
+        ServerMsg::State(s) => {
+            let FromSim::State(s) = FromSim::decode(&FromSim::State(s).encode()).unwrap() else { panic!("records") };
+            vs_game::feed::take_state(&mut mirror.world, &s);
+            None
+        }
+        m => Some(m),
+    }
+}
+
+/// Bring the page's mirror up to date with what the match said; what else it said.
+fn show(core: &mut SimCore, mirror: &mut App) -> Vec<ServerMsg> {
+    said(core).into_iter().filter_map(|m| take(mirror, m)).collect()
+}
+
+/// The mirror's world is the simulation's where its player looks (fog of war), and its sight is
+/// theirs. (Units, buildings and the player's state reach the page in the records: see the last
+/// tests here.)
+fn check_same(sim: &mut App, mirror: &mut App, player: usize, when: &str) {
     // Every block either side changed is the same on both (where the player looks now).
     let (sw, mw) = (sim.world.resource::<VoxelWorld>(), mirror.world.resource::<VoxelWorld>());
     let vision = sim.world.resource::<vs_game::vision::Vision>();
+    let me = vs_game::players::PlayerId(player as u8);
     let mut changed: Vec<_> = sw.changes().chain(mw.changes()).map(|(p, _)| p).collect();
-    if let Some(p) = player {
-        changed.retain(|c| vision.sees(vs_game::players::PlayerId(p as u8), [c.x, c.z]));
-    }
+    changed.retain(|c| vision.sees(me, [c.x, c.z]));
     let differ: Vec<_> = changed.iter().filter(|p| sw.get(**p) != mw.get(**p)).collect();
     assert!(differ.is_empty(), "{when}: {} blocks differ, e.g. {:?}", differ.len(), differ.first());
+    if let Some(fog) = mirror.world.get_resource::<vs_game::vision::Fog>() {
+        let wrong = (0..fog.depth).flat_map(|z| (0..fog.width).map(move |x| [fog.origin.x + x, fog.origin.y + z])).filter(|&t| fog.state(t) != vision.state(me, t)).count();
+        assert_eq!(wrong, 0, "{when}: sight differs on {wrong} tiles");
+    }
 }
 
 /// The page's side of the handshake: the mirror built from the world the simulation sends.
@@ -48,35 +61,42 @@ fn mirror_of(sim: &App) -> App {
 }
 
 #[test]
-fn a_mirror_fed_frames_matches_the_simulation() {
+fn a_mirror_fed_the_feeds_matches_the_simulation() {
     let config = vs_game::determinism::check_config();
     let mut sim = vs_game::build_app_with(&config);
-    let mut replicator = vs_game::replica::Replicator::new(&mut sim.world);
     let mut mirror = mirror_of(&sim);
     let mut commands = vs_game::determinism::script(&mut sim);
     commands.reverse();
+    let mut m = vs_net_protocol::host::LocalMatch::new(sim);
+    m.send(ClientMsg::Watch(Feed::Blocks));
+    m.send(ClientMsg::Watch(Feed::State));
     let mut bytes_sent = 0usize;
     for t in 1..=6000u64 {
         while commands.last().is_some_and(|(at, _)| *at == t) {
             let (_, c) = commands.pop().unwrap();
-            sim.world.resource_mut::<CommandQueue>().push(c);
+            m.app().world.resource_mut::<CommandQueue>().push(c);
         }
-        sim.run_tick();
-        // Frames go over as bytes, a few ticks at a time (as a worker posting messages would).
+        m.run(1);
+        // The feeds go over a few ticks at a time (as a worker posting messages would).
         if t % 3 == 0 {
-            let bytes = replicator.capture(&mut sim.world).encode();
-            bytes_sent += bytes.len();
-            Mirror::apply(&mut mirror.world, &Frame::decode(&bytes).unwrap()).unwrap();
+            for msg in m.poll() {
+                bytes_sent += match &msg {
+                    ServerMsg::Blocks(b) => FromSim::Blocks(b.clone()).encode().len(),
+                    ServerMsg::State(s) => FromSim::State(s.clone()).encode().len(),
+                    _ => 0,
+                };
+                take(&mut mirror, msg);
+            }
             // The mirror draws, previews and fills the HUD as usual.
             mirror.run_frame(1.0 / 60.0, 0.0);
         }
         if t % 1500 == 0 {
-            check_same(&mut sim, &mut mirror, None, &format!("tick {t}"));
+            check_same(m.app(), &mut mirror, 0, &format!("tick {t}"));
         }
     }
     let per_sec = bytes_sent as f64 / (6000.0 / vs_game::FIXED_HZ as f64);
-    println!("replication: {:.1} KB/s", per_sec / 1024.0);
-    assert!(per_sec < 2.0 * 1024.0 * 1024.0, "replication stays cheap ({per_sec:.0} bytes/s)");
+    println!("feeds to the page: {:.1} KB/s", per_sec / 1024.0);
+    assert!(per_sec < 2.0 * 1024.0 * 1024.0, "the feeds stay cheap ({per_sec:.0} bytes/s)");
 }
 
 #[test]
@@ -93,11 +113,9 @@ fn a_mirror_of_a_loaded_game_matches_too() {
     let mut mirror = build_mirror(*snapshot);
     for _ in 0..900 {
         core.run_ticks(1.0 / 30.0);
-        for f in said(&mut core).0 {
-            Mirror::apply(&mut mirror.world, &f).unwrap();
-        }
+        show(&mut core, &mut mirror);
     }
-    check_same(core.app().unwrap(), &mut mirror, Some(0), "after loading");
+    check_same(core.app().unwrap(), &mut mirror, 0, "after loading");
 }
 
 #[test]
@@ -113,16 +131,13 @@ fn the_sim_core_runs_a_game_for_a_mirror_through_messages() {
     let mut answers = Vec::new();
     for i in 0..1200 {
         core.run_ticks(if i % 3 == 0 { 0.03 } else { 0.012 });
-        let (frames, rest) = said(&mut core);
-        for f in frames {
-            Mirror::apply(&mut mirror.world, &f).unwrap();
-        }
+        let rest = show(&mut core, &mut mirror);
         answers.extend(rest.into_iter().filter_map(|m| if let ServerMsg::Answers(a) = m { Some(a) } else { None }).flatten());
     }
     let tick = core.app().unwrap().world.resource::<vs_core::Time>().tick;
     assert!((640..=650).contains(&tick), "30 ticks a second of real time ({tick})");
     assert_eq!(mirror.world.resource::<vs_core::Time>().tick, tick);
-    check_same(core.app().unwrap(), &mut mirror, Some(0), "sim core");
+    check_same(core.app().unwrap(), &mut mirror, 0, "sim core");
     // The action was answered, as the server answers.
     assert_eq!(answers.iter().map(|a| a.seq()).collect::<Vec<_>>(), vec![1], "{answers:?}");
     // Paused: no ticks.
@@ -209,7 +224,7 @@ fn single_player_speaks_the_protocol_feeds_and_plans_included() {
     core.send(ClientMsg::Watch(Feed::Tiles));
     let chop = vs_game::actions::Action::Chop { area: vs_game::actions::Rect { min: [-30, -30], max: [30, 30] } };
     core.send(ClientMsg::Plan { seq: 4, action: chop.clone() });
-    let (_, first) = said(&mut core);
+    let first = said(&mut core);
     let full = first.iter().find_map(|m| if let ServerMsg::State(s) = m { Some(s) } else { None }).expect("the records, in full");
     assert!(full.full && !full.spawned.is_empty(), "everything first");
     assert!(first.iter().any(|m| matches!(m, ServerMsg::Map(_))), "the map");
@@ -218,7 +233,7 @@ fn single_player_speaks_the_protocol_feeds_and_plans_included() {
     let (mut updates, mut tiles, mut answered) = (0, 0, false);
     for _ in 0..600 {
         core.run_ticks(1.0 / 30.0);
-        for m in said(&mut core).1 {
+        for m in said(&mut core) {
             match m {
                 ServerMsg::State(s) => {
                     assert!(!s.full);
@@ -236,7 +251,7 @@ fn single_player_speaks_the_protocol_feeds_and_plans_included() {
     // Stop watching: no more records.
     core.send(ClientMsg::Unwatch(Feed::State));
     core.run_ticks(1.0);
-    assert!(!said(&mut core).1.iter().any(|m| matches!(m, ServerMsg::State(_))));
+    assert!(!said(&mut core).iter().any(|m| matches!(m, ServerMsg::State(_))));
 }
 
 /// The page reads the game's records (step 8d): single player watches them from the start,
@@ -252,7 +267,7 @@ fn the_page_s_records_are_the_game_s_as_its_player_sees_it() {
     let mut fulls = 0;
     for _ in 0..900 {
         core.run_ticks(1.0 / 30.0);
-        for m in said(&mut core).1 {
+        for m in said(&mut core) {
             if let ServerMsg::State(s) = m {
                 // (As a server sends it, JSON, and as the worker posts it to the page.)
                 let ServerMsg::State(s) = vs_net_protocol::decode::<ServerMsg>(&vs_net_protocol::encode(&ServerMsg::State(s))).unwrap() else { panic!("records") };

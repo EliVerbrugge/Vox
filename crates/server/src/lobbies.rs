@@ -22,7 +22,7 @@ pub struct Lobbies {
     rng: u64,
     /// Milliseconds a turn takes (the server's clock).
     pub turn_ms: u64,
-    /// Where the matches' threads send their frames.
+    /// Where the matches' threads send their output.
     pub sim_sink: Option<crate::sim::SimSink>,
 }
 

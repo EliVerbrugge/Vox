@@ -1,12 +1,12 @@
 //! A match the server simulates itself (multiplayer): players send orders, the server runs the
-//! game and sends everyone a frame (`vs_sim::replica::Frame`) of what changed each turn. Clients only mirror it, so a
-//! slow device just draws, nothing a client does can change anyone else's game, and nobody has
-//! to stay in step with anybody.
+//! game and sends everyone the feeds they watch, as they see the game, each turn. Clients only
+//! show it, so a slow device just draws, nothing a client does can change anyone else's game,
+//! and nobody has to stay in step with anybody.
 //!
-//! Clients start from the match config (world generation is deterministic, so they build the
-//! same world without it being sent: a world snapshot is tens of megabytes, a save a few KB);
-//! someone joining mid-match gets a save of the game as it is plus [`MatchSim::join`]'s full
-//! frame, and the frames after it apply on top.
+//! Our client builds the world from the match config (world generation is deterministic, so it
+//! needn't be sent: a world snapshot is tens of megabytes) and keeps it up to date with the
+//! blocks feed; someone coming back mid-match does the same, the feeds starting with
+//! everything as it is.
 
 use vs_sim::commands::Answer;
 
@@ -24,17 +24,17 @@ fn orders_summary(cmds: &[Order]) -> String {
 }
 
 
-/// What a match's thread sends back: a turn's frames (one per player, as each sees the game),
-/// the answers to the turn's commands (by player), or what someone joining needs (a save and a
-/// full frame).
+/// What a match's thread sends back: a turn's feeds (one per player, as each sees the game),
+/// the answers to the turn's commands (by player), or what a connection starting a feed needs.
 #[derive(Debug)]
 pub enum SimOut {
-    /// Encoded frames, in player order.
-    Frame(Vec<Vec<u8>>),
     Answers(Vec<(u8, Answer)>),
     /// The answer to a player's plan request: (player, seq, plan).
     Planned(u8, u32, vs_sim::actions::Plan),
-    Joined { conn: crate::room::ConnId, save: String, full: Vec<u8> },
+    /// Every block changed that they see, for a connection that started watching the blocks.
+    FullBlocks { conn: crate::room::ConnId, blocks: Box<vs_sim::view::Blocks> },
+    /// The blocks a turn changed, as each player sees them (in player order).
+    Blocks(Vec<vs_sim::view::Blocks>),
     /// The whole map as tiles, for a connection that started watching them.
     Map { conn: crate::room::ConnId, map: vs_sim::tiles::Map },
     /// The tiles a turn changed, as each player sees them (in player order).
@@ -51,8 +51,8 @@ pub type SimSink = std::sync::Arc<dyn Fn(&str, SimOut) + Send + Sync>;
 
 enum SimIn {
     Turn(Vec<Order>),
-    /// A connection joining as this player.
-    Join(crate::room::ConnId, u8),
+    /// A connection (playing as this player) starting to watch the blocks.
+    Blocks(crate::room::ConnId, u8),
     Plan(u8, u32, vs_sim::actions::Action),
     Map(crate::room::ConnId, u8),
     State(crate::room::ConnId, u8),
@@ -70,21 +70,19 @@ const SLOW_TURNS_LOGGED: u32 = 6;
 /// its own; path searches on helper threads are recorded into it). Logged: every turn slower
 /// than [`SLOW_TURN_MS`] at once (what took the time, the orders that came in, a census), and
 /// once a minute a summary (turn times against the clock, the parts that took longest, path
-/// searches, frame sizes, a census). To dig further, see `scripts/profile-server.sh`.
+/// searches, a census). To dig further, see `scripts/profile-server.sh`.
 #[derive(Default)]
 struct Load {
     turns: Vec<f64>,
-    frames_kb: Vec<f64>,
     parts: std::collections::BTreeMap<&'static str, vs_core::profile::Stat>,
     slow: u32,
     slow_logged: u32,
 }
 
 impl Load {
-    /// A turn took `ms` (its frame `kb`), with these orders. Returns a line to log if it was slow.
-    fn turn(&mut self, ms: f64, kb: f64, orders: &str, census: impl FnOnce() -> String) -> Option<String> {
+    /// A turn took `ms`, with these orders. Returns a line to log if it was slow.
+    fn turn(&mut self, ms: f64, orders: &str, census: impl FnOnce() -> String) -> Option<String> {
         self.turns.push(ms);
-        self.frames_kb.push(kb);
         let this = vs_core::profile::take();
         for (name, st) in &this {
             let e = self.parts.entry(name).or_default();
@@ -124,11 +122,9 @@ impl Load {
             .collect();
         let stat = |n: &str| parts.iter().find(|(name, _)| *name == n).map(|(_, s)| *s).unwrap_or_default();
         let (searches, failed) = (stat("path search"), stat("path search: failed"));
-        let kb = std::mem::take(&mut self.frames_kb);
-        let kb_max = kb.iter().copied().fold(0.0, f64::max);
         let (slow, _) = (std::mem::take(&mut self.slow), std::mem::take(&mut self.slow_logged));
         Some(format!(
-            "minute: turns mean {:.1} ms, p99 {:.1}, worst {:.1} (clock {} ms; {busy:.0}% of a core; {slow} slow); top: {}; path searches {} ({:.2} ms each, worst {:.1}), {} failed ({:.1} ms of it); frames {:.1} KB, biggest {:.0} KB; {}",
+            "minute: turns mean {:.1} ms, p99 {:.1}, worst {:.1} (clock {} ms; {busy:.0}% of a core; {slow} slow); top: {}; path searches {} ({:.2} ms each, worst {:.1}), {} failed ({:.1} ms of it); {}",
             total / t.len() as f64,
             t[(t.len() * 99 / 100).min(t.len() - 1)],
             t[t.len() - 1],
@@ -139,8 +135,6 @@ impl Load {
             searches.max_ms,
             failed.count,
             failed.total_ms,
-            kb.iter().sum::<f64>() / kb.len().max(1) as f64,
-            kb_max,
             census()
         ))
     }
@@ -166,17 +160,18 @@ impl SimHandle {
                     SimIn::Turn(cmds) => {
                         let orders = orders_summary(&cmds);
                         let t = std::time::Instant::now();
-                        let frames: Vec<Vec<u8>> = sim.turn(cmds).iter().map(|f| f.encode()).collect();
+                        sim.turn(cmds);
                         let ms = t.elapsed().as_secs_f64() * 1000.0;
-                        // (A frame's size: the biggest player's.)
-                        let kb = frames.iter().map(Vec::len).max().unwrap_or(0) as f64 / 1024.0;
-                        if let Some(line) = load.turn(ms, kb, &orders, || sim.census()) {
+                        if let Some(line) = load.turn(ms, &orders, || sim.census()) {
                             log::warn!("match {code}: {line}");
                         }
                         if let Some(report) = load.report(|| sim.census()) {
                             log::info!("match {code}: {report}");
                         }
-                        sink(&code, SimOut::Frame(frames));
+                        // (Blocks first: the records may speak of what they built.)
+                        if let Some(blocks) = sim.block_changes() {
+                            sink(&code, SimOut::Blocks(blocks));
+                        }
                         let answers = sim.answers();
                         if !answers.is_empty() {
                             sink(&code, SimOut::Answers(answers));
@@ -202,9 +197,9 @@ impl SimHandle {
                         let state = sim.full_state(player);
                         sink(&code, SimOut::FullState { conn, state: Box::new(state) });
                     }
-                    SimIn::Join(conn, player) => {
-                        let (save, full) = sim.join(player);
-                        sink(&code, SimOut::Joined { conn, save, full: full.encode() });
+                    SimIn::Blocks(conn, player) => {
+                        let blocks = sim.full_blocks(player);
+                        sink(&code, SimOut::FullBlocks { conn, blocks: Box::new(blocks) });
                     }
                 }
             }
@@ -237,9 +232,10 @@ impl SimHandle {
         let _ = self.tx.send(SimIn::State(conn, player));
     }
 
-    /// Someone is joining on this connection as `player`: the save and full frame they need.
-    pub fn join(&self, conn: crate::room::ConnId, player: u8) {
-        let _ = self.tx.send(SimIn::Join(conn, player));
+    /// This connection (playing as `player`) starts watching the blocks: every block changed
+    /// that they see (answered with [`SimOut::FullBlocks`]).
+    pub fn blocks(&self, conn: crate::room::ConnId, player: u8) {
+        let _ = self.tx.send(SimIn::Blocks(conn, player));
     }
 }
 
@@ -249,21 +245,20 @@ mod tests {
     use vs_core::App;
     use vs_sim::commands::PlayerCommand;
     use vs_sim::players::PlayerId as Player;
-    use vs_sim::replica::{Frame, Mirror};
 
     #[test]
     fn a_match_logs_slow_turns_at_once_and_its_load_once_a_minute() {
         let mut load = Load::default();
         let census = || "census".to_string();
         for i in 0..REPORT_EVERY - 1 {
-            let slow = load.turn(if i == 7 { 40.0 } else { 2.0 }, 3.0, "MoveUnits x2", census);
+            let slow = load.turn(if i == 7 { 40.0 } else { 2.0 }, "MoveUnits x2", census);
             assert_eq!(slow.is_some(), i == 7, "only the slow turn is logged at once: {slow:?}");
             if let Some(line) = slow {
                 assert!(line.contains("40.0 ms") && line.contains("MoveUnits x2") && line.contains("census"), "{line}");
             }
             assert!(load.report(census).is_none(), "not before a minute's turns");
         }
-        let _ = load.turn(2.0, 3.0, "", census);
+        let _ = load.turn(2.0, "", census);
         let r = load.report(census).expect("a minute's worth");
         assert!(r.contains("worst 40.0") && r.contains("mean 2.0") && r.contains("1 slow") && r.contains("census"), "{r}");
         assert!(load.report(census).is_none(), "and then another minute");
@@ -280,7 +275,7 @@ mod tests {
     }
 
     /// The client shows player `p`'s world as they see it of the server's game: the blocks where
-    /// they look, their sight. (Their things and state come in the records, not frames.)
+    /// they look, their sight.
     fn same(server: &mut MatchSim, client: &mut App, p: u8, when: &str) {
         // Every block either side changed is the same on both, where the player looks now.
         let w = server.world();
@@ -297,14 +292,36 @@ mod tests {
         assert_eq!(wrong, 0, "{when}: sight differs on {wrong} tiles");
     }
 
-    /// Two players' orders go to the server; one client mirrors from the start (built from the
-    /// config), another joins halfway (from a save and a full frame). Each ends up with the
-    /// world their player sees of the server's game, from their frames alone.
+    /// A feed message as it crosses the wire (JSON), into a client's app.
+    fn tell(client: &mut App, msg: vs_net_protocol::ServerMsg) {
+        let msg: vs_net_protocol::ServerMsg = vs_net_protocol::decode(&vs_net_protocol::encode(&msg)).unwrap();
+        match msg {
+            vs_net_protocol::ServerMsg::Blocks(b) => vs_game::feed::take_blocks(&mut client.world, &b),
+            vs_net_protocol::ServerMsg::State(s) => vs_game::feed::take_state(&mut client.world, &s),
+            _ => unreachable!(),
+        }
+    }
+
+    /// A client watching the blocks and records as player `p`, starting now: the world built
+    /// from the config, then the feeds' first messages.
+    fn watching(server: &mut MatchSim, config: &vs_sim::maps::GameConfig, p: u8) -> App {
+        let mut app = vs_game::build_app_as(config, Player(p));
+        let blocks = server.full_blocks(p);
+        tell(&mut app, vs_net_protocol::ServerMsg::Blocks(Box::new(blocks)));
+        let state = server.full_state(p);
+        tell(&mut app, vs_net_protocol::ServerMsg::State(Box::new(state)));
+        app
+    }
+
+    /// Two players' orders go to the server; one client watches from the start, another joins
+    /// halfway (both build the world from the config). Each ends up with the world their player
+    /// sees of the server's game, from the blocks and records feeds alone, and nothing of what
+    /// they don't see.
     #[test]
-    fn clients_fed_only_frames_show_the_server_s_game() {
+    fn clients_fed_only_the_feeds_show_the_server_s_game() {
         let config = config();
         let mut server = MatchSim::new(&config, 2);
-        let mut ann = vs_game::build_app_as(&config, Player(0));
+        let mut ann = watching(&mut server, &config, 0);
         let mut bea: Option<App> = None;
         let ground = |s: &mut MatchSim, x: i32, z: i32| s.world().resource::<vs_sim::navigation::Navigation>().surface_at(vs_core::glam::IVec2::new(x, z)).map_or(20, |p| p.y);
         for turn in 0..600u32 {
@@ -319,17 +336,20 @@ mod tests {
                 cmds.push((1, 0, PlayerCommand::TrainWorker));
             }
             if turn == 300 {
-                // Bea joins: the game as a save, then everything as it is.
-                let (save, full) = server.join(1);
-                let mut app = vs_game::save::load_json(&save).expect("the save loads");
-                vs_sim::players::set_local(&mut app.world, Player(1));
-                Mirror::apply(&mut app.world, &Frame::decode(&full.encode()).unwrap()).unwrap();
-                bea = Some(app);
+                // Bea joins: the world from the config, then everything as it is.
+                bea = Some(watching(&mut server, &config, 1));
             }
-            let frames = server.turn(cmds);
-            Mirror::apply(&mut ann.world, &Frame::decode(&frames[0].encode()).unwrap()).unwrap();
-            if let Some(b) = bea.as_mut() {
-                Mirror::apply(&mut b.world, &Frame::decode(&frames[1].encode()).unwrap()).unwrap();
+            server.turn(cmds);
+            let blocks = server.block_changes().unwrap_or_default();
+            let states = server.state_changes().unwrap_or_default();
+            for (p, app) in [(0, Some(&mut ann)), (1, bea.as_mut())] {
+                let Some(app) = app else { continue };
+                if let Some(b) = blocks.get(p).filter(|b| !b.is_empty()) {
+                    tell(app, vs_net_protocol::ServerMsg::Blocks(Box::new(b.clone())));
+                }
+                if let Some(s) = states.get(p).filter(|s| !s.is_empty()) {
+                    tell(app, vs_net_protocol::ServerMsg::State(Box::new(s.clone())));
+                }
             }
             if turn == 299 || turn == 599 {
                 same(&mut server, &mut ann, 0, &format!("Ann at turn {turn}"));
@@ -337,6 +357,11 @@ mod tests {
         }
         let bea = bea.as_mut().unwrap();
         same(&mut server, bea, 1, "Bea, who joined halfway");
+        // Fog hid things: none of Ann's are in Bea's records, though the server has them.
+        let owned = |w: &mut bevy_ecs::world::World, p: u8| w.query::<&vs_sim::players::Owner>().iter(w).filter(|o| o.0 == Player(p)).count();
+        let anns = bea.world.resource::<vs_game::records::Records>().units().filter(|u| u.owner == Some(0)).count();
+        assert!(owned(server.world(), 0) > 0 && anns == 0, "Ann's things are out of Bea's sight");
+        assert!(bea.world.resource::<vs_game::records::Records>().player.as_ref().is_some_and(|p| p.player == 1));
         assert!(server.tick() >= 1200);
         // (Something happened worth mirroring: the dig changed blocks, the workers were trained.)
         let dug = server.world().resource::<vs_voxel::VoxelWorld>().changes().count();

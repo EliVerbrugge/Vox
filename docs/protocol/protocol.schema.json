@@ -1129,6 +1129,38 @@
         }
       ]
     },
+    "Blocks": {
+      "description": "Blocks as a player is told them (the `Blocks` feed): on top of the world as the match's\nconfig generates it, each `[x, y, z, block]` (block ids as the game's block registry numbers\nthem). The first (`full`) lists every block changed since then where the player sees; after\nthat, each turn's changes where they see, and blocks that changed out of their sight once\nthey come into sight (as they are then).",
+      "type": "object",
+      "properties": {
+        "full": {
+          "type": "boolean"
+        },
+        "set": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "maxItems": 4,
+            "minItems": 4
+          }
+        },
+        "tick": {
+          "description": "The simulation tick it shows.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "tick",
+        "full",
+        "set"
+      ]
+    },
     "Building": {
       "description": "A building (the keep is in [`Player`]).",
       "type": "object",
@@ -1541,19 +1573,15 @@
       ]
     },
     "ClientMsg": {
-      "description": "How a client moves through the server: it connects and says [`ClientMsg::Hello`], browses\nlobbies, creates or joins one, and the lobby's host starts the match. From then on the\nlobby is a match: the server sends frames and the client sends its player's commands.",
+      "description": "How a client moves through the server: it connects and says [`ClientMsg::Hello`], browses\nlobbies, creates or joins one, and the lobby's host starts the match. From then on the\nlobby is a match: the server sends the feeds the client watches and the client sends its player's commands.",
       "oneOf": [
         {
-          "description": "First message after connecting. `protocol` must be the server's [`PROTOCOL`].\n`frames`: also send this client the game's binary frames ([`ServerMsg::Frame`]) and, on\nrejoining, a save ([`ServerMsg::Resync`]): only for a client that mirrors the simulation\n(ours), which then has to run the same build: `version` must be the server's\n[`version`]. Other clients leave both out and use the feeds ([`ClientMsg::Watch`]).",
+          "description": "First message after connecting. `protocol` must be the server's [`PROTOCOL`].\n`version`: the game's build, for a client that builds the world from the match's config\nitself (ours) and watches [`Feed::Blocks`]: it must then be the server's [`version`].\nOther clients leave it out.",
           "type": "object",
           "properties": {
             "Hello": {
               "type": "object",
               "properties": {
-                "frames": {
-                  "type": "boolean",
-                  "default": false
-                },
                 "protocol": {
                   "type": "integer",
                   "format": "uint32",
@@ -2956,7 +2984,7 @@
           ]
         },
         {
-          "description": "A puff of smoke: a unit appeared or vanished, a block broke.",
+          "description": "A puff of smoke: a unit appeared or vanished, a block broke. `color`: RGBA, 0-255.",
           "type": "object",
           "properties": {
             "Poof": {
@@ -2970,6 +2998,23 @@
                   },
                   "maxItems": 3,
                   "minItems": 3
+                },
+                "color": {
+                  "type": "array",
+                  "default": [
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  "items": {
+                    "type": "integer",
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0
+                  },
+                  "maxItems": 4,
+                  "minItems": 4
                 }
               },
               "required": [
@@ -3123,7 +3168,7 @@
       ]
     },
     "Feed": {
-      "description": "What a client can ask to get as the match goes on, beyond the frames everyone gets. Feeds\nbelong to the connection: after rejoining, ask again.",
+      "description": "What a client can ask to get as the match goes on. Feeds belong to the connection: after\nrejoining, ask again.",
       "oneOf": [
         {
           "description": "The world as tiles: a [`ServerMsg::Map`], then [`ServerMsg::Tiles`] as they change.",
@@ -3134,6 +3179,11 @@
           "description": "Units, buildings, vehicles, charges, the player's own state, job panel and events, as\ntyped records (`vs_sim::view`): a full [`ServerMsg::State`], then one per turn with what\nchanged.",
           "type": "string",
           "const": "State"
+        },
+        {
+          "description": "The world's blocks, for a client that built the world from the match's config (and said\nthe game's [`version`] in its hello): a full [`ServerMsg::Blocks`] (every block changed\nsince, where the player sees), then one per turn that changed any they see.",
+          "type": "string",
+          "const": "Blocks"
         }
       ]
     },
@@ -4893,7 +4943,7 @@
           "const": "Left"
         },
         {
-          "description": "The match began: you are player `player` (of `players`, named `names`). A client that\nmirrors the simulation builds its world from `config` and frames follow; others ask for\nthe feeds they want. `token` gets this player back into the match if they drop out (keep it with the\nlobby code).",
+          "description": "The match began, or you are back in it ([`ClientMsg::Rejoin`]): you are player `player`\n(of `players`, named `names`). Ask for the feeds you want ([`ClientMsg::Watch`]); a\nclient that builds the world itself does so from `config` (then watches\n[`Feed::Blocks`]). `token` gets this player back into the match if they drop out (keep it\nwith the lobby code).",
           "type": "object",
           "properties": {
             "Start": {
@@ -4936,41 +4986,6 @@
           "additionalProperties": false,
           "required": [
             "Start"
-          ]
-        },
-        {
-          "description": "Back in a running match (only for a client that asked for frames, see\n[`ClientMsg::Hello`]): throw any game away and show this one (a save) as player\n`player`. A [`ServerMsg::Frame`] listing everything follows; frames before this message\nare for the game being thrown away. (Other clients just ask for their feeds again.)",
-          "type": "object",
-          "properties": {
-            "Resync": {
-              "type": "object",
-              "properties": {
-                "names": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "player": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "maximum": 255,
-                  "minimum": 0
-                },
-                "snapshot": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "player",
-                "names",
-                "snapshot"
-              ]
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "Resync"
           ]
         },
         {
@@ -5124,6 +5139,19 @@
           ]
         },
         {
+          "description": "Blocks set (watching [`Feed::Blocks`]): every block changed where the player sees first\n(`full`), then those changed in each turn that changed any they see.",
+          "type": "object",
+          "properties": {
+            "Blocks": {
+              "$ref": "#/$defs/Blocks"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Blocks"
+          ]
+        },
+        {
           "description": "Answer with [`ClientMsg::Pong`] (the server measures each player's round trip).\n`rtt_ms`: this player's round trip.",
           "type": "object",
           "properties": {
@@ -5208,6 +5236,29 @@
           "type": "string",
           "const": "Windows"
         }
+      ]
+    },
+    "Shot": {
+      "description": "A shot in flight (an arrow, a bolt, a shell): where it is, and the radius it blasts when it\nlands (0: it hits one target).",
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "blast": {
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "required": [
+        "at",
+        "blast"
       ]
     },
     "Side": {
@@ -5500,6 +5551,17 @@
           "default": null,
           "items": {
             "$ref": "#/$defs/PlayerSummary"
+          }
+        },
+        "shots": {
+          "description": "Every shot in flight that the player sees, when that changed (`[]`: none any more).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "items": {
+            "$ref": "#/$defs/Shot"
           }
         },
         "sight": {

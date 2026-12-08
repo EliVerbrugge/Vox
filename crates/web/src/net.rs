@@ -3,7 +3,7 @@
 //! `?mode=mp` connects to `wss://<this host>/ws` when the page is on HTTPS (a reverse proxy in
 //! front of the server) and to `ws://<this host>:9000/ws` otherwise; `&server=ws://…` picks another.
 //! The server runs the match: local commands go to it instead of into the game, and the game
-//! shown here is a mirror brought up to date by the server's frames.
+//! shown here is a mirror brought up to date by the feeds it watches (records and blocks).
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -33,12 +33,10 @@ pub struct NetSession {
     pub player: u8,
     /// What to tell the player about the connection.
     pub status: String,
-    /// When the last frame was applied (ms), for smoothing between ticks.
+    /// When the last turn's records came (ms), for smoothing between ticks.
     pub last_turn_at: f64,
     /// Who is connected, by player number (the last the server said).
     pub presence: Vec<bool>,
-    /// Frames that arrived, oldest first, waiting to be applied to the game.
-    pub frames: VecDeque<vs_game::replica::Frame>,
 }
 
 /// What the game driver (the worker, or the page without one) has to do after a server message.
@@ -55,6 +53,8 @@ pub enum NetEvent {
     Answers(Vec<vs_game::commands::Answer>),
     /// The game as the feed's records tell it.
     State(Box<vs_game::view::State>),
+    /// Blocks set in the game's world.
+    Blocks(Box<vs_game::view::Blocks>),
 }
 
 /// How long to wait between reconnection attempts (ms).
@@ -102,17 +102,15 @@ impl NetSession {
             status: format!("Connecting to {url}…"),
             last_turn_at: 0.0,
             presence: Vec::new(),
-            frames: VecDeque::new(),
         })
     }
 
-    /// The status with the connection: frames waiting and round trip.
+    /// The status with the connection: the round trip.
     pub fn status_line(&self) -> String {
-        let ping = match self.rtt_ms {
-            0 => String::new(),
-            ms => format!(" · ping {ms} ms"),
-        };
-        format!("{} · {} frames waiting{ping}", self.status, self.frames.len())
+        match self.rtt_ms {
+            0 => self.status.clone(),
+            ms => format!("{} · ping {ms} ms", self.status),
+        }
     }
 
     /// Try to get back into the match whose code and token these are (e.g. after the page was
@@ -128,52 +126,32 @@ impl NetSession {
     pub fn handle(&mut self, msg: ServerMsg, app: Option<&mut vs_core::App>) -> Vec<NetEvent> {
         let mut events = Vec::new();
         match msg {
+            // The match began, or we're back in it (the server tells the start again).
             ServerMsg::Start { config, players, player, names, token } => match config.to_config() {
                 Ok(c) => {
-                    // The same world, built here, then only mirrored.
-                    self.frames.clear();
-                    // This client plays as the player the server numbered it.
+                    // The same world, built here, kept up to date by the blocks feed.
                     self.player = player;
                     let mut app = vs_game::build_app_as(&c, vs_game::players::PlayerId(player));
                     app.world.insert_resource(vs_game::players::PlayerNames(names));
+                    app.world.insert_resource(vs_game::players::PlayerPresence(self.presence.clone()));
                     app.world.insert_resource(vs_game::feed::FromFeed);
                     events.push(NetEvent::NewGame(app));
                     self.started = true;
-                    // (We read the game's records too, as any client could.)
+                    // (Feeds belong to a connection: a rejoining one asks again.)
                     self.send(&ClientMsg::Watch(vs_net_protocol::Feed::State));
+                    self.send(&ClientMsg::Watch(vs_net_protocol::Feed::Blocks));
                     self.status = format!("Multiplayer · player {} of {players} · {}", player + 1, c.mode.label());
-                    let code = self.lobby.lobby.as_ref().map(|l| l.code.clone()).unwrap_or_default();
+                    let known = self.rejoin.borrow().as_ref().map(|(code, _)| code.clone());
+                    let code = self.lobby.lobby.as_ref().map(|l| l.code.clone()).or(known).unwrap_or_default();
                     *self.rejoin.borrow_mut() = Some((code.clone(), token.clone()));
                     events.push(NetEvent::Rejoin(Some((code, token))));
                 }
                 Err(e) => self.status = format!("Can't start: {e}"),
             },
-            ServerMsg::Frame(bytes) if self.started => match vs_game::replica::Frame::decode(&bytes) {
-                Ok(f) => self.frames.push_back(f),
-                Err(e) => log::warn!("{e}"),
-            },
-            ServerMsg::Frame(_) => {}
             ServerMsg::Ping { seq, rtt_ms } => {
                 self.rtt_ms = rtt_ms;
                 self.send(&ClientMsg::Pong(seq));
             }
-            ServerMsg::Resync { player, names, snapshot } => match vs_net_protocol::resync_app(&snapshot, player, names) {
-                Ok(mut app) => {
-                    // Frames before this were for the game being replaced (a full one follows).
-                    self.frames.clear();
-                    app.world.insert_resource(vs_game::players::PlayerPresence(self.presence.clone()));
-                    app.world.insert_resource(vs_game::feed::FromFeed);
-                    let players = vs_game::players::count(&app.world);
-                    let mode = app.world.resource::<vs_game::maps::GameConfig>().mode.label();
-                    events.push(NetEvent::NewGame(app));
-                    self.player = player;
-                    self.started = true;
-                    // (Feeds belong to a connection: a rejoining one asks again.)
-                    self.send(&ClientMsg::Watch(vs_net_protocol::Feed::State));
-                    self.status = format!("Multiplayer · player {} of {players} · {mode}", player + 1);
-                }
-                Err(e) => self.status = format!("Couldn't get back into the match: {e}"),
-            },
             ServerMsg::Presence(present) => {
                 if let Some(app) = app {
                     app.world.insert_resource(vs_game::players::PlayerPresence(present.clone()));
@@ -190,8 +168,9 @@ impl NetSession {
             // (This client plans its orders itself, on its own copy of the world.)
             ServerMsg::Planned { .. } => {}
             ServerMsg::State(s) if self.started => events.push(NetEvent::State(s)),
+            ServerMsg::Blocks(b) if self.started => events.push(NetEvent::Blocks(b)),
             // (Our client draws the world from its blocks: it doesn't watch the tiles.)
-            ServerMsg::Map(_) | ServerMsg::Tiles(_) | ServerMsg::State(_) => {}
+            ServerMsg::Map(_) | ServerMsg::Tiles(_) | ServerMsg::State(_) | ServerMsg::Blocks(_) => {}
             ServerMsg::BackToLobby => {
                 self.started = false;
                 *self.rejoin.borrow_mut() = None;
@@ -250,12 +229,8 @@ fn open_socket(
     let ws = WebSocket::new(url).map_err(|e| format!("can't open {url}: {e:?}"))?;
     {
         let inbox = inbox.clone();
-        // Frames come as binary messages.
-        ws.set_binary_type(web_sys::BinaryType::Arraybuffer);
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
-            if let Ok(buf) = e.data().dyn_into::<js_sys::ArrayBuffer>() {
-                inbox.borrow_mut().push_back(ServerMsg::Frame(js_sys::Uint8Array::new(&buf).to_vec()));
-            } else if let Some(text) = e.data().as_string() {
+            if let Some(text) = e.data().as_string() {
                 match decode::<ServerMsg>(&text) {
                     Ok(m) => inbox.borrow_mut().push_back(m),
                     Err(err) => log::warn!("{err}"),
@@ -266,12 +241,12 @@ fn open_socket(
         on_message.forget();
     }
     {
-        // Say hello the moment the socket opens (frames don't run in background tabs).
+        // Say hello the moment the socket opens (animation frames don't run in background tabs).
         let (open, rejoin) = (open.clone(), rejoin.clone());
         let ws2 = ws.clone();
         let on_open = Closure::<dyn FnMut()>::new(move || {
             open.set(true);
-            let _ = ws2.send_with_str(&encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: true }));
+            let _ = ws2.send_with_str(&encode(&ClientMsg::Hello { protocol: PROTOCOL, version: version() }));
             if let Some((code, token)) = rejoin.borrow().clone() {
                 let _ = ws2.send_with_str(&encode(&ClientMsg::Rejoin { code, token }));
             }

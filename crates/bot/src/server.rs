@@ -1,9 +1,9 @@
 //! The server runner: the real `vs-server` (its own, in this process on a free port, or one
 //! given by URL) at its turn clock, and a WebSocket client per simulated player, which opens or
 //! joins the lobby, sets it up as the scenario says (as a host would) and plays its script from
-//! what the feeds tell it. With `mirror`, each client also does what our 3D client's simulation
-//! worker does with the binary frames (applies them to a mirror and captures what changed for
-//! the page), to measure that while frames exist.
+//! what the feeds tell it. With `mirror`, each client also does what our 3D client does with
+//! the world: builds it from the match's config and keeps it up to date with the blocks feed,
+//! to measure that.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -33,10 +33,9 @@ struct Measured {
     /// Between the records' updates, ms.
     gap_ms: Samples,
     records_kb: Samples,
-    /// The mirror (`mirror`): applying a frame, capturing for the page, the frames' sizes.
+    /// The mirror (`mirror`): applying blocks, and their size (JSON).
     apply_ms: Samples,
-    capture_ms: Samples,
-    frame_kb: Samples,
+    blocks_kb: Samples,
     notices: Vec<String>,
 }
 
@@ -89,19 +88,17 @@ async fn play(s: &Scenario, o: &Options, url: Option<&str>) -> Result<Report, St
         all.gap_ms.extend(m.gap_ms.0);
         all.records_kb.extend(m.records_kb.0);
         all.apply_ms.extend(m.apply_ms.0);
-        all.capture_ms.extend(m.capture_ms.0);
-        all.frame_kb.extend(m.frame_kb.0);
+        all.blocks_kb.extend(m.blocks_kb.0);
         notes.extend(m.notices.into_iter().map(|n| format!("player {}: {n}", p.view.me)));
     }
     let costs = Costs {
         turn_clock_ms: o.turn_ms.unwrap_or(vs_net_protocol::TURN_MS),
         records_kb: all.records_kb.stat(),
-        frame_kb: all.frame_kb.stat(),
+        blocks_kb: all.blocks_kb.stat(),
         behind_ticks: all.behind.stat(),
         rtt_ms: all.rtt_ms.stat(),
         gap_ms: all.gap_ms.stat(),
         apply_ms: all.apply_ms.stat(),
-        capture_ms: all.capture_ms.stat(),
         ..Default::default()
     };
     let played_ticks = played.iter().map(|p| p.view.now()).max().unwrap_or(0);
@@ -122,12 +119,12 @@ async fn say(ws: &mut Socket, msg: &ClientMsg) -> Result<(), String> {
 async fn client(i: u8, players: u8, s: &Scenario, o: &Options, url: &str, until: u64, code_tx: watch::Sender<Option<String>>, mut code_rx: watch::Receiver<Option<String>>) -> Result<Played, String> {
     let name = NAMES[i as usize % NAMES.len()].to_string();
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| format!("{name}: {e}"))?;
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: vs_net_protocol::version(), frames: o.mirror }).await?;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: vs_net_protocol::version() }).await?;
     let host = i == 0;
     let mut m = Measured::default();
     let (mut asked, mut joined, mut started) = (false, false, false);
     let mut game: Option<(View, Script)> = None;
-    let mut mirror: Option<(vs_core::App, vs_sim::replica::Replicator)> = None;
+    let mut mirror: Option<vs_core::App> = None;
     // The server's clock: when the first records came, and their tick.
     let mut clock: Option<(Instant, u64)> = None;
     let mut sampled = Instant::now();
@@ -156,20 +153,8 @@ async fn client(i: u8, players: u8, s: &Scenario, o: &Options, url: &str, until:
             }
             _ = timer.tick() => None,
         };
-        match msg {
-            Some(Message::Binary(bytes)) => {
-                if let Some((app, replicator)) = mirror.as_mut() {
-                    m.frame_kb.push(bytes.len() as f64 / 1024.0);
-                    let t = Instant::now();
-                    let f = vs_sim::replica::Frame::decode(&bytes)?;
-                    vs_sim::replica::Mirror::apply(&mut app.world, &f)?;
-                    m.apply_ms.push(t.elapsed().as_secs_f64() * 1000.0);
-                    let t = Instant::now();
-                    let _page = replicator.capture(&mut app.world).encode();
-                    m.capture_ms.push(t.elapsed().as_secs_f64() * 1000.0);
-                }
-            }
-            Some(Message::Text(text)) => {
+        if let Some(Message::Text(text)) = msg {
+            {
                 let msg: ServerMsg = decode(&text)?;
                 match msg {
                     ServerMsg::Lobbies(_) if host && !asked => {
@@ -195,8 +180,8 @@ async fn client(i: u8, players: u8, s: &Scenario, o: &Options, url: &str, until:
                         if o.mirror {
                             let mut app = vs_sim::build_app_with(&config);
                             vs_sim::players::set_local(&mut app.world, vs_sim::players::PlayerId(player));
-                            let replicator = vs_sim::replica::Replicator::new(&mut app.world);
-                            mirror = Some((app, replicator));
+                            mirror = Some(app);
+                            say(&mut ws, &ClientMsg::Watch(Feed::Blocks)).await?;
                         }
                         game = Some((View::new(player, n, config), s.script_for(player)));
                         say(&mut ws, &ClientMsg::Watch(Feed::State)).await?;
@@ -211,6 +196,14 @@ async fn client(i: u8, players: u8, s: &Scenario, o: &Options, url: &str, until:
                     }
                     ServerMsg::Refused(why) => return Err(format!("{name}: refused: {why}")),
                     ServerMsg::Notice(why) => m.notices.push(why),
+                    ServerMsg::Blocks(b) => {
+                        if let Some(app) = mirror.as_mut() {
+                            m.blocks_kb.push(text.len() as f64 / 1024.0);
+                            let t = Instant::now();
+                            vs_sim::replica::apply_blocks(&mut app.world, &b);
+                            m.apply_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+                        }
+                    }
                     msg @ ServerMsg::State(_) => {
                         let now = Instant::now();
                         if let Some(prev) = last_records {
@@ -229,7 +222,6 @@ async fn client(i: u8, players: u8, s: &Scenario, o: &Options, url: &str, until:
                     }
                 }
             }
-            _ => {}
         }
         let Some((v, script)) = game.as_mut() else { continue };
         // The match's clock between updates: the feeds come only after turns that changed

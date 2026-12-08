@@ -1,7 +1,7 @@
 //! The drawing side of running the simulation elsewhere: the page and simulation worker's
 //! messages, the worker's simulation runner (it also meshes chunks for the page), and the
-//! mirror app the page draws. The replication itself (frames, the mirror's `apply`) is
-//! `vs_sim::replica`, re-exported here.
+//! mirror app the page draws, which hears of the game through the feeds (`crate::feed`).
+//! `vs_sim::replica` (the world snapshot a mirror starts from) is re-exported here.
 
 pub use vs_sim::replica::*;
 
@@ -45,14 +45,14 @@ pub enum ToSim {
 pub enum FromSim {
     /// The worker is up and listening (messages sent before this may be lost).
     Ready,
-    /// What changed in the game (an encoded [`Frame`], as the server sends it).
-    Frame(Vec<u8>),
+    /// Blocks set in the game (the `Blocks` feed, as the server sends it).
+    Blocks(Box<crate::view::Blocks>),
     /// A save game, as asked for.
     Saved(String),
     /// The game's state for troubleshooting ([`capture`]): JSON.
     Captured(String),
     /// The world of a game that just started or loaded (single player or multiplayer): build
-    /// the mirror from it. Frames for that game follow.
+    /// the mirror from it. Its feeds follow.
     World(Box<WorldSnapshot>),
     /// Something to tell the player (connection state, problems).
     Status(String),
@@ -66,8 +66,8 @@ pub enum FromSim {
     BackToLobby,
     Failed(String),
     /// How the worker is doing, averaged over the last second: ms per tick simulating and
-    /// capturing frames, and KB of frame data sent per tick.
-    /// `busy`: share of the last second the worker spent working (ticks, frames, meshing);
+    /// relaying the feeds, and KB of feed data (encoded for the page) per tick.
+    /// `busy`: share of the last second the worker spent working (ticks, feeds, meshing);
     /// `mesh_ms`: of which meshing; `ticks`: ticks run.
     /// `systems`: the costliest systems over that second (name, ms a tick, worst ms).
     Perf { tick_ms: f32, capture_ms: f32, frame_kb: f32, busy: f32, mesh_ms: f32, ticks: u32, systems: Vec<(String, f32, f32)> },
@@ -126,18 +126,13 @@ pub enum Game {
     /// Single player: the match runs here, and is spoken to through the protocol exactly as
     /// the server's matches are (`vs_net_protocol::host`).
     Local(Box<vs_net_protocol::host::LocalMatch>),
-    /// Multiplayer: a mirror of the server's match, brought up to date by its frames (the host
-    /// applies them), replicated on to the drawing side.
-    Mirror {
-        app: vs_core::App,
-        replicator: Replicator,
-        /// The version of the mirror's sight last passed on (`vision::Fog`).
-        sight: Option<u32>,
-    },
+    /// Multiplayer: the world of the server's match, kept up to date by its blocks feed (the
+    /// host applies it), for meshing; the feeds go on to the drawing side as they came.
+    Mirror { app: vs_core::App },
 }
 
 /// The simulation side, minus the thread: holds the game, runs it on its own clock (single
-/// player) and replicates it. The worker wraps this in message handling; tests use it directly.
+/// player) and meshes its chunks. The worker wraps this in message handling; tests use it directly.
 #[derive(Default)]
 pub struct SimCore {
     pub game: Option<Game>,
@@ -155,17 +150,17 @@ impl SimCore {
     pub fn set_local(&mut self, app: vs_core::App) -> FromSim {
         let world = FromSim::World(Box::new(WorldSnapshot::capture(&app.world)));
         let mut m = vs_net_protocol::host::LocalMatch::new(app);
-        // (The page reads the game's records too, as any client of the protocol could.)
+        // (The page reads the game as any client of the protocol could: its records and blocks.)
         m.send(vs_net_protocol::ClientMsg::Watch(vs_net_protocol::Feed::State));
+        m.send(vs_net_protocol::ClientMsg::Watch(vs_net_protocol::Feed::Blocks));
         self.start(Game::Local(Box::new(m)));
         world
     }
 
     /// Mirror the server's game, which `app` is the start of (multiplayer). Returns its world.
-    pub fn set_mirror(&mut self, mut app: vs_core::App) -> FromSim {
+    pub fn set_mirror(&mut self, app: vs_core::App) -> FromSim {
         let world = FromSim::World(Box::new(WorldSnapshot::capture(&app.world)));
-        let replicator = Replicator::new(&mut app.world);
-        self.start(Game::Mirror { app, replicator, sight: None });
+        self.start(Game::Mirror { app });
         world
     }
 
@@ -184,7 +179,7 @@ impl SimCore {
         }
     }
 
-    /// The multiplayer mirror, to apply the server's frames to.
+    /// The multiplayer mirror, to apply the server's blocks to.
     pub fn mirror(&mut self) -> Option<&mut vs_core::App> {
         match self.game.as_mut()? {
             Game::Mirror { app, .. } => Some(app),
@@ -283,23 +278,6 @@ impl SimCore {
         self.ticks_run += u64::from(ticks);
         true
     }
-
-    /// Multiplayer: what changed in the mirror since its last frame (after the server's frames
-    /// were applied to it).
-    ///
-    /// (The server's frames were the player's own: the mirror holds only what they see, and
-    /// passes their sight on whenever it changed, whole.)
-    pub fn capture(&mut self) -> Option<Frame> {
-        let Some(Game::Mirror { app, replicator, sight }) = &mut self.game else { return None };
-        let mut frame = replicator.capture(&mut app.world);
-        if let Some(fog) = app.world.get_resource::<crate::vision::Fog>()
-            && *sight != Some(fog.version)
-        {
-            *sight = Some(fog.version);
-            frame.sight = Some(fog.whole());
-        }
-        (!frame.is_empty() || frame.tick > 0).then_some(frame)
-    }
 }
 
 /// Take the answers to commands run in `world`, keeping the local player's.
@@ -309,8 +287,7 @@ pub fn local_answers(world: &mut World) -> Vec<crate::commands::Answer> {
 }
 
 /// A mirror of the game whose world is `snapshot`: everything presentation and input need,
-/// built without generating the world again. Frames from the simulation (the first one lists
-/// every entity) bring the rest.
+/// built without generating the world again. The feeds bring the rest.
 pub fn build_mirror(snapshot: WorldSnapshot) -> vs_core::App {
     let config = snapshot.config.clone();
     let local = snapshot.local;

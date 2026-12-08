@@ -2,23 +2,24 @@
 //!
 //! The server runs every match: clients send the actions their player gives
 //! ([`ClientMsg::Actions`], `vs_sim::actions`), the server runs them on its next turn (every [`TURN_MS`],
-//! [`TURN_TICKS`] simulation ticks) and sends each client what changed ([`ServerMsg::Frame`]).
-//! Clients only show the game; they never simulate it. Each action carries a sequence number
+//! [`TURN_TICKS`] simulation ticks) and sends each client what changed, in the feeds it
+//! watches. Clients only show the game; they never simulate it. Each action carries a sequence number
 //! the client picks, and gets an answer under it ([`ServerMsg::Answers`]): done, or refused
 //! and why. [`ClientMsg::Plan`] asks what an action would do without doing it.
 //!
 //! Catching up: a player who dropped out comes back with [`ClientMsg::Rejoin`] and the token
-//! they were given at the start, and gets the game as it is now ([`ServerMsg::Resync`]: a save,
-//! then a frame listing everything).
+//! they were given at the start, is told [`ServerMsg::Start`] again, and watches their feeds
+//! again (each starts with everything as it is now).
 //!
 //! The world as tiles (`vs_sim::tiles`) is a feed a client asks for ([`ClientMsg::Watch`]): the
 //! whole map once ([`ServerMsg::Map`]), then the tiles that changed after each turn that changed
 //! any ([`ServerMsg::Tiles`]).
 //!
 //! Likewise the game's state as typed records (`vs_sim::view`, [`Feed::State`]): what any client
-//! needs to show the game, without linking the simulation.
+//! needs to show the game, without linking the simulation. A client that builds the world
+//! itself from the match's config (ours, in 3D) keeps it up to date with [`Feed::Blocks`].
 //!
-//! Messages are JSON text (easy to read in browser dev tools); frames are binary.
+//! Messages are JSON text (easy to read in browser dev tools).
 
 pub mod client;
 pub mod host;
@@ -33,7 +34,7 @@ use vs_sim::commands::Answer;
 use vs_sim::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 25;
+pub const PROTOCOL: u32 = 26;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -59,20 +60,17 @@ pub fn min_players(mode: vs_sim::maps::MatchMode) -> u8 {
 
 /// How a client moves through the server: it connects and says [`ClientMsg::Hello`], browses
 /// lobbies, creates or joins one, and the lobby's host starts the match. From then on the
-/// lobby is a match: the server sends frames and the client sends its player's commands.
+/// lobby is a match: the server sends the feeds the client watches and the client sends its player's commands.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum ClientMsg {
     /// First message after connecting. `protocol` must be the server's [`PROTOCOL`].
-    /// `frames`: also send this client the game's binary frames ([`ServerMsg::Frame`]) and, on
-    /// rejoining, a save ([`ServerMsg::Resync`]): only for a client that mirrors the simulation
-    /// (ours), which then has to run the same build: `version` must be the server's
-    /// [`version`]. Other clients leave both out and use the feeds ([`ClientMsg::Watch`]).
+    /// `version`: the game's build, for a client that builds the world from the match's config
+    /// itself (ours) and watches [`Feed::Blocks`]: it must then be the server's [`version`].
+    /// Other clients leave it out.
     Hello {
         protocol: u32,
         #[serde(default)]
         version: String,
-        #[serde(default)]
-        frames: bool,
     },
     /// Ask for the open public lobbies (answered with [`ServerMsg::Lobbies`]).
     ListLobbies,
@@ -133,8 +131,8 @@ pub enum RulesChoice {
     Custom(vs_sim::rules::Rules),
 }
 
-/// What a client can ask to get as the match goes on, beyond the frames everyone gets. Feeds
-/// belong to the connection: after rejoining, ask again.
+/// What a client can ask to get as the match goes on. Feeds belong to the connection: after
+/// rejoining, ask again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Feed {
     /// The world as tiles: a [`ServerMsg::Map`], then [`ServerMsg::Tiles`] as they change.
@@ -143,6 +141,10 @@ pub enum Feed {
     /// typed records (`vs_sim::view`): a full [`ServerMsg::State`], then one per turn with what
     /// changed.
     State,
+    /// The world's blocks, for a client that built the world from the match's config (and said
+    /// the game's [`version`] in its hello): a full [`ServerMsg::Blocks`] (every block changed
+    /// since, where the player sees), then one per turn that changed any they see.
+    Blocks,
 }
 
 /// One open lobby in the list.
@@ -272,21 +274,12 @@ pub enum ServerMsg {
     Lobby(LobbyView),
     /// You are no longer in a lobby.
     Left,
-    /// The match began: you are player `player` (of `players`, named `names`). A client that
-    /// mirrors the simulation builds its world from `config` and frames follow; others ask for
-    /// the feeds they want. `token` gets this player back into the match if they drop out (keep it with the
-    /// lobby code).
+    /// The match began, or you are back in it ([`ClientMsg::Rejoin`]): you are player `player`
+    /// (of `players`, named `names`). Ask for the feeds you want ([`ClientMsg::Watch`]); a
+    /// client that builds the world itself does so from `config` (then watches
+    /// [`Feed::Blocks`]). `token` gets this player back into the match if they drop out (keep it
+    /// with the lobby code).
     Start { config: ConfigWire, players: u8, player: PlayerId, names: Vec<String>, token: String },
-    /// Back in a running match (only for a client that asked for frames, see
-    /// [`ClientMsg::Hello`]): throw any game away and show this one (a save) as player
-    /// `player`. A [`ServerMsg::Frame`] listing everything follows; frames before this message
-    /// are for the game being thrown away. (Other clients just ask for their feeds again.)
-    Resync { player: PlayerId, names: Vec<String>, snapshot: String },
-    /// A match's frame (`vs_sim::replica::Frame`, encoded): what changed in the simulation's own
-    /// data, for a client that mirrors it (only to clients that asked, see
-    /// [`ClientMsg::Hello`]). Sent as a binary message, not JSON.
-    #[serde(skip)]
-    Frame(Vec<u8>),
     /// Who is connected, by player number.
     Presence(Vec<bool>),
     /// Someone in the lobby or match said something. `player`: their number once the match runs.
@@ -307,6 +300,9 @@ pub enum ServerMsg {
     /// The game as typed records (watching [`Feed::State`]): everything first (`full`), then
     /// what changed in each turn that changed something.
     State(Box<vs_sim::view::State>),
+    /// Blocks set (watching [`Feed::Blocks`]): every block changed where the player sees first
+    /// (`full`), then those changed in each turn that changed any they see.
+    Blocks(Box<vs_sim::view::Blocks>),
     /// Answer with [`ClientMsg::Pong`] (the server measures each player's round trip).
     /// `rtt_ms`: this player's round trip.
     Ping { seq: u32, rtt_ms: u32 },
@@ -330,18 +326,10 @@ pub fn version() -> String {
 }
 
 /// The actions the local player gave since the last call, to send to the server. They never
-/// go into the client's own game: the server runs them and the frames show the result.
+/// go into the client's own game: the server runs them and the feeds show the result.
 pub fn outgoing_actions(app: &mut App) -> Option<ClientMsg> {
     let actions = app.world.resource_mut::<ActionQueue>().drain();
     (!actions.is_empty()).then_some(ClientMsg::Actions(actions))
-}
-
-/// The game to continue with after a [`ServerMsg::Resync`]: the snapshot, played as `player`.
-pub fn resync_app(snapshot: &str, player: PlayerId, names: Vec<String>) -> Result<App, String> {
-    let mut app = vs_sim::save::load_json(snapshot)?;
-    vs_sim::players::set_local(&mut app.world, vs_sim::players::PlayerId(player));
-    app.world.insert_resource(vs_sim::players::PlayerNames(names));
-    Ok(app)
 }
 
 #[cfg(test)]

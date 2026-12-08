@@ -1699,7 +1699,7 @@ fn perf_text(s: &State, st: &vs_render::gpu::FrameStats) -> String {
     let sim_busy = match (s.sim.is_some(), s.sim_perf) {
         (true, Some(p)) => {
             lines.push(format!(
-                "Worker  {:.0}% busy · {} ticks/s × {:.2} ms · frame {:.2} ms ({:.1} KB) · meshing {:.0} ms/s",
+                "Worker  {:.0}% busy · {} ticks/s × {:.2} ms · feeds {:.2} ms ({:.1} KB) · meshing {:.0} ms/s",
                 p.busy * 100.0,
                 p.ticks,
                 p.tick_ms,
@@ -2643,9 +2643,9 @@ fn draw_minimap(s: &mut State) {
     ctx.set_line_width(1.0);
 }
 
-/// Multiplayer bookkeeping without drawing: handle server messages, send local commands, apply
-/// the frames that have arrived. Called every frame, and by a timer while the tab is hidden
-/// (frames don't run then).
+/// Multiplayer bookkeeping without drawing: handle server messages (the feeds go into the
+/// mirror as they come), send local commands. Called every frame, and by a timer while the tab
+/// is hidden (animation frames don't run then).
 fn net_pump(s: &mut State, session: &mut net::NetSession) {
     let mut lobby_changed = false;
     for msg in session.poll() {
@@ -2673,7 +2673,11 @@ fn net_pump(s: &mut State, session: &mut net::NetSession) {
                 net::NetEvent::Chat(from, player, text) => add_chat(&from, player, &text),
                 net::NetEvent::BackToLobby => s.back_to_lobby(),
                 net::NetEvent::Answers(list) => show_refusals(&list),
-                net::NetEvent::State(state) => take_records(&mut s.app, &state),
+                net::NetEvent::State(state) => {
+                    vs_game::feed::take_state(&mut s.app.world, &state);
+                    session.last_turn_at = now();
+                }
+                net::NetEvent::Blocks(blocks) => vs_game::feed::take_blocks(&mut s.app.world, &blocks),
             }
         }
     }
@@ -2686,37 +2690,21 @@ fn net_pump(s: &mut State, session: &mut net::NetSession) {
     if !session.started {
         return;
     }
-    // Local orders go to the server; its frames show what came of them.
+    // Local orders go to the server; its feeds show what came of them.
     if let Some(m) = vs_net_protocol::outgoing_actions(&mut s.app) {
         session.send(&m);
     }
-    while let Some(f) = session.frames.pop_front() {
-        if let Err(e) = vs_game::replica::Mirror::apply(&mut s.app.world, &f) {
-            log::warn!("{e}");
-        }
-        session.last_turn_at = now();
-    }
     set_text("net-status", &session.status_line());
-}
-
-/// The game's records came (a `State`): into the mirror's `Records`, which the HUD reads.
-fn take_records(app: &mut vs_core::App, state: &vs_game::view::State) {
-    app.world.insert_resource(vs_game::feed::FromFeed);
-    app.world.get_resource_or_insert_with(vs_game::records::Records::default).apply(state);
 }
 
 /// One frame with the simulation on its worker: bring the mirror up to date with what the
 /// worker sent, pass on commands and pausing, then draw.
 fn sim_frame(s: &mut State, dt: f32) {
-    use vs_game::replica::{FromSim, Mirror, ToSim};
+    use vs_game::replica::{FromSim, ToSim};
     let Some(sim) = s.sim.as_mut() else { return };
     for msg in sim.poll() {
         match msg {
-            FromSim::Frame(bytes) => {
-                if let Err(e) = vs_game::replica::Frame::decode(&bytes).and_then(|f| Mirror::apply(&mut s.app.world, &f)) {
-                    log::error!("{e}");
-                }
-            }
+            FromSim::Blocks(blocks) => vs_game::feed::take_blocks(&mut s.app.world, &blocks),
             FromSim::Saved(json) => s.write_save(json),
             FromSim::Captured(json) => s.write_capture(json),
             FromSim::World(snapshot) => {
@@ -2761,7 +2749,7 @@ fn sim_frame(s: &mut State, dt: f32) {
             }
             FromSim::Failed(e) => alert(&e),
             FromSim::Answers(list) => show_refusals(&list),
-            FromSim::State(state) => take_records(&mut s.app, &state),
+            FromSim::State(state) => vs_game::feed::take_state(&mut s.app.world, &state),
             FromSim::Perf { tick_ms, capture_ms, frame_kb, busy, mesh_ms, ticks, systems } => {
                 s.sim_perf = Some(SimPerf { tick_ms, capture_ms, frame_kb, busy, mesh_ms, ticks });
                 s.sim_systems = systems;

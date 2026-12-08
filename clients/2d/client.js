@@ -56,7 +56,7 @@ function connect() {
     $("status").textContent = "Disconnected (reload to reconnect)";
   };
   ws.onmessage = (e) => {
-    if (typeof e.data !== "string") return; // frames are for clients that mirror the game
+    if (typeof e.data !== "string") return; // (the protocol is JSON)
     const msg = JSON.parse(e.data);
     const [kind, body] = typeof msg === "string" ? [msg, null] : Object.entries(msg)[0];
     handle(kind, body);

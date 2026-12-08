@@ -121,24 +121,23 @@ impl PlayerReport {
 /// What the match cost (local runs measure it all; server runs, what the server reports).
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct Costs {
-    /// A turn: its ticks and every player's frame, ms (the clock allows `turn_clock_ms`).
+    /// A turn: its ticks and every player's feeds worked out, ms (the clock allows
+    /// `turn_clock_ms`).
     pub turn_ms: Stat,
     pub turn_clock_ms: u64,
     pub tick_ms: Stat,
-    pub frame_ms: Stat,
-    /// The biggest player's frame a turn, KB.
-    pub frame_kb: Stat,
+    /// The biggest player's blocks a turn, JSON, KB.
+    pub blocks_kb: Stat,
     /// The biggest player's records a turn, JSON, KB.
     pub records_kb: Stat,
     /// Where the ticks' time goes: (scope, share of the run's wall time %, total ms, times, worst ms).
     pub systems: Vec<(String, f64, f64, u32, f64)>,
     /// The server runner's clients: ticks behind the server's clock, round trips, between
-    /// records updates (ms); with a mirror, applying a frame and capturing for the page (ms).
+    /// records updates (ms); with a mirror, applying blocks (ms).
     pub behind_ticks: Stat,
     pub rtt_ms: Stat,
     pub gap_ms: Stat,
     pub apply_ms: Stat,
-    pub capture_ms: Stat,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -179,9 +178,8 @@ impl fmt::Display for Report {
         if c.turn_ms.n > 0 {
             writeln!(f, "\n{}", c.turn_ms.line(&format!("turn (the clock allows {} ms)", c.turn_clock_ms), "ms"))?;
             writeln!(f, "{}", c.tick_ms.line("tick", "ms"))?;
-            writeln!(f, "{}", c.frame_ms.line("frames, encoded", "ms"))?;
-            writeln!(f, "{}", c.frame_kb.line("frame size (biggest player's)", "KB"))?;
             writeln!(f, "{}", c.records_kb.line("records a turn, JSON (biggest player's)", "KB"))?;
+            writeln!(f, "{}", c.blocks_kb.line("blocks a turn, JSON (biggest player's)", "KB"))?;
         } else if c.records_kb.n > 0 {
             writeln!(f, "\nclients (all players together; the server's clock is {} ms a turn):", c.turn_clock_ms)?;
             writeln!(f, "{}", c.behind_ticks.line("behind the server's clock", "ticks"))?;
@@ -189,9 +187,8 @@ impl fmt::Display for Report {
             writeln!(f, "{}", c.gap_ms.line("between records updates", "ms"))?;
             writeln!(f, "{}", c.records_kb.line("records update, JSON", "KB"))?;
             if c.apply_ms.n > 0 {
-                writeln!(f, "{}", c.frame_kb.line("frame (the mirror's)", "KB"))?;
-                writeln!(f, "{}", c.apply_ms.line("mirror: apply a frame", "ms"))?;
-                writeln!(f, "{}", c.capture_ms.line("mirror: capture for the page", "ms"))?;
+                writeln!(f, "{}", c.blocks_kb.line("blocks update, JSON", "KB"))?;
+                writeln!(f, "{}", c.apply_ms.line("mirror: apply blocks", "ms"))?;
             }
         }
         if !c.systems.is_empty() {

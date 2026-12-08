@@ -2,16 +2,15 @@
 //! runs one per lobby (on a thread of its own, `vs-server`); in the browser, single player runs
 //! one in the simulation worker ([`LocalMatch`]), so both are one client path.
 //!
-//! [`MatchSim`] runs the game and works out what each player is told: the frames (for clients
-//! that mirror the simulation), the answers to their commands, their plans, and the feeds (tiles
-//! and records). All of it is filtered by what each player sees (fog of war, `vs_sim::vision`).
+//! [`MatchSim`] runs the game and works out what each player is told: the answers to their
+//! commands, their plans, and the feeds (tiles, records and blocks). All of it is filtered by
+//! what each player sees (fog of war, `vs_sim::vision`).
 
 use std::collections::VecDeque;
 
 use vs_core::App;
 use vs_sim::commands::{Answer, CommandAnswers, CommandQueue, PlayerCommand};
 use vs_sim::players::PlayerId as Player;
-use vs_sim::replica::{Frame, Replicator};
 
 use crate::{ClientMsg, Feed, ServerMsg};
 
@@ -20,7 +19,6 @@ pub type Order = (u8, u32, PlayerCommand);
 
 pub struct MatchSim {
     app: App,
-    replicator: Replicator,
     turn_ticks: u32,
     players: usize,
     /// Since someone first watched the records: what they were last told.
@@ -31,6 +29,10 @@ pub struct MatchSim {
     tiles_watched: bool,
     /// The last turn's tile changes, as each player sees them (not yet taken).
     tiles: Option<Vec<vs_sim::tiles::TileChanges>>,
+    /// Since someone first watched the blocks: what each watcher is owed.
+    block_viewer: Option<vs_sim::view::BlockViewer>,
+    /// The last turn's blocks, one per player (not yet taken).
+    blocks: Option<Vec<vs_sim::view::Blocks>>,
 }
 
 impl MatchSim {
@@ -40,21 +42,20 @@ impl MatchSim {
     }
 
     /// The match `app` holds (just built, or loaded from a save), from now on.
-    pub fn from_app(mut app: App, turn_ticks: u32) -> Self {
-        let replicator = Replicator::new(&mut app.world);
+    pub fn from_app(app: App, turn_ticks: u32) -> Self {
         let players = vs_sim::players::count(&app.world);
-        Self { app, replicator, turn_ticks: turn_ticks.max(1), players, viewer: None, states: None, tiles_watched: false, tiles: None }
+        Self { app, turn_ticks: turn_ticks.max(1), players, viewer: None, states: None, tiles_watched: false, tiles: None, block_viewer: None, blocks: None }
     }
 
     /// One turn: these orders (each for the player who sent it), then the turn's ticks. What
-    /// changed, as each player sees it: a frame each, in player order.
-    pub fn turn(&mut self, cmds: Vec<Order>) -> Vec<Frame> {
+    /// changed waits in the feeds' `…_changes`.
+    pub fn turn(&mut self, cmds: Vec<Order>) {
         self.run(cmds, self.turn_ticks)
     }
 
     /// These orders, then `ticks` ticks (a turn of any length: single player runs as many as
-    /// real time asks for). What changed, as each player sees it: a frame each.
-    pub fn run(&mut self, cmds: Vec<Order>, ticks: u32) -> Vec<Frame> {
+    /// real time asks for).
+    pub fn run(&mut self, cmds: Vec<Order>, ticks: u32) {
         self.queue(cmds);
         for _ in 0..ticks {
             self.app.run_tick();
@@ -62,17 +63,20 @@ impl MatchSim {
         self.capture()
     }
 
-    /// The turn's frames, and its changes as records if anyone watches them.
-    fn capture(&mut self) -> Vec<Frame> {
-        // Each player's sight (the same changes for the frames and both feeds).
+    /// The turn's changes, for the feeds anyone watches.
+    fn capture(&mut self) {
+        // Each player's sight (the same changes for every feed).
         let sight = {
             let _scope = vs_core::profile::scope("sight");
             vs_sim::vision::ensure(&mut self.app.world);
             vs_sim::vision::refresh(&mut self.app.world)
         };
-        // (The records' events are worked out from every effect, before the frames filter them.)
-        let effects = self.app.world.resource::<vs_sim::effects::Effects>().events();
-        let frames = self.replicator.capture_players(&mut self.app.world, sight.as_deref());
+        // (Effects are shown once: the records' events.)
+        let effects = self.app.world.resource_mut::<vs_sim::effects::Effects>().drain_events();
+        if let Some(v) = &mut self.block_viewer {
+            let _scope = vs_core::profile::scope("blocks");
+            self.blocks = Some(v.update(&mut self.app.world, sight.as_deref()));
+        }
         if let Some(v) = &mut self.viewer {
             let _scope = vs_core::profile::scope("state records");
             self.states = Some(v.update(&mut self.app.world, &effects, sight.as_deref()));
@@ -84,7 +88,20 @@ impl MatchSim {
                 (0..self.players).map(|p| vs_sim::tiles::changes_for(world, &all, Player(p as u8), sight.as_ref().and_then(|s| s.get(p)).map(|v| v.as_slice()))).collect();
             self.tiles = per.iter().any(|t| !t.tiles.is_empty()).then_some(per);
         }
-        frames
+    }
+
+    /// Every block changed that `player` sees, for them starting to watch the blocks (the
+    /// blocks of every turn after this one follow).
+    pub fn full_blocks(&mut self, player: u8) -> vs_sim::view::Blocks {
+        let world = &mut self.app.world;
+        let v = self.block_viewer.get_or_insert_with(|| vs_sim::view::BlockViewer::new(world));
+        v.full(world, Player(player.min(self.players.saturating_sub(1) as u8)))
+    }
+
+    /// The last turn's blocks, one per player (`None` if nobody watches, or nothing changed
+    /// for anyone).
+    pub fn block_changes(&mut self) -> Option<Vec<vs_sim::view::Blocks>> {
+        self.blocks.take().filter(|b| b.iter().any(|b| !b.is_empty()))
     }
 
     /// Everything as records, for `player` starting to watch them (the records of every turn
@@ -103,19 +120,19 @@ impl MatchSim {
     }
 
     /// [`MatchSim::turn`], adding each tick's time (ms) to `ticks` (profiling).
-    pub fn turn_timed(&mut self, cmds: Vec<Order>, ticks: &mut impl Extend<f64>) -> Vec<Frame> {
+    pub fn turn_timed(&mut self, cmds: Vec<Order>, ticks: &mut impl Extend<f64>) {
         self.run_timed(cmds, self.turn_ticks, ticks)
     }
 
     /// [`MatchSim::run`], adding each tick's time (ms) to `ticks` (profiling).
-    pub fn run_timed(&mut self, cmds: Vec<Order>, n: u32, ticks: &mut impl Extend<f64>) -> Vec<Frame> {
+    pub fn run_timed(&mut self, cmds: Vec<Order>, n: u32, ticks: &mut impl Extend<f64>) {
         self.queue(cmds);
         for _ in 0..n {
             let t = std::time::Instant::now();
             self.app.run_tick();
             ticks.extend([t.elapsed().as_secs_f64() * 1000.0]);
         }
-        let _scope = vs_core::profile::scope("frame capture");
+        let _scope = vs_core::profile::scope("feeds");
         self.capture()
     }
 
@@ -154,16 +171,6 @@ impl MatchSim {
     /// nothing changed).
     pub fn tile_changes(&mut self) -> Option<Vec<vs_sim::tiles::TileChanges>> {
         self.tiles.take()
-    }
-
-    /// For `player` joining now: a save of the game and a frame of everything they see, then
-    /// their frames of the turns after this one.
-    ///
-    /// (The save is the whole game: a client that wanted to could read what fog hides from
-    /// it. Their mirror drops what they don't see with the frame.)
-    pub fn join(&mut self, player: u8) -> (String, Frame) {
-        let p = (player as usize).min(self.players.saturating_sub(1));
-        (vs_sim::save::to_json(&mut self.app.world), self.replicator.restart_player(&mut self.app.world, p))
     }
 
     /// Who has what (for the load logs): per player their workers (idle ones), soldiers and
@@ -226,41 +233,22 @@ pub struct LocalMatch {
     seats: Vec<Seat>,
 }
 
-/// A measured run ([`LocalMatch::run_measured`]).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Measured {
-    /// The biggest player's frame, encoded.
-    pub frame_bytes: usize,
-    /// Encoding every player's frame.
-    pub frame_ms: f64,
-}
-
 /// What one player is told, and what they asked for.
 struct Seat {
     out: VecDeque<ServerMsg>,
-    /// Their frames (our own client mirrors the game from them; the local player's only).
-    frames: bool,
     /// Feeds watched.
     tiles: bool,
     state: bool,
+    blocks: bool,
 }
 
 impl LocalMatch {
-    /// The game `app` holds, played by its local player (who gets frames) and anyone else at the
-    /// other seats.
+    /// The game `app` holds, played by its local player and anyone else at the other seats.
     pub fn new(app: App) -> Self {
         let player = app.world.resource::<CommandQueue>().local.0;
         let sim = MatchSim::from_app(app, 1);
-        let seats = (0..sim.players).map(|p| Seat { out: VecDeque::new(), frames: p == player as usize, tiles: false, state: false }).collect();
+        let seats = (0..sim.players).map(|_| Seat { out: VecDeque::new(), tiles: false, state: false, blocks: false }).collect();
         Self { sim, player, orders: Vec::new(), seats }
-    }
-
-    /// Whether player `p` gets frames (a client mirroring the game; the local player does from
-    /// the start, the others don't).
-    pub fn set_frames(&mut self, p: u8, on: bool) {
-        if let Some(seat) = self.seats.get_mut(p as usize) {
-            seat.frames = on;
-        }
     }
 
     /// Players (seats) in the match.
@@ -292,8 +280,14 @@ impl LocalMatch {
                 let state = self.sim.full_state(p);
                 seat.out.push_back(ServerMsg::State(Box::new(state)));
             }
+            ClientMsg::Watch(Feed::Blocks) => {
+                seat.blocks = true;
+                let blocks = self.sim.full_blocks(p);
+                seat.out.push_back(ServerMsg::Blocks(Box::new(blocks)));
+            }
             ClientMsg::Unwatch(Feed::Tiles) => seat.tiles = false,
             ClientMsg::Unwatch(Feed::State) => seat.state = false,
+            ClientMsg::Unwatch(Feed::Blocks) => seat.blocks = false,
             // (No lobby, no connection to measure, nobody to chat with or rejoin.)
             ClientMsg::Hello { .. }
             | ClientMsg::ListLobbies
@@ -313,33 +307,30 @@ impl LocalMatch {
     }
 
     /// Run `ticks` ticks, the actions sent since the last run going in first; what each player
-    /// is told about them waits in [`LocalMatch::poll_as`]: their frame, their answers, and the
-    /// feeds they watch, as the server sends them after a turn.
+    /// is told about them waits in [`LocalMatch::poll_as`]: their answers and the feeds they
+    /// watch, as the server sends them after a turn.
     pub fn run(&mut self, ticks: u32) {
-        let frames = self.sim.run(std::mem::take(&mut self.orders), ticks);
-        self.tell(frames);
+        self.sim.run(std::mem::take(&mut self.orders), ticks);
+        self.tell();
     }
 
-    /// [`LocalMatch::run`], measured as the server's turns are: each tick's time (ms) goes to
-    /// `tick_ms`, and every player's frame is encoded (the server sends them all).
-    pub fn run_measured(&mut self, ticks: u32, tick_ms: &mut impl Extend<f64>) -> Measured {
-        let frames = self.sim.run_timed(std::mem::take(&mut self.orders), ticks, tick_ms);
-        let t = std::time::Instant::now();
-        let biggest = frames.iter().map(|f| f.encode().len()).max().unwrap_or(0);
-        let measured = Measured { frame_bytes: biggest, frame_ms: t.elapsed().as_secs_f64() * 1000.0 };
-        self.tell(frames);
-        measured
+    /// [`LocalMatch::run`], each tick's time (ms) going to `tick_ms` (profiling).
+    pub fn run_timed(&mut self, ticks: u32, tick_ms: &mut impl Extend<f64>) {
+        self.sim.run_timed(std::mem::take(&mut self.orders), ticks, tick_ms);
+        self.tell();
     }
 
     /// What each player is told after a run.
-    fn tell(&mut self, frames: Vec<Frame>) {
+    fn tell(&mut self) {
         let answers = self.sim.answers();
         // (Worked out for every player once anyone watches.)
         let mut states = self.sim.state_changes().map(|s| s.into_iter());
         let mut tiles = self.sim.tile_changes().map(|t| t.into_iter());
-        for (p, (seat, frame)) in self.seats.iter_mut().zip(frames).enumerate() {
-            if seat.frames {
-                seat.out.push_back(ServerMsg::Frame(frame.encode()));
+        let mut blocks = self.sim.block_changes().map(|b| b.into_iter());
+        for (p, seat) in self.seats.iter_mut().enumerate() {
+            // (Blocks first: the records may speak of what they built.)
+            if let Some(b) = blocks.as_mut().and_then(|b| b.next()).filter(|b| seat.blocks && !b.is_empty()) {
+                seat.out.push_back(ServerMsg::Blocks(Box::new(b)));
             }
             let mine: Vec<Answer> = answers.iter().filter(|(q, _)| *q as usize == p).map(|(_, a)| a.clone()).collect();
             if !mine.is_empty() {

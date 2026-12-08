@@ -1,5 +1,6 @@
 //! Real server, real WebSockets, headless clients that show the matches the server runs: each
-//! builds the match's world, applies the server's frames and sends its player's commands.
+//! builds the match's world, keeps it from the server's feeds (blocks and records) and sends its
+//! player's commands.
 
 use vs_game::records::Records;
 use std::time::Duration;
@@ -12,7 +13,6 @@ use vs_game::actions::{Action, Plan, UpgradeTarget};
 use vs_game::commands::{Answer, RefusalCode};
 use vs_game::maps::MatchMode;
 use vs_game::players::{PerPlayer, PlayerId};
-use vs_game::replica::{Frame, Mirror};
 use vs_net_protocol::{ClientMsg, PROTOCOL, ServerMsg, decode, encode, version};
 
 /// A small map (384 blocks across): every client builds the whole world, and these tests are
@@ -105,37 +105,33 @@ async fn client(url: String, role: Role, name: &'static str, play: impl Play, dr
 async fn answered_client(url: String, role: Role, name: &'static str, mut play: impl Play, drop_at: Option<u64>) -> (u8, App, Vec<Answer>) {
     let (mut seq, mut answers) = (0u32, Vec::new());
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: true }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
     let mut lobbying = Lobbying::new(role, name);
     let (mut app, mut me, mut code, mut token, mut dropped) = (None::<App>, 0u8, String::new(), String::new(), false);
     loop {
         let Some(Ok(msg)) = ws.next().await else { panic!("{name}: connection closed") };
         match msg {
-            Message::Binary(bytes) => {
-                let Some(a) = app.as_mut() else { continue };
-                Mirror::apply(&mut a.world, &Frame::decode(&bytes).unwrap()).unwrap();
-            }
             Message::Text(t) => {
                 let msg = decode::<ServerMsg>(&t).unwrap();
                 lobbying.on(&mut ws, &msg).await;
                 match msg {
                     ServerMsg::Lobby(v) if code.is_empty() => code = v.code,
+                    // The match began, or we're back in it: the world from the config, then the
+                    // feeds (as the page does).
                     ServerMsg::Start { config, player, token: tk, .. } => {
                         (me, token) = (player, tk);
                         app = Some(vs_game::build_app_as(&config.to_config().unwrap(), PlayerId(player)));
-                        // (Its units and state come in the records, as the page's do.)
+                        say(&mut ws, &ClientMsg::Watch(vs_net_protocol::Feed::Blocks)).await;
                         say(&mut ws, &ClientMsg::Watch(vs_net_protocol::Feed::State)).await;
                     }
-                    ServerMsg::Resync { player, names, snapshot } => {
-                        let mut a = vs_net_protocol::resync_app(&snapshot, player, names).unwrap();
-                        vs_game::players::set_local(&mut a.world, PlayerId(player));
-                        a.world.insert_resource(Records::default());
-                        app = Some(a);
-                        say(&mut ws, &ClientMsg::Watch(vs_net_protocol::Feed::State)).await;
+                    ServerMsg::Blocks(b) => {
+                        if let Some(a) = app.as_mut() {
+                            vs_game::feed::take_blocks(&mut a.world, &b);
+                        }
                     }
                     ServerMsg::State(s) => {
                         if let Some(a) = app.as_mut() {
-                            a.world.get_resource_or_insert_with(Records::default).apply(&s);
+                            vs_game::feed::take_state(&mut a.world, &s);
                         }
                     }
                     ServerMsg::Ping { seq, .. } => say(&mut ws, &ClientMsg::Pong(seq)).await,
@@ -165,7 +161,7 @@ async fn answered_client(url: String, role: Role, name: &'static str, mut play: 
             tokio::time::sleep(Duration::from_millis(200)).await;
             let (w, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
             ws = w;
-            say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: true }).await;
+            say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
             say(&mut ws, &ClientMsg::Rejoin { code: code.clone(), token: token.clone() }).await;
             app = None;
             continue;
@@ -202,24 +198,28 @@ fn workers(app: &mut App, p: u8) -> u32 {
     app.world.resource::<Records>().count(&book, p).workers
 }
 
-/// A client that doesn't mirror the simulation needs only the protocol number (no game
-/// version), and gets no binary frames: everything it hears is JSON.
+/// A client that doesn't build the world itself needs only the protocol number (no game
+/// version): it plays, everything it hears is JSON, and the blocks (on top of the world as the
+/// server's build generates it) aren't for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_client_without_frames_needs_no_game_version_and_gets_only_json() {
+async fn a_client_without_the_game_version_plays_but_does_not_get_the_blocks() {
     let url = start_server(10, creative()).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
     ws.send(Message::Text(format!(r#"{{"Hello": {{"protocol": {PROTOCOL}}}}}"#).into())).await.unwrap();
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Bot".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;
-    let (mut started, mut pings) = (false, 0);
+    let (mut started, mut pings, mut refused) = (false, 0, false);
     tokio::time::timeout(Duration::from_secs(60), async {
-        while pings < 3 {
+        while pings < 3 || !refused {
             match ws.next().await {
-                Some(Ok(Message::Binary(_))) => panic!("a binary frame for a client that didn't ask"),
+                Some(Ok(Message::Binary(_))) => panic!("binary for a JSON client"),
                 Some(Ok(Message::Text(t))) => match decode::<ServerMsg>(&t).unwrap() {
                     ServerMsg::Lobby(_) if !started => {
                         started = true;
                         say(&mut ws, &ClientMsg::StartGame).await;
                     }
+                    ServerMsg::Start { .. } => say(&mut ws, &ClientMsg::Watch(vs_net_protocol::Feed::Blocks)).await,
+                    ServerMsg::Notice(why) if why.contains("version") => refused = true,
+                    ServerMsg::Blocks(_) => panic!("blocks for a client without the game version"),
                     ServerMsg::Ping { seq, .. } => {
                         pings += 1;
                         say(&mut ws, &ClientMsg::Pong(seq)).await;
@@ -327,7 +327,7 @@ async fn the_2d_client_is_served() {
 async fn wrong_versions_are_refused() {
     let url = start_server(50, creative()).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: "0.0.1".into(), frames: true }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: "0.0.1".into() }).await;
     let Some(Ok(Message::Text(t))) = ws.next().await else { panic!("no reply") };
     assert!(matches!(decode::<ServerMsg>(&t).unwrap(), ServerMsg::Refused(_)));
 }
@@ -381,7 +381,7 @@ async fn each_player_hears_what_came_of_their_commands() {
 async fn plans_come_back_without_anything_being_done() {
     let url = start_server(10, creative()).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: false }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;
     let mut plans: Vec<(u32, Plan)> = Vec::new();
     let (mut started, mut asked) = (false, false);
@@ -423,7 +423,7 @@ async fn a_client_sees_the_world_as_tiles_and_its_digging_in_them() {
     use vs_game::tiles::{Ground, Map, Tile};
     let url = start_server(10, creative()).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: false }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;
     let mut tiles: std::collections::BTreeMap<[i32; 2], Tile> = Default::default();
     let mut map: Option<Map> = None;
@@ -485,7 +485,7 @@ async fn a_client_sees_the_game_as_records_and_its_new_worker_in_them() {
     use vs_game::view::Thing;
     let url = start_server(10, creative()).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: false }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;
     let mut things: std::collections::BTreeMap<u32, Thing> = Default::default();
     let mut started = false;
@@ -629,7 +629,7 @@ async fn a_match_everyone_has_silently_left_closes() {
     options.silent_limit = Duration::from_millis(900);
     tokio::spawn(vs_server::serve(listener, options));
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: false }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 2, mode: MatchMode::Coop { waves: 5 }, private: false }).await;
     let (mut code, mut token) = (String::new(), String::new());
     while token.is_empty() {
@@ -662,7 +662,7 @@ async fn a_match_everyone_has_silently_left_closes() {
     drop(ws);
     // Back with the token: the match is gone.
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), frames: false }).await;
+    say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version() }).await;
     say(&mut ws, &ClientMsg::Rejoin { code, token }).await;
     let answer = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -673,7 +673,7 @@ async fn a_match_everyone_has_silently_left_closes() {
             };
             match decode::<ServerMsg>(&t).unwrap() {
                 ServerMsg::RejoinFailed(why) => return Err(why),
-                ServerMsg::Resync { .. } => return Ok(()),
+                ServerMsg::Start { .. } => return Ok(()),
                 _ => {}
             }
         }

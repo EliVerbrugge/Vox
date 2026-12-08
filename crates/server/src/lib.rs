@@ -66,22 +66,21 @@ impl Options {
 }
 
 enum Event {
-    /// A client said a valid hello (`frames`: it wants the binary frames). `reply` gets its
-    /// connection number, or why not.
-    Connect { out: mpsc::UnboundedSender<Wire>, frames: bool, reply: oneshot::Sender<Result<ConnId, String>> },
+    /// A client said a valid hello (`build`: it runs the server's build, so it may watch the
+    /// blocks). `reply` gets its connection number, or why not.
+    Connect { out: mpsc::UnboundedSender<Wire>, build: bool, reply: oneshot::Sender<Result<ConnId, String>> },
     Msg(ConnId, ClientMsg),
     Leave(ConnId),
     /// Output from a server-run match's thread: (lobby code, output).
     Sim(String, sim::SimOut),
 }
 
-/// A message to a client: JSON, or a server-run match's frame as binary.
+/// A message to a client: JSON.
 enum Wire {
     Text(String),
-    Binary(Vec<u8>),
 }
 
-/// Each connection's outbox, and whether it wants the binary frames.
+/// Each connection's outbox, and whether it runs the server's build.
 type Clients = BTreeMap<ConnId, (mpsc::UnboundedSender<Wire>, bool)>;
 
 /// Serve until the listener fails.
@@ -90,9 +89,9 @@ pub async fn serve(listener: tokio::net::TcpListener, opts: Options) -> std::io:
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
     let mut lobbies = Lobbies::new(opts.config, opts.max_lobbies, seed);
     lobbies.turn_ms = opts.turn_ms;
-    let frames = tx.clone();
+    let sims = tx.clone();
     lobbies.sim_sink = Some(std::sync::Arc::new(move |code: &str, out| {
-        let _ = frames.send(Event::Sim(code.to_string(), out));
+        let _ = sims.send(Event::Sim(code.to_string(), out));
     }));
     tokio::spawn(hub(rx, lobbies, opts.turn_ms, opts.max_connections));
     let silent = opts.silent_limit;
@@ -138,35 +137,28 @@ async fn two_d(axum::extract::Path(file): axum::extract::Path<String>) -> Respon
 
 fn send(clients: &Clients, out: Vec<Out>) {
     for Out { to, msg } in out {
-        let wire = |m: &ServerMsg| match m {
-            ServerMsg::Frame(bytes) => Wire::Binary(bytes.clone()),
-            other => Wire::Text(encode(other)),
-        };
-        // Frames and saves are the simulation's own data: only for clients that mirror it.
-        let mirrors_only = matches!(msg, ServerMsg::Frame(_) | ServerMsg::Resync { .. });
+        let text = encode(&msg);
         for conn in to {
-            if let Some((c, frames)) = clients.get(&conn)
-                && (*frames || !mirrors_only)
-            {
-                let _ = c.send(wire(&msg));
+            if let Some((c, _)) = clients.get(&conn) {
+                let _ = c.send(Wire::Text(text.clone()));
             }
         }
     }
 }
 
-/// Checks a client's first message: whether it wants frames, or (`Err`) why it's refused. A
-/// client that mirrors the simulation (frames) must run the server's build; others only need
-/// to speak its protocol.
+/// Checks a client's first message: whether it runs the server's build (said its version: it
+/// builds the world itself and may watch the blocks), or (`Err`) why it's refused. Others only
+/// need to speak the protocol.
 fn check_hello(hello: &ClientMsg) -> Result<bool, String> {
     match hello {
-        ClientMsg::Hello { protocol, version, frames } => {
+        ClientMsg::Hello { protocol, version } => {
             if *protocol != PROTOCOL {
                 return Err(format!("protocol {protocol}, server speaks {PROTOCOL}"));
             }
-            if *frames && *version != vs_net_protocol::version() {
+            if !version.is_empty() && *version != vs_net_protocol::version() {
                 return Err(format!("game version {version}, server runs {}", vs_net_protocol::version()));
             }
-            Ok(*frames)
+            Ok(!version.is_empty())
         }
         _ => Err("expected Hello".into()),
     }
@@ -186,14 +178,14 @@ async fn hub(mut events: mpsc::UnboundedReceiver<Event>, mut lobbies: Lobbies, t
             event = events.recv() => {
                 let Some(event) = event else { return };
                 match event {
-                    Event::Connect { out, frames, reply } => {
+                    Event::Connect { out, build, reply } => {
                         if clients.len() >= max_connections {
                             let _ = reply.send(Err("the server is full".into()));
                             continue;
                         }
                         let conn = next_conn;
                         next_conn += 1;
-                        clients.insert(conn, (out, frames));
+                        clients.insert(conn, (out, build));
                         log::info!("connection {conn} ({} connected)", clients.len());
                         let _ = reply.send(Ok(conn));
                         // Start them off with what there is to join.
@@ -210,6 +202,10 @@ async fn hub(mut events: mpsc::UnboundedReceiver<Event>, mut lobbies: Lobbies, t
                         if *n <= CHAT_BURST {
                             send(&clients, lobbies.handle(conn, ClientMsg::Chat(text)));
                         }
+                    }
+                    // (Blocks are on top of the world as this build generates it.)
+                    Event::Msg(conn, ClientMsg::Watch(vs_net_protocol::Feed::Blocks)) if !clients.get(&conn).is_some_and(|c| c.1) => {
+                        send(&clients, vec![Out::one(conn, ServerMsg::Notice("the blocks feed needs the game's version in your hello".into()))]);
                     }
                     Event::Msg(conn, msg) => send(&clients, lobbies.handle(conn, msg)),
                     Event::Sim(code, out) => send(&clients, lobbies.sim_out(&code, out)),
@@ -239,8 +235,8 @@ async fn connection(socket: WebSocket, events: mpsc::UnboundedSender<Event>, sil
         _ => return,
     };
     let Ok(hello) = hello else { return };
-    let frames = match check_hello(&hello) {
-        Ok(frames) => frames,
+    let build = match check_hello(&hello) {
+        Ok(build) => build,
         Err(why) => {
             let _ = sink.send(Message::Text(refuse(why).into())).await;
             return;
@@ -248,7 +244,7 @@ async fn connection(socket: WebSocket, events: mpsc::UnboundedSender<Event>, sil
     };
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Wire>();
     let (reply_tx, reply_rx) = oneshot::channel();
-    if events.send(Event::Connect { out: out_tx, frames, reply: reply_tx }).is_err() {
+    if events.send(Event::Connect { out: out_tx, build, reply: reply_tx }).is_err() {
         return;
     }
     let id = match reply_rx.await {
@@ -269,10 +265,8 @@ async fn connection(socket: WebSocket, events: mpsc::UnboundedSender<Event>, sil
             tokio::select! {
                 wire = out_rx.recv() => {
                     let Some(wire) = wire else { break };
-                    let msg = match wire {
-                        Wire::Text(text) => Message::Text(text.into()),
-                        Wire::Binary(bytes) => Message::Binary(bytes.into()),
-                    };
+                    let Wire::Text(text) = wire;
+                    let msg = Message::Text(text.into());
                     if sink.send(msg).await.is_err() {
                         break;
                     }

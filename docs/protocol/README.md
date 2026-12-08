@@ -17,7 +17,7 @@ a client only shows it. Clients can be written in any language: nothing here nee
 ## Connecting
 
 ```json
-{"Hello": {"protocol": 25}}
+{"Hello": {"protocol": 26}}
 ```
 
 `protocol` must be the server's (`vs_net_protocol::PROTOCOL`), or the server answers
@@ -35,11 +35,11 @@ a client only shows it. Clients can be written in any language: nothing here nee
   Ask for the feeds you want (below).
 - Answer `{"Ping": {"seq": 7, …}}` with `{"Pong": 7}`.
 - `{"Rejoin": {"code": …, "token": …}}` (the token comes in `Start`) gets you back into a
-  running match after dropping out; then ask for your feeds again.
+  running match after dropping out: you're told `Start` again; ask for your feeds again.
 
-(Our own 3D client mirrors the simulation instead: it says `"frames": true` and the server's
-exact `"version"` in its hello, and gets binary frames of the simulation's own data. Other
-clients never see them.)
+(Our own 3D client also says the server's exact `"version"` in its hello: it builds the
+world itself from `Start`'s config and keeps it with the blocks feed, below. Other clients
+leave `version` out.)
 
 ## Coordinates
 
@@ -165,8 +165,32 @@ something, what changed (`{"Unwatch": "State"}` stops them; after rejoining, ask
   power supply and demand, workers no job has) and `orders` your job panel (each order's
   priority, workers, limit, jobs done of total, jobs being worked on, where its work is),
   each sent when it changed.
-- `events`: `Arrow`, `Poof`, `WaveStarted`, `Built`, `Destroyed`, `GameOver`.
+- `events`: `Arrow`, `Poof` (with its `color`, RGBA 0-255), `WaveStarted`, `Built`,
+  `Destroyed`, `GameOver`.
+- `shots`: every shot in flight the player sees (`at`, and the `blast` radius when it lands; 0
+  hits one target), sent when that changed (`[]`: none any more).
 - Positions are `[x, y, z]` with `y` the height, rounded to hundredths; health to tenths.
+
+## The world as blocks
+
+For a client that builds the world itself from `Start`'s config (world generation is part of
+the game: it needs the server's exact `version` in its hello, or the server answers with a
+`Notice`):
+
+```json
+{"Watch": "Blocks"}
+```
+
+The server answers with every block changed since the world was generated, where the player
+sees (`"full": true`), then, after each turn that changed any they see, those
+(`{"Unwatch": "Blocks"}` stops them; after rejoining, ask again):
+
+```json
+{"Blocks": {"tick": 124, "full": false, "set": [[40, 26, -8, 0], [40, 25, -8, 3]]}}
+```
+
+Each is `[x, y, z, block]`, the block numbered as the game's block registry numbers them (`0`
+is air).
 
 ## Drawing the map
 
@@ -206,6 +230,5 @@ structure's sight is in the rules). The feeds tell them only that:
 - A player whose game is over sees everything.
 - In survival and co-op matches everyone is on one side, so everyone sees what anyone sees.
 
-The binary frames our own client mirrors the game from are filtered the same way (each
-player's carries their sight; another player's stockpile, job board and orders are left
-blank), with one gap: someone rejoining a match gets a save of the whole game to start from.
+- `Blocks` come only for blocks in sight; a block that changed out of sight comes once its
+  column comes into sight (as it is then).

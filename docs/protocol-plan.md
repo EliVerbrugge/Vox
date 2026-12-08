@@ -326,8 +326,7 @@ Each step is shippable on its own.
    what changed). Updates are per player (the player state and job panel; with fog of war the
    entities too). In the JSON Schema. Protocol 19. As built:
    - **`replica::Frame` stayed on the wire** for our 3D client, which mirrored the simulation
-     from it, until step 8d moved it onto the records; frames now carry only blocks,
-     projectiles, effects and sight.
+     from it, until steps 8d and 8e moved it onto the feeds.
    - Changed things are sent whole, not field by field (records are small; simpler clients).
    - The keep is in the player's state, not a `Building` (it isn't one in the simulation).
    - No `facing` or `target` on units yet, no `Blast`/`UnderAttack` events (the simulation
@@ -412,8 +411,31 @@ Each step is shippable on its own.
      sight, no entity records and no resources. Measured with `perf::replication_cost`: a wave
      with chopping went from 2.7 KB a tick to under 0.05 KB, a 50 000-job dig order from
      19.5 KB, capture from 0.04 ms to under 0.01 ms.
-     Later: a block feed (edits and sight in the documented protocol, as JSON for other
-     clients), after which `replica::Frame` could go entirely.
+   - **8e. Off the frames (done).** `replica::Frame`, the `Replicator`, `ServerMsg::Frame`,
+     `ServerMsg::Resync` and the hello's `frames` flag are gone: every client, ours included,
+     hears of the match only through the documented feeds (protocol 26). What frames still
+     carried went into them:
+     - **Blocks**: a new feed (`Feed::Blocks`, `view::Blocks`): every block changed since the
+       world was generated, where the player sees, then each turn's (`[x, y, z, block]`); a
+       block changed out of sight is told once its column comes into sight. Only for a client
+       that builds the world from the config itself: it must say the server's `version` in
+       its hello (others get a `Notice`).
+     - **Shots** in flight: `State.shots`, sent when they change. Effects were already the
+       records' `Arrow`/`Poof` events (`Poof` gained its colour); sight was already `sight` /
+       `sight_changes`.
+     - **Rejoining** gets `Start` again: the client builds the world from the config and
+       watches its feeds again, which start with everything as it is. The whole-game save a
+       rejoining player used to get (which held what fog hides) is gone.
+     The page takes both feeds through `vs_game::feed::{take_state, take_blocks}`; in
+     multiplayer the worker keeps its copy of the world from the blocks feed to mesh it.
+     Measured (`perf::network_sizes`, the scripted session): 23.4 KB/s of JSON for a player,
+     1.6 KB a turn on average, 12.3 KB at most; `cargo bot smoke --profile`: blocks 0.03 KB a
+     turn on average, 2.7 KB at most. Found on the way, not fixed: with a 50 000-job order the
+     records' job sites cost 3.3 ms and 21.5 KB a tick (`perf::replication_cost`): they are
+     built whole every update.
+     Single player still hands the page a snapshot of the whole world at the start
+     (`WorldSnapshot`, worker to page, not the protocol), and the worker meshes the game's
+     own world, so fog doesn't hide blocks there.
 
 9. **The lattice and its shapes (done).** `vs_core::lattice` is the one definition of the map's
    cells and neighbours (`Lattice::SQUARE8`, which navigation takes its steps from, in the same

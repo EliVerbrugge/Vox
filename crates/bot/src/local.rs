@@ -24,28 +24,31 @@ pub fn run(s: &Scenario, o: &Options) -> Result<Report, String> {
     let mut views: Vec<View> = (0..players).map(|p| View::new(p, players, config.clone())).collect();
     let mut scripts: Vec<_> = (0..players).map(|p| s.script_for(p)).collect();
     for p in 0..players {
-        m.set_frames(p, false);
+        // (Every player watches the blocks, as our own client does.)
+        m.send_as(p, ClientMsg::Watch(Feed::Blocks));
         m.send_as(p, ClientMsg::Watch(Feed::State));
         m.send_as(p, ClientMsg::Watch(Feed::Tiles));
     }
     let turn = vs_net_protocol::TURN_TICKS;
     let until = (minutes * 60.0 * vs_sim::FIXED_HZ as f64) as u64;
     let start = m.tick();
-    let (mut turn_ms, mut tick_ms, mut frame_ms, mut frame_kb, mut records_kb) = <(Samples, Samples, Samples, Samples, Samples)>::default();
+    let (mut turn_ms, mut tick_ms, mut blocks_kb, mut records_kb) = <(Samples, Samples, Samples, Samples)>::default();
     let mut systems: BTreeMap<&'static str, (f64, f64, u32)> = BTreeMap::new();
     let mut census = Vec::new();
     let quarter = (until / 4).max(1);
     let _ = vs_core::profile::take();
     loop {
         let played = m.tick() - start;
-        let mut biggest_records = 0;
+        let (mut biggest_records, mut biggest_blocks) = (0, 0);
         for p in 0..players {
             let v = &mut views[p as usize];
             for msg in m.poll_as(p) {
-                if let ServerMsg::State(_) = &msg
-                    && o.profile
-                {
-                    biggest_records = biggest_records.max(vs_net_protocol::encode(&msg).len());
+                if o.profile {
+                    match &msg {
+                        ServerMsg::State(_) => biggest_records = biggest_records.max(vs_net_protocol::encode(&msg).len()),
+                        ServerMsg::Blocks(_) => biggest_blocks = biggest_blocks.max(vs_net_protocol::encode(&msg).len()),
+                        _ => {}
+                    }
                 }
                 v.take(msg);
             }
@@ -57,6 +60,7 @@ pub fn run(s: &Scenario, o: &Options) -> Result<Report, String> {
         }
         if o.profile && played > 0 {
             records_kb.push(biggest_records as f64 / 1024.0);
+            blocks_kb.push(biggest_blocks as f64 / 1024.0);
         }
         if played > 0 && played % quarter < turn as u64 {
             census.push(format!("{:>4.0} s: {}", crate::report::secs(played), m.sim().census()));
@@ -66,15 +70,13 @@ pub fn run(s: &Scenario, o: &Options) -> Result<Report, String> {
         }
         let t = Instant::now();
         let before = m.tick();
-        let measured = m.run_measured(turn, &mut tick_ms);
+        m.run_timed(turn, &mut tick_ms);
         // A match that's over stands still: nothing more to play.
         if m.tick() == before {
             census.push(format!("{:>4.0} s: the match is over", crate::report::secs(before - start)));
             break;
         }
         turn_ms.push(t.elapsed().as_secs_f64() * 1000.0);
-        frame_ms.push(measured.frame_ms);
-        frame_kb.push(measured.frame_bytes as f64 / 1024.0);
         for (name, st) in vs_core::profile::take() {
             let e = systems.entry(name).or_default();
             e.0 += st.total_ms;
@@ -93,8 +95,7 @@ pub fn run(s: &Scenario, o: &Options) -> Result<Report, String> {
         turn_ms: turn_ms.stat(),
         turn_clock_ms: vs_net_protocol::TURN_MS,
         tick_ms: tick_ms.stat(),
-        frame_ms: frame_ms.stat(),
-        frame_kb: frame_kb.stat(),
+        blocks_kb: blocks_kb.stat(),
         records_kb: records_kb.stat(),
         systems: if o.profile { rows } else { Vec::new() },
         ..Default::default()

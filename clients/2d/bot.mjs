@@ -36,7 +36,7 @@ ws.onerror = (e) => fail(`connection: ${e.message ?? e}`);
 ws.onclose = () => fail("the server closed the connection");
 
 ws.onmessage = (e) => {
-  if (typeof e.data !== "string") fail("a binary message: frames are only for clients that ask");
+  if (typeof e.data !== "string") fail("a binary message: the protocol is JSON");
   const msg = JSON.parse(e.data);
   const [kind, body] = typeof msg === "string" ? [msg, null] : Object.entries(msg)[0];
   switch (kind) {
