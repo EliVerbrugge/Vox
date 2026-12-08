@@ -18,11 +18,14 @@ pub struct Quality {
     /// Point lights shaded per pixel (the nearest ones to the camera's focus), at most
     /// [`MAX_LIGHTS`].
     pub max_lights: usize,
+    /// Simple shading (no surface patterns, waves or colour variation): for rendering without
+    /// a GPU, where every pixel's instructions count.
+    pub simple: bool,
 }
 
 impl Default for Quality {
     fn default() -> Self {
-        Self { shadow_size: SHADOW_SIZE, max_lights: MAX_LIGHTS }
+        Self { shadow_size: SHADOW_SIZE, max_lights: MAX_LIGHTS, simple: false }
     }
 }
 
@@ -62,7 +65,8 @@ struct GpuMask {
 struct GpuMesh {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    index_count: u32,
+    /// Its triangles by the way they face (indices sorted so): see [`crate::scene::FaceGroup`].
+    groups: Vec<crate::scene::FaceGroup>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -81,6 +85,8 @@ pub struct Renderer {
     view_format: wgpu::TextureFormat,
     depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
+    /// The same with simple shading ([`Quality::simple`]).
+    simple_pipeline: wgpu::RenderPipeline,
     /// Used while part of the world is cut away (see `Cutaway`).
     xray_pipeline: wgpu::RenderPipeline,
     ghost_pipeline: wgpu::RenderPipeline,
@@ -111,6 +117,11 @@ pub struct Renderer {
     meshes: HashMap<MeshId, GpuMesh>,
     scratch: Vec<(MeshId, Instance)>,
     pub stats: FrameStats,
+}
+
+/// An instance tint's channel, sRGB to linear (as the shader did: a 2.2 power).
+fn tint_to_linear(c: f32) -> f32 {
+    c.max(0.0).powf(2.2)
 }
 
 fn srgb_to_linear(c: f32) -> f32 {
@@ -278,12 +289,12 @@ impl Renderer {
         });
         // (The x-ray variant draws the backs of faces too, dark: where the world is cut away,
         // solid ground then shows as dark rock, not as sky.)
-        let main_pipeline = |label: &str, cull: Option<wgpu::Face>, fs: &str| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let main_pipeline = |label: &str, cull: Option<wgpu::Face>, vs: &str, fs: &str| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(&main_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some("vs_main"),
+                entry_point: Some(vs),
                 compilation_options: Default::default(),
                 buffers: &buffers,
             },
@@ -309,8 +320,9 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let pipeline = main_pipeline("mesh pipeline", Some(wgpu::Face::Back), "fs_main");
-        let xray_pipeline = main_pipeline("x-ray pipeline", None, "fs_xray");
+        let pipeline = main_pipeline("mesh pipeline", Some(wgpu::Face::Back), "vs_main", "fs_main");
+        let simple_pipeline = main_pipeline("simple mesh pipeline", Some(wgpu::Face::Back), "vs_simple", "fs_simple");
+        let xray_pipeline = main_pipeline("x-ray pipeline", None, "vs_main", "fs_xray");
 
         // See-through draws: blended over the solid world, without writing depth (so they never
         // hide each other or what's behind them).
@@ -386,6 +398,7 @@ impl Renderer {
             view_format,
             depth,
             pipeline,
+            simple_pipeline,
             xray_pipeline,
             ghost_pipeline,
             shadow_pipeline,
@@ -530,7 +543,15 @@ impl Renderer {
             self.instance_capacity = self.scratch.len().next_power_of_two();
             self.instances = create_instance_buffer(&self.device, self.instance_capacity);
         }
-        let instance_data: Vec<Instance> = self.scratch.iter().map(|(_, i)| *i).collect();
+        // (Tints arrive as sRGB: made linear here, once per instance, rather than in every vertex.)
+        let instance_data: Vec<Instance> = self
+            .scratch
+            .iter()
+            .map(|(_, i)| {
+                let t = i.tint;
+                Instance { tint: [tint_to_linear(t[0]), tint_to_linear(t[1]), tint_to_linear(t[2]), t[3]], ..*i }
+            })
+            .collect();
         if !instance_data.is_empty() {
             self.queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instance_data));
         }
@@ -544,6 +565,7 @@ impl Renderer {
         let radius = rq.shadow_radius.max(16.0);
         let light_vp = Self::light_view_proj(sun, rq.shadow_focus, radius, self.shadow_map_size);
         let shadows = l.shadows && self.quality.shadow_size > 0;
+        rq.no_shadows = !shadows;
         let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
         // The point lights nearest the camera's focus (the rest are too far off to matter).
         let mut lights = std::mem::take(&mut rq.lights);
@@ -603,7 +625,7 @@ impl Renderer {
             pass.set_pipeline(&self.shadow_pipeline);
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
-            self.draw_batches(&mut pass, 0..solid, None);
+            self.draw_batches(&mut pass, 0..solid, None, None);
         }
 
         {
@@ -625,15 +647,24 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(if rq.cutaway.is_some() { &self.xray_pipeline } else { &self.pipeline });
+            pass.set_pipeline(if rq.cutaway.is_some() {
+                &self.xray_pipeline
+            } else if self.quality.simple {
+                &self.simple_pipeline
+            } else {
+                &self.pipeline
+            });
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_bind_group(1, &self.shadow_bind, &[]);
             pass.set_bind_group(2, &self.mask.bind, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
-            self.draw_batches(&mut pass, 0..solid, Some(&mut stats));
+            // (Faces turned away from the camera aren't drawn; while the world is cut away the
+            // backs of faces show, so then everything is.)
+            let eye = rq.cutaway.is_none().then_some(cam.position);
+            self.draw_batches(&mut pass, 0..solid, Some(&mut stats), eye);
             if solid < self.scratch.len() {
                 pass.set_pipeline(&self.ghost_pipeline);
-                self.draw_batches(&mut pass, solid..self.scratch.len(), Some(&mut stats));
+                self.draw_batches(&mut pass, solid..self.scratch.len(), Some(&mut stats), eye);
             }
         }
         self.queue.submit([encoder.finish()]);
@@ -654,8 +685,11 @@ impl Renderer {
     }
 
     /// One instanced draw per mesh, over the sorted draw list.
-    fn draw_batches(&self, pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<usize>, mut stats: Option<&mut FrameStats>) {
+    /// With `eye` (the camera, in the world), triangle groups facing away from it from every
+    /// instance are skipped.
+    fn draw_batches(&self, pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<usize>, mut stats: Option<&mut FrameStats>, eye: Option<Vec3>) {
         let mut start = range.start;
+        let mut eyes: Vec<Vec3> = Vec::new();
         while start < range.end {
             let id = self.scratch[start].0;
             let mut end = start + 1;
@@ -665,11 +699,40 @@ impl Renderer {
             let mesh = &self.meshes[&id];
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, start as u32..end as u32);
+            // The camera in each instance's own space.
+            eyes.clear();
+            if let Some(e) = eye {
+                eyes.extend(self.scratch[start..end].iter().map(|(_, i)| Mat4::from_cols_array_2d(&i.model).inverse().transform_point3(e)));
+            }
+            // Visible groups, runs of neighbours drawn together.
+            let mut run: Option<(u32, u32)> = None;
+            let mut drawn = 0u32;
+            let mut flush = |run: &mut Option<(u32, u32)>, pass: &mut wgpu::RenderPass<'_>| {
+                if let Some((a, b)) = run.take() {
+                    pass.draw_indexed(a..b, 0, start as u32..end as u32);
+                    drawn += b - a;
+                    if let Some(s) = stats.as_deref_mut() {
+                        s.draw_calls += 1;
+                    }
+                }
+            };
+            for g in &mesh.groups {
+                let seen = eyes.is_empty() || eyes.iter().any(|&e| g.visible_from(e));
+                if seen {
+                    run = Some(match run {
+                        Some((a, b)) if b == g.start => (a, g.start + g.count),
+                        Some(r) => {
+                            flush(&mut Some(r), pass);
+                            (g.start, g.start + g.count)
+                        }
+                        None => (g.start, g.start + g.count),
+                    });
+                }
+            }
+            flush(&mut run, pass);
             if let Some(s) = stats.as_deref_mut() {
-                s.draw_calls += 1;
                 s.instances += (end - start) as u32;
-                s.triangles += (mesh.index_count as u64 / 3) * (end - start) as u64;
+                s.triangles += (drawn as u64 / 3) * (end - start) as u64;
             }
             start = end;
         }
@@ -685,12 +748,13 @@ impl Renderer {
             contents: bytemuck::cast_slice(&data.vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
+        let (sorted, groups) = crate::scene::face_groups(data);
         let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mesh indices"),
-            contents: bytemuck::cast_slice(&data.indices),
+            contents: bytemuck::cast_slice(&sorted),
             usage: wgpu::BufferUsages::INDEX,
         });
-        self.meshes.insert(id, GpuMesh { vertices, indices, index_count: data.indices.len() as u32 });
+        self.meshes.insert(id, GpuMesh { vertices, indices, groups });
     }
 }
 

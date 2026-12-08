@@ -152,6 +152,10 @@
           <select id="gfx-lights" data-gfx="lights">
             <option value="0">Off</option><option value="8">8</option><option value="16">16</option><option value="32">32</option><option value="48">48</option>
           </select>
+          <label for="gfx-shading">Shading</label>
+          <select id="gfx-shading" data-gfx="shading">
+            <option value="1">Simple</option><option value="0">Full</option>
+          </select>
           <label for="gfx-fps">Frame rate</label>
           <select id="gfx-fps" data-gfx="fps">
             <option value="30">30 fps</option><option value="60">60 fps</option><option value="0">Unlimited</option>
@@ -159,7 +163,7 @@
         </div>
         <label class="gfx-check"><input type="checkbox" id="gfx-day"> Always daytime (no night: lighting only)</label>
         <label class="gfx-check"><input type="checkbox" id="gfx-perf"> Show performance stats (F3)</label>
-        <p class="menu-help">Saved on this device. If the game runs slowly or your device gets hot, try Low: it draws fewer pixels, skips shadows and caps the frame rate.</p>
+        <p class="menu-help">Saved on this device. If the game runs slowly or your device gets hot, try Low: it draws fewer pixels, skips shadows and uses simple shading (made for computers without a graphics card, and chosen for them to begin with). The frame rate setting caps how often it draws.</p>
         <div class="stack">
           <button class="primary" data-ui="graphics-close">Done</button>
         </div>

@@ -34,6 +34,61 @@ impl Pattern {
     }
 }
 
+/// Triangles of a mesh that face one axis direction (or, `normal` zero, any other way), as a
+/// range of its indices, with the plane nearest the far side among them (`d_min`: the least
+/// `normal · corner`). A camera behind all of their planes sees none of them: they needn't be
+/// drawn at all (the GPU would only cull them after shading their corners, which on a CPU
+/// renderer costs nearly as much as drawing them).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FaceGroup {
+    pub start: u32,
+    pub count: u32,
+    pub normal: Vec3,
+    pub d_min: f32,
+}
+
+impl FaceGroup {
+    /// Could a camera at `eye` (in the mesh's own space) see any of these triangles?
+    pub fn visible_from(&self, eye: Vec3) -> bool {
+        // (A little slack: a face seen exactly edge-on still counts.)
+        self.normal == Vec3::ZERO || self.normal.dot(eye) > self.d_min - 0.01
+    }
+}
+
+/// `data`'s indices reordered so triangles facing each axis direction come together, and the
+/// groups they form (see [`FaceGroup`]): a triangle whose three corners have the same normal
+/// along one axis goes with that direction, any other with the rest (always drawn).
+pub fn face_groups(data: &MeshData) -> (Vec<u32>, Vec<FaceGroup>) {
+    const DIRS: [[i8; 3]; 6] = [[127, 0, 0], [-127, 0, 0], [0, 127, 0], [0, -127, 0], [0, 0, 127], [0, 0, -127]];
+    let mut lists: [Vec<u32>; 7] = Default::default();
+    let mut d_min = [f32::INFINITY; 7];
+    for tri in data.indices.as_chunks::<3>().0 {
+        let n = |i: u32| data.vertices.get(i as usize).map(|v| [v.normal_ao[0], v.normal_ao[1], v.normal_ao[2]]);
+        let k = match (n(tri[0]), n(tri[1]), n(tri[2])) {
+            (Some(a), Some(b), Some(c)) if a == b && b == c => DIRS.iter().position(|d| *d == a).unwrap_or(6),
+            _ => 6,
+        };
+        if k < 6 {
+            let normal = Vec3::from(DIRS[k].map(|c| c as f32 / 127.0));
+            for &i in tri {
+                d_min[k] = d_min[k].min(normal.dot(Vec3::from(data.vertices[i as usize].position)));
+            }
+        }
+        lists[k].extend_from_slice(tri);
+    }
+    let mut indices = Vec::with_capacity(data.indices.len());
+    let mut groups = Vec::new();
+    for (k, list) in lists.iter().enumerate() {
+        if list.is_empty() {
+            continue;
+        }
+        let normal = if k < 6 { Vec3::from(DIRS[k].map(|c| c as f32 / 127.0)) } else { Vec3::ZERO };
+        groups.push(FaceGroup { start: indices.len() as u32, count: list.len() as u32, normal, d_min: if k < 6 { d_min[k] } else { 0.0 } });
+        indices.extend_from_slice(list);
+    }
+    (indices, groups)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
@@ -203,6 +258,9 @@ pub struct RenderQueue {
     pub cutaway: Option<Cutaway>,
     /// A new ground mask for the renderer to take (`Some(None)`: none any more).
     pub(crate) ground_mask: Option<Option<GroundMask>>,
+    /// The renderer drew no sun shadows last frame (set by it): what's just off screen can't
+    /// cast any into view, so only what's on screen need be drawn.
+    pub no_shadows: bool,
 }
 
 /// A picture laid over the world from above, a byte per texel: how much of the world geometry
@@ -300,5 +358,43 @@ impl RenderQueue {
     /// Of those, the see-through ones (blueprints and planned blocks).
     pub fn ghost_count(&self) -> usize {
         self.ghosts.len()
+    }
+}
+
+#[cfg(test)]
+mod face_group_tests {
+    use super::*;
+
+    #[test]
+    fn a_cube_seen_from_one_side_shows_only_the_faces_toward_it() {
+        let cube = MeshData::cube([255; 4]);
+        let (indices, groups) = face_groups(&cube);
+        assert_eq!(indices.len(), cube.indices.len(), "every triangle kept");
+        assert_eq!(groups.len(), 6, "one group per face");
+        // Up and to the +x side, level in z: the top and the +x face.
+        let eye = Vec3::new(5.0, 5.0, 0.0);
+        let seen: Vec<Vec3> = groups.iter().filter(|g| g.visible_from(eye)).map(|g| g.normal).collect();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(seen.contains(&Vec3::X) && seen.contains(&Vec3::Y));
+        // From inside, every face is behind the camera's back... except none: inside a box you
+        // see its inner sides, which are back faces: all culled, as the GPU would.
+        assert!(groups.iter().all(|g| !g.visible_from(Vec3::ZERO)));
+    }
+
+    #[test]
+    fn a_group_is_seen_while_any_of_its_faces_is() {
+        // Two +y squares, at heights 0 and 2: from height 1 the lower one's top shows.
+        let mut m = MeshData::default();
+        for y in [0.0f32, 2.0] {
+            let base = m.vertices.len() as u32;
+            for (x, z) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                m.vertices.push(Vertex { position: [x, y, z], normal_ao: [0, 127, 0, 127], color: [255; 4] });
+            }
+            m.indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
+        }
+        let (_, groups) = face_groups(&m);
+        assert_eq!(groups.len(), 1);
+        assert!(groups[0].visible_from(Vec3::new(0.5, 1.0, 0.5)));
+        assert!(!groups[0].visible_from(Vec3::new(0.5, -1.0, 0.5)));
     }
 }

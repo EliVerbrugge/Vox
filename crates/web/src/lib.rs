@@ -931,13 +931,22 @@ async fn run() -> Result<(), String> {
         .dyn_into()
         .map_err(|_| "#game is not a canvas")?;
 
-    let gfx = graphics::Graphics::load();
+    let mut gfx = graphics::Graphics::load();
     let (w, h) = canvas_pixel_size(&canvas, gfx.pixel_ratio());
     canvas.set_width(w);
     canvas.set_height(h);
 
     // `?gl=1`: WebGL2 even where WebGPU works (to try the fallback).
     let mut renderer = Renderer::new(wgpu::SurfaceTarget::Canvas(canvas.clone()), w, h, menus::url_flag("gl").as_deref() == Some("1")).await?;
+    // No graphics card (drawn by the CPU), and nothing chosen yet: start on Low.
+    if !graphics::Graphics::saved() && graphics::Graphics::software(renderer.backend()) {
+        log::info!("graphics: {} draws on the CPU: starting on Low", renderer.backend());
+        gfx = graphics::Graphics::LOW;
+        let (w, h) = canvas_pixel_size(&canvas, gfx.pixel_ratio());
+        canvas.set_width(w);
+        canvas.set_height(h);
+        renderer.resize(w, h);
+    }
     renderer.set_quality(gfx.quality());
     renderer.set_clock(now);
     // `?mode=survival[&map=N]` jumps straight into a game; otherwise the menu shows over a

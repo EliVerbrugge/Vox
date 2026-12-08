@@ -61,10 +61,6 @@ struct VsOut {
     @location(6) @interpolate(flat) pattern: f32,
 };
 
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
-}
-
 fn model_matrix(v: VsIn) -> mat4x4<f32> {
     return mat4x4<f32>(v.m0, v.m1, v.m2, v.m3);
 }
@@ -78,8 +74,8 @@ fn vs_main(v: VsIn) -> VsOut {
     o.world_pos = world.xyz;
     // Models are rigid (rotation + uniform-ish scale), so the upper 3x3 is fine for normals.
     o.normal = normalize((model * vec4<f32>(v.normal_ao.xyz, 0.0)).xyz);
-    // Vertex colours are already linear; instance tints are sRGB.
-    o.color = v.color.rgb * srgb_to_linear(v.tint.rgb);
+    // Vertex colours are linear, and so are instance tints by now (made so once on the CPU).
+    o.color = v.color.rgb * v.tint.rgb;
     o.ao = v.normal_ao.w;
     o.variation = v.tint.a;
     o.water = select(0.0, 1.0, v.color.a < 0.9);
@@ -399,4 +395,55 @@ fn shade(i: VsOut, variation: f32) -> vec3<f32> {
     let dist = distance(i.world_pos, g.camera_pos.xyz);
     let fog = 1.0 - exp(-pow(dist * g.fog.a, 2.0));
     return mix(rgb, g.fog.rgb, clamp(fog, 0.0, 1.0));
+}
+
+// Simple shading, for rendering without a GPU (the low setting): the block's colour lit by
+// sun, sky and point lights, with its ambient occlusion, the ground mask and fog. None of the
+// decoration (colour variation, surface patterns, waves, glints): on a CPU every pixel's
+// instructions count, and where neighbouring pixels branch differently both ways are run.
+// Lit at the corners: faces are flat and sunlight is linear in the corners' occlusion, so that
+// is what lighting each pixel gives (point lights and fog nearly so), and each pixel only
+// interpolates a colour.
+struct SimpleOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) rgb: vec3<f32>,
+    // x, z: where (for the ground mask); y: fog amount
+    @location(1) place: vec3<f32>,
+    // Under the ground mask (the world, not units)
+    @location(2) @interpolate(flat) masked: f32,
+};
+
+@vertex
+fn vs_simple(v: VsIn) -> SimpleOut {
+    let model = model_matrix(v);
+    let world = model * vec4<f32>(v.position, 1.0);
+    var o: SimpleOut;
+    o.clip = g.view_proj * world;
+    let n = (model * vec4<f32>(v.normal_ao.xyz, 0.0)).xyz;
+    let ao = v.normal_ao.w;
+    let sun = -g.sun_dir.xyz;
+    let ambient = mix(g.ground_ambient.rgb, g.sky_ambient.rgb, n.y * 0.5 + 0.5);
+    // Water as one deep blue.
+    let albedo = select(v.color.rgb * v.tint.rgb, vec3<f32>(0.07, 0.30, 0.44), v.color.a < 0.9);
+    var light = ambient * ao + g.sun_color.rgb * max(dot(n, sun), 0.0) * (0.55 + 0.45 * ao);
+    if (g.light_info.x > 0.0) {
+        light += point_lights(world.xyz, n) * (0.6 + 0.4 * ao);
+    }
+    o.rgb = albedo * light;
+    // (The same fog as `shade`: exp(-(d·a)²), from the squared distance.)
+    let d = world.xyz - g.camera_pos.xyz;
+    o.place = vec3<f32>(world.x, clamp(1.0 - exp(-dot(d, d) * g.fog.a * g.fog.a), 0.0, 1.0), world.z);
+    o.masked = select(0.0, 1.0, v.tint.a > 0.0 && g.ground_mask.z > 0.0);
+    return o;
+}
+
+@fragment
+fn fs_simple(i: SimpleOut) -> @location(0) vec4<f32> {
+    var rgb = i.rgb;
+    if (i.masked > 0.5) {
+        let m = mask_at(vec3<f32>(i.place.x, 0.0, i.place.z));
+        let grey = vec3<f32>(dot(rgb, vec3<f32>(0.299, 0.587, 0.114)));
+        rgb = mix(grey, rgb, smoothstep(0.55, 1.0, m)) * mix(0.1, 1.0, m);
+    }
+    return vec4<f32>(mix(rgb, g.fog.rgb, i.place.y), 1.0);
 }

@@ -20,6 +20,9 @@ pub struct Graphics {
     pub lights: u32,
     /// Frames per second at most; 0 is as many as the screen shows.
     pub fps: u32,
+    /// 1: simple shading (no surface patterns, waves or colour variation), for computers
+    /// without a graphics card; 0: full.
+    pub shading: u32,
 }
 
 impl Default for Graphics {
@@ -30,9 +33,11 @@ impl Default for Graphics {
 }
 
 impl Graphics {
-    pub const LOW: Self = Self { resolution: 50, shadows: 0, lights: 8, fps: 60 };
-    pub const MEDIUM: Self = Self { resolution: 75, shadows: 1024, lights: 16, fps: 60 };
-    pub const HIGH: Self = Self { resolution: 100, shadows: 2048, lights: 48, fps: 0 };
+    /// For computers without a graphics card (drawn by the CPU) and weak GPUs: no frame cap, so
+    /// a fast screen gets every frame it can.
+    pub const LOW: Self = Self { resolution: 50, shadows: 0, lights: 8, fps: 0, shading: 1 };
+    pub const MEDIUM: Self = Self { resolution: 75, shadows: 1024, lights: 16, fps: 60, shading: 0 };
+    pub const HIGH: Self = Self { resolution: 100, shadows: 2048, lights: 48, fps: 0, shading: 0 };
 
     pub fn preset(name: &str) -> Option<Self> {
         match name {
@@ -48,11 +53,23 @@ impl Graphics {
         [("low", Self::LOW), ("medium", Self::MEDIUM), ("high", Self::HIGH)].into_iter().find(|(_, p)| p == self).map(|(n, _)| n)
     }
 
+    /// Saved on this device (not yet: the defaults).
+    pub fn saved() -> bool {
+        storage().and_then(|s| s.get_item(KEY).ok().flatten()).is_some()
+    }
+
+    /// Is `backend` (the renderer's adapter, see `Renderer::backend`) drawn by the CPU, with no
+    /// graphics card? Those start on Low.
+    pub fn software(backend: &str) -> bool {
+        let b = backend.to_ascii_lowercase();
+        ["swiftshader", "llvmpipe", "softpipe", "software", "microsoft basic render"].iter().any(|s| b.contains(s))
+    }
+
     pub fn load() -> Self {
         let mut g = Self::default();
         let saved: Option<serde_json::Value> = storage().and_then(|s| s.get_item(KEY).ok().flatten()).and_then(|raw| serde_json::from_str(&raw).ok());
         if let Some(v) = saved {
-            for field in ["resolution", "shadows", "lights", "fps"] {
+            for field in ["resolution", "shadows", "lights", "fps", "shading"] {
                 if let Some(n) = v[field].as_u64() {
                     g.set(field, n as u32);
                 }
@@ -63,7 +80,7 @@ impl Graphics {
 
     pub fn store(&self) {
         if let Some(s) = storage() {
-            let raw = serde_json::json!({ "resolution": self.resolution, "shadows": self.shadows, "lights": self.lights, "fps": self.fps });
+            let raw = serde_json::json!({ "resolution": self.resolution, "shadows": self.shadows, "lights": self.lights, "fps": self.fps, "shading": self.shading });
             let _ = s.set_item(KEY, &raw.to_string());
         }
     }
@@ -74,6 +91,7 @@ impl Graphics {
             shadows: if self.shadows == 0 { 0 } else { self.shadows.clamp(512, 4096).next_power_of_two() },
             lights: self.lights.min(vs_render::MAX_LIGHTS as u32),
             fps: if self.fps == 0 { 0 } else { self.fps.clamp(15, 240) },
+            shading: self.shading.min(1),
         }
     }
 
@@ -84,13 +102,14 @@ impl Graphics {
             "shadows" => self.shadows = value,
             "lights" => self.lights = value,
             "fps" => self.fps = value,
+            "shading" => self.shading = value,
             _ => return,
         }
         *self = self.sanitized();
     }
 
     pub fn quality(&self) -> Quality {
-        Quality { shadow_size: self.shadows, max_lights: self.lights as usize }
+        Quality { shadow_size: self.shadows, max_lights: self.lights as usize, simple: self.shading == 1 }
     }
 
     /// Device pixels per CSS pixel to render at.
@@ -107,7 +126,7 @@ impl Graphics {
 
     /// Show these settings in the dialog.
     pub fn show(&self, doc: &web_sys::Document) {
-        for (field, value) in [("resolution", self.resolution), ("shadows", self.shadows), ("lights", self.lights), ("fps", self.fps)] {
+        for (field, value) in [("resolution", self.resolution), ("shadows", self.shadows), ("lights", self.lights), ("fps", self.fps), ("shading", self.shading)] {
             if let Some(sel) = doc.query_selector(&format!("select[data-gfx=\"{field}\"]")).ok().flatten().and_then(|e| e.dyn_into::<web_sys::HtmlSelectElement>().ok()) {
                 sel.set_value(&value.to_string());
             }

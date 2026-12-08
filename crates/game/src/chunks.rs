@@ -151,16 +151,18 @@ fn put_mesh(meshes: &mut ChunkMeshes, rq: &mut RenderQueue, cp: ChunkPos, mesh: 
 }
 
 /// Draw the chunks the camera can see. Chunks just outside the view are kept (by widening the
-/// test box) so their shadows still fall into it.
+/// test box) so their shadows still fall into it, while there are shadows.
 fn draw_chunks(meshes: Res<ChunkMeshes>, input: Res<vs_core::Input>, mut rq: ResMut<RenderQueue>) {
     let _profile = vs_core::profile::scope("page: draw_chunks");
     let aspect = if input.viewport.y > 0.0 { input.viewport.x / input.viewport.y } else { 16.0 / 9.0 };
     let frustum = Frustum::from_view_proj(rq.camera.view_proj(aspect));
-    const MARGIN: f32 = 12.0;
+    // (Without shadows, only what's on screen: a chunk is a 32-block cube, and the margin
+    // brought in a ring of them, nearly half the triangles of a frame.)
+    let margin = if rq.no_shadows { 0.5 } else { 12.0 };
     for (&cp, &id) in &meshes.0 {
         let origin = chunk_origin(cp).as_vec3();
         let size = vs_voxel::CHUNK_SIZE as f32;
-        if frustum.intersects_aabb(origin - Vec3::splat(MARGIN), origin + Vec3::splat(size + MARGIN)) {
+        if frustum.intersects_aabb(origin - Vec3::splat(margin), origin + Vec3::splat(size + margin)) {
             rq.draw(id, Instance::new(Mat4::from_translation(origin), [1.0; 4]));
         }
     }
