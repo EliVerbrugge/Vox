@@ -1371,3 +1371,42 @@ fn workers_sent_to_one_spot_spread_out() {
     assert!(feet.len() >= 8, "{} workers", feet.len());
     assert!(closest >= 0.5, "two workers stand {closest:.2} apart");
 }
+
+#[test]
+fn a_doorway_clicked_in_a_gap_fills_it_as_a_gate_with_posts_to_its_lintel() {
+    use vs_game::actions::{Action, LineKind, plan};
+    use vs_game::players::PlayerId;
+    let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { creative: true, ..Default::default() });
+    run(&mut app, 0.5);
+    // Like a bridge's deck: a level strip three wide between parapets one block high.
+    let base = p0::<vs_game::keep::Keep>(&app.world).base;
+    let g = base.y - 1;
+    let (stone, wall) = {
+        let b = app.world.resource::<vs_game::world::Blocks>();
+        (b.stone, b.wall)
+    };
+    {
+        let mut w = app.world.resource_mut::<VoxelWorld>();
+        for z in -3..=3i32 {
+            for x in 9..=15 {
+                for y in g - 2..=g + 6 {
+                    let b = if y <= g { stone } else if y == g + 1 && z.abs() == 2 { wall } else { vs_voxel::BlockId::AIR };
+                    w.set(IVec3::new(base.x + x, y, base.z + z), b);
+                }
+            }
+        }
+    }
+    run(&mut app, 0.5);
+    let at = [base.x + 12, base.z];
+    let cells = plan(&mut app.world, PlayerId(0), &Action::BuildLine { kind: LineKind::Door, from: at, to: at, height: None, material: None }).cells;
+    let has = |x: i32, y: i32, z: i32| cells.contains(&[base.x + x, y, base.z + z]);
+    // Doors across all three columns, with the lintel over them …
+    for z in -1..=1 {
+        assert!(has(12, g + 1, z) && has(12, g + 2, z) && has(12, g + 3, z), "door and lintel at z {z}: {cells:?}");
+    }
+    // … and the parapets raised beside it to the lintel.
+    for z in [-2, 2] {
+        assert!(has(12, g + 2, z) && has(12, g + 3, z), "post at z {z}: {cells:?}");
+    }
+    assert_eq!(cells.len(), 13, "nothing else: {cells:?}");
+}

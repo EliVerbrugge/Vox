@@ -486,17 +486,44 @@ impl Planner<'_> {
     }
 
     /// A doorway along the line: two door blocks with a wall block on top, matching wall height.
-    /// Columns a doorway covers: a single click makes it two wide, along the wall it sits in
-    /// (the direction where the neighbouring columns are taller); a drag covers the line.
+    /// Columns a doorway covers: a single click in a gap the player left (in a wall, or a
+    /// bridge's deck between its parapets) fills the gap, as a gate; elsewhere a single click
+    /// makes it two wide, along the wall it sits in (the direction where the neighbouring
+    /// columns are taller); a drag covers the line.
     pub fn door_columns(&self, from: IVec2, to: IVec2) -> Vec<IVec2> {
         if from != to {
             return line(from, to).into_iter().take(MAX_AREA as usize).collect();
         }
-        door_pair(self.nav, from, None).to_vec()
+        match self.gate(from) {
+            Some((cols, _)) => cols,
+            None => door_pair(self.nav, from, None).to_vec(),
+        }
+    }
+
+    /// The gap a single-click doorway at `at` fills, if it's in one ([`crate::workers::gate_gap`]).
+    pub fn gate(&self, at: IVec2) -> Option<(Vec<IVec2>, [IVec2; 2])> {
+        let block = |p: IVec3| self.world.get(p);
+        crate::workers::gate_gap(self.nav, |top, floor| self.blocks.is_player_built(block(top)) && block(top) != block(floor), at)
     }
 
     pub fn door_targets(&self, from: IVec2, to: IVec2) -> Vec<(IVec3, BlockId)> {
         let mut out = Vec::new();
+        // A gate's posts go up to its lintel, so nobody climbs round it (onto a bridge's parapet).
+        if from == to
+            && let Some((cols, posts)) = self.gate(from)
+            && let Some(floor) = self.nav.surface_at(cols[0])
+            && !cols.iter().any(|&c| self.near_keep(c) || self.nav.is_water(c))
+        {
+            for post in posts {
+                let Some(top) = self.nav.surface_at(post) else { continue };
+                for y in top.y..=floor.y + 2 {
+                    let p = IVec3::new(post.x, y, post.y);
+                    if self.world.get(p).is_air() && !self.jobs.reserved.contains(&p) {
+                        out.push((p, self.blocks.wall));
+                    }
+                }
+            }
+        }
         for c in self.door_columns(from, to) {
             let Some(surface) = self.nav.surface_at(c) else { continue };
             if self.near_keep(c) || self.nav.is_water(c) {

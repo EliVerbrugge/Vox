@@ -341,6 +341,8 @@ fn draw_cursor(
     nav: Res<Navigation>,
     mut rq: ResMut<RenderQueue>,
     records: Res<Records>,
+    world: Res<vs_voxel::VoxelWorld>,
+    blocks: Res<crate::world::Blocks>,
 ) {
     let _profile = vs_core::profile::scope("page: draw_cursor");
     let m = mesh.0;
@@ -416,9 +418,12 @@ fn draw_cursor(
         && let Some(h) = controls.hover
     {
         if controls.tool == Tool::Door {
-            // The doorway as it would go (R turns it): two door blocks in each of its two columns.
+            // The doorway as it would go (R turns it): two door blocks in each of its two columns,
+            // or across the whole gap it's in (a gate: in a wall, across a bridge).
             let at = vs_core::glam::IVec2::new(h.voxel.x, h.voxel.z);
-            for c in crate::workers::door_pair(&nav, at, controls.door_axis) {
+            let gate = controls.door_axis.is_none().then(|| crate::workers::gate_gap(&nav, |top, floor| blocks.is_player_built(world.get(top)) && world.get(top) != world.get(floor), at)).flatten();
+            let cols = gate.map_or_else(|| crate::workers::door_pair(&nav, at, controls.door_axis).to_vec(), |(cols, _)| cols);
+            for c in cols {
                 door_ghost(&mut rq, m, &nav, c);
             }
             return;

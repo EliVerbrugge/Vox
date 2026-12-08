@@ -1923,6 +1923,44 @@ fn dig_step_out(world: &mut VoxelWorld, reg: &BlockRegistry, blocks: &Blocks, na
     }
 }
 
+/// Widest gap a single-click doorway fills (see [`gate_gap`]).
+pub const MAX_GATE: i32 = 5;
+
+/// A gap a doorway clicked at `at` fills: the run of columns at its height between two higher
+/// ones the player built (a gap left in a wall, a bridge's deck between its parapets), at most
+/// [`MAX_GATE`] wide. Its columns in order, and the post either side (they're raised to the
+/// lintel, so there's no way round the gate). `None` if `at` isn't in such a gap (the narrower,
+/// if it's in two). `is_post(top, floor)`: whether a column whose top block is `top` stands as
+/// a post beside a gap whose floor is block `floor` (one the player built, and not more of the
+/// floor: a bridge's deck rising over an arch isn't a wall).
+pub fn gate_gap(nav: &Navigation, is_post: impl Fn(IVec3, IVec3) -> bool, at: IVec2) -> Option<(Vec<IVec2>, [IVec2; 2])> {
+    let h = |c: IVec2| nav.surface_at(c).map(|s| s.y);
+    let here = h(at)?;
+    let floor = IVec3::new(at.x, here - 1, at.y);
+    let built = |top: IVec3| is_post(top, floor);
+    // Steps from `at` to the end of the gap going `dir`, and the post there.
+    let end = |dir: IVec2| {
+        for k in 1..=MAX_GATE {
+            let c = at + dir * k;
+            match h(c) {
+                Some(y) if y == here => continue,
+                Some(y) if y > here && built(IVec3::new(c.x, y - 1, c.y)) => return Some((k - 1, c)),
+                _ => return None,
+            }
+        }
+        None
+    };
+    let mut best: Option<(Vec<IVec2>, [IVec2; 2])> = None;
+    for axis in [IVec2::X, IVec2::Y] {
+        let (Some((a, post_a)), Some((b, post_b))) = (end(axis), end(-axis)) else { continue };
+        let width = a + b + 1;
+        if width <= MAX_GATE && best.as_ref().is_none_or(|(cols, _)| (width as usize) < cols.len()) {
+            best = Some(((-b..=a).map(|k| at + axis * k).collect(), [post_b, post_a]));
+        }
+    }
+    best
+}
+
 /// The two columns of a doorway clicked at `at`: along `axis` if given (the player rotated it),
 /// otherwise along the wall it sits in (the direction where the neighbouring columns are
 /// taller), extending away from the wall's end.

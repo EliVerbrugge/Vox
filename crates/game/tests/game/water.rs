@@ -173,6 +173,17 @@ fn bridges_have_a_deck_parapets_and_piers_and_get_built() {
     // Somewhere along it a pier reaches down to the riverbed.
     let pier = (near.x.min(far.x)..=near.x.max(far.x)).any(|x| (0..=1).all(|d| block(&app, x, WATER_LEVEL - d, near.y) == blocks.wall));
     assert!(pier, "a pier stands in the river, its foundation below the waterline");
+
+    // A doorway clicked anywhere on the deck is a gate across it (all three columns, never
+    // along the deck where it arches), posts on the parapets.
+    for x in near.x.min(far.x) + 1..near.x.max(far.x) {
+        use vs_game::actions::{Action, LineKind, plan};
+        let at = [x, near.y];
+        let cells = plan(&mut app.world, vs_game::players::PlayerId(0), &Action::BuildLine { kind: LineKind::Door, from: at, to: at, height: None, material: None }).cells;
+        assert!(cells.iter().all(|c| c[0] == x), "a gate across the deck at x {x}: {cells:?}");
+        let zs: std::collections::BTreeSet<i32> = cells.iter().map(|c| c[2] - near.y).collect();
+        assert!((-1..=1).all(|z| zs.contains(&z)) && zs.iter().all(|z| z.abs() <= 2), "the deck's width, posts beside it, at x {x}: {cells:?}");
+    }
 }
 
 #[test]
