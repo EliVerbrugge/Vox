@@ -13,7 +13,7 @@ use crate::{Scenario, mins, secs};
 
 /// Every scenario, by name.
 pub fn all() -> Vec<Scenario> {
-    vec![smoke(), siege(), crossings()]
+    vec![smoke(), siege(), crossings(), horde()]
 }
 
 pub fn find(name: &str) -> Option<Scenario> {
@@ -170,5 +170,41 @@ pub fn crossings() -> Scenario {
             .expect("two houses up", mins(1.0), |v| v.finished(BuildingKind::House) >= 2)
             .expect("wall up", mins(6.0), |v| v.marked("wall").is_some_and(|(r, _)| v.walled(r.min, r.max)))
             .expect("the crossing walkable", mins(8.0), crossed);
+        })
+}
+
+/// The biggest game we aim to run well: eight players in co-op with 50 units each (30 workers
+/// and 20 soldiers), all of them felling, digging and walling round their keeps, and waves of
+/// hundreds: every player calls theirs at once, four times (60, 100, 140 and 180 enemies each,
+/// so 480 to 1440 in all), the soldiers meeting them at home.
+pub fn horde() -> Scenario {
+    Scenario::new("horde", "eight players with 50 units each, all at work, waves of hundreds called four times")
+        .players(8)
+        .mode(MatchMode::Coop { waves: 50 })
+        .start(StartSettings { workers: 30, soldiers: 20, goods_times: 20 })
+        .enemies(vs_sim::bench::horde_enemies())
+        .minutes(5.0, 1.5)
+        .each_player(|s, _| {
+            s.at(secs(1.0), "fell trees", |v| {
+                v.chop(v.around_keep(60));
+            })
+            .must_succeed()
+            .at(secs(1.0), "dig a pit", |v| {
+                let pit = v.near_keep([10, -6], [20, 6]);
+                let floor = v.ground(v.from_keep(15, 0)) - 3;
+                v.dig(pit, floor);
+            })
+            .must_succeed()
+            .at(secs(1.0), "build a wall", |v| {
+                let (a, b) = (v.from_keep(-14, 16), v.from_keep(14, 16));
+                v.wall(a, b, 2, Material::StoneWall);
+            })
+            .must_succeed();
+            for (i, at) in [5.0, 80.0, 160.0, 240.0].into_iter().enumerate() {
+                s.at(secs(at), &format!("call wave {}", i + 1), |v| {
+                    v.call_wave();
+                });
+            }
+            s.expect("enemies killed", mins(5.0), |v| v.records.player.as_ref().is_some_and(|p| p.stats.enemies_killed >= 30));
         })
 }

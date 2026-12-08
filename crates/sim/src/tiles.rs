@@ -159,6 +159,40 @@ impl Region {
     }
 }
 
+/// What a player watching the tiles is told after a turn: the tiles that changed, or, when
+/// most of the map changed for them at once (the whole map coming into sight when their game
+/// is over), the whole map again: far smaller than millions of changes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TileUpdate {
+    Changes(TileChanges),
+    Map(Box<Map>),
+}
+
+impl TileUpdate {
+    pub fn is_empty(&self) -> bool {
+        matches!(self, TileUpdate::Changes(c) if c.tiles.is_empty())
+    }
+}
+
+/// More sight changes in a turn than this and a player is sent the whole map instead.
+const SIGHT_CHANGES_MAX: usize = 4096;
+
+/// What each player watching is told of this turn's tiles: `all` (from [`take_changes`]) as
+/// they see it, or the whole map as they know it after big sight changes (`sight`, from
+/// `vision::refresh`, per player).
+pub fn updates(world: &mut World, all: &TileChanges, players: usize, sight: Option<&[Vec<crate::vision::Change>]>) -> Vec<TileUpdate> {
+    (0..players)
+        .map(|p| {
+            let (p, mine) = (crate::players::PlayerId(p as u8), sight.and_then(|s| s.get(p)).map(|v| v.as_slice()));
+            if mine.is_some_and(|c| c.len() > SIGHT_CHANGES_MAX) {
+                TileUpdate::Map(Box::new(map_seen(world, Some(p))))
+            } else {
+                TileUpdate::Changes(changes_for(world, all, p, mine))
+            }
+        })
+        .collect()
+}
+
 /// Tiles that changed, sent each turn something did to a client watching the tiles.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

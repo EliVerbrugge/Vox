@@ -152,6 +152,7 @@ fn waves_are_made_of_the_rules_kinds() {
     }
     let runner = app.world.resource::<vs_game::rules::RuleBook>().find("runner").unwrap();
     let enemy = app.world.resource::<vs_game::rules::RuleBook>().find("enemy").unwrap();
+    field_ready(&mut app);
     run(&mut app, 6.0);
     let mut q = app.world.query::<(&vs_game::enemy::Enemy, &vs_combat::Health)>();
     let all: Vec<(vs_game::rules::Kind, f32)> = q.iter(&app.world).map(|(e, h)| (e.kind, h.max)).collect();

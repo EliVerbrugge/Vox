@@ -54,7 +54,12 @@ async fn play(s: &Scenario, o: &Options, url: Option<&str>) -> Result<Report, St
         None => {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
             let url = format!("ws://{}/ws", listener.local_addr().map_err(|e| e.to_string())?);
-            let mut opts = vs_server::Options::new((&vs_sim::maps::GameConfig::default()).into());
+            // (A scenario's own enemies are this server's.)
+            let mut base: vs_sim::maps::ConfigWire = (&vs_sim::maps::GameConfig::default()).into();
+            if let Some(e) = s.enemies {
+                base.enemies = e;
+            }
+            let mut opts = vs_server::Options::new(base);
             if let Some(ms) = o.turn_ms {
                 opts.turn_ms = ms;
             }
@@ -161,7 +166,7 @@ async fn client(i: u8, players: u8, s: &Scenario, o: &Options, url: &str, until:
                         asked = true;
                         let setup = &s.setup;
                         say(&mut ws, &ClientMsg::CreateLobby { name: format!("bot {}", s.name), player: name.clone(), max_players: players, mode: setup.mode, private: true }).await?;
-                        say(&mut ws, &ClientMsg::LobbySettings { map: setup.map.unwrap_or(0), difficulty: setup.difficulty.unwrap_or(1), creative: setup.creative, pick_starts: false, custom_map: setup.custom_map.clone(), start: setup.start }).await?;
+                        say(&mut ws, &ClientMsg::LobbySettings { map: setup.map.unwrap_or(0), difficulty: if s.enemies.is_some() { u8::MAX } else { setup.difficulty.unwrap_or(1) }, creative: setup.creative, pick_starts: false, custom_map: setup.custom_map.clone(), start: setup.start }).await?;
                         if setup.rules != vs_sim::rules::Rules::standard() {
                             say(&mut ws, &ClientMsg::LobbyRules(RulesChoice::Custom(setup.rules.clone()))).await?;
                         }

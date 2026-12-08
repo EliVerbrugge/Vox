@@ -32,8 +32,9 @@ pub enum ToSim {
     Lobby(String),
     /// Where the camera looks: chunks near it are meshed first.
     Focus(Vec3),
-    /// Development aid: make the game busy (`bench::busy`).
-    Bench,
+    /// Development aid: make the game busy (`bench::busy`; `horde`: `bench::horde`, for a
+    /// `bench::horde_config` game).
+    Bench { horde: bool },
     /// Development aid: act as if the CPU were this many times slower (busy-wait the rest).
     Slowdown(f32),
     /// Send back the game's state for troubleshooting (see [`capture`]).
@@ -227,9 +228,13 @@ impl SimCore {
             ToSim::Multiplayer(_) => return Some(FromSim::Failed("multiplayer needs a network host".into())),
             ToSim::Lobby(_) | ToSim::Rejoin(..) => {}
             ToSim::Focus(f) => self.remesher.set_focus(f),
-            ToSim::Bench => {
+            ToSim::Bench { horde } => {
                 if let Some(app) = self.app() {
-                    crate::bench::busy(app);
+                    if horde {
+                        crate::bench::horde(app);
+                    } else {
+                        crate::bench::busy(app);
+                    }
                 }
             }
             // (The host does the waiting: see the web worker.)

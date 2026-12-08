@@ -85,8 +85,8 @@ pub enum ClientMsg {
     /// In the lobby: play on this team (1 and up) in a last-keep-standing match, or alone (0).
     SetTeam(u8),
     /// The host picks the map (`vs_sim::maps::presets` index, or a map of their own: name and
-    /// `BiomeMap::to_digits`), difficulty (`EnemySettings::presets` index), whether enemies
-    /// come at all, and what everyone starts with.
+    /// `BiomeMap::to_digits`), difficulty (`EnemySettings::presets` index; past them, the
+    /// server's own enemies), whether enemies come at all, and what everyone starts with.
     LobbySettings {
         map: u8,
         difficulty: u8,
@@ -330,6 +330,15 @@ pub fn version() -> String {
 pub fn outgoing_actions(app: &mut App) -> Option<ClientMsg> {
     let actions = app.world.resource_mut::<ActionQueue>().drain();
     (!actions.is_empty()).then_some(ClientMsg::Actions(actions))
+}
+
+impl From<vs_sim::tiles::TileUpdate> for ServerMsg {
+    fn from(t: vs_sim::tiles::TileUpdate) -> Self {
+        match t {
+            vs_sim::tiles::TileUpdate::Changes(c) => ServerMsg::Tiles(c),
+            vs_sim::tiles::TileUpdate::Map(m) => ServerMsg::Map(*m),
+        }
+    }
 }
 
 #[cfg(test)]

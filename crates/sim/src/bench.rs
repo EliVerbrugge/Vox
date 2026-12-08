@@ -31,3 +31,50 @@ pub fn busy(app: &mut App) {
     q.push(PlayerCommand::BuildWall { from: IVec2::new(-8, 12), to: IVec2::new(8, 12), height: 2, material: crate::materials::Material::StoneWall });
     q.push(PlayerCommand::CallWave);
 }
+
+/// The enemies of the biggest game we aim to run well: waves of hundreds (60 enemies a player,
+/// then 40 more each wave; archers from the second, brutes from the third). The headless
+/// client's `horde` scenario plays them too.
+pub fn horde_enemies() -> crate::maps::EnemySettings {
+    crate::maps::EnemySettings { first_wave: 60, per_wave: 40, health: 6.0, health_per_wave: 1.0, archers_from: 2, brutes_from: 3, ..Default::default() }
+}
+
+/// The biggest game we aim to run well (the browser's `?bench=horde`): eight players in co-op
+/// on `map`, 50 units each (30 workers, 20 soldiers) and plenty of goods, waves of hundreds.
+pub fn horde_config(map: crate::maps::MapChoice) -> crate::maps::GameConfig {
+    let players = 8;
+    crate::maps::GameConfig {
+        map,
+        enemies: horde_enemies(),
+        world: crate::maps::WorldSettings::for_players(players),
+        players,
+        mode: crate::maps::MatchMode::Coop { waves: 50 },
+        start_seed: 1,
+        start: crate::maps::StartSettings { workers: 30, soldiers: 20, goods_times: 20 },
+        ..Default::default()
+    }
+}
+
+/// Set a [`horde_config`] game (just started) busy: every player fells trees round their keep,
+/// digs a pit and builds a wall, and calls their wave.
+pub fn horde(app: &mut App) {
+    let keeps: Vec<IVec2> = app.world.resource::<crate::players::PerPlayer<crate::keep::Keep>>().0.iter().map(|k| {
+        let c = k.center();
+        IVec2::new(c.x.floor() as i32, c.z.floor() as i32)
+    }).collect();
+    let nav = app.world.resource::<crate::navigation::Navigation>();
+    let grounds: Vec<i32> = keeps.iter().map(|&k| nav.surface_at(k + IVec2::new(15, 0)).map_or(20, |s| s.y)).collect();
+    let mut q = app.world.resource_mut::<CommandQueue>();
+    for (p, (&k, &ground)) in keeps.iter().zip(&grounds).enumerate() {
+        let me = crate::players::PlayerId(p as u8);
+        let cmds = [
+            PlayerCommand::Designate { kind: DesignationKind::Chop, min: k - IVec2::splat(60), max: k + IVec2::splat(60) },
+            PlayerCommand::DigArea { min: k + IVec2::new(10, -6), max: k + IVec2::new(20, 6), floor: ground - 3 },
+            PlayerCommand::BuildWall { from: k + IVec2::new(-14, 16), to: k + IVec2::new(14, 16), height: 2, material: crate::materials::Material::StoneWall },
+            PlayerCommand::CallWave,
+        ];
+        for (i, c) in cmds.into_iter().enumerate() {
+            q.push_seq(me, i as u32 + 1, c);
+        }
+    }
+}

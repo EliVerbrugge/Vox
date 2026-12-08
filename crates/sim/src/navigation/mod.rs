@@ -677,6 +677,12 @@ impl Navigation {
         (self.enemy.repairs, self.enemy.rebuilds)
     }
 
+    /// Whether enemies have a field to follow (the first one is worked out a slice per tick
+    /// from the start of a game; always so where there's no field to work out).
+    pub fn field_ready(&self) -> bool {
+        self.mirror || self.no_enemies || self.enemy.ready
+    }
+
     /// Make sure there is a field to follow: finish the first one now if it's still being
     /// worked out a slice per tick (no change once one is done).
     pub fn ensure_field(&mut self) {

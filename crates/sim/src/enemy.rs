@@ -215,7 +215,9 @@ pub(crate) fn wave_director(
             }
             WavePhase::Intermission { remaining } => WavePhase::Intermission { remaining: remaining - dt },
             WavePhase::Spawning { left: 0, .. } => WavePhase::Fighting,
-            WavePhase::Spawning { left, timer } if timer <= 0.0 => {
+            // (A wave called before the enemies' first field is worked out waits for it, rather
+            // than working all of it out in one tick: a big map's takes half a second.)
+            WavePhase::Spawning { left, timer } if timer <= 0.0 && nav.field_ready() => {
                 // A wave comes in two groups, from two neighbouring spawn points (the next pair
                 // each wave), so its enemies arrive bunched up rather than from every side.
                 let corner = spawn_points(&bounds, &keeps, player)[((waves.wave + left % 2) % 4) as usize];
@@ -224,7 +226,6 @@ pub(crate) fn wave_director(
                 let brute = k.0 == book.ids.brute;
                 let kind = book.kind(k);
                 let hp = settings.wave_hp(waves.wave) * if brute { settings.brute_health * kind.health } else { kind.health };
-                nav.ensure_field();
                 spawn_enemy(&mut commands, keep, &nav, &mut rng, hp, enemy_looks(&book, k), k, kind.half, corner, config.world.spawn_radius, &mut fx, ids.allocate(), player);
                 WavePhase::Spawning { left: left - 1, timer: 0.5 }
             }

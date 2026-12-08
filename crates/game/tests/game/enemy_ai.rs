@@ -46,6 +46,7 @@ fn waves_come_in_two_groups_from_neighbouring_corners() {
     use vs_physics::CharacterBody;
     let mut app = vs_game::build_app_with(&GameConfig { enemies: EnemySettings { first_wave: 8, ..Default::default() }, ..Default::default() });
     run(&mut app, 0.5);
+    field_ready(&mut app);
     app.world.resource_mut::<CommandQueue>().push(PlayerCommand::CallWave);
     run(&mut app, 4.8);
     let corners = spawn_corners(app.world.resource::<vs_game::world::WorldBounds>());
@@ -69,6 +70,7 @@ fn waves_come_in_two_groups_from_neighbouring_corners() {
 fn archers_only(app: &mut App) -> usize {
     use vs_game::enemy::Enemy;
     run(app, 0.5);
+    field_ready(app);
     app.world.resource_mut::<CommandQueue>().push(PlayerCommand::CallWave);
     run(app, 4.0);
     let mut q = app.world.query::<(&Enemy, &mut vs_combat::Health)>();
@@ -220,4 +222,25 @@ fn brutes_come_from_wave_ten_big_and_tough() {
     assert_eq!(big.len(), 1, "one brute in wave 10: {all:?}");
     let normal = all.iter().find(|e| !e.0).expect("others too");
     assert!(big[0].1 > normal.1 * 5.0 && big[0].2 > normal.2 * 1.5, "tougher and taller: {big:?} vs {normal:?}");
+}
+
+/// A wave called before the enemies' first field is worked out waits for it (rather than
+/// working all of it out in one tick), then comes.
+#[test]
+fn a_wave_called_early_waits_for_the_field() {
+    use vs_game::enemy::Enemy;
+    let mut app = vs_game::build_app_with(&GameConfig { enemies: EnemySettings { first_wave: 2, ..Default::default() }, ..Default::default() });
+    let enemies = |app: &mut App| app.world.query_filtered::<(), bevy_ecs::query::With<Enemy>>().iter(&app.world).count();
+    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::CallWave);
+    run(&mut app, 0.5);
+    assert!(!app.world.resource::<vs_game::navigation::Navigation>().field_ready(), "the field takes longer than this");
+    assert_eq!(enemies(&mut app), 0, "the wave waits for the field");
+    let mut waited = 0.5;
+    while !app.world.resource::<vs_game::navigation::Navigation>().field_ready() {
+        run(&mut app, 0.5);
+        waited += 0.5;
+        assert!(waited < 60.0, "the field gets worked out");
+    }
+    run(&mut app, 2.0);
+    assert_eq!(enemies(&mut app), 2, "then the wave comes");
 }

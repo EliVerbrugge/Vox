@@ -93,6 +93,12 @@ pub fn ring(r: i32) -> Vec<IVec2> {
     v
 }
 
+/// Finish the enemies' first flow field now (it's worked out a slice per tick from the start,
+/// and a wave waits for it): for tests that call a wave straight away.
+pub fn field_ready(app: &mut App) {
+    app.world.resource_mut::<vs_game::navigation::Navigation>().ensure_field();
+}
+
 /// No waves for the rest of the test (an undefended keep falls to the first one).
 pub fn hold_off_waves(app: &mut App) {
     for (_, w) in app.world.resource_mut::<vs_game::players::PerPlayer<vs_game::enemy::Waves>>().iter_mut() {

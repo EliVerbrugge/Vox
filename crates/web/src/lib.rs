@@ -146,9 +146,12 @@ impl State {
         // With a simulation worker it generates the world and sends it (see `sim_frame`).
         if let Some(sim) = &mut self.sim {
             sim.send(&vs_game::replica::ToSim::Start(config.clone()));
-            // `?bench=busy`: a busy game to measure (development aid).
-            if menus::url_flag("bench").as_deref() == Some("busy") {
-                sim.send(&vs_game::replica::ToSim::Bench);
+            // `?bench=busy`: a busy game to measure; `?bench=horde`: the biggest game we aim to
+            // run well, eight players with 50 units each and waves of hundreds (development aids).
+            match menus::url_flag("bench").as_deref() {
+                Some("busy") => sim.send(&vs_game::replica::ToSim::Bench { horde: false }),
+                Some("horde") => sim.send(&vs_game::replica::ToSim::Bench { horde: true }),
+                _ => {}
             }
             self.config = config;
             self.await_world("Generating the world…");
@@ -941,8 +944,10 @@ async fn run() -> Result<(), String> {
         .unwrap_or_default();
     // (`?bench=busy`: the first wave is a big one.)
     let mut config = config;
-    if menus::url_flag("bench").as_deref() == Some("busy") {
-        config.enemies.first_wave = 40;
+    match menus::url_flag("bench").as_deref() {
+        Some("busy") => config.enemies.first_wave = 40,
+        Some("horde") => config = vs_game::bench::horde_config(config.map),
+        _ => {}
     }
     // The simulation runs on a worker thread unless the page can't start one (or
     // `?worker=0` asks it not to). The page's app is then a mirror for drawing, built from the

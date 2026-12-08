@@ -220,7 +220,9 @@ structure's sight is in the rules). The feeds tell them only that:
 
 - The first `Map` holds the tiles the player has seen; the rest are `null` in the palette.
   `Tiles` come only for tiles in sight, and for every tile that has just come into sight (as it
-  is now). A tile out of sight stays, for the player, as it was when last seen.
+  is now). A tile out of sight stays, for the player, as it was when last seen. When most of
+  the map comes into sight at once (a player whose game is over sees everything), a whole
+  `Map` comes instead of the `Tiles`: apply it as the first one.
 - The first `State` lists only what the player sees, with their whole view (`sight`: runs of
   `[0 unseen | 1 explored | 2 visible, count]`); later ones carry `sight_changes`. A thing
   leaving sight comes in `hidden` (keep a ghost of a building where it was last seen), one

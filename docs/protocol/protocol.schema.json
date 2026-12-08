@@ -1699,7 +1699,7 @@
           ]
         },
         {
-          "description": "The host picks the map (`vs_sim::maps::presets` index, or a map of their own: name and\n`BiomeMap::to_digits`), difficulty (`EnemySettings::presets` index), whether enemies\ncome at all, and what everyone starts with.",
+          "description": "The host picks the map (`vs_sim::maps::presets` index, or a map of their own: name and\n`BiomeMap::to_digits`), difficulty (`EnemySettings::presets` index; past them, the\nserver's own enemies), whether enemies come at all, and what everyone starts with.",
           "type": "object",
           "properties": {
             "LobbySettings": {

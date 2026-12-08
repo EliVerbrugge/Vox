@@ -28,7 +28,7 @@ pub struct MatchSim {
     /// Someone has watched the tiles (from then on each turn's changes are worked out).
     tiles_watched: bool,
     /// The last turn's tile changes, as each player sees them (not yet taken).
-    tiles: Option<Vec<vs_sim::tiles::TileChanges>>,
+    tiles: Option<Vec<vs_sim::tiles::TileUpdate>>,
     /// Since someone first watched the blocks: what each watcher is owed.
     block_viewer: Option<vs_sim::view::BlockViewer>,
     /// The last turn's blocks, one per player (not yet taken).
@@ -83,10 +83,10 @@ impl MatchSim {
         }
         if self.tiles_watched {
             let world = &mut self.app.world;
+            let _scope = vs_core::profile::scope("tiles");
             let all = vs_sim::tiles::take_changes(world);
-            let per: Vec<vs_sim::tiles::TileChanges> =
-                (0..self.players).map(|p| vs_sim::tiles::changes_for(world, &all, Player(p as u8), sight.as_ref().and_then(|s| s.get(p)).map(|v| v.as_slice()))).collect();
-            self.tiles = per.iter().any(|t| !t.tiles.is_empty()).then_some(per);
+            let per = vs_sim::tiles::updates(world, &all, self.players, sight.as_deref());
+            self.tiles = per.iter().any(|t| !t.is_empty()).then_some(per);
         }
     }
 
@@ -169,7 +169,7 @@ impl MatchSim {
 
     /// The last turn's tile changes, as each player sees them (`None`: nobody watches, or
     /// nothing changed).
-    pub fn tile_changes(&mut self) -> Option<Vec<vs_sim::tiles::TileChanges>> {
+    pub fn tile_changes(&mut self) -> Option<Vec<vs_sim::tiles::TileUpdate>> {
         self.tiles.take()
     }
 
@@ -339,8 +339,8 @@ impl LocalMatch {
             if let Some(s) = states.as_mut().and_then(|s| s.next()).filter(|s| seat.state && !s.is_empty()) {
                 seat.out.push_back(ServerMsg::State(Box::new(s)));
             }
-            if let Some(t) = tiles.as_mut().and_then(|t| t.next()).filter(|t| seat.tiles && !t.tiles.is_empty()) {
-                seat.out.push_back(ServerMsg::Tiles(t));
+            if let Some(t) = tiles.as_mut().and_then(|t| t.next()).filter(|t| seat.tiles && !t.is_empty()) {
+                seat.out.push_back(t.into());
             }
         }
     }

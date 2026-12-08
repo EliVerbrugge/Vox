@@ -38,7 +38,7 @@ pub enum SimOut {
     /// The whole map as tiles, for a connection that started watching them.
     Map { conn: crate::room::ConnId, map: vs_sim::tiles::Map },
     /// The tiles a turn changed, as each player sees them (in player order).
-    Tiles(Vec<vs_sim::tiles::TileChanges>),
+    Tiles(Vec<vs_sim::tiles::TileUpdate>),
     /// The whole game as records, for a connection (playing as this player) that started
     /// watching them.
     FullState { conn: crate::room::ConnId, state: Box<vs_sim::view::State> },

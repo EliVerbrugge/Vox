@@ -17,6 +17,9 @@ pub fn run(s: &Scenario, o: &Options) -> Result<Report, String> {
     // The match as a lobby would set it up, keeps dealt from the scenario's seed.
     let mut wire = s.setup.config(&(&vs_sim::maps::GameConfig::default()).into(), players);
     wire.start_seed = s.seed | 1;
+    if let Some(e) = s.enemies {
+        wire.enemies = e;
+    }
     let config = wire.to_config()?;
     let wall = Instant::now();
     profile_clock();

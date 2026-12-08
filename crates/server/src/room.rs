@@ -230,7 +230,8 @@ impl Room {
             return Err("only the host picks the map".into());
         }
         self.map = Some(map.min(vs_sim::maps::presets().len().saturating_sub(1) as u8));
-        self.difficulty = Some(difficulty.min(vs_sim::maps::EnemySettings::presets().len().saturating_sub(1) as u8));
+        // (Past the presets: the server's own enemies, as before any choice.)
+        self.difficulty = ((difficulty as usize) < vs_sim::maps::EnemySettings::presets().len()).then_some(difficulty);
         self.creative = creative;
         self.pick_starts = pick_starts;
         Ok(self.announce())
@@ -600,8 +601,8 @@ impl Room {
             crate::sim::SimOut::Tiles(per) => per
                 .into_iter()
                 .zip(&self.members)
-                .filter(|(t, m)| m.present && m.tiles && !t.tiles.is_empty())
-                .map(|(t, m)| Out::one(m.conn, ServerMsg::Tiles(t)))
+                .filter(|(t, m)| m.present && m.tiles && !t.is_empty())
+                .map(|(t, m)| Out::one(m.conn, t.into()))
                 .collect(),
         }
     }
@@ -878,12 +879,12 @@ mod tests {
     #[test]
     fn only_those_who_have_had_the_map_get_the_tiles_as_they_change() {
         use vs_net_protocol::Feed;
-        use vs_sim::tiles::{TileChange, TileChanges};
+        use vs_sim::tiles::{TileChange, TileChanges, TileUpdate};
         let mut room = room(2, MatchMode::Coop { waves: 5 });
         room.join(2, "Bea").unwrap();
         room.start(1, &mut tokens()).unwrap();
         let one = TileChange { at: [1, 2], tile: vs_sim::tiles::Tile { height: 3, ground: vs_sim::tiles::Ground::Grass, water: 0, tree: false, feature: vs_sim::tiles::Feature::None, under: None } };
-        let changes = || crate::sim::SimOut::Tiles(vec![TileChanges { tick: 4, tiles: vec![one] }, TileChanges { tick: 4, tiles: vec![one] }]);
+        let changes = || crate::sim::SimOut::Tiles(vec![TileUpdate::Changes(TileChanges { tick: 4, tiles: vec![one] }), TileUpdate::Changes(TileChanges { tick: 4, tiles: vec![one] })]);
         let to = |out: Vec<Out>| out.into_iter().flat_map(|o| o.to).collect::<Vec<_>>();
         assert!(room.sim_out(changes()).is_empty(), "nobody is watching");
         room.message(2, ClientMsg::Watch(Feed::Tiles));

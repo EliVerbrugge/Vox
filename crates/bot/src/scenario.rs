@@ -197,6 +197,9 @@ pub struct Scenario {
     pub short_minutes: f64,
     /// Where the keeps are dealt (as the server deals them from its own seed).
     pub seed: u32,
+    /// Enemies of its own instead of the difficulty presets' (the server runner plays them on
+    /// its own server, as that server's enemies).
+    pub enemies: Option<vs_sim::maps::EnemySettings>,
     script: Arc<ScriptFn>,
 }
 
@@ -204,7 +207,7 @@ impl Scenario {
     pub fn new(name: &'static str, about: &'static str) -> Self {
         // (The map and difficulty named, as a host's lobby names them: River Valley, normal.)
         let setup = MatchSetup { map: Some(0), difficulty: Some(1), ..Default::default() };
-        Self { name, about, setup, players: 1, minutes: 3.0, short_minutes: 3.0, seed: 1, script: Arc::new(|_, _| {}) }
+        Self { name, about, setup, players: 1, minutes: 3.0, short_minutes: 3.0, seed: 1, enemies: None, script: Arc::new(|_, _| {}) }
     }
 
     pub fn players(mut self, n: u8) -> Self {
@@ -225,6 +228,12 @@ impl Scenario {
     /// A map preset (`vs_sim::maps::presets`).
     pub fn map(mut self, preset: u8) -> Self {
         self.setup.map = Some(preset);
+        self
+    }
+
+    /// Enemies of its own (wave sizes, health, …) instead of a difficulty preset.
+    pub fn enemies(mut self, e: vs_sim::maps::EnemySettings) -> Self {
+        self.enemies = Some(e);
         self
     }
 

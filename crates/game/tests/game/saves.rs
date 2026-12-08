@@ -74,6 +74,7 @@ fn versions_parse_as_semver() {
 fn enemy_settings_shape_the_waves() {
     let enemies = EnemySettings { first_wave: 3, health: 11.0, ..Default::default() };
     let mut app = vs_game::build_app_with(&GameConfig { enemies, ..Default::default() });
+    field_ready(&mut app);
     app.world.resource_mut::<CommandQueue>().push(PlayerCommand::CallWave);
     run(&mut app, 3.0);
     let mut q = app.world.query_filtered::<&vs_combat::Health, bevy_ecs::query::With<vs_game::enemy::Enemy>>();
