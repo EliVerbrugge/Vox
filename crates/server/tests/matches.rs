@@ -232,8 +232,9 @@ fn the_javascript_client_speaks_this_protocol() {
 }
 
 /// The headless JavaScript client (`clients/2d/bot.mjs`, no game code: the documented protocol
-/// only) plays a match: trains a worker and digs a pit, and sees both. Needs Node (with
-/// WebSocket: 22+, or 20+ with a flag); without it, says so and passes.
+/// only) plays the headless client's `smoke` scenario: trains a worker, fells trees and digs a
+/// pit, and sees all three. Needs Node (with WebSocket: 22+, or 20+ with a flag); without it,
+/// says so and passes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_javascript_bot_plays_a_match() {
     let node = |args: &[&str]| std::process::Command::new("node").args(args).output();

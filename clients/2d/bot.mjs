@@ -1,11 +1,14 @@
-// A headless Voxel Siege client in plain JavaScript, using only the documented protocol: it
-// opens a lobby, starts a match, watches the tiles and the state, then finds its keep on the
-// map, trains a worker and digs a pit beside the keep, and waits to see both happen.
+// A headless Voxel Siege client in plain JavaScript, using only the documented protocol. It
+// plays the headless client's `smoke` scenario (crates/bot/src/scenarios.rs: keep the two
+// alike), to show that a client with none of the game's code can play: one player, no waves;
+// it trains a worker, fells the trees within 25 tiles of the keep and digs a pit beside it, and
+// waits to see the worker, the wood come in and the pit dug.
 //
 //   node --experimental-websocket clients/2d/bot.mjs ws://127.0.0.1:9000/ws
 //
-// (Node 22 and later have WebSocket without the flag.) Exits 0 once both are seen, 1 on
-// anything wrong or after a minute. The server's tests run it when Node is installed.
+// (Node 22 and later have WebSocket without the flag.) Exits 0 once all three are seen, 1 on
+// anything refused or wrong, or after a minute of real time (the server's tests run it on a
+// fast turn clock, when Node is installed).
 
 import { Game, PROTOCOL, variant } from "./protocol.js";
 
@@ -13,7 +16,7 @@ const url = process.argv[2] ?? "ws://127.0.0.1:9000/ws";
 const game = new Game();
 const ws = new WebSocket(url);
 const say = (msg) => ws.send(JSON.stringify(msg));
-let started = false, ordered = false, workersBefore = 0, pit = [];
+let started = false, ordered = false, workersBefore = 0, woodBefore = 0, pit = null;
 
 const fail = (why) => {
   console.error(`bot: ${why}`);
@@ -25,7 +28,9 @@ const workers = () => game.list("Unit", game.player?.player).filter((u) => u.kin
 
 ws.onopen = () => {
   say({ Hello: { protocol: PROTOCOL } });
-  say({ CreateLobby: { name: "", player: "Bot", max_players: 1, mode: { Coop: { waves: 5 } }, private: true } });
+  // As the scenario's lobby: survival, River Valley, normal enemies, no waves.
+  say({ CreateLobby: { name: "", player: "Bot", max_players: 1, mode: "Survival", private: true } });
+  say({ LobbySettings: { map: 0, difficulty: 1, creative: true, pick_starts: false } });
 };
 ws.onerror = (e) => fail(`connection: ${e.message ?? e}`);
 ws.onclose = () => fail("the server closed the connection");
@@ -65,24 +70,43 @@ ws.onmessage = (e) => {
       fail(`${kind}: ${body}`);
   }
   if (!ordered && game.tiles && game.player) order();
-  if (ordered && workers() > workersBefore && pit.every(([x, z, h]) => game.tile(x, z).height < h)) {
-    console.log(`bot: tick ${game.tick}: ${workers()} workers (trained one), the pit is dug; ${game.things.size} things, map ${game.map.width}×${game.map.depth}`);
+  if (ordered && workers() > workersBefore && game.amount("Wood") >= woodBefore + 20 && dug()) {
+    console.log(`bot: tick ${game.tick}: ${workers()} workers (trained one), ${game.amount("Wood")} wood (felled trees), the pit is dug; ${game.things.size} things, map ${game.map.width}×${game.map.depth}`);
     process.exit(0);
   }
 };
 
-// A worker, and a 3×3 pit a block deep, eight tiles east of the keep.
+// The keep's middle tile, and a tile [dx, dz] from it.
+function fromKeep(dx, dz) {
+  const k = game.player.keep.area;
+  return [Math.floor((k.min[0] + k.max[0]) / 2) + dx, Math.floor((k.min[1] + k.max[1]) / 2) + dz];
+}
+
 function order() {
   ordered = true;
   workersBefore = workers();
-  const keep = game.player.keep.area;
-  const c = [keep.max[0] + 8, Math.round((keep.min[1] + keep.max[1]) / 2)];
-  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) pit.push([c[0] + dx, c[1] + dz, game.tile(c[0] + dx, c[1] + dz).height]);
-  const floor = Math.min(...pit.map((p) => p[2])) - 1;
+  woodBefore = game.amount("Wood");
+  const k = game.player.keep.area;
+  const around = { min: [k.min[0] - 25, k.min[1] - 25], max: [k.max[0] + 25, k.max[1] + 25] };
+  const [min, max, mid] = [fromKeep(10, -3), fromKeep(14, 3), fromKeep(12, 0)];
+  pit = { min, max, floor: game.tile(mid[0], mid[1]).height - 2 };
   say({
     Actions: [
       [1, { Train: { unit: "worker", at: null } }],
-      [2, { Dig: { area: { min: [c[0] - 1, c[1] - 1], max: [c[0] + 1, c[1] + 1] }, floor } }],
+      [2, { Chop: { area: around } }],
+      [3, { Dig: { area: { min, max }, floor: pit.floor } }],
     ],
   });
+}
+
+// Is the pit dug down to its floor? (It keeps its steps down: nine tiles in ten count.)
+function dug() {
+  let all = 0, down = 0;
+  for (let z = pit.min[1]; z <= pit.max[1]; z++) {
+    for (let x = pit.min[0]; x <= pit.max[0]; x++) {
+      all++;
+      if ((game.tile(x, z)?.height ?? Infinity) <= pit.floor) down++;
+    }
+  }
+  return down * 10 >= all * 9;
 }

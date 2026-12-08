@@ -17,6 +17,22 @@ fn siege() {
     play("siege");
 }
 
+#[test]
+fn crossings() {
+    play("crossings");
+}
+
+/// The same scenario against the real server (our own, in this process, on a fast turn clock):
+/// the lobby set up as the scenario says, and the match played over WebSockets.
+#[test]
+fn smoke_against_the_server() {
+    let s = vs_bot::scenarios::find("smoke").expect("a scenario");
+    let options = vs_bot::Options { short: true, stop_when_settled: true, server: Some(String::new()), turn_ms: Some(5), ..Default::default() };
+    let report = vs_bot::run(&s, &options).expect("it runs");
+    assert!(report.runner.starts_with("server"));
+    assert!(report.passed(), "{report}");
+}
+
 /// The scenarios' names are unique (they're how `cargo bot` finds them).
 #[test]
 fn scenario_names_are_unique() {

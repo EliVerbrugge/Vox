@@ -32,8 +32,11 @@ Tests build into `target/test`, so they never wait on the dev server's wasm buil
   Simulated players see only what the protocol tells them (`View`: records, tiles, answers,
   plans), and set up only as a lobby can: no cheats. `crates/bot/tests/scenarios.rs` plays
   each scenario's short form in `cargo t`; `cargo bot <name>` plays it in full and prints what
-  each step did and was refused. If a scenario can't be written from the protocol, the records
-  lack something: add it there.
+  each step did and was refused (`View::note` adds the script's own reasons), `--server` over
+  WebSockets to a real server. Work that takes several turns (look, `plan`, wait, act) is a
+  `Task` (`crates/bot/src/tasks.rs`, e.g. `CrossWater`). If a scenario can't be written from the
+  protocol, the records lack something: add it there. `clients/2d/bot.mjs` plays `smoke` in
+  JavaScript: change both together.
 
 Pick the existing area file: `features` (player-facing mechanics), `enemy_ai`, `water`
 (water, bridges), `logistics`, `transport` (carts, boats, docks), `economy`, `saves`,

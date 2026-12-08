@@ -65,7 +65,13 @@ pub fn run(s: &Scenario, o: &Options) -> Result<Report, String> {
             break;
         }
         let t = Instant::now();
+        let before = m.tick();
         let measured = m.run_measured(turn, &mut tick_ms);
+        // A match that's over stands still: nothing more to play.
+        if m.tick() == before {
+            census.push(format!("{:>4.0} s: the match is over", crate::report::secs(before - start)));
+            break;
+        }
         turn_ms.push(t.elapsed().as_secs_f64() * 1000.0);
         frame_ms.push(measured.frame_ms);
         frame_kb.push(measured.frame_bytes as f64 / 1024.0);
@@ -91,6 +97,7 @@ pub fn run(s: &Scenario, o: &Options) -> Result<Report, String> {
         frame_kb: frame_kb.stat(),
         records_kb: records_kb.stat(),
         systems: if o.profile { rows } else { Vec::new() },
+        ..Default::default()
     };
     let per_player = (0..players).map(|p| crate::player_report(&views[p as usize], &scripts[p as usize], until)).collect();
     Ok(Report { scenario: s.name.into(), runner: "local".into(), players, played: crate::report::secs(played), wall, costs, census, per_player })

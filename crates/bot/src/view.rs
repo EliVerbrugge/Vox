@@ -47,6 +47,8 @@ pub struct View {
     pub(crate) answered: Vec<(Option<usize>, Answer)>,
     /// What the script noted for later (a rectangle and a level: a pit, a wall, a crossing).
     marks: BTreeMap<String, (Rect, i32)>,
+    /// What the script wants the report to say (why it did or didn't do something).
+    pub notes: Vec<String>,
 }
 
 impl View {
@@ -69,6 +71,7 @@ impl View {
             step: None,
             answered: Vec::new(),
             marks: BTreeMap::new(),
+            notes: Vec::new(),
         }
     }
 
@@ -268,6 +271,78 @@ impl View {
     /// Do the tiles from `from` to `to` (a straight line) show a built wall?
     pub fn walled(&self, from: At, to: At) -> bool {
         line(from, to).all(|at| self.tiles.get(at).is_some_and(|t| matches!(t.ground, vs_sim::tiles::Ground::Built(_))))
+    }
+
+    /// Can a worker walk from `from` to within a tile of `to` in at most `steps` steps, by the
+    /// tiles as last seen? (On the top of each tile or the passage beneath it, dry, a block up
+    /// or down at a time, round trees; the map's lattice steps. An approximation of the game's
+    /// walking, from what the protocol shows.)
+    pub fn reach(&self, from: At, to: At, steps: u32) -> bool {
+        use std::collections::VecDeque;
+        let steps_of: Vec<[i32; 2]> = if self.tiles.steps.is_empty() { vec![[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]] } else { self.tiles.steps.clone() };
+        // Only where such a walk can go: round the line from one end to the other, as far
+        // aside as its slack allows.
+        let direct = (to[0] - from[0]).abs().max((to[1] - from[1]).abs());
+        let aside = ((steps as i32 - direct).max(0) / 2 + 2).min(80);
+        let (x0, z0) = (from[0].min(to[0]) - aside, from[1].min(to[1]) - aside);
+        let (w, d) = ((from[0] - to[0]).abs() + 2 * aside + 1, (from[1] - to[1]).abs() + 2 * aside + 1);
+        let slot = |at: At, level: u8| -> Option<usize> {
+            let (lx, lz) = (at[0] - x0, at[1] - z0);
+            ((0..w).contains(&lx) && (0..d).contains(&lz)).then(|| ((lz * w + lx) * 2) as usize + level as usize)
+        };
+        // A tile's places to stand: (level, height); level 0 the top, 1 the passage beneath.
+        let places = |at: At| -> [Option<(u8, i32)>; 2] {
+            let Some(t) = self.tiles.get(at) else { return [None, None] };
+            let top = (t.water == 0 && !t.tree).then_some((0, t.height as i32));
+            let under = t.under.filter(|u| u.water == 0 && u.headroom >= 2).map(|u| (1, u.height as i32));
+            [top, under]
+        };
+        let near_goal = |at: At| (at[0] - to[0]).abs() <= 1 && (at[1] - to[1]).abs() <= 1;
+        let mut seen = vec![false; (w * d * 2) as usize];
+        let mut queue: VecDeque<(At, i32, u32)> = VecDeque::new();
+        for (level, h) in places(from).into_iter().flatten() {
+            if let Some(i) = slot(from, level) {
+                seen[i] = true;
+                queue.push_back((from, h, 0));
+            }
+        }
+        while let Some((at, h, n)) = queue.pop_front() {
+            if near_goal(at) {
+                return true;
+            }
+            if n >= steps {
+                continue;
+            }
+            for dd in &steps_of {
+                let next = [at[0] + dd[0], at[1] + dd[1]];
+                for (level, nh) in places(next).into_iter().flatten() {
+                    if (nh - h).abs() <= 1
+                        && let Some(i) = slot(next, level)
+                        && !seen[i]
+                    {
+                        seen[i] = true;
+                        queue.push_back((next, nh, n + 1));
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Is the tile seen and dry (no water over it)?
+    pub fn dry(&self, at: At) -> bool {
+        self.tiles.get(at).is_some_and(|t| t.water == 0)
+    }
+
+    /// Is the tile seen and under water?
+    pub fn wet(&self, at: At) -> bool {
+        self.tiles.get(at).is_some_and(|t| t.water > 0)
+    }
+
+    /// Say something in the report (seconds in, then `text`).
+    pub fn note(&mut self, text: impl Into<String>) {
+        let at = crate::report::secs(self.now());
+        self.notes.push(format!("{at:.0} s: {}", text.into()));
     }
 
     /// Note a rectangle and a level under a name, for a later step or expectation.

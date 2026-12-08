@@ -89,8 +89,18 @@ matches are measured with `cargo bot … --profile`.
    `siege` run short in `cargo t`. On its first run the bot found a server bug: the tile feed's
    changes per player (`tiles::changes_for`) were quadratic in the tiles coming into sight, and
    a march across the map stalled the match for minutes.
-3. **The server runner**, with `--mirror`. `load_clients` becomes the `crossings` scenario (its
-   bridge and tunnel checks become expectations); `load_clients` goes.
-4. **In the workflow.** Short scenarios in `cargo t`, the `cargo bot` alias, AGENTS.md and the
-   `game-tests` skill.
+3. **The server runner, with `--mirror` (done).** `--server [URL]` plays a scenario over
+   WebSockets: the host opens a private lobby set up as the scenario says, the others join by
+   its code; without a URL it starts its own server (`--turn-ms` for a faster clock). The report
+   adds the clients' side: how far behind the server's clock they run, gaps between records
+   updates and their size, and with `--mirror` each frame mirror's apply and capture time.
+   Records aren't sent while nothing changes, so a client keeps time from the documented clock
+   (a heartbeat or a tick in each turn would make that exact). `load_clients` became the
+   `crossings` scenario: a `CrossWater` task looks for water near the keep that a short walk
+   doesn't get round (`View::reach`), asks the planner for a bridge or tunnel with its ends
+   further and further inland, builds the first accepted (waiting for stone if that's all it
+   lacks), and the expectation is that the crossing becomes walkable. `load_clients` is gone.
+4. **In the workflow (done).** Short scenarios in `cargo t` (and `smoke` against our own server),
+   the `cargo bot` alias, AGENTS.md and the `game-tests` skill. `clients/2d/bot.mjs` plays
+   `smoke`'s steps and expectations in JavaScript.
 5. **From then on**, each feature adds its scenario lines.

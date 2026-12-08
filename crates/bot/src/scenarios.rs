@@ -2,26 +2,35 @@
 //! come of it. Add one (or a step and an expectation to one) with every feature a player can
 //! use, and list it in [`all`].
 
-use vs_sim::actions::{Rect, Resource};
+use vs_sim::actions::{LineKind, Rect, Resource};
+use vs_sim::buildings::BuildingKind;
 use vs_sim::maps::{MatchMode, StartSettings};
 use vs_sim::materials::Material;
 use vs_sim::rules::Role;
 
+use crate::tasks::{CrossWater, crossed, scout};
 use crate::{Scenario, mins, secs};
 
 /// Every scenario, by name.
 pub fn all() -> Vec<Scenario> {
-    vec![smoke(), siege()]
+    vec![smoke(), siege(), crossings()]
 }
 
 pub fn find(name: &str) -> Option<Scenario> {
     all().into_iter().find(|s| s.name == name)
 }
 
-/// One player, no waves: fell trees and dig a pit by the keep.
+/// One player, no waves: train a worker, fell trees and dig a pit by the keep. (The JavaScript
+/// bot, `clients/2d/bot.mjs`, plays the same: keep the two alike.)
 pub fn smoke() -> Scenario {
-    Scenario::new("smoke", "one player fells trees and digs a pit by the keep (no waves)").creative().minutes(3.0, 3.0).each_player(|s, _| {
-        s.at(secs(2.0), "fell trees", |v| {
+    Scenario::new("smoke", "one player trains a worker, fells trees and digs a pit by the keep (no waves)").creative().minutes(3.0, 3.0).each_player(|s, _| {
+        s.at(secs(2.0), "train a worker", |v| {
+            let workers = v.mine(Role::Worker).len() as i32;
+            v.mark("workers at start", Rect { min: [0, 0], max: [0, 0] }, workers);
+            v.train("worker");
+        })
+        .must_succeed()
+        .at(secs(2.0), "fell trees", |v| {
             let wood = v.stock(Resource::Wood) as i32;
             v.mark("wood at start", Rect { min: [0, 0], max: [0, 0] }, wood);
             v.chop(v.around_keep(25));
@@ -34,6 +43,7 @@ pub fn smoke() -> Scenario {
             v.mark("pit", pit, floor);
         })
         .must_succeed()
+        .expect("a worker more", mins(1.0), |v| v.marked("workers at start").is_some_and(|(_, n)| v.mine(Role::Worker).len() as i32 > n))
         .expect("wood came in", mins(2.0), |v| v.marked("wood at start").is_some_and(|(_, w)| v.stock(Resource::Wood) as i32 >= w + 20))
         .expect("pit dug", mins(3.0), |v| v.marked("pit").is_some_and(|(r, floor)| v.dug(r, floor)));
     })
@@ -87,5 +97,78 @@ pub fn siege() -> Scenario {
             })
             .expect("east pit dug", mins(4.0), |v| v.marked("east pit").is_some_and(|(r, floor)| v.dug(r, floor)))
             .expect("wall up", mins(4.0), |v| v.marked("wall").is_some_and(|(r, _)| v.walled(r.min, r.max)));
+        })
+}
+
+/// Many jobs at once and a crossing each (what `load_clients` was): four players in co-op with
+/// 30 workers, 8 soldiers and plenty of goods, felling round the keep, two pits, three houses
+/// and a farm; the soldiers scout round the keep while each player looks for water near it that
+/// a walk doesn't get round and builds a crossing over it (a bridge for even players, a tunnel
+/// for odd ones), waiting for the stone if it must. A stone wall with stairs up it at 90 s.
+/// After two minutes the soldiers march across the map, after four they come home, and after six
+/// everyone calls their wave.
+pub fn crossings() -> Scenario {
+    Scenario::new("crossings", "four players in co-op, many jobs at once and a bridge or tunnel each over water near the keep, soldiers scouting, then marching across the map and home, waves at six minutes")
+        .players(4)
+        .mode(MatchMode::Coop { waves: 10 })
+        .start(StartSettings { workers: 30, soldiers: 8, goods_times: 20 })
+        .minutes(8.0, 3.0)
+        .each_player(|s, me| {
+            s.at(secs(1.0), "scout", |v| {
+                let soldiers = v.mine(Role::Fighter);
+                scout(v, &soldiers, 180);
+            })
+            .must_succeed()
+            .at(secs(1.0), "fell trees", |v| {
+                v.chop(v.around_keep(40));
+            })
+            .must_succeed()
+            .at(secs(1.0), "dig two pits", |v| {
+                let (east, west) = (v.near_keep([10, -6], [20, 6]), v.near_keep([-24, -6], [-12, 6]));
+                let (fe, fw) = (v.ground(v.from_keep(15, 0)) - 3, v.ground(v.from_keep(-18, 0)) - 2);
+                v.dig(east, fe);
+                v.dig(west, fw);
+            })
+            .must_succeed()
+            // (After the crossing has had first call on the stone.)
+            .at(secs(90.0), "wall and stairs", |v| {
+                let (a, b) = (v.from_keep(-14, 16), v.from_keep(14, 16));
+                v.wall(a, b, 3, Material::StoneWall);
+                let (s0, s1) = (v.from_keep(0, 11), v.from_keep(0, 16));
+                v.line(LineKind::Stairs, s0, s1);
+                v.mark("wall", Rect { min: a, max: b }, 3);
+            })
+            .must_succeed()
+            .at(secs(1.0), "houses and a farm", |v| {
+                for dx in [-10, -4, 2] {
+                    let at = v.from_keep(dx, -12);
+                    v.place(BuildingKind::House, at);
+                }
+                let at = v.from_keep(10, -14);
+                v.place(BuildingKind::Farm, at);
+            })
+            .task(secs(2.0), "find water and cross it", CrossWater::new(if me % 2 == 0 { LineKind::Bridge } else { LineKind::Tunnel }))
+            .at(mins(2.0), "march across the map", |v| {
+                let units = v.mine(Role::Fighter);
+                if !units.is_empty() {
+                    let to = v.across_map();
+                    v.march(units, to);
+                }
+            })
+            .at(mins(4.0), "march home", |v| {
+                let units = v.mine(Role::Fighter);
+                if !units.is_empty() {
+                    let home = v.from_keep(0, 8);
+                    v.march(units, home);
+                }
+            })
+            .at(mins(6.0), "call the wave", |v| {
+                v.call_wave();
+            })
+            .must_succeed()
+            .expect("a crossing planned", mins(3.0), |v| v.marked("crossing").is_some())
+            .expect("two houses up", mins(1.0), |v| v.finished(BuildingKind::House) >= 2)
+            .expect("wall up", mins(6.0), |v| v.marked("wall").is_some_and(|(r, _)| v.walled(r.min, r.max)))
+            .expect("the crossing walkable", mins(8.0), crossed);
         })
 }

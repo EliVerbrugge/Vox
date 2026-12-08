@@ -100,6 +100,8 @@ pub struct PlayerReport {
     pub stock: Vec<(String, u32)>,
     pub over: bool,
     pub won: bool,
+    /// What the script noted along the way.
+    pub notes: Vec<String>,
 }
 
 impl PlayerReport {
@@ -130,6 +132,13 @@ pub struct Costs {
     pub records_kb: Stat,
     /// Where the ticks' time goes: (scope, share of the run's wall time %, total ms, times, worst ms).
     pub systems: Vec<(String, f64, f64, u32, f64)>,
+    /// The server runner's clients: ticks behind the server's clock, round trips, between
+    /// records updates (ms); with a mirror, applying a frame and capturing for the page (ms).
+    pub behind_ticks: Stat,
+    pub rtt_ms: Stat,
+    pub gap_ms: Stat,
+    pub apply_ms: Stat,
+    pub capture_ms: Stat,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -173,6 +182,17 @@ impl fmt::Display for Report {
             writeln!(f, "{}", c.frame_ms.line("frames, encoded", "ms"))?;
             writeln!(f, "{}", c.frame_kb.line("frame size (biggest player's)", "KB"))?;
             writeln!(f, "{}", c.records_kb.line("records a turn, JSON (biggest player's)", "KB"))?;
+        } else if c.records_kb.n > 0 {
+            writeln!(f, "\nclients (all players together; the server's clock is {} ms a turn):", c.turn_clock_ms)?;
+            writeln!(f, "{}", c.behind_ticks.line("behind the server's clock", "ticks"))?;
+            writeln!(f, "{}", c.rtt_ms.line("round trip (the server's measure)", "ms"))?;
+            writeln!(f, "{}", c.gap_ms.line("between records updates", "ms"))?;
+            writeln!(f, "{}", c.records_kb.line("records update, JSON", "KB"))?;
+            if c.apply_ms.n > 0 {
+                writeln!(f, "{}", c.frame_kb.line("frame (the mirror's)", "KB"))?;
+                writeln!(f, "{}", c.apply_ms.line("mirror: apply a frame", "ms"))?;
+                writeln!(f, "{}", c.capture_ms.line("mirror: capture for the page", "ms"))?;
+            }
         }
         if !c.systems.is_empty() {
             writeln!(f, "\nwhere the ticks' time goes (scopes nest: a system's time includes its parts):")?;
@@ -198,6 +218,9 @@ impl fmt::Display for Report {
                     Outcome::NotReached => "not reached (past the end of this run)".into(),
                 };
                 writeln!(f, "  expect {:<22} by {:.0} s: {how}", format!("\"{}\"", e.label), e.by)?;
+            }
+            for n in &p.notes {
+                writeln!(f, "  note: {n}")?;
             }
         }
         let problems = self.problems();

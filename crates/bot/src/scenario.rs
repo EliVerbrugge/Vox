@@ -144,7 +144,9 @@ impl Script {
 
     /// Every expectation is met or failed (nothing left to wait for).
     pub(crate) fn settled(&self, until: Ticks) -> bool {
-        self.expects.iter().all(|e| e.met.is_some() || e.failed || e.by > until)
+        // (Steps due in this run have started, and expectations due in it are decided.)
+        self.steps.iter().all(|s| s.started.is_some() || matches!(s.trigger, Trigger::At(t) if t > until) || matches!(s.trigger, Trigger::When(_)))
+            && self.expects.iter().all(|e| e.met.is_some() || e.failed || e.by > until)
     }
 
     pub(crate) fn report(&self, until: Ticks) -> (Vec<crate::report::StepReport>, Vec<crate::report::ExpectReport>) {
@@ -200,7 +202,9 @@ pub struct Scenario {
 
 impl Scenario {
     pub fn new(name: &'static str, about: &'static str) -> Self {
-        Self { name, about, setup: MatchSetup::default(), players: 1, minutes: 3.0, short_minutes: 3.0, seed: 1, script: Arc::new(|_, _| {}) }
+        // (The map and difficulty named, as a host's lobby names them: River Valley, normal.)
+        let setup = MatchSetup { map: Some(0), difficulty: Some(1), ..Default::default() };
+        Self { name, about, setup, players: 1, minutes: 3.0, short_minutes: 3.0, seed: 1, script: Arc::new(|_, _| {}) }
     }
 
     pub fn players(mut self, n: u8) -> Self {

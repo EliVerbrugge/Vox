@@ -12,3 +12,10 @@ vs-sim.workspace = true
 vs-net-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The server runner: the real server (its own, in this process, or one given by URL) and a
+# WebSocket client per simulated player.
+vs-server = { path = "../server" }
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+log.workspace = true

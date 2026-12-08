@@ -2,7 +2,12 @@
 //!
 //!   cargo bot list
 //!   cargo bot <scenario> [--short] [--players N] [--minutes M] [--profile] [--threads N]
-//!                        [--json report.json]
+//!                        [--server [URL]] [--mirror] [--json report.json]
+//!
+//! Locally by default (the match in this process, as fast as it runs). `--server`: against our
+//! own server in this process at the real turn clock, or the server at `URL`
+//! (`ws://host:port/ws`); `--mirror` also mirrors the game from frames per client, as our 3D
+//! client does; `--turn-ms N` runs our own server's clock faster (66 is real time).
 //!
 //! Exits 1 if an expectation failed or a step that had to succeed was refused.
 
@@ -17,7 +22,7 @@ fn flag(name: &str) -> bool {
 
 fn main() {
     let Some(name) = std::env::args().nth(1).filter(|a| !a.starts_with("--")) else {
-        eprintln!("usage: cargo bot list | cargo bot <scenario> [--short] [--players N] [--minutes M] [--profile] [--threads N] [--json FILE]");
+        eprintln!("usage: cargo bot list | cargo bot <scenario> [--short] [--players N] [--minutes M] [--profile] [--threads N] [--server [URL]] [--mirror] [--json FILE]");
         std::process::exit(2);
     };
     if name == "list" {
@@ -40,6 +45,9 @@ fn main() {
         profile: flag("--profile"),
         stop_when_settled: false,
         progress: true,
+        server: flag("--server").then(|| arg("--server").filter(|u| !u.starts_with("--")).unwrap_or_default()),
+        turn_ms: arg("--turn-ms").and_then(|s| s.parse().ok()),
+        mirror: flag("--mirror"),
     };
     eprintln!("{}: {} (path searches on {threads} threads)", scenario.name, scenario.about);
     let report = match vs_bot::run(&scenario, &options) {
