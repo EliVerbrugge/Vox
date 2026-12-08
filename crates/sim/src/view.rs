@@ -66,6 +66,20 @@ pub struct Unit {
     pub state: UnitState,
     /// What a worker is carrying.
     pub carrying: Option<Amount>,
+    /// What's slowing or hurting it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<UnitEffect>,
+    /// A soldier told to hold a spot: where.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<Pos>,
+}
+
+/// Something a hit left on a unit for a while.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum UnitEffect {
+    Slowed,
+    Poisoned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -125,6 +139,66 @@ pub struct Building {
     pub store: Vec<Amount>,
     /// Goods still to be brought before it can be built.
     pub demand: Vec<Amount>,
+    /// Its blocks not in place yet (until it's done): `[x, y, z]` cells.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan: Vec<[i32; 3]>,
+    /// A farm: how far its crops have grown, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub growth: Option<u8>,
+    /// A turret: its head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turret: Option<TurretHead>,
+    /// A fortress: its guns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guns: Vec<Gun>,
+    /// A blacksmith: its smiths and what it's forging.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smiths: Option<Smiths>,
+    /// Where it ferries its goods to (a building's id), if anywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<u32>,
+    /// Its upgrade is under way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upgrading: bool,
+}
+
+/// A turret's head: where it looks and what it does.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TurretHead {
+    /// The head's middle.
+    pub pos: Pos,
+    /// Where it aims: degrees anticlockwise from +x, seen from above (+z towards the viewer).
+    pub aim: i16,
+    /// It fires (has power, if it needs it).
+    pub enabled: bool,
+    pub range: f32,
+    pub damage: f32,
+    /// Seconds between shots.
+    pub interval: f32,
+    /// How much of its pillar is left, 0 to 1.
+    pub health: f32,
+}
+
+/// One of a fortress's guns.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Gun {
+    pub kind: crate::turrets::TurretKind,
+    pub pos: Pos,
+    /// As [`TurretHead::aim`].
+    pub aim: i16,
+}
+
+/// A blacksmith's work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Smiths {
+    pub assigned: u8,
+    /// Bars its iron and wood on hand make.
+    pub ore: u32,
+    /// More iron and wood are on their way.
+    pub ordered: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -150,6 +224,17 @@ pub struct Vehicle {
     pub owner: Option<u8>,
     pub pos: Pos,
     pub cargo: Vec<Amount>,
+    /// Which way it faces, as [`TurretHead::aim`] (`None`: standing, no way in particular).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<i16>,
+    /// A trade cart: its trading post's id, and which neutral market it trades with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market: Option<u8>,
+    /// A trade cart that finds no road (a river in the way).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blocked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -174,6 +259,9 @@ pub struct Charge {
     pub armed: bool,
     /// The fuse is burning.
     pub lit: bool,
+    /// Seconds of fuse left, while it burns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fuse: Option<f32>,
 }
 
 /// A player's own state: what their HUD shows.
@@ -198,6 +286,84 @@ pub struct Player {
     /// Workers no job has (they help the highest job on the list with work).
     #[serde(default)]
     pub free_workers: u32,
+    /// Their workers are told to shelter in the keep.
+    #[serde(default)]
+    pub recall: bool,
+    /// What the merchants at a trading post trade today.
+    #[serde(default)]
+    pub trades: Vec<Trade>,
+    /// How their game has gone.
+    #[serde(default)]
+    pub stats: Stats,
+}
+
+/// What merchants trade for gold, today (prices move with each trade).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Trade {
+    pub good: Resource,
+    /// How much of it they want for `gold`.
+    pub sell: u32,
+    /// How much of it they give for `gold`.
+    pub buy: u32,
+    pub gold: u32,
+}
+
+/// A player's game so far.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Stats {
+    pub seconds: u32,
+    pub enemies_killed: u32,
+    pub workers_trained: u32,
+    pub workers_lost: u32,
+    pub soldiers_recruited: u32,
+    pub soldiers_lost: u32,
+    pub buildings_built: u32,
+    /// Everything gathered, all game.
+    pub gathered: Vec<Amount>,
+}
+
+/// What everyone in the match knows of a player (the players panel, keeps' colours).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PlayerSummary {
+    pub player: u8,
+    pub name: String,
+    /// Their keep: its tiles, floor, height and hit points.
+    pub keep: Rect,
+    pub floor: i32,
+    pub height: i32,
+    pub hp: f32,
+    pub max_hp: f32,
+    /// Out of the game (their keep fell, or they lost).
+    pub fallen: bool,
+    /// Not connected.
+    pub away: bool,
+    /// Last keep standing in teams: their team (`None`: no teams).
+    pub team: Option<u8>,
+    pub workers: u32,
+    pub soldiers: u32,
+    pub wave: u32,
+}
+
+/// A job on a player's board, where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct JobSite {
+    pub id: u32,
+    pub kind: JobKind,
+    /// The order (job panel line) it belongs to.
+    pub order: u32,
+    /// The cell worked on (a tree: the top of its trunk, its crown's radius as `reach`; a farm:
+    /// its corner).
+    pub at: [i32; 3],
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reach: i32,
+}
+
+fn is_zero(n: &i32) -> bool {
+    *n == 0
 }
 
 /// A player's power grid: what their producers supply and their consumers ask for (whole
@@ -274,6 +440,9 @@ pub struct Offer {
     pub to: u8,
     pub give: Amount,
     pub want: Amount,
+    /// Seconds before it lapses.
+    #[serde(default)]
+    pub seconds_left: u32,
 }
 
 /// One line of the job panel.
@@ -349,6 +518,14 @@ pub struct State {
     /// The job panel, when it changed.
     pub orders: Option<Vec<Order>>,
     pub events: Vec<Event>,
+    /// Every player in the match, as everyone knows them (when that changed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub players: Option<Vec<PlayerSummary>>,
+    /// Jobs put on the player's board (all of them in a full state), and jobs gone from it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<JobSite>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs_done: Vec<u32>,
 }
 
 impl State {
@@ -415,6 +592,12 @@ fn amount((r, n): (ResourceId, u32)) -> Option<Amount> {
     Resource::of(r).map(|r| (r, n))
 }
 
+/// A direction on the ground as degrees anticlockwise from +x (seen from above, +z towards the
+/// viewer): `None` for no direction.
+fn degrees(x: f32, z: f32) -> Option<i16> {
+    (x * x + z * z > 1e-4).then(|| (vs_core::dmath::atan2(-z, x).to_degrees().round() as i16).rem_euclid(360))
+}
+
 fn job_kind(job: &crate::workers::WorkJob) -> JobKind {
     use crate::workers::WorkJob as W;
     match job {
@@ -450,7 +633,7 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
             Task::Deliver => UnitState::Carrying,
         };
         let (hp, max_hp) = hp(h);
-        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind: kind_id(w.kind), owner: Some(o.0.0), pos: pos(p.0), hp, max_hp, state, carrying: w.carrying.and_then(amount) }));
+        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind: kind_id(w.kind), owner: Some(o.0.0), pos: pos(p.0), hp, max_hp, state, carrying: w.carrying.and_then(amount), effects: Vec::new(), guard: None }));
     }
     let mut q = world.query::<(&NetId, &Position, &crate::military::Soldier, &Owner, Option<&vs_combat::Health>, Option<&vs_physics::CharacterBody>)>();
     for (id, p, s, o, h, b) in q.iter(world) {
@@ -462,14 +645,21 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
             UnitState::Idle
         };
         let (hp, max_hp) = hp(h);
-        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind: kind_id(s.kind), owner: Some(o.0.0), pos: pos(p.0), hp, max_hp, state, carrying: None }));
+        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind: kind_id(s.kind), owner: Some(o.0.0), pos: pos(p.0), hp, max_hp, state, carrying: None, effects: Vec::new(), guard: s.guard.map(pos) }));
     }
-    let mut q = world.query::<(&NetId, &Position, &crate::enemy::Enemy, Option<&vs_combat::Health>, Option<&vs_physics::CharacterBody>)>();
-    for (id, p, e, h, b) in q.iter(world) {
+    let mut q = world.query::<(&NetId, &Position, &crate::enemy::Enemy, Option<&vs_combat::Health>, Option<&vs_physics::CharacterBody>, Option<&vs_combat::Status>)>();
+    for (id, p, e, h, b, s) in q.iter(world) {
         let kind = kind_id(e.kind);
         let (hp, max_hp) = hp(h);
         let state = if moving(b) { UnitState::Moving } else { UnitState::Idle };
-        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind, owner: None, pos: pos(p.0), hp, max_hp, state, carrying: None }));
+        let mut effects = Vec::new();
+        if s.is_some_and(|s| s.slowed()) {
+            effects.push(UnitEffect::Slowed);
+        }
+        if s.is_some_and(|s| s.poisoned()) {
+            effects.push(UnitEffect::Poisoned);
+        }
+        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind, owner: None, pos: pos(p.0), hp, max_hp, state, carrying: None, effects, guard: None }));
     }
 
     // Goods still wanted by each blueprint (by its id).
@@ -481,9 +671,29 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
         }
     }
     let structures = world.resource::<crate::rules::RuleBook>().clone();
-    let mut q = world.query::<(&NetId, &crate::buildings::Building, &Owner, Has<crate::turrets::Ruin>, Has<crate::world_edits::Demolishing>, Option<&vs_power::Powered>, Option<&crate::storage::Store>)>();
+    // Fortress guns, by id.
+    let mut guns: BTreeMap<u32, Gun> = BTreeMap::new();
+    let mut q = world.query::<(&NetId, &vs_combat::Turret, &crate::turrets::FortressGun, &Position)>();
+    for (id, t, g, p) in q.iter(world) {
+        guns.insert(id.0, Gun { kind: g.kind, pos: pos(p.0), aim: degrees(t.aim.x, t.aim.z).unwrap_or(0) });
+    }
+    let mut forges: BTreeMap<u32, Smiths> = BTreeMap::new();
+    let mut q = world.query::<(&NetId, &crate::forge::Forge)>();
+    for (id, f) in q.iter(world) {
+        forges.insert(id.0, Smiths { assigned: f.assigned, ore: f.ore, ordered: f.ordered });
+    }
+    let mut routes: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut q = world.query::<(&NetId, &crate::routes::Route)>();
+    for (id, r) in q.iter(world) {
+        routes.insert(id.0, r.to.0);
+    }
+    let mut q = world.query::<(
+        (&NetId, &crate::buildings::Building, &Owner, Has<crate::turrets::Ruin>, Has<crate::world_edits::Demolishing>, Option<&vs_power::Powered>, Option<&crate::storage::Store>),
+        (Option<&crate::buildings::Farm>, Option<&vs_combat::Turret>, Option<&crate::turrets::TurretMount>, Option<&Position>),
+    )>();
     let vw = world.resource::<vs_voxel::VoxelWorld>();
-    for (id, b, o, ruin, demolishing, powered, store) in q.iter(world) {
+    let (damage, registry, blocks) = (world.resource::<crate::enemy::BlockDamage>(), world.resource::<vs_voxel::BlockRegistry>(), world.resource::<crate::world::Blocks>());
+    for ((id, b, o, ruin, demolishing, powered, store), (farm, turret, mount, head)) in q.iter(world) {
         let stage = if ruin {
             Stage::Ruin
         } else if demolishing {
@@ -511,24 +721,56 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
                 powered: powered.map(|p| p.0),
                 store: store.map(|s| amounts(&s.items)).unwrap_or_default(),
                 demand: wanted.get(&id.0).cloned().unwrap_or_default(),
+                plan: if b.complete { Vec::new() } else { b.blocks.iter().filter(|(p, blk)| vw.get(*p) != *blk).map(|(p, _)| p.to_array()).collect() },
+                growth: farm.map(|f| (f.growth.clamp(0.0, 1.0) * 100.0).round() as u8),
+                turret: turret.zip(head).map(|(t, h)| TurretHead {
+                    pos: pos(h.0),
+                    aim: degrees(t.aim.x, t.aim.z).unwrap_or(0),
+                    enabled: t.enabled,
+                    range: round(t.stats.range, 10.0),
+                    damage: round(t.stats.damage, 10.0),
+                    interval: round(t.stats.fire_interval, 100.0),
+                    health: mount.map_or(1.0, |m| round(crate::turrets::health(m, damage, registry, blocks), 100.0)),
+                }),
+                guns: b.guns.iter().filter_map(|g| guns.get(&g.0).copied()).collect(),
+                smiths: forges.get(&id.0).copied(),
+                route: routes.get(&id.0).copied(),
+                upgrading: b.upgrading,
             }),
         );
     }
 
-    let mut q = world.query::<(&NetId, &Position, Option<&Owner>, Option<&crate::transport::Cart>, Option<&crate::transport::Boat>, Option<&crate::markets::Trader>)>();
-    for (id, p, o, cart, boat, trader) in q.iter(world) {
+    let mut q = world.query::<(&NetId, &Position, Option<&Owner>, Option<&crate::transport::Cart>, Option<&crate::transport::Boat>, Option<&crate::markets::Trader>, Option<&vs_physics::CharacterBody>)>();
+    for (id, p, o, cart, boat, trader, body) in q.iter(world) {
         let (kind, cargo) = match (cart, boat, trader) {
             (_, _, Some(_)) => (VehicleKind::TradeCart, Vec::new()),
             (Some(c), _, _) => (VehicleKind::Cart, c.cargo.and_then(amount).into_iter().collect()),
             (_, Some(b), _) => (VehicleKind::Boat, amounts(&b.cargo)),
             _ => continue,
         };
-        out.insert(id.0, Thing::Vehicle(Vehicle { id: id.0, kind, owner: o.map(|o| o.0.0), pos: pos(p.0), cargo }));
+        let heading = match boat {
+            Some(b) => degrees(b.heading.x, b.heading.y),
+            None => body.and_then(|b| degrees(b.velocity.x, b.velocity.z)),
+        };
+        out.insert(
+            id.0,
+            Thing::Vehicle(Vehicle {
+                id: id.0,
+                kind,
+                owner: o.map(|o| o.0.0),
+                pos: pos(p.0),
+                cargo,
+                heading,
+                post: trader.map(|t| t.post.0),
+                market: trader.map(|t| t.market),
+                blocked: trader.is_some_and(|t| t.blocked),
+            }),
+        );
     }
 
     let mut q = world.query::<(&NetId, &crate::dynamite::Charge, &Owner)>();
     for (id, c, o) in q.iter(world) {
-        out.insert(id.0, Thing::Charge(Charge { id: id.0, owner: o.0.0, at: [c.at.x, c.at.z], height: c.at.y, armed: c.armed, lit: c.fuse.is_some() }));
+        out.insert(id.0, Thing::Charge(Charge { id: id.0, owner: o.0.0, at: [c.at.x, c.at.z], height: c.at.y, armed: c.armed, lit: c.fuse.is_some(), fuse: c.fuse.map(|f| round(f.max(0.0), 10.0)) }));
     }
     out
 }
@@ -563,9 +805,20 @@ fn player(world: &mut World, p: PlayerId) -> Player {
         .open
         .iter()
         .filter(|o| o.from == p || o.to == p)
-        .filter_map(|o| Some(Offer { id: o.id, from: o.from.0, to: o.to.0, give: amount(o.give)?, want: amount(o.want)? }))
+        .filter_map(|o| {
+            let seconds_left = (o.until.saturating_sub(world.resource::<Time>().tick) as f32 / crate::FIXED_HZ) as u32;
+            Some(Offer { id: o.id, from: o.from.0, to: o.to.0, give: amount(o.give)?, want: amount(o.want)?, seconds_left })
+        })
         .collect();
     let stats = &world.resource::<PerPlayer<crate::stats::GameStats>>()[p];
+    let market = world.resource::<crate::trade::Market>();
+    let trades = crate::trade::GOODS
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &(r, _, _, gold))| Some(Trade { good: Resource::of(r)?, sell: market.sell_amount(i), buy: market.buy_amount(i), gold }))
+        .collect();
+    let produced = &world.resource::<PerPlayer<crate::resources::Stockpile>>()[p].1;
+    let gathered = Resource::ALL.into_iter().map(|r| (r, produced.get(r.id()))).filter(|(_, n)| *n > 0).collect();
     Player {
         player: p.0,
         stock: amounts(&world.resource::<PerPlayer<crate::resources::Stockpile>>()[p].0),
@@ -581,7 +834,78 @@ fn player(world: &mut World, p: PlayerId) -> Player {
             Power { supply: g.supply.round() as u32, demand: g.demand.round() as u32, short: g.unmet > 0.0 }
         },
         free_workers: world.resource::<PerPlayer<crate::orders::Orders>>()[p].free(),
+        recall: world.resource::<PerPlayer<crate::workers::WorkerOrders>>()[p].recall,
+        trades,
+        stats: Stats {
+            seconds: stats.survived_secs as u32,
+            enemies_killed: stats.enemies_killed,
+            workers_trained: stats.workers_trained,
+            workers_lost: stats.workers_lost,
+            soldiers_recruited: stats.soldiers_recruited,
+            soldiers_lost: stats.soldiers_lost,
+            buildings_built: stats.buildings_built,
+            gathered,
+        },
     }
+}
+
+/// Every player as everyone knows them.
+fn summaries(world: &mut World) -> Vec<PlayerSummary> {
+    let n = world.resource::<PerPlayer<crate::keep::Keep>>().0.len();
+    let mut counts = vec![(0u32, 0u32); n];
+    let mut q = world.query_filtered::<&Owner, With<crate::workers::Worker>>();
+    for o in q.iter(world) {
+        if let Some(c) = counts.get_mut(o.0.index()) {
+            c.0 += 1;
+        }
+    }
+    let mut q = world.query_filtered::<&Owner, With<crate::military::Soldier>>();
+    for o in q.iter(world) {
+        if let Some(c) = counts.get_mut(o.0.index()) {
+            c.1 += 1;
+        }
+    }
+    let (keeps, waves) = (world.resource::<PerPlayer<crate::keep::Keep>>(), world.resource::<PerPlayer<crate::enemy::Waves>>());
+    let (names, presence, config) = (world.resource::<crate::players::PlayerNames>(), world.resource::<crate::players::PlayerPresence>(), world.resource::<crate::maps::GameConfig>());
+    keeps
+        .iter()
+        .map(|(p, k)| {
+            let w = waves.get(p);
+            PlayerSummary {
+                player: p.0,
+                name: names.display(p),
+                keep: Rect { min: [k.base.x - k.half, k.base.z - k.half], max: [k.base.x + k.half, k.base.z + k.half] },
+                floor: k.base.y,
+                height: k.height,
+                hp: round(k.hp, 10.0),
+                max_hp: round(k.max_hp, 10.0),
+                fallen: k.destroyed() || w.is_some_and(|w| w.phase == crate::enemy::WavePhase::GameOver),
+                away: !presence.here(p),
+                team: (config.mode == crate::maps::MatchMode::LastKeepStanding).then(|| config.teams.get(p.index()).copied().unwrap_or(0)).filter(|t| *t > 0),
+                workers: counts[p.index()].0,
+                soldiers: counts[p.index()].1,
+                wave: w.map_or(0, |w| w.wave),
+            }
+        })
+        .collect()
+}
+
+/// Player `p`'s jobs, by id.
+fn job_sites(world: &World, p: PlayerId) -> BTreeMap<u32, JobSite> {
+    use crate::workers::WorkJob as W;
+    let forest = world.resource::<crate::world::Forest>();
+    world.resource::<PerPlayer<crate::workers::Jobs>>()[p]
+        .board
+        .iter()
+        .map(|(id, j)| {
+            let (at, reach) = match j.data {
+                W::Dig(c) | W::Build(c, _) | W::Construct(c, _) | W::Harvest(c) => (c, 0),
+                W::Chop(i) => forest.trees.get(i).map_or((j.site.floor().as_ivec3(), 0), |t| (t.top(), t.leaf_radius)),
+                _ => (j.site.floor().as_ivec3(), 0),
+            };
+            (id.0, JobSite { id: id.0, kind: job_kind(&j.data), order: j.group, at: at.to_array(), reach })
+        })
+        .collect()
 }
 
 /// A player's job panel now.
@@ -667,6 +991,9 @@ pub fn full(world: &mut World, p: PlayerId) -> State {
         player: Some(player(world, p)),
         orders: Some(orders(world, p)),
         events: Vec::new(),
+        players: Some(summaries(world)),
+        jobs: job_sites(world, p).into_values().collect(),
+        jobs_done: Vec::new(),
     }
 }
 
@@ -675,6 +1002,10 @@ pub struct Viewer {
     /// Per player, the things they were last told of (in their sight, or theirs).
     known: Vec<BTreeMap<u32, Thing>>,
     players: Vec<(Player, Vec<Order>)>,
+    /// Everyone's summaries, as last told.
+    summaries: Vec<PlayerSummary>,
+    /// Per player, the ids of the jobs on their board they were last told of.
+    jobs: Vec<std::collections::BTreeSet<u32>>,
 }
 
 impl Viewer {
@@ -684,8 +1015,10 @@ impl Viewer {
         let all = things(world);
         let ps = players(world);
         let known = ps.iter().map(|&p| seen_by(world, p, &all)).collect();
+        let jobs = ps.iter().map(|&p| job_sites(world, p).into_keys().collect()).collect();
         let players = ps.into_iter().map(|p| (player(world, p), orders(world, p))).collect();
-        Self { known, players }
+        let summaries = summaries(world);
+        Self { known, players, summaries, jobs }
     }
 
     /// What changed since the last call (or since [`Viewer::new`]), for each player in order:
@@ -694,6 +1027,11 @@ impl Viewer {
     pub fn update(&mut self, world: &mut World, effects: &[FxEvent], sight: Option<&[Vec<crate::vision::Change>]>) -> Vec<State> {
         let tick = world.resource::<Time>().tick;
         let all = things(world);
+        let now_summaries = summaries(world);
+        let summaries_changed = (now_summaries != self.summaries).then(|| {
+            self.summaries = now_summaries.clone();
+            now_summaries
+        });
         let mut out = Vec::new();
         for p in players(world) {
             let now = seen_by(world, p, &all);
@@ -773,7 +1111,31 @@ impl Viewer {
                     (player_changed, orders_changed) = (Some(pl), Some(ord));
                 }
             }
-            out.push(State { tick, full: false, spawned, changed, gone, hidden, sight: whole, sight_changes, player: player_changed, orders: orders_changed, events });
+            // Jobs added and gone since last time.
+            if self.jobs.len() <= p.index() {
+                self.jobs.resize(p.index() + 1, Default::default());
+            }
+            let sites = job_sites(world, p);
+            let told = &mut self.jobs[p.index()];
+            let jobs: Vec<JobSite> = sites.iter().filter(|(id, _)| !told.contains(id)).map(|(_, s)| *s).collect();
+            let jobs_done: Vec<u32> = told.iter().filter(|id| !sites.contains_key(id)).copied().collect();
+            *told = sites.into_keys().collect();
+            out.push(State {
+                tick,
+                full: false,
+                spawned,
+                changed,
+                gone,
+                hidden,
+                sight: whole,
+                sight_changes,
+                player: player_changed,
+                orders: orders_changed,
+                events,
+                players: summaries_changed.clone(),
+                jobs,
+                jobs_done,
+            });
         }
         out
     }

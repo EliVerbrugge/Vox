@@ -9,6 +9,7 @@ pub mod chunks;
 pub mod controls;
 pub mod daylight;
 pub mod draw;
+pub mod feed;
 pub mod hud;
 pub mod menu;
 pub mod minimap;
@@ -75,7 +76,8 @@ pub fn build_app_as(config: &maps::GameConfig, player: players::PlayerId) -> App
 pub(crate) fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut World)) -> App {
     vs_sim::build_with(config, prepare, |app| {
         app.frame.configure_sets((FrameSet::Controls, FrameSet::Draw).chain());
-        app.add_plugin(chunks::ChunksPlugin)
+        app.add_plugin(feed::FeedPlugin)
+            .add_plugin(chunks::ChunksPlugin)
             .add_plugin(controls::ControlsPlugin)
             .add_plugin(menu::MenuPlugin)
             .add_plugin(draw::DrawPlugin)

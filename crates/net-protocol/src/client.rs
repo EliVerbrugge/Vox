@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_ecs::prelude::*;
 use vs_sim::tiles::{Map, Tile, TileChanges};
-use vs_sim::view::{Building, Order, Player, State, Thing, Unit};
+use vs_sim::view::{Building, JobSite, Order, Player, PlayerSummary, State, Thing, Unit};
 
 /// What the records say (see the module docs).
 #[derive(Resource, Debug, Default, Clone)]
@@ -26,6 +26,10 @@ pub struct Records {
     pub player: Option<Player>,
     /// The player's job panel, highest priority first.
     pub orders: Vec<Order>,
+    /// Every player in the match, as everyone knows them.
+    pub players: Vec<PlayerSummary>,
+    /// The jobs on the player's board, by id.
+    pub jobs: BTreeMap<u32, JobSite>,
     /// Bumped with every `State` taken in.
     pub version: u32,
 }
@@ -36,6 +40,16 @@ impl Records {
         if s.full {
             self.things.clear();
             self.ghosts.clear();
+            self.jobs.clear();
+        }
+        for id in &s.jobs_done {
+            self.jobs.remove(id);
+        }
+        for j in &s.jobs {
+            self.jobs.insert(j.id, *j);
+        }
+        if let Some(p) = &s.players {
+            self.players = p.clone();
         }
         self.tick = s.tick;
         for t in s.spawned.iter().chain(&s.changed) {

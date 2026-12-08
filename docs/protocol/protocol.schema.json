@@ -1161,6 +1161,23 @@
           "type": "integer",
           "format": "int32"
         },
+        "growth": {
+          "description": "A farm: how far its crops have grown, in percent.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "guns": {
+          "description": "A fortress: its guns.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Gun"
+          }
+        },
         "id": {
           "type": "integer",
           "format": "uint32",
@@ -1175,11 +1192,44 @@
           "maximum": 255,
           "minimum": 0
         },
+        "plan": {
+          "description": "Its blocks not in place yet (until it's done): `[x, y, z]` cells.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          }
+        },
         "powered": {
           "description": "For buildings that need power: whether they get it.",
           "type": [
             "boolean",
             "null"
+          ]
+        },
+        "route": {
+          "description": "Where it ferries its goods to (a building's id), if anywhere.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "smiths": {
+          "description": "A blacksmith: its smiths and what it's forging.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Smiths"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "stage": {
@@ -1208,8 +1258,23 @@
           "description": "Its structure kind's id in the game's rules (\"house\", or a kind of the rules' own built\non `kind`).",
           "type": "string"
         },
+        "turret": {
+          "description": "A turret: its head.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurretHead"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "upgraded": {
           "description": "Upgraded (houses, windmills, …).",
+          "type": "boolean"
+        },
+        "upgrading": {
+          "description": "Its upgrade is under way.",
           "type": "boolean"
         }
       },
@@ -1393,6 +1458,14 @@
           },
           "maxItems": 2,
           "minItems": 2
+        },
+        "fuse": {
+          "description": "Seconds of fuse left, while it burns.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
         },
         "height": {
           "type": "integer",
@@ -3076,6 +3149,36 @@
         }
       ]
     },
+    "Gun": {
+      "description": "One of a fortress's guns.",
+      "type": "object",
+      "properties": {
+        "aim": {
+          "description": "As [`TurretHead::aim`].",
+          "type": "integer",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "kind": {
+          "$ref": "#/$defs/TurretKind"
+        },
+        "pos": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        }
+      },
+      "required": [
+        "kind",
+        "pos",
+        "aim"
+      ]
+    },
     "Heal": {
       "description": "Healing after a while out of harm's way.",
       "type": "object",
@@ -3128,6 +3231,46 @@
           "type": "string",
           "const": "Bring"
         }
+      ]
+    },
+    "JobSite": {
+      "description": "A job on a player's board, where it is.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "The cell worked on (a tree: the top of its trunk, its crown's radius as `reach`; a farm:\nits corner).",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/JobKind"
+        },
+        "order": {
+          "description": "The order (job panel line) it belongs to.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "reach": {
+          "type": "integer",
+          "format": "int32"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "order",
+        "at"
       ]
     },
     "Keep": {
@@ -3653,6 +3796,13 @@
           "format": "uint32",
           "minimum": 0
         },
+        "seconds_left": {
+          "description": "Seconds before it lapses.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
         "to": {
           "type": "integer",
           "format": "uint8",
@@ -4052,9 +4202,28 @@
             "supply": 0
           }
         },
+        "recall": {
+          "description": "Their workers are told to shelter in the keep.",
+          "type": "boolean",
+          "default": false
+        },
         "research": {
           "description": "Turret upgrade levels bought.",
           "$ref": "#/$defs/Research"
+        },
+        "stats": {
+          "description": "How their game has gone.",
+          "$ref": "#/$defs/Stats",
+          "default": {
+            "buildings_built": 0,
+            "enemies_killed": 0,
+            "gathered": [],
+            "seconds": 0,
+            "soldiers_lost": 0,
+            "soldiers_recruited": 0,
+            "workers_lost": 0,
+            "workers_trained": 0
+          }
         },
         "stock": {
           "type": "array",
@@ -4074,6 +4243,14 @@
             ]
           }
         },
+        "trades": {
+          "description": "What the merchants at a trading post trade today.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Trade"
+          }
+        },
         "wave": {
           "$ref": "#/$defs/Wave"
         },
@@ -4091,6 +4268,88 @@
         "offers",
         "over",
         "won"
+      ]
+    },
+    "PlayerSummary": {
+      "description": "What everyone in the match knows of a player (the players panel, keeps' colours).",
+      "type": "object",
+      "properties": {
+        "away": {
+          "description": "Not connected.",
+          "type": "boolean"
+        },
+        "fallen": {
+          "description": "Out of the game (their keep fell, or they lost).",
+          "type": "boolean"
+        },
+        "floor": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "height": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "hp": {
+          "type": "number",
+          "format": "float"
+        },
+        "keep": {
+          "description": "Their keep: its tiles, floor, height and hit points.",
+          "$ref": "#/$defs/Rect"
+        },
+        "max_hp": {
+          "type": "number",
+          "format": "float"
+        },
+        "name": {
+          "type": "string"
+        },
+        "player": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "soldiers": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "team": {
+          "description": "Last keep standing in teams: their team (`None`: no teams).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "wave": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "workers": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "player",
+        "name",
+        "keep",
+        "floor",
+        "height",
+        "hp",
+        "max_hp",
+        "fallen",
+        "away",
+        "workers",
+        "soldiers",
+        "wave"
       ]
     },
     "Population": {
@@ -4932,6 +5191,33 @@
         "runs"
       ]
     },
+    "Smiths": {
+      "description": "A blacksmith's work.",
+      "type": "object",
+      "properties": {
+        "assigned": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "ordered": {
+          "description": "More iron and wood are on their way.",
+          "type": "boolean"
+        },
+        "ore": {
+          "description": "Bars its iron and wood on hand make.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "assigned",
+        "ore",
+        "ordered"
+      ]
+    },
     "Stage": {
       "oneOf": [
         {
@@ -5042,6 +5328,21 @@
             "minimum": 0
           }
         },
+        "jobs": {
+          "description": "Jobs put on the player's board (all of them in a full state), and jobs gone from it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JobSite"
+          }
+        },
+        "jobs_done": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
         "orders": {
           "description": "The job panel, when it changed.",
           "type": [
@@ -5062,6 +5363,16 @@
               "type": "null"
             }
           ]
+        },
+        "players": {
+          "description": "Every player in the match, as everyone knows them (when that changed).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/PlayerSummary"
+          }
         },
         "sight": {
           "description": "The player's whole view of the map (`full` updates, and any with too many changes to list).",
@@ -5104,6 +5415,76 @@
         "changed",
         "gone",
         "events"
+      ]
+    },
+    "Stats": {
+      "description": "A player's game so far.",
+      "type": "object",
+      "properties": {
+        "buildings_built": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "enemies_killed": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "gathered": {
+          "description": "Everything gathered, all game.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/Resource"
+              },
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
+          }
+        },
+        "seconds": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "soldiers_lost": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "soldiers_recruited": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "workers_lost": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "workers_trained": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "seconds",
+        "enemies_killed",
+        "workers_trained",
+        "workers_lost",
+        "soldiers_recruited",
+        "soldiers_lost",
+        "buildings_built",
+        "gathered"
       ]
     },
     "StructureKind": {
@@ -5372,6 +5753,92 @@
         "tiles"
       ]
     },
+    "Trade": {
+      "description": "What merchants trade for gold, today (prices move with each trade).",
+      "type": "object",
+      "properties": {
+        "buy": {
+          "description": "How much of it they give for `gold`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "gold": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "good": {
+          "$ref": "#/$defs/Resource"
+        },
+        "sell": {
+          "description": "How much of it they want for `gold`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "good",
+        "sell",
+        "buy",
+        "gold"
+      ]
+    },
+    "TurretHead": {
+      "description": "A turret's head: where it looks and what it does.",
+      "type": "object",
+      "properties": {
+        "aim": {
+          "description": "Where it aims: degrees anticlockwise from +x, seen from above (+z towards the viewer).",
+          "type": "integer",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "damage": {
+          "type": "number",
+          "format": "float"
+        },
+        "enabled": {
+          "description": "It fires (has power, if it needs it).",
+          "type": "boolean"
+        },
+        "health": {
+          "description": "How much of its pillar is left, 0 to 1.",
+          "type": "number",
+          "format": "float"
+        },
+        "interval": {
+          "description": "Seconds between shots.",
+          "type": "number",
+          "format": "float"
+        },
+        "pos": {
+          "description": "The head's middle.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "range": {
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "required": [
+        "pos",
+        "aim",
+        "enabled",
+        "range",
+        "damage",
+        "interval",
+        "health"
+      ]
+    },
     "TurretKind": {
       "oneOf": [
         {
@@ -5424,6 +5891,26 @@
             }
           ]
         },
+        "effects": {
+          "description": "What's slowing or hurting it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnitEffect"
+          }
+        },
+        "guard": {
+          "description": "A soldier told to hold a spot: where.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
         "hp": {
           "type": "number",
           "format": "float"
@@ -5471,6 +5958,14 @@
         "hp",
         "max_hp",
         "state"
+      ]
+    },
+    "UnitEffect": {
+      "description": "Something a hit left on a unit for a while.",
+      "type": "string",
+      "enum": [
+        "Slowed",
+        "Poisoned"
       ]
     },
     "UnitKind": {
@@ -5670,6 +6165,10 @@
       "description": "A cart, a boat or a trade cart.",
       "type": "object",
       "properties": {
+        "blocked": {
+          "description": "A trade cart that finds no road (a river in the way).",
+          "type": "boolean"
+        },
         "cargo": {
           "type": "array",
           "items": {
@@ -5688,6 +6187,16 @@
             ]
           }
         },
+        "heading": {
+          "description": "Which way it faces, as [`TurretHead::aim`] (`None`: standing, no way in particular).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
         "id": {
           "type": "integer",
           "format": "uint32",
@@ -5695,6 +6204,15 @@
         },
         "kind": {
           "$ref": "#/$defs/VehicleKind"
+        },
+        "market": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
         },
         "owner": {
           "type": [
@@ -5713,6 +6231,15 @@
           },
           "maxItems": 3,
           "minItems": 3
+        },
+        "post": {
+          "description": "A trade cart: its trading post's id, and which neutral market it trades with.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [
