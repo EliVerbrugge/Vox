@@ -85,8 +85,8 @@ pub const ENEMY_HALF: Vec3 = Vec3::new(0.35, 0.8, 0.35);
 pub const BRUTE_HALF: Vec3 = Vec3::new(0.45, 1.5, 0.45);
 /// Its blows (against units, the keep and structures) count for this many ordinary ones.
 pub(crate) const BRUTE_DAMAGE: f32 = 3.0;
-/// And it walks at this fraction of the usual speed.
-pub(crate) const BRUTE_SPEED: f32 = 0.75;
+/// And it walks as fast as the rest: a slow one fell too far behind its wave.
+pub(crate) const BRUTE_SPEED: f32 = 1.0;
 pub(crate) const ATTACK_INTERVAL: f32 = 0.8;
 /// How close (blocks) a unit must be for an enemy to hit it.
 pub(crate) const MELEE_REACH: f32 = 1.6;
@@ -218,22 +218,36 @@ pub(crate) fn wave_director(
             // (A wave called before the enemies' first field is worked out waits for it, rather
             // than working all of it out in one tick: a big map's takes half a second.)
             WavePhase::Spawning { left, timer } if timer <= 0.0 && nav.field_ready() => {
-                // A wave comes in two groups, from two neighbouring spawn points (the next pair
-                // each wave), so its enemies arrive bunched up rather than from every side.
-                let corner = spawn_points(&bounds, &keeps, player)[((waves.wave + left % 2) % 4) as usize];
-                let nth = settings.wave_size(waves.wave).saturating_sub(left);
-                let k = book.wave_kind(settings, waves.wave, nth);
-                let brute = k.0 == book.ids.brute;
-                let kind = book.kind(k);
-                let hp = settings.wave_hp(waves.wave) * if brute { settings.brute_health * kind.health } else { kind.health };
-                spawn_enemy(&mut commands, keep, &nav, &mut rng, hp, enemy_looks(&book, k), k, kind.half, corner, config.world.spawn_radius, &mut fx, ids.allocate(), player);
-                WavePhase::Spawning { left: left - 1, timer: 0.5 }
+                // A wave comes in batches that appear together, taking turns between two
+                // neighbouring spawn points (the next pair each wave), so its enemies arrive as
+                // groups rather than one by one, and not from every side.
+                let size = settings.wave_size(waves.wave);
+                let batch = batch_size(size);
+                let first = size.saturating_sub(left);
+                let corner = spawn_points(&bounds, &keeps, player)[((waves.wave + (first / batch) % 2) % 4) as usize];
+                let n = left.min(batch);
+                for nth in first..first + n {
+                    let k = book.wave_kind(settings, waves.wave, nth);
+                    let brute = k.0 == book.ids.brute;
+                    let kind = book.kind(k);
+                    let hp = settings.wave_hp(waves.wave) * if brute { settings.brute_health * kind.health } else { kind.health };
+                    spawn_enemy(&mut commands, keep, &nav, &mut rng, hp, enemy_looks(&book, k), k, kind.half, corner, config.world.spawn_radius, &mut fx, ids.allocate(), player);
+                }
+                WavePhase::Spawning { left: left - n, timer: BATCH_INTERVAL }
             }
             WavePhase::Spawning { left, timer } => WavePhase::Spawning { left, timer: timer - dt },
             WavePhase::Fighting if !enemies.iter().any(|w| w.0 == player) => WavePhase::Intermission { remaining: INTERMISSION },
             other => other,
         };
     }
+}
+
+/// Seconds between a wave's batches.
+const BATCH_INTERVAL: f32 = 2.5;
+
+/// How many enemies of a wave of `size` appear at once: a quarter of it, from 4 to 12.
+fn batch_size(size: u32) -> u32 {
+    (size / 4).clamp(4, 12)
 }
 
 /// Where waves come from: a point toward each corner of the map, inset from the edge, and no

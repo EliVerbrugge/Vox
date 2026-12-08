@@ -296,7 +296,7 @@ fn archers_default() -> u32 {
 
 impl Default for EnemySettings {
     fn default() -> Self {
-        Self { health: 6.0, health_per_wave: 2.0, speed: 3.5, first_wave: 8, per_wave: 5, damage: 3.0, structure_damage: 2, archers_from: 3, brutes_from: 10, brute_health: 12.0 }
+        Self { health: 6.0, health_per_wave: 2.0, speed: 3.8, first_wave: 8, per_wave: 5, damage: 3.0, structure_damage: 2, archers_from: 3, brutes_from: 10, brute_health: 12.0 }
     }
 }
 
@@ -309,9 +309,9 @@ impl EnemySettings {
     pub fn presets() -> [(&'static str, EnemySettings); 3] {
         let normal = EnemySettings::default();
         [
-            ("Easy", EnemySettings { health: 4.0, health_per_wave: 1.0, speed: 3.0, damage: 2.0, structure_damage: 1, first_wave: 6, per_wave: 4, archers_from: 4, brutes_from: 14, brute_health: 8.0 }),
+            ("Easy", EnemySettings { health: 4.0, health_per_wave: 1.0, speed: 3.3, damage: 2.0, structure_damage: 1, first_wave: 6, per_wave: 4, archers_from: 4, brutes_from: 14, brute_health: 8.0 }),
             ("Normal", normal),
-            ("Hard", EnemySettings { health: 9.0, health_per_wave: 3.0, speed: 4.2, damage: 4.0, structure_damage: 3, first_wave: 10, per_wave: 7, archers_from: 2, brutes_from: 7, brute_health: 16.0 }),
+            ("Hard", EnemySettings { health: 9.0, health_per_wave: 3.0, speed: 4.5, damage: 4.0, structure_damage: 3, first_wave: 10, per_wave: 7, archers_from: 2, brutes_from: 7, brute_health: 16.0 }),
         ]
     }
 

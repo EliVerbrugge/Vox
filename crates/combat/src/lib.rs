@@ -8,8 +8,14 @@
 //!
 //! Systems run in [`CombatSet`] in the fixed schedule; order your movement systems before it.
 //! Removing dead entities is left to the game (it decides about loot, score, etc.).
+//!
+//! What a turret can see is the game's business: give the plugin a [`Sightline`] (the default,
+//! `()`, sees everything in range).
+
+use std::marker::PhantomData;
 
 use bevy_ecs::prelude::*;
+use bevy_ecs::system::{StaticSystemParam, SystemParam, SystemParamItem};
 use vs_core::glam::Vec3;
 use vs_core::{App, NetId, Plugin, Position, Time};
 
@@ -145,11 +151,31 @@ pub struct Projectile {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CombatSet;
 
-pub struct CombatPlugin;
+/// Whether a turret at `from` can see a target at `to`: the world it stands in (terrain,
+/// walls, …) is the game's, which reads it through this system parameter.
+pub trait Sightline: SystemParam + 'static {
+    fn clear(params: &SystemParamItem<Self>, from: Vec3, to: Vec3) -> bool;
+}
 
-impl Plugin for CombatPlugin {
+/// Nothing ever blocks the view.
+impl Sightline for () {
+    fn clear(_: &(), _: Vec3, _: Vec3) -> bool {
+        true
+    }
+}
+
+/// Installs combat; turrets see through `S` (see [`Sightline`]).
+pub struct CombatPlugin<S: Sightline = ()>(PhantomData<fn() -> S>);
+
+impl<S: Sightline> Default for CombatPlugin<S> {
+    fn default() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<S: Sightline> Plugin for CombatPlugin<S> {
     fn build(&self, app: &mut App) {
-        app.fixed.add_systems((tick_status, turret_fire, move_projectiles).chain().in_set(CombatSet));
+        app.fixed.add_systems((tick_status, turret_fire::<S>, move_projectiles).chain().in_set(CombatSet));
     }
 }
 
@@ -162,25 +188,34 @@ fn tick_status(time: Res<Time>, mut q: Query<(&mut Status, &mut Health)>) {
 /// What turrets and projectiles can hit: hostiles, and things on a team.
 type Targets<'w, 's> = Query<'w, 's, (Entity, &'static Position, &'static Health, Option<&'static NetId>, Has<Hostile>, Option<&'static Team>), Or<(With<Hostile>, With<Team>)>>;
 
-fn turret_fire(mut commands: Commands, time: Res<Time>, mut turrets: Query<(&mut Turret, &Position, Option<&Team>)>, targets: Targets) {
+fn turret_fire<S: Sightline>(mut commands: Commands, time: Res<Time>, mut turrets: Query<(&mut Turret, &Position, Option<&Team>)>, targets: Targets, sight: StaticSystemParam<S>) {
+    let mut candidates: Vec<(f32, u32, Entity)> = Vec::new();
     for (mut turret, tp, team) in &mut turrets {
         let team = team.copied();
-        let hostiles = || targets.iter().filter(|(.., hostile, them)| is_target(team, *hostile, them.copied()));
         turret.cooldown -= time.fixed_dt;
         let range2 = turret.stats.range * turret.stats.range;
+        let sees = |to: Vec3| S::clear(&sight, tp.0, to);
 
-        // Keep the current target while it's valid, otherwise take the nearest.
+        // Keep the current target while it's valid and in sight, otherwise take the nearest one
+        // in sight.
         let current = turret
             .target
             .and_then(|e| targets.get(e).ok())
             .filter(|(.., hostile, them)| is_target(team, *hostile, them.copied()))
-            .filter(|(_, p, h, ..)| !h.dead() && p.0.distance_squared(tp.0) <= range2);
-        // Nearest in range; equal distances go to the lowest NetId so every machine agrees.
-        let key = |id: Option<&NetId>| id.map_or(u32::MAX, |n| n.0);
+            .filter(|(_, p, h, ..)| !h.dead() && p.0.distance_squared(tp.0) <= range2 && sees(p.0));
+        // Nearest in range and in sight; equal distances go to the lowest NetId so every machine
+        // agrees. (Sight is the costly test: nearest first, until one is in view.)
         let target = current.or_else(|| {
-            hostiles()
-                .filter(|(_, p, h, ..)| !h.dead() && p.0.distance_squared(tp.0) <= range2)
-                .min_by(|a, b| a.1.0.distance_squared(tp.0).total_cmp(&b.1.0.distance_squared(tp.0)).then(key(a.3).cmp(&key(b.3))))
+            candidates.clear();
+            candidates.extend(
+                targets
+                    .iter()
+                    .filter(|(.., hostile, them)| is_target(team, *hostile, them.copied()))
+                    .filter(|(_, p, h, ..)| !h.dead() && p.0.distance_squared(tp.0) <= range2)
+                    .map(|(e, p, _, id, ..)| (p.0.distance_squared(tp.0), id.map_or(u32::MAX, |n| n.0), e)),
+            );
+            candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            candidates.iter().filter_map(|c| targets.get(c.2).ok()).find(|(_, p, ..)| sees(p.0))
         });
 
         turret.target = target.map(|t| t.0);
@@ -270,7 +305,7 @@ mod tests {
     #[test]
     fn turret_kills_with_aoe() {
         let mut app = App::new(60.0);
-        app.add_plugin(CombatPlugin);
+        app.add_plugin(CombatPlugin::<()>::default());
         let stats = TurretStats {
             range: 10.0,
             fire_interval: 0.5,
@@ -295,7 +330,7 @@ mod tests {
     #[test]
     fn a_turret_on_a_team_fires_at_rivals_and_spares_its_own_side() {
         let mut app = App::new(60.0);
-        app.add_plugin(CombatPlugin);
+        app.add_plugin(CombatPlugin::<()>::default());
         let stats = TurretStats { range: 10.0, fire_interval: 0.3, damage: 1.0, projectile_speed: 30.0, aoe_radius: 3.0, effects: Vec::new() };
         app.world.spawn((Turret::new(stats.clone()), Position(Vec3::ZERO), Team(0)));
         let friend = app.world.spawn((Team(0), Position(Vec3::new(4.0, 0.0, 0.2)), Health::new(5.0))).id();
@@ -309,5 +344,32 @@ mod tests {
         assert!(app.world.get::<Health>(rival).unwrap().hp < 5.0, "the rival is shot");
         assert_eq!(app.world.get::<Health>(friend).unwrap().hp, 5.0, "the splash spares its own side");
         assert_eq!(app.world.get::<Health>(bystander).unwrap().hp, 5.0, "no team, no rivals");
+    }
+
+    /// A wall along x = 3 for the test below: nothing on the far side can be seen.
+    #[derive(Resource)]
+    struct WallAt(f32);
+
+    impl Sightline for Res<'static, WallAt> {
+        fn clear(wall: &Res<WallAt>, from: Vec3, to: Vec3) -> bool {
+            (from.x < wall.0) == (to.x < wall.0)
+        }
+    }
+
+    #[test]
+    fn a_turret_shoots_only_what_it_can_see() {
+        let mut app = App::new(60.0);
+        app.world.insert_resource(WallAt(3.0));
+        app.add_plugin(CombatPlugin::<Res<'static, WallAt>>::default());
+        let stats = TurretStats { range: 10.0, fire_interval: 0.3, damage: 1.0, projectile_speed: 30.0, aoe_radius: 0.0, effects: Vec::new() };
+        app.world.spawn((Turret::new(stats), Position(Vec3::ZERO)));
+        // The hidden one is nearer, but behind the wall.
+        let hidden = app.world.spawn((Hostile, NetId(1), Position(Vec3::new(4.0, 0.0, 0.0)), Health::new(5.0))).id();
+        let seen = app.world.spawn((Hostile, NetId(2), Position(Vec3::new(-6.0, 0.0, 0.0)), Health::new(5.0))).id();
+        for _ in 0..60 {
+            app.update(1.0 / 60.0);
+        }
+        assert_eq!(app.world.get::<Health>(hidden).unwrap().hp, 5.0, "nothing is shot through the wall");
+        assert!(app.world.get::<Health>(seen).unwrap().hp < 5.0, "the one in sight is shot");
     }
 }

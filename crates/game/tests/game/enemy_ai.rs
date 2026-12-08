@@ -40,7 +40,7 @@ fn enemies_climb_out_of_a_moat_around_the_keep() {
 }
 
 #[test]
-fn waves_come_in_two_groups_from_neighbouring_corners() {
+fn waves_come_in_batches_from_neighbouring_corners() {
     use bevy_ecs::query::With;
     use vs_game::enemy::{Enemy, spawn_corners};
     use vs_physics::CharacterBody;
@@ -59,7 +59,7 @@ fn waves_come_in_two_groups_from_neighbouring_corners() {
         assert!(d < 70.0, "enemy at {p:?} is near a corner ({d:.0} blocks off)");
         used[i] += 1;
     }
-    // Bunched up: half the wave from each of two neighbouring corners.
+    // In batches (of four, for a wave of eight), taking turns at two neighbouring corners.
     let from: Vec<usize> = (0..4).filter(|&i| used[i] > 0).collect();
     assert_eq!(from.len(), 2, "two corners: {used:?}");
     assert!(from.iter().all(|&i| used[i] == 4), "half from each: {used:?}");
@@ -243,4 +243,34 @@ fn a_wave_called_early_waits_for_the_field() {
     }
     run(&mut app, 2.0);
     assert_eq!(enemies(&mut app), 2, "then the wave comes");
+}
+
+#[test]
+fn turrets_cannot_shoot_through_the_ground_but_fire_over_walls() {
+    use vs_combat::{Health, Hostile, Turret};
+    use vs_core::Position;
+    use vs_core::glam::Vec3;
+    let mut app = vs_game::build_app_with(&GameConfig { creative: true, ..Default::default() });
+    run(&mut app, 0.5);
+    // Up in the open air above the keep: a turret, a rock on one side, one of the player's
+    // walls on the other, and something to shoot behind each.
+    let at = p0::<Keep>(&app.world).base + IVec3::new(0, 30, 0);
+    let blocks = *app.world.resource::<vs_game::world::Blocks>();
+    {
+        let mut vw = app.world.resource_mut::<VoxelWorld>();
+        for y in -3..=3 {
+            for z in -3..=3 {
+                vw.set(at + IVec3::new(3, y, z), blocks.stone);
+                vw.set(at + IVec3::new(-3, y, z), blocks.wall);
+            }
+        }
+    }
+    let c = at.as_vec3() + Vec3::splat(0.5);
+    let stats = vs_game::turrets::TurretKind::Bolt.base_stats();
+    app.world.spawn((Turret::new(stats), Position(c)));
+    let hidden = app.world.spawn((Hostile, vs_core::NetId(900_001), Position(c + Vec3::X * 6.0), Health::new(1000.0))).id();
+    let behind_wall = app.world.spawn((Hostile, vs_core::NetId(900_002), Position(c - Vec3::X * 6.0), Health::new(1000.0))).id();
+    run(&mut app, 10.0);
+    assert_eq!(app.world.get::<Health>(hidden).unwrap().hp, 1000.0, "nothing was shot through the rock");
+    assert!(app.world.get::<Health>(behind_wall).unwrap().hp < 1000.0, "the turret fired over the player's wall");
 }

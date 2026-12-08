@@ -106,7 +106,7 @@ pub fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut World), p
         .add_plugin(navigation::NavPlugin)
         .add_plugin(physics::PhysicsPlugin)
         .add_plugin(water::WaterPlugin)
-        .add_plugin(CombatPlugin)
+        .add_plugin(CombatPlugin::<turrets::TerrainSight<'static>>::default())
         .add_plugin(orders::OrdersPlugin)
         .add_plugin(storage::StoragePlugin)
         .add_plugin(trade::TradePlugin)

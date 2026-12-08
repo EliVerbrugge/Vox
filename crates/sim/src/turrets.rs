@@ -74,11 +74,11 @@ impl TurretKind {
                 effects: vec![Effect::Poison { dps: 0.6, secs: 3.0 }],
             },
             TurretKind::Sniper => TurretStats {
-                // Nearly three times the range of the others (and well beyond archers), a shot
-                // every 4.5 s.
-                range: 50.0,
-                fire_interval: 4.5,
-                damage: 9.0,
+                // Twice the range of the others (and well beyond archers), a shot every 5 s.
+                // (Workshop upgrades still raise it like every turret.)
+                range: 36.0,
+                fire_interval: 5.0,
+                damage: 6.0,
                 projectile_speed: 90.0,
                 aoe_radius: 0.0,
                 effects: Vec::new(),
@@ -157,6 +157,28 @@ fn remove_orphan_guns(mut commands: Commands, guns: Query<(Entity, &vs_core::Net
     }
 }
 
+/// What a turret can see (`vs_combat::Sightline`): nothing behind the ground. Blocks players
+/// built don't block its view (towers fire over their own walls; a rival's wall stops the shot
+/// instead, see [`walls_stop_shots`]).
+#[derive(bevy_ecs::system::SystemParam)]
+pub struct TerrainSight<'w> {
+    world: Res<'w, VoxelWorld>,
+    registry: Res<'w, vs_voxel::BlockRegistry>,
+    blocks: Res<'w, Blocks>,
+}
+
+impl vs_combat::Sightline for TerrainSight<'static> {
+    fn clear(p: &TerrainSight<'_>, from: Vec3, to: Vec3) -> bool {
+        let d = to - from;
+        let ground = |v: IVec3| {
+            let b = p.world.get(v);
+            p.registry.is_solid(b) && !p.blocks.is_player_built(b)
+        };
+        // (Up to just short of the target: the block it stands in doesn't hide it.)
+        vs_voxel::raycast(from, d, (d.length() - 0.8).max(0.0), ground).is_none()
+    }
+}
+
 /// The pillar a turret stands on. If enemies break it, the turret is destroyed.
 #[derive(Component, Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct TurretMount {
@@ -172,13 +194,14 @@ impl Plugin for TurretsPlugin {
     }
 }
 
-/// Block hits a shot that strikes a wall does, per point of its damage (a sniper's 9: 4 hits).
+/// Block hits a shot that strikes a wall does, per point of its damage (a sniper's 6: 3 hits).
 const WALL_HITS_PER_DAMAGE: f32 = 0.5;
 
 /// Versus matches: a shot fired this tick at a rival (a unit or structure on another side) that
 /// has a rival's wall in its way (a block a player built, nearer a rival keep than the shooter's
 /// own side's) strikes the wall instead: it takes damage and, hit enough, breaks. The shooter's
-/// own walls and the terrain don't stop shots (towers fire over them); nor at the waves.
+/// own walls don't stop shots (towers fire over them; the terrain hides a target from a turret
+/// in the first place, see [`TerrainSight`]); nor at the waves.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn walls_stop_shots(
     mut commands: Commands,
