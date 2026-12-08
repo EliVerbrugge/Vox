@@ -11,6 +11,7 @@ pub struct FeedPlugin;
 
 impl Plugin for FeedPlugin {
     fn build(&self, app: &mut App) {
+        app.world.insert_resource(Records::default());
         app.frame.add_systems(local_records.before(crate::FrameSet::Controls));
     }
 }

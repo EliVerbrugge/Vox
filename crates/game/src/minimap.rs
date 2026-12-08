@@ -6,16 +6,11 @@
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec2, Vec2, Vec3};
 use vs_core::{App, FrameTime, Plugin};
-use vs_physics::CharacterBody;
 use vs_voxel::{BlockRegistry, VoxelWorld};
 
 use crate::FrameSet;
 use crate::controls::RtsCamera;
-use crate::enemy::Enemy;
-use crate::keep::Keep;
-use crate::military::Soldier;
 use crate::navigation::Navigation;
-use crate::workers::Worker;
 use crate::world::{Blocks, OreDeposits, WorldBounds};
 
 /// Pixels per side of the terrain picture.
@@ -97,15 +92,16 @@ fn update_minimap(
     blocks: Res<Blocks>,
     deposits: Res<OreDeposits>,
     markets: Res<crate::markets::NeutralMarkets>,
-    keeps: Res<crate::players::PerPlayer<Keep>>,
-    keep: crate::players::Mine<Keep>,
+    records: Res<crate::records::Records>,
+    book: Res<crate::rules::RuleBook>,
     bounds: Res<WorldBounds>,
     camera: Res<RtsCamera>,
     mut map: ResMut<Minimap>,
-    units: Query<(&CharacterBody, Option<&Worker>, Option<&Soldier>, Option<&Enemy>, Option<&crate::transport::Cart>)>,
-    boats: Query<&vs_core::Position, With<crate::transport::Boat>>,
     fog: Option<Res<crate::vision::Fog>>,
 ) {
+    let me = crate::known::me(&records);
+    let keeps = crate::players::PerPlayer(crate::known::keeps(&records));
+    let keep = crate::known::my_keep(&records);
     let m = &mut *map;
     if m.last_draw.is_none_or(|t| time.elapsed - t >= REDRAW_SECS) {
         m.last_draw = Some(time.elapsed);
@@ -124,28 +120,30 @@ fn update_minimap(
         let at = m.to_map(Vec3::new(c.x as f32 + 0.5, 0.0, c.y as f32 + 0.5));
         markers.push(Marker { kind: MarkerKind::Gold, at });
     }
-    for (body, w, s, e, cart) in &units {
-        let kind = match (w, s, e) {
-            _ if cart.is_some() => MarkerKind::Cart,
-            (Some(w), ..) if w.sheltered => continue,
-            (Some(_), ..) => MarkerKind::Worker,
-            (_, Some(_), _) => MarkerKind::Soldier,
-            (.., Some(_)) => MarkerKind::Enemy,
+    for t in records.things.values() {
+        let (kind, at) = match t {
+            crate::view::Thing::Unit(u) if u.state == crate::view::UnitState::Sheltered => continue,
+            crate::view::Thing::Unit(u) => {
+                let kind = match (u.owner, crate::known::stats(&book, u).map(|s| s.role)) {
+                    (None, _) => MarkerKind::Enemy,
+                    (Some(_), Some(crate::rules::Role::Worker)) => MarkerKind::Worker,
+                    (Some(_), _) => MarkerKind::Soldier,
+                };
+                (kind, u.pos)
+            }
+            crate::view::Thing::Vehicle(v) => (if v.kind == crate::view::VehicleKind::Boat { MarkerKind::Boat } else { MarkerKind::Cart }, v.pos),
             _ => continue,
         };
-        markers.push(Marker { kind, at: m.to_map(body.position) });
-    }
-    for p in &boats {
-        markers.push(Marker { kind: MarkerKind::Boat, at: m.to_map(p.0) });
+        markers.push(Marker { kind, at: m.to_map(crate::known::vec(at)) });
     }
     for mk in &markets.0 {
         markers.push(Marker { kind: MarkerKind::Market, at: m.to_map(mk.center.as_vec3()) });
     }
-    for c in crate::enemy::spawn_points(&bounds, &keeps, keep.player()) {
+    for c in crate::enemy::spawn_points(&bounds, &keeps, me) {
         markers.push(Marker { kind: MarkerKind::Spawn, at: m.to_map(Vec3::new(c.x, 0.0, c.y)) });
     }
     for (p, k) in keeps.iter() {
-        if p != keep.player() && !k.destroyed() {
+        if p != me && !k.destroyed() {
             markers.push(Marker { kind: MarkerKind::RivalKeep, at: m.to_map(k.center()) });
         }
     }

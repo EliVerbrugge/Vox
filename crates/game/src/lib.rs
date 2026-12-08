@@ -11,6 +11,7 @@ pub mod daylight;
 pub mod draw;
 pub mod feed;
 pub mod hud;
+pub mod known;
 pub mod menu;
 pub mod minimap;
 /// The game as the feeds' records tell it (`vs_net_protocol::client`), which the HUD reads.

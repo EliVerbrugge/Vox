@@ -4,21 +4,17 @@
 #![allow(clippy::disallowed_methods)] // presentation only: not simulation state
 
 use bevy_ecs::prelude::*;
-use vs_combat::{Health, Projectile, Status, Turret};
+use vs_combat::{Health, Projectile};
 use vs_core::glam::{IVec2, IVec3, Mat4, Quat, Vec3};
 use vs_core::{Aabb, App, FrameTime, Plugin, Position};
-use vs_physics::CharacterBody;
 use vs_render::{Instance, MeshData, MeshId, RenderQueue};
 
 use crate::FrameSet;
 use crate::controls::{Controls, Tool};
-use crate::enemy::Enemy;
 use crate::navigation::Navigation;
-use crate::buildings::{Building, Farm, Windmill};
+use crate::known;
+use crate::records::Records;
 use crate::resources::{FOOD, GOLD, IRON, STONE, WOOD};
-use crate::turrets::TurretMount;
-use crate::workers::{Jobs, WorkJob, Worker};
-use crate::world::Forest;
 
 /// One white cube mesh, tinted per instance, for all placeholder art.
 #[derive(Resource)]
@@ -80,151 +76,152 @@ fn resource_color(r: vs_economy::ResourceId) -> [f32; 4] {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_units(
-    mesh: Res<UnitMesh>,
-    controls: Res<Controls>,
-    nav: Res<Navigation>,
-    mut rq: ResMut<RenderQueue>,
-    workers: Query<(Entity, &Worker, &CharacterBody, &Health, Option<&crate::players::Owner>)>,
-    soldiers: Query<(Entity, &crate::military::Soldier, &CharacterBody, &Health, Option<&crate::players::Owner>)>,
-    enemies: Query<(&CharacterBody, &Health, &Status, &Enemy)>,
-    keeps: Res<crate::players::PerPlayer<crate::keep::Keep>>,
-    book: Option<Res<crate::rules::RuleBook>>,
-) {
+fn draw_units(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation>, mut rq: ResMut<RenderQueue>, records: Res<Records>, book: Option<Res<crate::rules::RuleBook>>) {
     let m = mesh.0;
+    let Some(book) = book else { return };
     // A kind of the rules' own is drawn in its colour (paler when hurt), else as the game's
     // own kind it's most like.
-    let look = |k: crate::rules::Kind, hurt: f32| {
-        book.as_ref().and_then(|b| b.kind(k).look).map(|l| {
+    let look = |u: &crate::view::Unit, hurt: f32| {
+        known::stats(&book, u).and_then(|s| s.look).map(|l| {
             let [r, g, b] = l.colour;
             [r + (1.0 - r) * 0.5 * (1.0 - hurt), g * (0.6 + 0.4 * hurt), b * (0.6 + 0.4 * hurt), 1.0]
         })
     };
+    let health = |u: &crate::view::Unit| Health { hp: u.hp, max: u.max_hp.max(1.0) };
     // In a match everyone's workers and soldiers wear a hat in their player's colour.
-    let multiplayer = keeps.len() > 1;
-    let hat = |rq: &mut RenderQueue, c: Vec3, top: f32, owner: Option<&crate::players::Owner>| {
+    let multiplayer = records.players.len() > 1;
+    let colour = |owner: Option<u8>| crate::players::color(crate::players::PlayerId(owner.unwrap_or(0)));
+    let hat = |rq: &mut RenderQueue, c: Vec3, top: f32, owner: Option<u8>| {
         if multiplayer {
-            let [r, g, b] = crate::players::color(owner.map_or(crate::players::PlayerId(0), |o| o.0));
+            let [r, g, b] = colour(owner);
             cube(rq, m, c + Vec3::Y * (top + 0.16), Vec3::new(0.58, 0.22, 0.58), Quat::IDENTITY, [r, g, b, 1.0]);
             cube(rq, m, c + Vec3::Y * (top + 0.04), Vec3::new(0.78, 0.07, 0.78), Quat::IDENTITY, [r * 0.8, g * 0.8, b * 0.8, 1.0]);
         }
     };
-    for (e, w, body, h, owner) in workers.iter().filter(|(_, w, ..)| !w.sheltered) {
-        let c = body.aabb().center();
-        let hurt = h.hp / h.max;
-        let tint = look(w.kind, hurt).unwrap_or([1.0, 0.82 * hurt + 0.1, 0.30 * hurt, 1.0]);
-        cube(&mut rq, m, c, body.half_extents * 2.0, Quat::IDENTITY, tint);
-        hat(&mut rq, c, body.half_extents.y, owner);
-        if let Some((r, _)) = w.carrying {
-            cube(&mut rq, m, c + Vec3::new(0.0, body.half_extents.y + 0.2, 0.0), Vec3::splat(0.4), Quat::IDENTITY, resource_color(r));
-        }
-        if controls.selection.contains(&e) {
-            let ring = c - Vec3::Y * (body.half_extents.y - 0.03);
-            cube(&mut rq, m, ring, Vec3::new(1.1, 0.06, 1.1), Quat::IDENTITY, [0.4, 1.0, 0.4, 1.0]);
-            health_bar(&mut rq, m, c + Vec3::Y * body.half_extents.y, h);
-        }
-    }
-    for (e, s, body, h, owner) in &soldiers {
-        let c = body.aabb().center();
-        let hurt = (h.hp / h.max).clamp(0.0, 1.0);
-        // (Archers in green with a leather cap; swordsmen in blue with a steel helmet.)
-        let tint = look(s.kind, hurt).unwrap_or(if s.archer {
-            [0.25 + 0.5 * (1.0 - hurt), 0.55 * hurt + 0.1, 0.25 * hurt + 0.08, 1.0]
-        } else {
-            [0.30 + 0.5 * (1.0 - hurt), 0.42 * hurt + 0.1, 0.85 * hurt + 0.1, 1.0]
-        });
-        cube(&mut rq, m, c, body.half_extents * 2.0, Quat::IDENTITY, tint);
-        let helmet = c + Vec3::Y * (body.half_extents.y + 0.12);
-        let cap = if s.archer { [0.5, 0.33, 0.18, 1.0] } else { [0.75, 0.78, 0.85, 1.0] };
-        cube(&mut rq, m, helmet, Vec3::new(0.62, 0.25, 0.62), Quat::IDENTITY, cap);
-        // (A plume on the helmet in the player's colour.)
-        if multiplayer {
-            let [r, g, b] = crate::players::color(owner.map_or(crate::players::PlayerId(0), |o| o.0));
-            cube(&mut rq, m, helmet + Vec3::Y * 0.22, Vec3::new(0.2, 0.22, 0.5), Quat::IDENTITY, [r, g, b, 1.0]);
-        }
-        if s.archer {
-            // A bow: a tall curve of wood (three pieces) with its string.
-            let wood = [0.55, 0.36, 0.18, 1.0];
-            let bow = c + Vec3::new(0.48, 0.15, 0.0);
-            cube(&mut rq, m, bow, Vec3::new(0.08, 0.7, 0.08), Quat::IDENTITY, wood);
-            cube(&mut rq, m, bow + Vec3::new(-0.08, 0.4, 0.0), Vec3::new(0.08, 0.25, 0.08), Quat::IDENTITY, wood);
-            cube(&mut rq, m, bow + Vec3::new(-0.08, -0.4, 0.0), Vec3::new(0.08, 0.25, 0.08), Quat::IDENTITY, wood);
-            cube(&mut rq, m, bow + Vec3::new(-0.16, 0.0, 0.0), Vec3::new(0.02, 1.0, 0.02), Quat::IDENTITY, [0.9, 0.88, 0.8, 1.0]);
-            // A quiver on its back.
-            cube(&mut rq, m, c + Vec3::new(-0.2, 0.25, 0.38), Vec3::new(0.22, 0.5, 0.16), Quat::IDENTITY, [0.45, 0.28, 0.14, 1.0]);
-        } else {
-            let blade_len = if s.engaged { 1.1 } else { 0.8 };
-            cube(&mut rq, m, c + Vec3::new(0.45, 0.1, 0.0), Vec3::new(0.08, blade_len, 0.08), Quat::IDENTITY, [0.9, 0.9, 0.95, 1.0]);
-        }
-        if controls.selection.contains(&e) {
-            let ring = c - Vec3::Y * (body.half_extents.y - 0.03);
-            cube(&mut rq, m, ring, Vec3::new(1.2, 0.06, 1.2), Quat::IDENTITY, [0.4, 1.0, 0.4, 1.0]);
-            health_bar(&mut rq, m, c + Vec3::Y * (body.half_extents.y + 0.25), h);
-            if let Some(post) = s.guard {
-                ground_ring(&mut rq, m, &nav, post, crate::military::DEFEND_RADIUS, [1.0, 0.8, 0.3, 1.0]);
-                cube(&mut rq, m, post + Vec3::Y * 0.1, Vec3::new(0.5, 0.2, 0.5), Quat::IDENTITY, [1.0, 0.8, 0.3, 1.0]);
+    let selected = |u: &crate::view::Unit| controls.selection.contains(&vs_core::NetId(u.id));
+    let any_selected = !controls.selection.is_empty();
+    for u in records.units() {
+        let Some(s) = known::stats(&book, u) else { continue };
+        let body = known::body(&book, u);
+        let (c, half) = (body.center(), s.half);
+        let hurt = (u.hp / u.max_hp.max(1.0)).clamp(0.0, 1.0);
+        match (u.owner, s.role) {
+            (Some(_), crate::rules::Role::Worker) => {
+                if u.state == crate::view::UnitState::Sheltered {
+                    continue;
+                }
+                let tint = look(u, hurt).unwrap_or([1.0, 0.82 * hurt + 0.1, 0.30 * hurt, 1.0]);
+                cube(&mut rq, m, c, half * 2.0, Quat::IDENTITY, tint);
+                hat(&mut rq, c, half.y, u.owner);
+                if let Some((r, _)) = u.carrying {
+                    cube(&mut rq, m, c + Vec3::new(0.0, half.y + 0.2, 0.0), Vec3::splat(0.4), Quat::IDENTITY, resource_color(r.id()));
+                }
+                if selected(u) {
+                    let ring = c - Vec3::Y * (half.y - 0.03);
+                    cube(&mut rq, m, ring, Vec3::new(1.1, 0.06, 1.1), Quat::IDENTITY, [0.4, 1.0, 0.4, 1.0]);
+                    health_bar(&mut rq, m, c + Vec3::Y * half.y, &health(u));
+                }
             }
-        }
-    }
-    for (body, h, s, enemy) in &enemies {
-        let hurt = (h.hp / h.max).clamp(0.0, 1.0);
-        // Archers are purple; the rest red.
-        let mut tint = look(enemy.kind, hurt).unwrap_or(if enemy.big {
-            [0.5, 0.1 + 0.2 * (1.0 - hurt), 0.1, 1.0]
-        } else if enemy.ranged {
-            [0.55, 0.16 + 0.2 * (1.0 - hurt), 0.7, 1.0]
-        } else {
-            [0.85, 0.18 + 0.2 * (1.0 - hurt), 0.15, 1.0]
-        });
-        if s.slowed() {
-            tint = [0.45, 0.55, 1.0, 1.0];
-        }
-        if s.poisoned() {
-            tint[1] = 0.8;
-        }
-        let c = body.aabb().center();
-        cube(&mut rq, m, c, body.half_extents * 2.0, Quat::IDENTITY, tint);
-        if enemy.big {
-            // Broad shoulders and a dark horned helm.
-            cube(&mut rq, m, c + Vec3::Y * (body.half_extents.y * 0.45), Vec3::new(1.5, 0.5, 0.8), Quat::IDENTITY, [0.3, 0.08, 0.08, 1.0]);
-            cube(&mut rq, m, c + Vec3::Y * (body.half_extents.y + 0.1), Vec3::new(0.7, 0.35, 0.7), Quat::IDENTITY, [0.15, 0.12, 0.12, 1.0]);
-            for side in [-0.4, 0.4] {
-                cube(&mut rq, m, c + Vec3::new(side, body.half_extents.y + 0.4, 0.0), Vec3::new(0.12, 0.4, 0.12), Quat::IDENTITY, [0.9, 0.88, 0.8, 1.0]);
+            (Some(_), _) => {
+                let archer = s.ranged;
+                // (Archers in green with a leather cap; swordsmen in blue with a steel helmet.)
+                let tint = look(u, hurt).unwrap_or(if archer {
+                    [0.25 + 0.5 * (1.0 - hurt), 0.55 * hurt + 0.1, 0.25 * hurt + 0.08, 1.0]
+                } else {
+                    [0.30 + 0.5 * (1.0 - hurt), 0.42 * hurt + 0.1, 0.85 * hurt + 0.1, 1.0]
+                });
+                cube(&mut rq, m, c, half * 2.0, Quat::IDENTITY, tint);
+                let helmet = c + Vec3::Y * (half.y + 0.12);
+                let cap = if archer { [0.5, 0.33, 0.18, 1.0] } else { [0.75, 0.78, 0.85, 1.0] };
+                cube(&mut rq, m, helmet, Vec3::new(0.62, 0.25, 0.62), Quat::IDENTITY, cap);
+                // (A plume on the helmet in the player's colour.)
+                if multiplayer {
+                    let [r, g, b] = colour(u.owner);
+                    cube(&mut rq, m, helmet + Vec3::Y * 0.22, Vec3::new(0.2, 0.22, 0.5), Quat::IDENTITY, [r, g, b, 1.0]);
+                }
+                if archer {
+                    // A bow: a tall curve of wood (three pieces) with its string.
+                    let wood = [0.55, 0.36, 0.18, 1.0];
+                    let bow = c + Vec3::new(0.48, 0.15, 0.0);
+                    cube(&mut rq, m, bow, Vec3::new(0.08, 0.7, 0.08), Quat::IDENTITY, wood);
+                    cube(&mut rq, m, bow + Vec3::new(-0.08, 0.4, 0.0), Vec3::new(0.08, 0.25, 0.08), Quat::IDENTITY, wood);
+                    cube(&mut rq, m, bow + Vec3::new(-0.08, -0.4, 0.0), Vec3::new(0.08, 0.25, 0.08), Quat::IDENTITY, wood);
+                    cube(&mut rq, m, bow + Vec3::new(-0.16, 0.0, 0.0), Vec3::new(0.02, 1.0, 0.02), Quat::IDENTITY, [0.9, 0.88, 0.8, 1.0]);
+                    // A quiver on its back.
+                    cube(&mut rq, m, c + Vec3::new(-0.2, 0.25, 0.38), Vec3::new(0.22, 0.5, 0.16), Quat::IDENTITY, [0.45, 0.28, 0.14, 1.0]);
+                } else {
+                    let blade_len = if u.state == crate::view::UnitState::Fighting { 1.1 } else { 0.8 };
+                    cube(&mut rq, m, c + Vec3::new(0.45, 0.1, 0.0), Vec3::new(0.08, blade_len, 0.08), Quat::IDENTITY, [0.9, 0.9, 0.95, 1.0]);
+                }
+                if selected(u) {
+                    let ring = c - Vec3::Y * (half.y - 0.03);
+                    cube(&mut rq, m, ring, Vec3::new(1.2, 0.06, 1.2), Quat::IDENTITY, [0.4, 1.0, 0.4, 1.0]);
+                    health_bar(&mut rq, m, c + Vec3::Y * (half.y + 0.25), &health(u));
+                    if let Some(post) = u.guard.map(known::vec) {
+                        ground_ring(&mut rq, m, &nav, post, crate::military::DEFEND_RADIUS, [1.0, 0.8, 0.3, 1.0]);
+                        cube(&mut rq, m, post + Vec3::Y * 0.1, Vec3::new(0.5, 0.2, 0.5), Quat::IDENTITY, [1.0, 0.8, 0.3, 1.0]);
+                    }
+                }
             }
-        }
-        if enemy.ranged {
-            // A bow at its side: a tall thin stave and its string.
-            cube(&mut rq, m, c + Vec3::new(0.48, 0.15, 0.0), Vec3::new(0.08, 1.3, 0.12), Quat::IDENTITY, [0.45, 0.3, 0.15, 1.0]);
-            cube(&mut rq, m, c + Vec3::new(0.6, 0.15, 0.0), Vec3::new(0.02, 1.2, 0.02), Quat::IDENTITY, [0.9, 0.9, 0.85, 1.0]);
-        }
-        // Hurt enemies show how much they have left.
-        if h.hp < h.max && !controls.selection.is_empty() {
-            health_bar(&mut rq, m, c + Vec3::Y * body.half_extents.y, h);
+            (None, _) => {
+                let big = half.x > crate::enemy::ENEMY_HALF.x + 0.01;
+                let ranged = s.ranged;
+                // Archers are purple; the rest red.
+                let mut tint = look(u, hurt).unwrap_or(if big {
+                    [0.5, 0.1 + 0.2 * (1.0 - hurt), 0.1, 1.0]
+                } else if ranged {
+                    [0.55, 0.16 + 0.2 * (1.0 - hurt), 0.7, 1.0]
+                } else {
+                    [0.85, 0.18 + 0.2 * (1.0 - hurt), 0.15, 1.0]
+                });
+                if u.effects.contains(&crate::view::UnitEffect::Slowed) {
+                    tint = [0.45, 0.55, 1.0, 1.0];
+                }
+                if u.effects.contains(&crate::view::UnitEffect::Poisoned) {
+                    tint[1] = 0.8;
+                }
+                cube(&mut rq, m, c, half * 2.0, Quat::IDENTITY, tint);
+                if big {
+                    // Broad shoulders and a dark horned helm.
+                    cube(&mut rq, m, c + Vec3::Y * (half.y * 0.45), Vec3::new(1.5, 0.5, 0.8), Quat::IDENTITY, [0.3, 0.08, 0.08, 1.0]);
+                    cube(&mut rq, m, c + Vec3::Y * (half.y + 0.1), Vec3::new(0.7, 0.35, 0.7), Quat::IDENTITY, [0.15, 0.12, 0.12, 1.0]);
+                    for side in [-0.4, 0.4] {
+                        cube(&mut rq, m, c + Vec3::new(side, half.y + 0.4, 0.0), Vec3::new(0.12, 0.4, 0.12), Quat::IDENTITY, [0.9, 0.88, 0.8, 1.0]);
+                    }
+                }
+                if ranged {
+                    // A bow at its side: a tall thin stave and its string.
+                    cube(&mut rq, m, c + Vec3::new(0.48, 0.15, 0.0), Vec3::new(0.08, 1.3, 0.12), Quat::IDENTITY, [0.45, 0.3, 0.15, 1.0]);
+                    cube(&mut rq, m, c + Vec3::new(0.6, 0.15, 0.0), Vec3::new(0.02, 1.2, 0.02), Quat::IDENTITY, [0.9, 0.9, 0.85, 1.0]);
+                }
+                // Hurt enemies show how much they have left.
+                if u.hp < u.max_hp && any_selected {
+                    health_bar(&mut rq, m, c + Vec3::Y * half.y, &health(u));
+                }
+            }
         }
     }
 }
 
-fn draw_turrets(
-    mesh: Res<UnitMesh>,
-    mut rq: ResMut<RenderQueue>,
-    turrets: Query<(&Turret, &TurretMount, &Position)>,
-    projectiles: Query<(&Projectile, &Position)>,
-    guns: Query<(&Turret, &crate::turrets::FortressGun, &Position)>,
-) {
+fn draw_turrets(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, records: Res<Records>, projectiles: Query<(&Projectile, &Position)>) {
     let m = mesh.0;
-    // Fortress guns: bigger heads in their kind's colour, a heavy barrel.
-    for (t, g, p) in &guns {
-        let yaw = Quat::from_rotation_y(f32::atan2(-t.aim.z, t.aim.x));
-        cube(&mut rq, m, p.0, Vec3::splat(1.1), yaw, g.kind.color());
-        let barrel = p.0 + Vec3::new(t.aim.x, 0.0, t.aim.z).normalize_or_zero() * 0.9 + Vec3::Y * 0.15;
-        cube(&mut rq, m, barrel, Vec3::new(1.4, 0.32, 0.32), yaw, [0.22, 0.22, 0.26, 1.0]);
-    }
-    for (t, mount, p) in &turrets {
-        let yaw = Quat::from_rotation_y(f32::atan2(-t.aim.z, t.aim.x));
-        cube(&mut rq, m, p.0, Vec3::splat(0.9), yaw, mount.kind.color());
+    for (b, _) in records.buildings() {
+        // Fortress guns: bigger heads in their kind's colour, a heavy barrel.
+        for g in &b.guns {
+            let (p, yaw) = (known::vec(g.pos), known::yaw(g.aim));
+            cube(&mut rq, m, p, Vec3::splat(1.1), yaw, g.kind.color());
+            let barrel = p + known::heading(g.aim) * 0.9 + Vec3::Y * 0.15;
+            cube(&mut rq, m, barrel, Vec3::new(1.4, 0.32, 0.32), yaw, [0.22, 0.22, 0.26, 1.0]);
+        }
+        let (Some(t), crate::buildings::BuildingKind::Turret(kind)) = (&b.turret, b.kind) else { continue };
+        if b.stage == crate::view::Stage::Ruin {
+            continue;
+        }
+        let (p, yaw) = (known::vec(t.pos), known::yaw(t.aim));
+        cube(&mut rq, m, p, Vec3::splat(0.9), yaw, kind.color());
         // Snipers get a long, thin barrel.
-        let (reach, size) = if mount.kind == crate::turrets::TurretKind::Sniper { (1.1, Vec3::new(1.9, 0.14, 0.14)) } else { (0.6, Vec3::new(0.9, 0.25, 0.25)) };
-        let barrel = p.0 + Vec3::new(t.aim.x, 0.0, t.aim.z).normalize_or_zero() * reach + Vec3::Y * 0.1;
+        let (reach, size) = if kind == crate::turrets::TurretKind::Sniper { (1.1, Vec3::new(1.9, 0.14, 0.14)) } else { (0.6, Vec3::new(0.9, 0.25, 0.25)) };
+        let barrel = p + known::heading(t.aim) * reach + Vec3::Y * 0.1;
         cube(&mut rq, m, barrel, size, yaw, [0.25, 0.25, 0.3, 1.0]);
     }
     for (proj, p) in &projectiles {
@@ -233,39 +230,38 @@ fn draw_turrets(
     }
 }
 
-fn draw_jobs(mesh: Res<UnitMesh>, jobs: crate::players::Mine<Jobs>, forest: Res<Forest>, mut rq: ResMut<RenderQueue>, buildings: Query<&Building>) {
+fn draw_jobs(mesh: Res<UnitMesh>, records: Res<Records>, mut rq: ResMut<RenderQueue>) {
+    use crate::view::JobKind as K;
     let m = mesh.0;
     // The blocks of unfinished buildings, which `draw_blueprints` draws (looked up only if needed).
-    let mut blueprint_cells: Option<std::collections::HashSet<IVec3>> = None;
-    for (_, job) in jobs.board.iter() {
-        match job.data {
+    let mut blueprint_cells: Option<std::collections::BTreeSet<[i32; 3]>> = None;
+    for j in records.jobs.values() {
+        let p = IVec3::from_array(j.at);
+        match j.kind {
             // Planned wall blocks: see-through blue, like building blueprints.
-            WorkJob::Build(p, _) => ghost(&mut rq, m, p),
+            K::Build => ghost(&mut rq, m, p),
             // Building blocks are drawn from the blueprint itself (`draw_blueprints`); any other
             // block to place, like the earth that levelling fills hollows with, is drawn here.
-            WorkJob::Construct(p, _) => {
-                let cells = blueprint_cells.get_or_insert_with(|| buildings.iter().filter(|b| !b.complete).flat_map(|b| b.blocks.iter().map(|&(p, _)| p)).collect());
-                if !cells.contains(&p) {
+            K::Construct => {
+                let cells = blueprint_cells.get_or_insert_with(|| records.buildings().flat_map(|(b, _)| b.plan.iter().copied()).collect());
+                if !cells.contains(&j.at) {
                     ghost(&mut rq, m, p);
                 }
             }
-            // Smiths at work show at the anvil.
-            WorkJob::Smith(_) => {}
-            WorkJob::Harvest(origin) => {
-                let marker = origin.as_vec3() + Vec3::new(2.0, 2.6, 2.0);
+            K::Harvest => {
+                let marker = p.as_vec3() + Vec3::new(2.0, 2.6, 2.0);
                 cube(&mut rq, m, marker, Vec3::splat(0.45), Quat::IDENTITY, [1.0, 0.85, 0.3, 1.0]);
             }
-            WorkJob::Dig(p) => {
+            K::Dig => {
                 let top = p.as_vec3() + Vec3::new(0.5, 1.02, 0.5);
                 cube(&mut rq, m, top, Vec3::new(0.8, 0.05, 0.8), Quat::IDENTITY, [1.0, 0.55, 0.15, 1.0]);
             }
-            WorkJob::Chop(i) => {
-                let t = &forest.trees[i];
-                let marker = t.top().as_vec3() + Vec3::new(0.5, t.leaf_radius as f32 + 2.5, 0.5);
+            K::Chop => {
+                let marker = p.as_vec3() + Vec3::new(0.5, j.reach as f32 + 2.5, 0.5);
                 cube(&mut rq, m, marker, Vec3::splat(0.5), Quat::IDENTITY, [1.0, 0.55, 0.15, 1.0]);
             }
-            // Supply trips show as goods in workers' hands.
-            WorkJob::Supply(..) | WorkJob::Bring(..) => {}
+            // Smiths at work show at the anvil; supply trips as goods in workers' hands.
+            K::Smith | K::Supply | K::Bring => {}
         }
     }
 }
@@ -275,15 +271,18 @@ fn draw_cursor(
     controls: Res<Controls>,
     nav: Res<Navigation>,
     mut rq: ResMut<RenderQueue>,
-    routes: Query<(&crate::routes::Route, &vs_core::NetId, &vs_core::Position)>,
-    ends: Query<(&vs_core::NetId, &vs_core::Position), With<crate::storage::Store>>,
+    records: Res<Records>,
 ) {
     let m = mesh.0;
+    let building = |id: u32| match records.things.get(&id) {
+        Some(crate::view::Thing::Building(b)) => Some(b),
+        _ => None,
+    };
     // The selected store's route: a dotted line to its far end, and both ends' areas marked.
-    if let Some((route, _, from)) = controls.selected_building.and_then(|id| routes.iter().find(|(_, n, _)| **n == id))
-        && let Some((_, to)) = ends.iter().find(|(n, _)| **n == route.to)
+    if let Some(from) = controls.selected_building.and_then(|id| building(id.0))
+        && let Some(to) = from.route.as_ref().and_then(|r| building(r.to))
     {
-        let (a, b) = (from.0, to.0);
+        let (a, b) = (known::centre(from) + Vec3::Y, known::centre(to) + Vec3::Y);
         let steps = (a.distance(b) / 1.5).ceil().max(1.0) as i32;
         for i in 0..=steps {
             let p = a.lerp(b, i as f32 / steps as f32);
@@ -378,63 +377,64 @@ pub fn ray_aabb(origin: Vec3, dir: Vec3, b: &Aabb) -> Option<f32> {
     (tmax >= tmin.max(0.0)).then_some(tmin.max(0.0))
 }
 
-/// Crops on farms, windmill sails, and an off marker on unpowered turrets.
-fn draw_buildings(
-    mesh: Res<UnitMesh>,
-    // (The clock, and whether the game is over: sails stop then.)
-    (time, stats): (Res<FrameTime>, Option<Res<crate::players::PerPlayer<crate::stats::GameStats>>>),
-    mut rq: ResMut<RenderQueue>,
-    farms: Query<(&Building, &Farm)>,
-    mills: Query<&Building, With<Windmill>>,
-    turrets: Query<(&Turret, &Position)>,
-    ruins: Query<&Building, With<crate::turrets::Ruin>>,
-) {
+fn draw_buildings(mesh: Res<UnitMesh>, time: Res<FrameTime>, mut rq: ResMut<RenderQueue>, records: Res<Records>, world: Res<vs_voxel::VoxelWorld>, blocks: Res<crate::world::Blocks>) {
+    use crate::buildings::BuildingKind as B;
     let m = mesh.0;
-    // Ruined turrets: a heap of rubble where the pillar stood.
-    for b in &ruins {
-        let c = b.origin.as_vec3() + Vec3::new(0.5, 0.15, 0.5);
-        for (i, d) in [Vec3::new(-0.25, 0.0, -0.15), Vec3::new(0.2, 0.0, 0.2), Vec3::new(0.1, 0.18, -0.2), Vec3::new(-0.15, 0.1, 0.25)].into_iter().enumerate() {
-            let s = 0.35 - i as f32 * 0.05;
-            cube(&mut rq, m, c + d, Vec3::splat(s), Quat::from_rotation_y(i as f32), [0.42, 0.40, 0.45, 1.0]);
-        }
-    }
-    for (b, f) in &farms {
-        // Young crops are short and green; ripe ones tall and golden.
-        let g = f.growth;
-        let color = [0.35 + 0.6 * g, 0.62 + 0.18 * g, 0.22, 1.0];
-        let h = 0.15 + 0.55 * g;
-        for (p, _) in b.blocks.iter().filter(|(p, _)| p.y == b.origin.y) {
-            let c = p.as_vec3() + Vec3::new(0.5, 0.5 + h * 0.5, 0.5);
-            cube(&mut rq, m, c, Vec3::new(0.55, h, 0.55), Quat::IDENTITY, color);
-        }
-    }
     // (Still once the game is over: nothing runs any more.)
-    let over = stats.is_some_and(|s| !s.0.is_empty() && s.0.iter().all(|s| s.over));
+    let over = records.player.as_ref().is_some_and(|p| p.over);
     let spin = if over { 0.0 } else { time.elapsed as f32 * 1.6 };
-    for b in &mills {
-        // An upgraded mill is two blocks taller, with longer sails.
-        let (height, len) = if b.upgraded { (5.6, 1.45) } else { (3.6, 1.0) };
-        let hub = b.origin.as_vec3() + Vec3::new(0.5, height, -0.15);
-        for i in 0..4 {
-            let rot = Quat::from_rotation_z(spin + i as f32 * std::f32::consts::FRAC_PI_2);
-            let blade = hub + rot * Vec3::new(1.1 * len, 0.0, 0.0);
-            cube(&mut rq, m, blade, Vec3::new(2.0 * len, 0.35 * len.sqrt(), 0.08), rot, [0.92, 0.90, 0.85, 1.0]);
+    for (b, _) in records.buildings() {
+        let (lo, hi) = known::footprint(b);
+        let origin = IVec3::new(lo.x, b.floor, lo.y);
+        // Ruined turrets: a heap of rubble where the pillar stood.
+        if b.stage == crate::view::Stage::Ruin && matches!(b.kind, B::Turret(_)) {
+            let c = origin.as_vec3() + Vec3::new(0.5, 0.15, 0.5);
+            for (i, d) in [Vec3::new(-0.25, 0.0, -0.15), Vec3::new(0.2, 0.0, 0.2), Vec3::new(0.1, 0.18, -0.2), Vec3::new(-0.15, 0.1, 0.25)].into_iter().enumerate() {
+                let s = 0.35 - i as f32 * 0.05;
+                cube(&mut rq, m, c + d, Vec3::splat(s), Quat::from_rotation_y(i as f32), [0.42, 0.40, 0.45, 1.0]);
+            }
+            continue;
         }
-        cube(&mut rq, m, hub, Vec3::splat(0.3), Quat::IDENTITY, [0.35, 0.25, 0.18, 1.0]);
-    }
-    for (t, p) in &turrets {
-        if !t.enabled {
-            cube(&mut rq, m, p.0 + Vec3::Y * 0.9, Vec3::splat(0.25), Quat::IDENTITY, [1.0, 0.15, 0.1, 1.0]);
+        if let Some(growth) = b.growth {
+            // Young crops are short and green; ripe ones tall and golden (on its crop beds).
+            let g = growth as f32 / 100.0;
+            let color = [0.35 + 0.6 * g, 0.62 + 0.18 * g, 0.22, 1.0];
+            let h = 0.15 + 0.55 * g;
+            for z in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    let p = IVec3::new(x, b.floor, z);
+                    if world.get(p) == blocks.crop_bed {
+                        let c = p.as_vec3() + Vec3::new(0.5, 0.5 + h * 0.5, 0.5);
+                        cube(&mut rq, m, c, Vec3::new(0.55, h, 0.55), Quat::IDENTITY, color);
+                    }
+                }
+            }
+        }
+        if b.kind == B::Windmill && b.stage == crate::view::Stage::Done {
+            // An upgraded mill is two blocks taller, with longer sails.
+            let (height, len) = if b.upgraded { (5.6, 1.45) } else { (3.6, 1.0) };
+            let hub = origin.as_vec3() + Vec3::new(0.5, height, -0.15);
+            for i in 0..4 {
+                let rot = Quat::from_rotation_z(spin + i as f32 * std::f32::consts::FRAC_PI_2);
+                let blade = hub + rot * Vec3::new(1.1 * len, 0.0, 0.0);
+                cube(&mut rq, m, blade, Vec3::new(2.0 * len, 0.35 * len.sqrt(), 0.08), rot, [0.92, 0.90, 0.85, 1.0]);
+            }
+            cube(&mut rq, m, hub, Vec3::splat(0.3), Quat::IDENTITY, [0.35, 0.25, 0.18, 1.0]);
+        }
+        if let Some(t) = b.turret.filter(|t| !t.enabled) {
+            cube(&mut rq, m, known::vec(t.pos) + Vec3::Y * 0.9, Vec3::splat(0.25), Quat::IDENTITY, [1.0, 0.15, 0.1, 1.0]);
         }
     }
 }
 
 /// Every keep in its player's colour: a flag on a pole above the roof, and a banner down the
 /// middle of each wall (darker trim at the bottom).
-fn draw_keep_colours(mesh: Res<UnitMesh>, keeps: Res<crate::players::PerPlayer<crate::keep::Keep>>, nav: Res<Navigation>, frame: Res<vs_core::FrameTime>, mut rq: ResMut<RenderQueue>) {
+fn draw_keep_colours(mesh: Res<UnitMesh>, records: Res<Records>, nav: Res<Navigation>, frame: Res<vs_core::FrameTime>, mut rq: ResMut<RenderQueue>) {
     let m = mesh.0;
     let t = frame.elapsed as f32;
-    for (p, k) in keeps.iter().filter(|(_, k)| !k.destroyed()) {
+    for s in records.players.iter().filter(|s| !s.fallen) {
+        let k = known::keep(s, None);
+        let p = crate::players::PlayerId(s.player);
         let [r, g, b] = crate::players::color(p);
         let (cloth, trim) = ([r, g, b, 1.0], [r * 0.6, g * 0.6, b * 0.6, 1.0]);
         let c = k.base.as_vec3() + Vec3::new(0.5, 0.0, 0.5);
@@ -462,12 +462,12 @@ fn draw_doors(
     world: Res<vs_voxel::VoxelWorld>,
     reg: Res<vs_voxel::BlockRegistry>,
     mut rq: ResMut<RenderQueue>,
-    friends: Query<&Position, With<crate::military::Friendly>>,
+    records: Res<Records>,
 ) {
     let m = mesh.0;
     let wood = [0.55, 0.36, 0.20, 1.0];
     let handle = [1.0, 0.82, 0.15, 1.0];
-    let near: Vec<Vec3> = friends.iter().map(|p| p.0).collect();
+    let near: Vec<Vec3> = records.units().filter(|u| u.owner.is_some()).map(|u| known::vec(u.pos) + Vec3::Y * 0.5).collect();
     for &(x, y, z) in &doors.0 {
         let p = IVec3::new(x, y, z);
         let base = p.as_vec3();
@@ -526,34 +526,29 @@ fn draw_ladders(
 }
 
 /// Outline of the selected building, plus a turret's range as a ring on the ground.
-fn draw_selection(
-    mesh: Res<UnitMesh>,
-    controls: Res<Controls>,
-    nav: Res<Navigation>,
-    mut rq: ResMut<RenderQueue>,
-    buildings: Query<(&crate::buildings::Building, &vs_core::NetId, Option<&Turret>, Option<&Position>)>,
-) {
+fn draw_selection(mesh: Res<UnitMesh>, controls: Res<Controls>, nav: Res<Navigation>, mut rq: ResMut<RenderQueue>, records: Res<Records>) {
     let Some(id) = controls.selected_building else { return };
-    let Some((b, _, turret, pos)) = buildings.iter().find(|(_, n, ..)| **n == id) else { return };
+    let Some(crate::view::Thing::Building(b)) = records.things.get(&id.0) else { return };
     let m = mesh.0;
     let green = [0.45, 1.0, 0.45, 1.0];
-    let (lo, hi) = b.footprint();
+    let (lo, hi) = known::footprint(b);
     for z in lo.y..=hi.y {
         for x in lo.x..=hi.x {
-            let c = Vec3::new(x as f32 + 0.5, b.origin.y as f32 + 0.04, z as f32 + 0.5);
+            let c = Vec3::new(x as f32 + 0.5, b.floor as f32 + 0.04, z as f32 + 0.5);
             cube(&mut rq, m, c, Vec3::new(1.04, 0.06, 1.04), Quat::IDENTITY, green);
         }
     }
-    if let (Some(t), Some(p)) = (turret, pos) {
-        ground_ring(&mut rq, m, &nav, p.0 - Vec3::Y * 2.5, t.stats.range, [0.55, 0.85, 1.0, 1.0]);
+    if let Some(t) = &b.turret {
+        ground_ring(&mut rq, m, &nav, known::vec(t.pos) - Vec3::Y * 2.5, t.range, [0.55, 0.85, 1.0, 1.0]);
     }
 }
 
 /// Dynamite charges: a bundle of red sticks with a fuse; a lit one sparks.
-fn draw_charges(mesh: Res<UnitMesh>, time: Res<vs_core::FrameTime>, mut rq: ResMut<RenderQueue>, charges: Query<&crate::dynamite::Charge>) {
+fn draw_charges(mesh: Res<UnitMesh>, time: Res<vs_core::FrameTime>, mut rq: ResMut<RenderQueue>, records: Res<Records>) {
     let m = mesh.0;
-    for c in &charges {
-        let base = c.at.as_vec3() + Vec3::new(0.5, 0.0, 0.5);
+    for t in records.things.values() {
+        let crate::view::Thing::Charge(c) = t else { continue };
+        let base = Vec3::new(c.at[0] as f32 + 0.5, c.height as f32, c.at[1] as f32 + 0.5);
         if !c.armed {
             // Waiting for its goods: a see-through outline of the bundle.
             let model = Mat4::from_scale_rotation_translation(Vec3::new(0.46, 0.62, 0.46), Quat::IDENTITY, base + Vec3::new(0.0, 0.31, 0.0));
@@ -576,36 +571,36 @@ fn draw_charges(mesh: Res<UnitMesh>, time: Res<vs_core::FrameTime>, mut rq: ResM
 
 /// Goods on pallets: a stack of crates in the resource's colour, one crate per 25 units, so a
 /// full pallet (200) stands eight crates tall.
-fn draw_pallets(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, pallets: Query<(&crate::storage::Store, &Position, &Building)>) {
+fn draw_pallets(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, records: Res<Records>) {
+    use crate::buildings::BuildingKind as B;
     let m = mesh.0;
-    for (store, pos, b) in &pallets {
-        if b.kind == crate::buildings::BuildingKind::Dock {
+    for (b, _) in records.buildings().filter(|(b, _)| b.stage == crate::view::Stage::Done) {
+        let (lo, _) = known::footprint(b);
+        if b.kind == B::Dock {
             // Each resource on hand sits on its own pallet on the deck (up to four), stacked
             // like a pallet's crates.
-            let (lo, _) = b.footprint();
-            let deck_top = b.origin.y as f32 + 2.0;
-            let held: Vec<_> = crate::resources::ALL.iter().map(|(r, _)| *r).filter(|r| store.items.get(*r) > 0).take(4).collect();
-            for (slot, r) in held.into_iter().enumerate() {
+            let deck_top = b.floor as f32 + 2.0;
+            for (slot, (r, n)) in b.store.iter().filter(|(_, n)| *n > 0).take(4).enumerate() {
                 let (sx, sz) = ((slot % 2) as f32, (slot / 2) as f32);
                 let base = Vec3::new(lo.x as f32 + 1.0 + sx * 2.0, deck_top, lo.y as f32 + 1.0 + sz * 2.0);
-                let crates = store.items.get(r).div_ceil(25).min(8);
-                for i in 0..crates {
+                for i in 0..n.div_ceil(25).min(8) {
                     let jog = if i % 2 == 0 { 0.03 } else { -0.03 };
-                    cube(&mut rq, m, base + Vec3::new(0.5 + jog, 0.37 + i as f32 * 0.78, 0.5 - jog), Vec3::splat(0.74), Quat::IDENTITY, resource_color(r));
+                    cube(&mut rq, m, base + Vec3::new(0.5 + jog, 0.37 + i as f32 * 0.78, 0.5 - jog), Vec3::splat(0.74), Quat::IDENTITY, resource_color(r.id()));
                 }
             }
             continue;
         }
-        if b.kind != crate::buildings::BuildingKind::Pallet {
+        if b.kind != B::Pallet {
             continue;
         }
-        let Some(r) = store.resource() else { continue };
-        let crates = store.total().div_ceil(25);
-        let color = resource_color(r);
-        for i in 0..crates {
+        let Some((r, _)) = b.store.iter().find(|(_, n)| *n > 0) else { continue };
+        let total: u32 = b.store.iter().map(|(_, n)| n).sum();
+        let color = resource_color(r.id());
+        let pos = Vec3::new(lo.x as f32 + 0.5, b.floor as f32 + 0.5, lo.y as f32 + 0.5);
+        for i in 0..total.div_ceil(25) {
             // Alternate a little so the stack reads as separate crates.
             let jog = if i % 2 == 0 { 0.03 } else { -0.03 };
-            let c = pos.0 + Vec3::new(jog, -0.12 + i as f32 * 0.78, -jog);
+            let c = pos + Vec3::new(jog, -0.12 + i as f32 * 0.78, -jog);
             cube(&mut rq, m, c, Vec3::splat(0.74), Quat::IDENTITY, color);
         }
     }
@@ -613,46 +608,46 @@ fn draw_pallets(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, pallets: Query
 
 /// Carts (a plank wagon on four wheels) and boats (a hull with crates on deck), each showing
 /// its cargo as crates.
-fn draw_vehicles(
-    mesh: Res<UnitMesh>,
-    mut rq: ResMut<RenderQueue>,
-    carts: Query<(&crate::transport::Cart, &CharacterBody)>,
-    boats: Query<(&crate::transport::Boat, &Position)>,
-) {
+fn draw_vehicles(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, records: Res<Records>) {
+    use crate::view::VehicleKind as V;
     let m = mesh.0;
     let wood = [0.62, 0.45, 0.27, 1.0];
     let dark = [0.22, 0.18, 0.15, 1.0];
-    for (cart, body) in &carts {
-        let c = body.aabb().center();
-        let v = Vec3::new(body.velocity.x, 0.0, body.velocity.z);
-        let yaw = if v.length_squared() > 0.01 { Quat::from_rotation_y(f32::atan2(-v.z, v.x)) } else { Quat::IDENTITY };
-        cube(&mut rq, m, c, Vec3::new(1.3, 0.45, 0.9), yaw, wood);
-        for (dx, dz) in [(-0.45, -0.5), (0.45, -0.5), (-0.45, 0.5), (0.45, 0.5)] {
-            let w = c + yaw * Vec3::new(dx, -0.3, dz);
-            cube(&mut rq, m, w, Vec3::new(0.4, 0.4, 0.12), yaw, dark);
-        }
-        if let Some((r, n)) = cart.cargo {
-            let color = resource_color(r);
-            for i in 0..n.div_ceil(10).min(4) {
-                let off = Vec3::new(if i % 2 == 0 { -0.3 } else { 0.3 }, 0.45 + (i / 2) as f32 * 0.42, 0.0);
-                cube(&mut rq, m, c + yaw * off, Vec3::splat(0.4), yaw, color);
-            }
-        }
-    }
-    for (boat, pos) in &boats {
-        let yaw = Quat::from_rotation_y(f32::atan2(-boat.heading.y, boat.heading.x));
-        let c = pos.0 + Vec3::Y * 0.1;
-        cube(&mut rq, m, c, Vec3::new(3.2, 0.5, 1.4), yaw, [0.45, 0.32, 0.2, 1.0]);
-        cube(&mut rq, m, c + yaw * Vec3::new(1.7, 0.1, 0.0), Vec3::new(0.4, 0.45, 1.0), yaw, [0.45, 0.32, 0.2, 1.0]);
-        let mut slot = 0;
-        for (r, _) in crate::resources::ALL {
-            for _ in 0..boat.cargo.get(r).div_ceil(40) {
-                if slot >= 6 {
-                    break;
+    for t in records.things.values() {
+        let crate::view::Thing::Vehicle(v) = t else { continue };
+        let yaw = v.heading.map_or(Quat::IDENTITY, known::yaw);
+        match v.kind {
+            V::Cart | V::TradeCart => {
+                // (The body's middle, a little above its wheels.)
+                let c = known::vec(v.pos) + Vec3::Y * 0.45;
+                cube(&mut rq, m, c, Vec3::new(1.3, 0.45, 0.9), yaw, wood);
+                for (dx, dz) in [(-0.45, -0.5), (0.45, -0.5), (-0.45, 0.5), (0.45, 0.5)] {
+                    let w = c + yaw * Vec3::new(dx, -0.3, dz);
+                    cube(&mut rq, m, w, Vec3::new(0.4, 0.4, 0.12), yaw, dark);
                 }
-                let off = Vec3::new(-1.0 + (slot % 3) as f32 * 0.8, 0.5 + (slot / 3) as f32 * 0.55, 0.0);
-                cube(&mut rq, m, c + yaw * off, Vec3::splat(0.5), yaw, resource_color(r));
-                slot += 1;
+                if let Some((r, n)) = v.cargo.first() {
+                    let color = resource_color(r.id());
+                    for i in 0..n.div_ceil(10).min(4) {
+                        let off = Vec3::new(if i % 2 == 0 { -0.3 } else { 0.3 }, 0.45 + (i / 2) as f32 * 0.42, 0.0);
+                        cube(&mut rq, m, c + yaw * off, Vec3::splat(0.4), yaw, color);
+                    }
+                }
+            }
+            V::Boat => {
+                let c = known::vec(v.pos) + Vec3::Y * 0.1;
+                cube(&mut rq, m, c, Vec3::new(3.2, 0.5, 1.4), yaw, [0.45, 0.32, 0.2, 1.0]);
+                cube(&mut rq, m, c + yaw * Vec3::new(1.7, 0.1, 0.0), Vec3::new(0.4, 0.45, 1.0), yaw, [0.45, 0.32, 0.2, 1.0]);
+                let mut slot = 0;
+                for (r, n) in &v.cargo {
+                    for _ in 0..n.div_ceil(40) {
+                        if slot >= 6 {
+                            break;
+                        }
+                        let off = Vec3::new(-1.0 + (slot % 3) as f32 * 0.8, 0.5 + (slot / 3) as f32 * 0.55, 0.0);
+                        cube(&mut rq, m, c + yaw * off, Vec3::splat(0.5), yaw, resource_color(r.id()));
+                        slot += 1;
+                    }
+                }
             }
         }
     }
@@ -670,12 +665,10 @@ fn ghost(rq: &mut RenderQueue, mesh: MeshId, p: IVec3) {
 
 /// Buildings placed but not finished: every block not built yet, as a see-through blue cube
 /// (from the moment it's placed, while its materials are still on the way).
-fn draw_blueprints(mesh: Res<UnitMesh>, world: Res<vs_voxel::VoxelWorld>, mut rq: ResMut<RenderQueue>, buildings: Query<&Building>) {
-    for b in buildings.iter().filter(|b| !b.complete) {
-        for &(p, block) in &b.blocks {
-            if world.get(p) != block {
-                ghost(&mut rq, mesh.0, p);
-            }
+fn draw_blueprints(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, records: Res<Records>) {
+    for (b, _) in records.buildings() {
+        for &p in &b.plan {
+            ghost(&mut rq, mesh.0, IVec3::from_array(p));
         }
     }
 }
@@ -693,25 +686,23 @@ fn outline_filter(cols: impl Iterator<Item = IVec2> + Clone) -> impl Fn(IVec2) -
 
 /// Half-height blocks (crop beds, pallet boards): not meshed with the terrain, drawn here as
 /// slabs on the floor of their cell.
-fn draw_slabs(
-    mesh: Res<UnitMesh>,
-    mut rq: ResMut<RenderQueue>,
-    world: Res<vs_voxel::VoxelWorld>,
-    reg: Res<vs_voxel::BlockRegistry>,
-    blocks: Res<crate::world::Blocks>,
-    buildings: Query<&Building>,
-) {
+fn draw_slabs(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, world: Res<vs_voxel::VoxelWorld>, reg: Res<vs_voxel::BlockRegistry>, blocks: Res<crate::world::Blocks>, records: Res<Records>) {
     let m = mesh.0;
-    for b in &buildings {
+    for (b, _) in records.buildings() {
         if !matches!(b.kind, crate::buildings::BuildingKind::Farm | crate::buildings::BuildingKind::Pallet) {
             continue;
         }
-        for &(p, id) in &b.blocks {
-            if (id != blocks.crop_bed && id != blocks.pallet) || world.get(p) != id {
-                continue;
+        let (lo, hi) = known::footprint(b);
+        for z in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let p = IVec3::new(x, b.floor, z);
+                let id = world.get(p);
+                if id != blocks.crop_bed && id != blocks.pallet {
+                    continue;
+                }
+                let [r, g, bl] = reg.get(id).color;
+                cube(&mut rq, m, p.as_vec3() + Vec3::new(0.5, 0.25, 0.5), Vec3::new(1.0, 0.5, 1.0), Quat::IDENTITY, [r, g, bl, 1.0]);
             }
-            let [r, g, bl] = reg.get(id).color;
-            cube(&mut rq, m, p.as_vec3() + Vec3::new(0.5, 0.25, 0.5), Vec3::new(1.0, 0.5, 1.0), Quat::IDENTITY, [r, g, bl, 1.0]);
         }
     }
 }

@@ -67,10 +67,10 @@ pub struct Unit {
     /// What a worker is carrying.
     pub carrying: Option<Amount>,
     /// What's slowing or hurting it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub effects: Vec<UnitEffect>,
     /// A soldier told to hold a spot: where.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub guard: Option<Pos>,
 }
 
@@ -139,26 +139,34 @@ pub struct Building {
     pub store: Vec<Amount>,
     /// Goods still to be brought before it can be built.
     pub demand: Vec<Amount>,
+    /// A store: how much it holds (of each good; of its one good, if `single`).
+    #[serde(default)]
+    pub capacity: Option<u32>,
+    #[serde(default)]
+    pub single: bool,
+    /// A store: room left, per good it takes.
+    #[serde(default)]
+    pub space: Vec<Amount>,
     /// Its blocks not in place yet (until it's done): `[x, y, z]` cells.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub plan: Vec<[i32; 3]>,
     /// A farm: how far its crops have grown, in percent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub growth: Option<u8>,
     /// A turret: its head.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub turret: Option<TurretHead>,
     /// A fortress: its guns.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub guns: Vec<Gun>,
     /// A blacksmith: its smiths and what it's forging.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub smiths: Option<Smiths>,
-    /// Where it ferries its goods to (a building's id), if anywhere.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub route: Option<u32>,
+    /// Where it ferries its goods to, if anywhere.
+    #[serde(default)]
+    pub route: Option<Ferry>,
     /// Its upgrade is under way.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
     pub upgrading: bool,
 }
 
@@ -188,6 +196,16 @@ pub struct Gun {
     pub pos: Pos,
     /// As [`TurretHead::aim`].
     pub aim: i16,
+}
+
+/// A route: goods ferried from a store to another.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Ferry {
+    /// The far end (a building's id).
+    pub to: u32,
+    /// Per good, how much to keep at the far end (as `SetRouteCap` sets it).
+    pub caps: Vec<Amount>,
 }
 
 /// A blacksmith's work.
@@ -225,15 +243,15 @@ pub struct Vehicle {
     pub pos: Pos,
     pub cargo: Vec<Amount>,
     /// Which way it faces, as [`TurretHead::aim`] (`None`: standing, no way in particular).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub heading: Option<i16>,
     /// A trade cart: its trading post's id, and which neutral market it trades with.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub post: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub market: Option<u8>,
     /// A trade cart that finds no road (a river in the way).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
     pub blocked: bool,
 }
 
@@ -260,7 +278,7 @@ pub struct Charge {
     /// The fuse is burning.
     pub lit: bool,
     /// Seconds of fuse left, while it burns.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub fuse: Option<f32>,
 }
 
@@ -358,13 +376,10 @@ pub struct JobSite {
     /// The cell worked on (a tree: the top of its trunk, its crown's radius as `reach`; a farm:
     /// its corner).
     pub at: [i32; 3],
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default)]
     pub reach: i32,
 }
 
-fn is_zero(n: &i32) -> bool {
-    *n == 0
-}
 
 /// A player's power grid: what their producers supply and their consumers ask for (whole
 /// units), and whether some ask goes unmet.
@@ -401,6 +416,13 @@ pub struct Keep {
     /// Seconds left on an upgrade under way.
     pub upgrading: Option<u32>,
     pub fallen: bool,
+    /// Its cellar: what it holds, how much of each good fits, and room left per good.
+    #[serde(default)]
+    pub store: Vec<Amount>,
+    #[serde(default)]
+    pub capacity: u32,
+    #[serde(default)]
+    pub space: Vec<Amount>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -519,12 +541,12 @@ pub struct State {
     pub orders: Option<Vec<Order>>,
     pub events: Vec<Event>,
     /// Every player in the match, as everyone knows them (when that changed).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub players: Option<Vec<PlayerSummary>>,
     /// Jobs put on the player's board (all of them in a full state), and jobs gone from it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub jobs: Vec<JobSite>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub jobs_done: Vec<u32>,
 }
 
@@ -582,6 +604,11 @@ fn round(v: f32, steps: f32) -> f32 {
 
 fn pos(p: vs_core::glam::Vec3) -> Pos {
     [round(p.x, 100.0), round(p.y, 100.0), round(p.z, 100.0)]
+}
+
+/// Room left in a store, per good.
+fn space(s: &crate::storage::Store) -> Vec<Amount> {
+    Resource::ALL.into_iter().map(|r| (r, s.space_for(r.id()))).filter(|(_, n)| *n > 0).collect()
 }
 
 fn amounts(s: &Stock) -> Vec<Amount> {
@@ -682,10 +709,10 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
     for (id, f) in q.iter(world) {
         forges.insert(id.0, Smiths { assigned: f.assigned, ore: f.ore, ordered: f.ordered });
     }
-    let mut routes: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut routes: BTreeMap<u32, Ferry> = BTreeMap::new();
     let mut q = world.query::<(&NetId, &crate::routes::Route)>();
     for (id, r) in q.iter(world) {
-        routes.insert(id.0, r.to.0);
+        routes.insert(id.0, Ferry { to: r.to.0, caps: Resource::ALL.into_iter().map(|g| (g, r.cap(g.id()))).collect() });
     }
     let mut q = world.query::<(
         (&NetId, &crate::buildings::Building, &Owner, Has<crate::turrets::Ruin>, Has<crate::world_edits::Demolishing>, Option<&vs_power::Powered>, Option<&crate::storage::Store>),
@@ -721,6 +748,9 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
                 powered: powered.map(|p| p.0),
                 store: store.map(|s| amounts(&s.items)).unwrap_or_default(),
                 demand: wanted.get(&id.0).cloned().unwrap_or_default(),
+                capacity: store.map(|s| s.capacity),
+                single: store.is_some_and(|s| s.single),
+                space: store.map(space).unwrap_or_default(),
                 plan: if b.complete { Vec::new() } else { b.blocks.iter().filter(|(p, blk)| vw.get(*p) != *blk).map(|(p, _)| p.to_array()).collect() },
                 growth: farm.map(|f| (f.growth.clamp(0.0, 1.0) * 100.0).round() as u8),
                 turret: turret.zip(head).map(|(t, h)| TurretHead {
@@ -734,7 +764,7 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
                 }),
                 guns: b.guns.iter().filter_map(|g| guns.get(&g.0).copied()).collect(),
                 smiths: forges.get(&id.0).copied(),
-                route: routes.get(&id.0).copied(),
+                route: routes.get(&id.0).cloned(),
                 upgrading: b.upgrading,
             }),
         );
@@ -778,8 +808,8 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
 /// A player's own state now.
 fn player(world: &mut World, p: PlayerId) -> Player {
     let population = crate::players::population::of(world, p);
-    let mut q = world.query_filtered::<(&NetId, &Owner), With<crate::keep::KeepBuilding>>();
-    let keep_id = q.iter(world).find(|(_, o)| o.0 == p).map(|(id, _)| id.0);
+    let mut q = world.query_filtered::<(&NetId, &Owner, Option<&crate::storage::Store>), With<crate::keep::KeepBuilding>>();
+    let (keep_id, cellar) = q.iter(world).find(|(_, o, _)| o.0 == p).map_or((None, None), |(id, _, s)| (Some(id.0), s.cloned()));
     let k = &world.resource::<PerPlayer<crate::keep::Keep>>()[p];
     let keep = Keep {
         id: keep_id,
@@ -790,6 +820,9 @@ fn player(world: &mut World, p: PlayerId) -> Player {
         max_hp: round(k.max_hp, 10.0),
         upgrading: k.upgrading.map(|s| s.max(0.0).ceil() as u32),
         fallen: k.destroyed(),
+        store: cellar.as_ref().map(|s| amounts(&s.items)).unwrap_or_default(),
+        capacity: cellar.as_ref().map_or(0, |s| s.capacity),
+        space: cellar.as_ref().map(space).unwrap_or_default(),
     };
     let waves = &world.resource::<PerPlayer<crate::enemy::Waves>>()[p];
     use crate::enemy::WavePhase as P;

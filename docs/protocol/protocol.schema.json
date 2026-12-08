@@ -1137,6 +1137,16 @@
           "description": "The tiles it stands on.",
           "$ref": "#/$defs/Rect"
         },
+        "capacity": {
+          "description": "A store: how much it holds (of each good; of its one good, if `single`).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
         "demand": {
           "description": "Goods still to be brought before it can be built.",
           "type": "array",
@@ -1168,12 +1178,14 @@
             "null"
           ],
           "format": "uint8",
+          "default": null,
           "maximum": 255,
           "minimum": 0
         },
         "guns": {
           "description": "A fortress: its guns.",
           "type": "array",
+          "default": [],
           "items": {
             "$ref": "#/$defs/Gun"
           }
@@ -1195,6 +1207,7 @@
         "plan": {
           "description": "Its blocks not in place yet (until it's done): `[x, y, z]` cells.",
           "type": "array",
+          "default": [],
           "items": {
             "type": "array",
             "items": {
@@ -1213,13 +1226,20 @@
           ]
         },
         "route": {
-          "description": "Where it ferries its goods to (a building's id), if anywhere.",
-          "type": [
-            "integer",
-            "null"
+          "description": "Where it ferries its goods to, if anywhere.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ferry"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "format": "uint32",
-          "minimum": 0
+          "default": null
+        },
+        "single": {
+          "type": "boolean",
+          "default": false
         },
         "smiths": {
           "description": "A blacksmith: its smiths and what it's forging.",
@@ -1230,7 +1250,28 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "default": null
+        },
+        "space": {
+          "description": "A store: room left, per good it takes.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/Resource"
+              },
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
+          }
         },
         "stage": {
           "$ref": "#/$defs/Stage"
@@ -1267,7 +1308,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "default": null
         },
         "upgraded": {
           "description": "Upgraded (houses, windmills, …).",
@@ -1275,7 +1317,8 @@
         },
         "upgrading": {
           "description": "Its upgrade is under way.",
-          "type": "boolean"
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -1465,7 +1508,8 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "default": null
         },
         "height": {
           "type": "integer",
@@ -3093,6 +3137,41 @@
         }
       ]
     },
+    "Ferry": {
+      "description": "A route: goods ferried from a store to another.",
+      "type": "object",
+      "properties": {
+        "caps": {
+          "description": "Per good, how much to keep at the far end (as `SetRouteCap` sets it).",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/Resource"
+              },
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
+          }
+        },
+        "to": {
+          "description": "The far end (a building's id).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "to",
+        "caps"
+      ]
+    },
     "Ground": {
       "description": "What a tile's ground is made of.",
       "oneOf": [
@@ -3263,7 +3342,8 @@
         },
         "reach": {
           "type": "integer",
-          "format": "int32"
+          "format": "int32",
+          "default": 0
         }
       },
       "required": [
@@ -3278,6 +3358,12 @@
       "properties": {
         "area": {
           "$ref": "#/$defs/Rect"
+        },
+        "capacity": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
         },
         "fallen": {
           "type": "boolean"
@@ -3308,6 +3394,45 @@
         "max_hp": {
           "type": "number",
           "format": "float"
+        },
+        "space": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/Resource"
+              },
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
+          }
+        },
+        "store": {
+          "description": "Its cellar: what it holds, how much of each good fits, and room left per good.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/Resource"
+              },
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
+          }
         },
         "upgrading": {
           "description": "Seconds left on an upgrade under way.",
@@ -5331,12 +5456,14 @@
         "jobs": {
           "description": "Jobs put on the player's board (all of them in a full state), and jobs gone from it.",
           "type": "array",
+          "default": [],
           "items": {
             "$ref": "#/$defs/JobSite"
           }
         },
         "jobs_done": {
           "type": "array",
+          "default": [],
           "items": {
             "type": "integer",
             "format": "uint32",
@@ -5370,6 +5497,7 @@
             "array",
             "null"
           ],
+          "default": null,
           "items": {
             "$ref": "#/$defs/PlayerSummary"
           }
@@ -5894,6 +6022,7 @@
         "effects": {
           "description": "What's slowing or hurting it.",
           "type": "array",
+          "default": [],
           "items": {
             "$ref": "#/$defs/UnitEffect"
           }
@@ -5904,6 +6033,7 @@
             "array",
             "null"
           ],
+          "default": null,
           "items": {
             "type": "number",
             "format": "float"
@@ -6167,7 +6297,8 @@
       "properties": {
         "blocked": {
           "description": "A trade cart that finds no road (a river in the way).",
-          "type": "boolean"
+          "type": "boolean",
+          "default": false
         },
         "cargo": {
           "type": "array",
@@ -6194,6 +6325,7 @@
             "null"
           ],
           "format": "int16",
+          "default": null,
           "maximum": 32767,
           "minimum": -32768
         },
@@ -6211,6 +6343,7 @@
             "null"
           ],
           "format": "uint8",
+          "default": null,
           "maximum": 255,
           "minimum": 0
         },
@@ -6239,6 +6372,7 @@
             "null"
           ],
           "format": "uint32",
+          "default": null,
           "minimum": 0
         }
       },

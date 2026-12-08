@@ -181,8 +181,9 @@ impl State {
     /// locked; the next one with its upgrade button (or the upgrade's progress).
     fn render_tech(&mut self) {
         let world = &self.app.world;
-        let keep = vs_game::players::mine::<vs_game::keep::Keep>(world);
-        let stock = vs_game::players::mine::<vs_game::resources::Stockpile>(world);
+        let records = world.resource::<vs_game::records::Records>();
+        let keep = &vs_game::known::my_keep(records);
+        let stock = &vs_game::known::stockpile(records);
         let mut html = String::from(r#"<div class="tech-tiers">"#);
         for (i, t) in vs_game::tech::tiers(world.resource::<vs_game::rules::RuleBook>()).iter().enumerate() {
             if i > 0 {
@@ -317,7 +318,7 @@ impl State {
 
     /// Store a save game: in the save folder, or as a download.
     fn write_save(&mut self, json: String) {
-        let wave = vs_game::players::mine::<vs_game::enemy::Waves>(&self.app.world).wave;
+        let wave = self.app.world.resource::<vs_game::records::Records>().player.as_ref().map_or(0, |p| p.wave.number);
         let mins = self.app.world.resource::<vs_core::Time>().tick / (vs_game::FIXED_HZ as u64 * 60);
         if !disk::supported() {
             if let Err(e) = download(&format!("voxel-siege-wave{wave}-{mins}min.json"), &json) {
@@ -797,8 +798,8 @@ impl State {
                 let cmd = match what {
                     "up" | "down" => {
                         // One place up or down the list (the top stays the top).
-                        let list = &vs_game::players::mine::<vs_game::orders::Orders>(&self.app.world).list;
-                        let Some(rank) = list.iter().position(|o| o.id == order) else { return };
+                        let list = &self.app.world.resource::<vs_game::records::Records>().orders;
+                        let Some(rank) = list.iter().position(|o| o.order == order) else { return };
                         set(Some(if what == "up" { rank.saturating_sub(1) } else { rank + 1 } as u32), None, None)
                     }
                     "capdown" | "capup" => {
@@ -1195,7 +1196,7 @@ fn frame(s: &mut State) {
             s.rejoin_forgotten = true;
             store_rejoin(None);
         }
-        let won = vs_game::players::mine::<vs_game::stats::GameStats>(&s.app.world).won;
+        let won = s.app.world.resource::<vs_game::records::Records>().player.as_ref().is_some_and(|p| p.won);
         set_text("gameover-title", if won { "Victory!" } else { "The keep has fallen" });
         let html: String = rows.iter().map(|(k, v)| format!("<tr><td>{}</td><td>{}</td></tr>", escape(k), escape(v))).collect();
         if html != s.last_gameover {
@@ -1386,7 +1387,7 @@ fn frame(s: &mut State) {
         }
     }
     match (s.upgrading_to, upgrade) {
-        (Some(level), None) if vs_game::players::mine::<vs_game::keep::Keep>(&s.app.world).level >= level => toast(&format!("The keep is now level {level}")),
+        (Some(level), None) if s.app.world.resource::<vs_game::records::Records>().player.as_ref().is_some_and(|p| p.keep.level >= level) => toast(&format!("The keep is now level {level}")),
         _ => {}
     }
     s.upgrading_to = upgrade.map(|(level, ..)| level);
@@ -2503,7 +2504,7 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             if let Some(p) = attr("data-trade") {
                 with_state(&s, |st| {
                     st.trade_with = Some(p as u8);
-                    let name = st.app.world.resource::<vs_game::players::PlayerNames>().display(vs_game::players::PlayerId(p as u8));
+                    let name = st.app.world.resource::<vs_game::records::Records>().players.iter().find(|s| s.player == p as u8).map_or_else(|| format!("Player {}", p + 1), |s| s.name.clone());
                     set_text("trade-title", &format!("Trade with {name}"));
                     if let Some(d) = element("trade-dialog") {
                         let _ = d.class_list().add_1("open");

@@ -125,7 +125,7 @@ const MAX_TICKS_PER_ADVANCE: u32 = 8;
 pub enum Game {
     /// Single player: the match runs here, and is spoken to through the protocol exactly as
     /// the server's matches are (`vs_net_protocol::host`).
-    Local(vs_net_protocol::host::LocalMatch),
+    Local(Box<vs_net_protocol::host::LocalMatch>),
     /// Multiplayer: a mirror of the server's match, brought up to date by its frames (the host
     /// applies them), replicated on to the drawing side.
     Mirror {
@@ -157,7 +157,7 @@ impl SimCore {
         let mut m = vs_net_protocol::host::LocalMatch::new(app);
         // (The page reads the game's records too, as any client of the protocol could.)
         m.send(vs_net_protocol::ClientMsg::Watch(vs_net_protocol::Feed::State));
-        self.start(Game::Local(m));
+        self.start(Game::Local(Box::new(m)));
         world
     }
 

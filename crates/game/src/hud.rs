@@ -5,12 +5,10 @@ use vs_core::{App, Plugin};
 
 use crate::FrameSet;
 use crate::controls::{Controls, Tool, cost_text};
-use crate::enemy::{Enemy, WavePhase, Waves};
-use crate::keep::Keep;
 use crate::menu::Menu;
-use crate::players::{Mine, Owner, PlayerId};
+use crate::players::PlayerId;
 use crate::resources::{ALL, Stockpile};
-use crate::workers::{Jobs, Worker, train_cost};
+use crate::workers::train_cost;
 
 /// Text and UI state for the platform layer to display. Plain data, so the game doesn't
 /// depend on any UI technology.
@@ -256,138 +254,101 @@ impl Plugin for HudPlugin {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// More of what the HUD reads (bundled: a system takes at most 16 parameters).
 #[derive(bevy_ecs::system::SystemParam)]
-struct HudExtra<'w, 's> {
-    power: Res<'w, vs_power::PowerStats>,
+struct HudExtra<'w> {
     /// The game's rules (costs, room).
     book: Res<'w, crate::rules::RuleBook>,
-    demands: Query<'w, 's, (&'static crate::storage::Demand, Option<&'static Owner>)>,
-    damage: Res<'w, crate::enemy::BlockDamage>,
     registry: Res<'w, vs_voxel::BlockRegistry>,
     blocks: Res<'w, crate::world::Blocks>,
     time: Res<'w, vs_core::Time>,
     config: Res<'w, crate::maps::GameConfig>,
-    market: Res<'w, crate::trade::Market>,
-    upgrades: Mine<'w, crate::workshop::TurretUpgrades>,
-    forges: Query<'w, 's, (&'static vs_core::NetId, &'static crate::forge::Forge)>,
     markets: Res<'w, crate::markets::NeutralMarkets>,
-    traders: Query<'w, 's, &'static crate::markets::Trader>,
-    /// The game as the feed's records tell it, once they've come (see `records`).
-    records: Option<Res<'w, crate::records::Records>>,
-    routes: Query<'w, 's, (&'static crate::routes::Route, &'static vs_core::NetId)>,
-    names: Res<'w, crate::players::PlayerNames>,
-    presence: Res<'w, crate::players::PlayerPresence>,
-    keeps: Res<'w, crate::players::PerPlayer<Keep>>,
-    all_waves: Res<'w, crate::players::PerPlayer<Waves>>,
-    offers: Res<'w, crate::exchange::Offers>,
-    charges: Query<'w, 's, (&'static crate::dynamite::Charge, &'static Owner)>,
+    /// The game as the feed's records tell it: everything the HUD shows.
+    records: Res<'w, crate::records::Records>,
 }
 
 /// "Blue player (you)": a player's name, with "(you)" for the local one.
-fn owner_label(names: &crate::players::PlayerNames, p: PlayerId, me: PlayerId) -> String {
-    let name = names.display(p);
+fn owner_label(names: &dyn Fn(PlayerId) -> String, p: PlayerId, me: PlayerId) -> String {
+    let name = names(p);
     if p == me { format!("{name} (you)") } else { name }
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn update_hud(
-    mut hud: ResMut<HudState>,
-    waves: crate::players::Mine<Waves>,
-    keep: Mine<Keep>,
-    stock: Mine<Stockpile>,
-    jobs: Mine<Jobs>,
-    controls: Res<Controls>,
-    menu: Res<Menu>,
-    extra: HudExtra,
-    orders: Mine<crate::workers::WorkerOrders>,
-    stats: Mine<crate::stats::GameStats>,
-    priorities: Mine<crate::orders::Orders>,
-    buildings: Query<(
-        &crate::buildings::Building,
-        &vs_core::NetId,
-        Option<&vs_combat::Turret>,
-        Option<&crate::buildings::Farm>,
-        Option<&vs_power::Powered>,
-        Option<&crate::storage::Store>,
-        Option<&crate::turrets::TurretMount>,
-        Has<crate::turrets::Ruin>,
-        Option<&Owner>,
-    )>,
-    all_workers: Query<(&Worker, Option<&Owner>)>,
-    all_stores: Query<(&crate::storage::Store, Has<crate::keep::KeepBuilding>, Option<&Owner>)>,
-    all_soldiers: Query<Option<&Owner>, With<crate::military::Soldier>>,
-    all_enemies: Query<Option<&crate::enemy::WaveOf>, With<Enemy>>,
-) {
-    // The local player's share: their units, stores and houses, the enemies of their waves.
-    let me = waves.player();
-    let mine = |o: Option<&Owner>| o.map_or(PlayerId(0), |o| o.0) == me;
-    let workers: Vec<&Worker> = all_workers.iter().filter(|(_, o)| mine(*o)).map(|(w, _)| w).collect();
-    let stores: Vec<(&crate::storage::Store, bool)> = all_stores.iter().filter(|(.., o)| mine(*o)).map(|(s, k, _)| (s, k)).collect();
-    let soldiers = all_soldiers.iter().filter(|o| mine(*o)).count();
-    let enemies = all_enemies.iter().filter(|w| w.map_or(PlayerId(0), |w| w.0) == me).count();
-    // The status line and the keep: from the records once they've come (any client could
-    // show them so), else from the mirror.
-    let line = match extra.records.as_deref().and_then(|r| r.player.as_ref().map(|p| (r, p))) {
-        Some((r, p)) => {
-            let c = r.count(&extra.book, me.0);
-            (p.wave.number, c.enemies as usize, c.workers as usize, c.soldiers as usize, r.jobs_left() as usize, (p.keep.hp, p.keep.max_hp))
-        }
-        None => (waves.wave, enemies, workers.len(), soldiers, jobs.board.len(), (keep.hp, keep.max_hp)),
+/// What a store holds, e.g. "120/200 wood" or "Wood 40 · stone 12 (100 each)".
+fn store_text(held: &[crate::view::Amount], capacity: u32, single: bool) -> String {
+    let total: u32 = held.iter().map(|(_, n)| n).sum();
+    if single {
+        return match held.iter().find(|(_, n)| *n > 0) {
+            Some((r, _)) => format!("{total}/{capacity} {}", crate::resources::name(r.id()).to_lowercase()),
+            None => format!("Empty · holds {capacity} of one resource"),
+        };
+    }
+    let list: Vec<String> = held.iter().filter(|(_, n)| *n > 0).map(|(r, n)| format!("{} {n}", crate::resources::name(r.id()))).collect();
+    if list.is_empty() { format!("Empty · {capacity} of each") } else { format!("{} ({capacity} each)", list.join(" · ")) }
+}
+
+/// The end-of-game summary rows, from the player's own state.
+pub fn summary(p: &crate::view::Player, workers_alive: u32) -> Vec<(String, String)> {
+    let s = &p.stats;
+    let mut rows = vec![
+        ("Time survived".to_string(), format!("{}:{:02}", s.seconds / 60, s.seconds % 60)),
+        ("Waves reached".to_string(), p.wave.number.to_string()),
+        ("Enemies killed".to_string(), s.enemies_killed.to_string()),
+        ("Workers trained".to_string(), s.workers_trained.to_string()),
+        ("Workers lost".to_string(), s.workers_lost.to_string()),
+        ("Workers remaining".to_string(), workers_alive.to_string()),
+        ("Buildings built".to_string(), s.buildings_built.to_string()),
+        ("Soldiers recruited".to_string(), s.soldiers_recruited.to_string()),
+        ("Soldiers lost".to_string(), s.soldiers_lost.to_string()),
+    ];
+    for (r, name) in ALL {
+        let n = s.gathered.iter().find(|(g, _)| g.id() == r).map_or(0, |(_, n)| *n);
+        rows.push((format!("{name} gathered"), n.to_string()));
+    }
+    rows
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_hud(mut hud: ResMut<HudState>, controls: Res<Controls>, menu: Res<Menu>, extra: HudExtra) {
+    use crate::view::{Stage, Thing, WavePhase as Phase};
+    let r = &*extra.records;
+    let me = crate::known::me(r);
+    let Some(p) = r.player.as_ref() else {
+        // (Nothing to show until the game's first records have come.)
+        return;
     };
-    let (wave, enemies, worker_count, soldiers, jobs_left, keep_hp) = line;
+    let keep = crate::known::my_keep(r);
+    let stock = crate::known::stockpile(r);
+    let book = &*extra.book;
+    let names = |q: PlayerId| r.players.iter().find(|s| s.player == q.0).map_or_else(|| format!("Player {}", q.0 + 1), |s| s.name.clone());
+    let multiplayer = r.players.len() > 1;
+    let census = r.count(book, me.0);
+    let my_units: Vec<&crate::view::Unit> = r.units().filter(|u| u.owner == Some(me.0)).collect();
+
     let h = &mut *hud;
     h.status.clear();
-    let _ = write!(h.status, "Wave {wave} · Enemies {enemies} · Workers {worker_count} · Soldiers {soldiers} · Jobs {jobs_left}");
+    let _ = write!(h.status, "Wave {} · Enemies {} · Workers {} · Soldiers {} · Jobs {}", p.wave.number, census.enemies, census.workers, census.soldiers, r.jobs_left());
     let _ = write!(h.status, " · {}", crate::daylight::clock_text(extra.time.tick));
-    h.status_short = format!("Wave {wave} · Enemies {enemies} · {}", crate::daylight::clock_text(extra.time.tick).replacen("Day ", "D", 1));
-    h.keep_hp = keep_hp;
+    h.status_short = format!("Wave {} · Enemies {} · {}", p.wave.number, census.enemies, crate::daylight::clock_text(extra.time.tick).replacen("Day ", "D", 1));
+    h.keep_hp = (p.keep.hp, p.keep.max_hp);
 
-    // The resources panel: from the records once they've come, else from the mirror.
-    let from_records = extra.records.as_deref().and_then(|r| r.player.as_ref());
     h.resources.clear();
-    for (r, name) in ALL {
-        let value = match from_records {
-            Some(p) => p.stock.iter().find(|(x, _)| x.id() == r).map_or(0, |(_, n)| *n),
-            None => stock.0.get(r),
-        };
-        h.resources.push(ResourceView { icon: resource_icon(r), name, value: value.to_string(), warn: false });
+    for (res, name) in ALL {
+        h.resources.push(ResourceView { icon: resource_icon(res), name, value: crate::known::stock(r, res).to_string(), warn: false });
     }
-    let (supply, demand, short) = match from_records {
-        Some(p) => (p.power.supply as f32, p.power.demand as f32, p.power.short),
-        // (Each player's own grid.)
-        None => {
-            let g = extra.power.of(me.0 as u32);
-            (g.supply, g.demand, g.unmet > 0.0)
-        }
-    };
-    h.resources.push(ResourceView { icon: "⚡", name: "Power (supply / demand)", value: format!("{supply:.0}/{demand:.0}"), warn: short });
-    let pop = match from_records {
-        Some(p) => crate::players::population::Population { units: p.population.units, queued: p.population.queued, cap: p.population.cap },
-        None => crate::players::population::count(
-            workers.len() + soldiers,
-            buildings.iter().filter(|(.., o)| mine(*o)).map(|(b, ..)| b),
-            extra.demands.iter().filter(|(_, o)| mine(*o)).map(|(d, _)| d),
-            &extra.book,
-        ),
-    };
+    h.resources.push(ResourceView { icon: "⚡", name: "Power (supply / demand)", value: format!("{}/{}", p.power.supply, p.power.demand), warn: p.power.short });
+    let pop = crate::players::population::Population { units: p.population.units, queued: p.population.queued, cap: p.population.cap };
     h.resources.push(ResourceView {
         icon: "🏠",
         name: "Population (workers and soldiers; +N: being trained; the keep has room for 10, each house 5 more)",
-        // Units there are; those still being trained show apart until they exist (they do
-        // count toward the cap, so the warning includes them).
         value: if pop.queued > 0 { format!("{}+{}/{}", pop.units, pop.queued, pop.cap) } else { format!("{}/{}", pop.units, pop.cap) },
         warn: !pop.has_room(),
     });
-    h.game_over = stats.over.then(|| crate::stats::summary(&stats, &waves, &stock, workers.len()));
+    h.game_over = p.over.then(|| summary(p, census.workers));
 
-    h.banner = match waves.phase {
-        WavePhase::Intermission { remaining } => {
-            let secs = remaining.ceil() as u32;
-            format!("Build phase · wave {} in {}:{:02} (N to call it now)", waves.wave + 1, secs / 60, secs % 60)
-        }
-        WavePhase::GameOver => "The keep has fallen.".into(),
+    h.banner = match (p.wave.phase, p.wave.seconds_left) {
+        (Phase::Waiting, Some(secs)) => format!("Build phase · wave {} in {}:{:02} (N to call it now)", p.wave.number + 1, secs / 60, secs % 60),
+        (Phase::Over, _) => "The keep has fallen.".into(),
         _ => String::new(),
     };
     h.creative = extra.config.creative;
@@ -395,61 +356,61 @@ fn update_hud(
         h.banner = "Creative · no enemies".into();
     }
     // Goods workers are holding with no room for them anywhere.
-    let full: Vec<&str> = crate::resources::ALL
-        .iter()
-        .filter(|(r, _)| workers.iter().any(|w| w.carrying.is_some_and(|c| c.0 == *r)) && stores.iter().all(|(s, _)| s.space_for(*r) == 0))
-        .map(|(_, name)| *name)
-        .collect();
+    let room_for = |res: vs_economy::ResourceId| {
+        let in_keep = p.keep.space.iter().any(|(g, n)| g.id() == res && *n > 0);
+        in_keep || r.buildings().any(|(b, ghost)| !ghost && b.owner == me.0 && b.space.iter().any(|(g, n)| g.id() == res && *n > 0))
+    };
+    let full: Vec<&str> = ALL.iter().filter(|(res, _)| my_units.iter().any(|u| u.carrying.is_some_and(|(g, _)| g.id() == *res)) && !room_for(*res)).map(|(_, name)| *name).collect();
     if !full.is_empty() {
         let msg = format!("No room for {}: build pallets (📦)", full.join(", ").to_lowercase());
         h.banner = if h.banner.is_empty() { msg } else { format!("{msg} · {}", h.banner) };
     }
-    h.recalled = orders.recall;
-    if orders.recall {
+    h.recalled = p.recall;
+    if p.recall {
         h.banner = format!("Workers are sheltering in the keep · R to send them out{}", if h.banner.is_empty() { String::new() } else { format!(" · {}", h.banner) });
     }
 
     // Multiplayer: the players panel, and the tag over whatever was clicked.
     h.players.clear();
-    if extra.keeps.len() > 1 {
-        for (p, k) in extra.keeps.iter() {
-            let owned = |o: Option<&Owner>| o.map_or(PlayerId(0), |o| o.0) == p;
+    if multiplayer {
+        for s in &r.players {
+            let q = PlayerId(s.player);
             h.players.push(PlayerView {
-                player: p.0,
-                name: extra.names.display(p),
-                color: crate::players::color_rgb(p),
-                you: p == me,
-                keep: (k.hp / k.max_hp.max(1.0)).clamp(0.0, 1.0),
-                fallen: k.destroyed() || extra.all_waves.get(p).is_some_and(|w| w.phase == WavePhase::GameOver),
-                away: !extra.presence.here(p),
-                team: (extra.config.mode == crate::maps::MatchMode::LastKeepStanding).then(|| extra.config.teams.get(p.index()).copied().unwrap_or(0)).filter(|t| *t > 0),
-                workers: all_workers.iter().filter(|(_, o)| owned(*o)).count() as u32,
-                soldiers: all_soldiers.iter().filter(|o| owned(*o)).count() as u32,
-                wave: extra.all_waves.get(p).map_or(0, |w| w.wave),
+                player: s.player,
+                name: s.name.clone(),
+                color: crate::players::color_rgb(q),
+                you: q == me,
+                keep: (s.hp / s.max_hp.max(1.0)).clamp(0.0, 1.0),
+                fallen: s.fallen,
+                away: s.away,
+                team: s.team,
+                workers: s.workers,
+                soldiers: s.soldiers,
+                wave: s.wave,
             });
         }
     }
-    let mine_charges = extra.charges.iter().filter(|(_, o)| o.0 == me);
-    h.charges = mine_charges.fold((0, 0), |(n, lit), (c, _)| (n + 1, lit + u32::from(c.fuse.is_some())));
-    let goods = |(r, n): (vs_economy::ResourceId, u32)| format!("{n} {}", crate::resources::name(r).to_lowercase());
-    h.offers = extra
+    h.charges = r.things.values().fold((0, 0), |(n, lit), t| match t {
+        Thing::Charge(c) if c.owner == me.0 => (n + 1, lit + u32::from(c.lit)),
+        _ => (n, lit),
+    });
+    let goods = |(g, n): crate::view::Amount| format!("{n} {}", crate::resources::name(g.id()).to_lowercase());
+    h.offers = p
         .offers
-        .open
         .iter()
-        .filter(|o| o.from == me || o.to == me)
         .map(|o| OfferView {
             id: o.id,
-            text: if o.to == me {
-                format!("{} offers {} for {}", extra.names.display(o.from), goods(o.give), goods(o.want))
+            text: if o.to == me.0 {
+                format!("{} offers {} for {}", names(PlayerId(o.from)), goods(o.give), goods(o.want))
             } else {
-                format!("You offer {} {} for {}", extra.names.display(o.to), goods(o.give), goods(o.want))
+                format!("You offer {} {} for {}", names(PlayerId(o.to)), goods(o.give), goods(o.want))
             },
-            incoming: o.to == me,
-            secs_left: (o.until.saturating_sub(extra.time.tick) as f32 / crate::FIXED_HZ) as u32,
+            incoming: o.to == me.0,
+            secs_left: o.seconds_left,
         })
         .collect();
     h.tag = controls.inspected.as_ref().zip(controls.inspected_screen).map(|(i, at)| TagView {
-        text: if extra.keeps.len() > 1 { format!("{} · {}", i.what, owner_label(&extra.names, i.owner, me)) } else { i.what.clone() },
+        text: if multiplayer { format!("{} · {}", i.what, owner_label(&names, i.owner, me)) } else { i.what.clone() },
         color: crate::players::color_rgb(i.owner),
         at: [at.x, at.y],
     });
@@ -459,7 +420,7 @@ fn update_hud(
     h.hint = format!("{} · T: train worker ({train}) · Space: build menu", controls.tool.hint());
     h.xray = controls.xray;
     if let Tool::Building(k) = controls.tool {
-        h.hint = format!("{} · {} · costs {}", k.description(), controls.tool.hint(), cost_text(&extra.book.cost(k)));
+        h.hint = format!("{} · {} · costs {}", k.description(), controls.tool.hint(), cost_text(&book.cost(k)));
     }
     h.materials.clear();
     if controls.tool.lays_blocks() {
@@ -470,138 +431,106 @@ fn update_hud(
             .enumerate()
             .map(|(i, &mat)| {
                 let def = extra.registry.get(mat.block(&extra.blocks));
-                MaterialView {
-                    index: i as u8,
-                    name: mat.name(),
-                    color: def.side_color.unwrap_or(def.color),
-                    cost: cost_text(&vs_economy::Cost::of(&[mat.cost()])),
-                    active: mat == m,
-                }
+                MaterialView { index: i as u8, name: mat.name(), color: def.side_color.unwrap_or(def.color), cost: cost_text(&vs_economy::Cost::of(&[mat.cost()])), active: mat == m }
             })
             .collect();
     }
     h.select_rect = controls.select_rect.map(|(a, b)| [a.x, a.y, b.x, b.y]);
     h.menu = menu.open.then_some(*menu);
-    {
-        let mut remaining: std::collections::BTreeMap<u32, (u32, u32)> = std::collections::BTreeMap::new();
-        // Where each order's work is: the middle of its remaining job sites.
-        let mut sites: std::collections::BTreeMap<u32, (vs_core::glam::Vec3, u32)> = std::collections::BTreeMap::new();
-        for (_, j) in jobs.board.iter() {
-            let e = remaining.entry(j.group).or_default();
-            e.0 += 1;
-            e.1 += j.claimed_by.is_some() as u32;
-            let s = sites.entry(j.group).or_default();
-            s.0 += j.site;
-            s.1 += 1;
-        }
-        h.keep_upgrade = keep.upgrading.map(|left| (keep.level + 1, (1.0 - left / crate::keep::UPGRADE_SECS).clamp(0.0, 1.0), left));
-        // The job panel: from the records once they've come, else from the mirror.
-        if let Some((r, p)) = extra.records.as_deref().and_then(|r| r.player.as_ref().map(|p| (r, p))) {
-            let worker_count = worker_count as u32;
-            h.free_workers = p.free_workers;
-            h.orders = r
-                .orders
-                .iter()
-                .filter_map(|o| {
-                    let left = o.total.saturating_sub(o.done);
-                    (left > 0 || !o.permanent).then(|| OrderView {
-                        id: o.order,
-                        label: o.label.clone(),
-                        remaining: left,
-                        total: o.total,
-                        workers: o.busy,
-                        cap: o.max,
-                        reserved: o.workers,
-                        limit: o.max.unwrap_or(worker_count).min(worker_count),
-                        all_workers: worker_count,
-                        permanent: o.permanent,
-                        focus: o.focus.map(|f| [f[0] + 0.5, f[1], f[2] + 0.5]),
-                    })
-                })
-                .collect();
-        } else {
-            let worker_count = workers.len() as u32;
-            h.free_workers = priorities.free();
-            h.orders = priorities
-                .list
-                .iter()
-                .filter_map(|o| {
-                    let (left, busy) = remaining.get(&o.id).copied().unwrap_or((0, 0));
-                    // Standing orders only show while they have work.
-                    (left > 0 || !o.permanent).then(|| OrderView {
-                        id: o.id,
-                        label: o.label.clone(),
-                        remaining: left,
-                        total: o.total.max(left),
-                        workers: busy,
-                        cap: o.cap,
-                        reserved: o.reserved,
-                        limit: o.cap.unwrap_or(worker_count).min(worker_count),
-                        all_workers: worker_count,
-                        permanent: o.permanent,
-                        focus: sites.get(&o.id).map(|(sum, n)| (*sum / *n as f32).to_array()),
-                    })
-                })
-                .collect();
-        }
-    }
-    h.building = controls.selected_building.and_then(|id| buildings.iter().find(|(_, n, ..)| **n == id)).map(|(b, id, turret, farm, powered, store, mount, ruined, owner)| {
-        let health = mount.map(|m| crate::turrets::health(m, &extra.damage, &extra.registry, &extra.blocks));
+    h.keep_upgrade = p.keep.upgrading.map(|left| {
+        let left = left as f32;
+        (p.keep.level + 1, (1.0 - left / crate::keep::UPGRADE_SECS).clamp(0.0, 1.0), left)
+    });
+    // The job panel.
+    let worker_count = census.workers;
+    h.free_workers = p.free_workers;
+    h.orders = r
+        .orders
+        .iter()
+        .filter_map(|o| {
+            let left = o.total.saturating_sub(o.done);
+            // Standing orders only show while they have work.
+            (left > 0 || !o.permanent).then(|| OrderView {
+                id: o.order,
+                label: o.label.clone(),
+                remaining: left,
+                total: o.total,
+                workers: o.busy,
+                cap: o.max,
+                reserved: o.workers,
+                limit: o.max.unwrap_or(worker_count).min(worker_count),
+                all_workers: worker_count,
+                permanent: o.permanent,
+                focus: o.focus.map(|f| [f[0] + 0.5, f[1], f[2] + 0.5]),
+            })
+        })
+        .collect();
+
+    let building = |id: u32| match r.things.get(&id) {
+        Some(Thing::Building(b)) => Some(b),
+        _ => None,
+    };
+    h.building = controls.selected_building.and_then(|id| building(id.0)).map(|b| {
+        use crate::buildings::BuildingKind as B;
+        let ruined = b.stage == Stage::Ruin;
+        let complete = b.stage == Stage::Done;
+        let health = b.turret.map(|t| t.health);
         let repair = health.filter(|h| *h < 1.0).map(|h| {
             let cost = crate::turrets::repair_cost(h);
             (format!("Repair ({})", cost_text(&cost)), stock.0.can_afford(&cost))
         });
-        let rebuild = ruined.then(|| (format!("Rebuild ({})", cost_text(&b.cost(&extra.book))), stock.0.can_afford(&b.cost(&extra.book))));
+        let cost = book.stats(b.kind, book.find_structure(&b.structure)).cost.clone();
+        let rebuild = ruined.then(|| (format!("Rebuild ({})", cost_text(&cost)), stock.0.can_afford(&cost)));
         let detail = if ruined {
             "Ruined: its pillar was broken".to_string()
-        } else if !b.complete {
+        } else if !complete {
             "Under construction".to_string()
-        } else if let Some((_, f)) = extra.forges.iter().find(|(n, _)| *n == id) {
-            let bars = store.map_or(0, |s| s.items.get(crate::resources::BARS));
+        } else if let Some(f) = b.smiths {
+            let bars = b.store.iter().find(|(g, _)| g.id() == crate::resources::BARS).map_or(0, |(_, n)| *n);
             let more = if f.ordered { " (more on the way)" } else { "" };
             format!("Smiths {}/{} · iron and wood for {} bars{more} · {bars} 🔩 here", f.assigned, crate::forge::MAX_SMITHS, f.ore)
-        } else if let Some(t) = turret {
-            let power = match powered {
-                Some(p) if !p.0 => " · NO POWER",
-                Some(_) => " · powered",
+        } else if let Some(t) = b.turret {
+            let power = match b.powered {
+                Some(false) => " · NO POWER",
+                Some(true) => " · powered",
                 None => "",
             };
             let health = health.map_or(String::new(), |h| format!("Health {:.0}% · ", h * 100.0));
-            format!("{health}Range {:.0} · damage {:.1} every {:.1}s{power}", t.stats.range, t.stats.damage, t.stats.fire_interval)
-        } else if let Some(s) = store {
-            store_text(s)
-        } else if let Some(f) = farm {
-            format!("Crops {:.0}% grown", f.growth * 100.0)
-        } else if b.kind == crate::buildings::BuildingKind::Workshop {
-            let u = &extra.upgrades;
+            format!("{health}Range {:.0} · damage {:.1} every {:.1}s{power}", t.range, t.damage, t.interval)
+        } else if let Some(capacity) = b.capacity {
+            store_text(&b.store, capacity, b.single)
+        } else if let Some(g) = b.growth {
+            format!("Crops {g}% grown")
+        } else if b.kind == B::Workshop {
+            let u = &p.research;
             format!("All turrets: damage +{}% · range +{}% · fire rate level {}", 25 * u.damage as u32, 10 * u.range as u32, u.fire_rate)
         } else {
             b.kind.description().to_string()
         };
+        let upgrades = crate::workshop::TurretUpgrades { damage: p.research.damage, range: p.research.range, fire_rate: p.research.fire_rate };
         BuildingView {
             name: b.kind.name().to_string(),
-            owner: (extra.keeps.len() > 1).then(|| owner.map_or(PlayerId(0), |o| o.0)).map(|p| (owner_label(&extra.names, p, me), crate::players::color_rgb(p))),
+            owner: multiplayer.then_some(PlayerId(b.owner)).map(|q| (owner_label(&names, q, me), crate::players::color_rgb(q))),
             detail,
-            can_move: b.kind.footprint() == vs_core::glam::IVec2::ONE && !ruined && b.kind != crate::buildings::BuildingKind::Turret(crate::turrets::TurretKind::Naval),
+            can_move: b.kind.footprint() == vs_core::glam::IVec2::ONE && !ruined && b.kind != B::Turret(crate::turrets::TurretKind::Naval),
             repair,
             rebuild,
             actions: match b.kind {
-                crate::buildings::BuildingKind::TradingPost if b.complete => {
-                    let mut v = trade_buttons(&extra.market, &stock);
-                    v.extend(market_buttons(&extra.markets, &extra.traders, *id, b.center(), keep.level, &stock));
+                B::TradingPost if complete => {
+                    let mut v = trade_buttons(&p.trades, &stock);
+                    v.extend(market_buttons(&extra.markets, r, b.id, crate::known::centre(b), keep.level, &stock));
                     v
                 }
-                crate::buildings::BuildingKind::Workshop if b.complete => upgrade_buttons(&extra.upgrades, &stock, keep.level),
-                crate::buildings::BuildingKind::Blacksmith if b.complete => smith_buttons(extra.forges.iter().find(|(n, _)| *n == id).map_or(0, |(_, f)| f.assigned)),
-                crate::buildings::BuildingKind::House | crate::buildings::BuildingKind::Windmill if b.complete && !ruined => building_upgrade_button(b, keep.level, &stock).into_iter().collect(),
-                k if b.complete && crate::routes::can_route(k) => {
+                B::Workshop if complete => upgrade_buttons(&upgrades, &stock, keep.level),
+                B::Blacksmith if complete => smith_buttons(b.smiths.map_or(0, |s| s.assigned)),
+                B::House | B::Windmill if complete => building_upgrade_button(b, keep.level, &stock).into_iter().collect(),
+                k if complete && crate::routes::can_route(k) => {
                     let mut v = Vec::new();
-                    if k == crate::buildings::BuildingKind::TownCenter {
+                    if k == B::TownCenter {
                         v.extend(center_buttons(&stock, pop.has_room()));
                     }
-                    let route = extra.routes.iter().find(|(_, n)| *n == id).map(|(r, _)| r);
-                    let dest = route.and_then(|r| buildings.iter().find(|(_, n, ..)| **n == r.to)).map(|(d, ..)| d.kind.name());
-                    v.extend(route_buttons(route, dest, controls.routing == Some(*id)));
+                    let dest = b.route.as_ref().and_then(|f| building(f.to)).map(|d| d.kind.name());
+                    v.extend(route_buttons(b.route.as_ref(), dest, controls.routing.is_some_and(|id| id.0 == b.id)));
                     v
                 }
                 _ => Vec::new(),
@@ -609,30 +538,28 @@ fn update_hud(
             can_destroy: true,
             upgrade: None,
             vehicle: match b.kind {
-                crate::buildings::BuildingKind::CartDepot if b.complete => Some((format!("Build cart ({})", cost_text(&crate::transport::cart_cost())), stock.0.can_afford(&crate::transport::cart_cost()))),
-                crate::buildings::BuildingKind::Dock if b.complete => Some((format!("Build boat ({})", cost_text(&crate::transport::boat_cost())), stock.0.can_afford(&crate::transport::boat_cost()))),
+                B::CartDepot if complete => Some((format!("Build cart ({})", cost_text(&crate::transport::cart_cost())), stock.0.can_afford(&crate::transport::cart_cost()))),
+                B::Dock if complete => Some((format!("Build boat ({})", cost_text(&crate::transport::boat_cost())), stock.0.can_afford(&crate::transport::boat_cost()))),
                 _ => None,
             },
-            moving: controls.moving == Some(*id),
+            moving: controls.moving.is_some_and(|id| id.0 == b.id),
             at: controls.selected_screen.map(|p| [p.x, p.y]),
         }
     });
     if controls.keep_selected {
-        let cellar = stores.iter().find(|(_, k)| *k).map_or(String::new(), |(s, _)| format!(" · cellar: {}", store_text(s)));
-        let hp = format!("HP {:.0}/{:.0}{cellar}", keep.hp, keep.max_hp);
+        let cellar = if p.keep.capacity > 0 { format!(" · cellar: {}", store_text(&p.keep.store, p.keep.capacity, false)) } else { String::new() };
+        let hp = format!("HP {:.0}/{:.0}{cellar}", p.keep.hp, p.keep.max_hp);
         let (detail, upgrade) = match (keep.upgrading, keep.next_upgrade()) {
             (Some(left), _) => {
                 let done = 1.0 - left / crate::keep::UPGRADE_SECS;
                 (format!("{hp} · upgrading to level {}… {:.0}s", keep.level + 1, left.ceil()), Some((format!("Upgrading… {:.0}%", done * 100.0), false)))
             }
-            (None, Some((cost, unlocks))) => {
-                (format!("{hp} · {unlocks}"), Some((format!("Upgrade ({})", cost_text(&cost)), stock.0.can_afford(&cost))))
-            }
+            (None, Some((cost, unlocks))) => (format!("{hp} · {unlocks}"), Some((format!("Upgrade ({})", cost_text(&cost)), stock.0.can_afford(&cost)))),
             (None, None) => (format!("{hp} · fully upgraded"), None),
         };
         h.building = Some(BuildingView {
             name: format!("Keep · level {}", keep.level),
-            owner: (extra.keeps.len() > 1).then(|| (owner_label(&extra.names, me, me), crate::players::color_rgb(me))),
+            owner: multiplayer.then(|| (owner_label(&names, me, me), crate::players::color_rgb(me))),
             detail,
             can_move: false,
             can_destroy: false,
@@ -718,12 +645,13 @@ fn update_hud(
 }
 
 /// A trading post's buttons: sell and buy for each good, at today's prices.
-fn trade_buttons(market: &crate::trade::Market, stock: &Stockpile) -> Vec<CardButton> {
+fn trade_buttons(trades: &[crate::view::Trade], stock: &Stockpile) -> Vec<CardButton> {
     let gold = crate::resources::GOLD;
     let mut v = Vec::new();
-    for (i, &(r, _, _, g)) in crate::trade::GOODS.iter().enumerate() {
+    for (i, &(r, _, _, _)) in crate::trade::GOODS.iter().enumerate() {
+        let Some(t) = trades.iter().find(|t| t.good.id() == r) else { continue };
         let (icon, name) = (resource_icon(r), crate::resources::name(r).to_lowercase());
-        let (sell, buy) = (market.sell_amount(i), market.buy_amount(i));
+        let (sell, buy, g) = (t.sell, t.buy, t.gold);
         let a_gold = if g == 1 { "a gold".to_string() } else { format!("{g} gold") };
         v.push(CardButton {
             code: UI_TRADE + i as u8 * 2,
@@ -744,7 +672,7 @@ fn trade_buttons(market: &crate::trade::Market, stock: &Stockpile) -> Vec<CardBu
 }
 
 /// A trading post's trade-cart buttons: one per neutral market.
-fn market_buttons(markets: &crate::markets::NeutralMarkets, traders: &Query<&crate::markets::Trader>, post: vs_core::NetId, at: vs_core::glam::Vec3, keep_level: u8, stock: &Stockpile) -> Vec<CardButton> {
+fn market_buttons(markets: &crate::markets::NeutralMarkets, records: &crate::records::Records, post: u32, at: vs_core::glam::Vec3, keep_level: u8, stock: &Stockpile) -> Vec<CardButton> {
     use crate::markets::{distance, trade_cart_cost, trip_gold};
     let cost = trade_cart_cost();
     let unlocked = keep_level >= crate::keep::INDUSTRY_LEVEL;
@@ -755,7 +683,14 @@ fn market_buttons(markets: &crate::markets::NeutralMarkets, traders: &Query<&cra
         .map(|(i, m)| {
             let d = distance(at, m);
             let gold = trip_gold(d);
-            let mine: Vec<_> = traders.iter().filter(|t| t.post == post && t.market as usize == i).collect();
+            let mine: Vec<&crate::view::Vehicle> = records
+                .things
+                .values()
+                .filter_map(|t| match t {
+                    crate::view::Thing::Vehicle(v) if v.post == Some(post) && v.market == Some(i as u8) => Some(v),
+                    _ => None,
+                })
+                .collect();
             let carts = if mine.is_empty() { String::new() } else { format!(" · {} 🛒", mine.len()) };
             let road = if mine.iter().any(|t| t.blocked) { " · ⚠ no road: bridge the river?" } else { "" };
             let label = if unlocked {
@@ -802,7 +737,7 @@ fn center_buttons(stock: &Stockpile, room: bool) -> Vec<CardButton> {
 }
 
 /// A store's route buttons: start one, or where it goes (change, stop) and a cap per good.
-fn route_buttons(route: Option<&crate::routes::Route>, dest: Option<&str>, picking: bool) -> Vec<CardButton> {
+fn route_buttons(route: Option<&crate::view::Ferry>, dest: Option<&str>, picking: bool) -> Vec<CardButton> {
     if picking {
         return vec![CardButton { code: UI_ROUTE_NEW, label: "Click the store to ferry goods to… (Esc cancels)".into(), title: "Any pallet, dock, camp or town center of yours".into(), style: "wide", available: false }];
     }
@@ -820,7 +755,7 @@ fn route_buttons(route: Option<&crate::routes::Route>, dest: Option<&str>, picki
         CardButton { code: UI_ROUTE_STOP, label: "Stop route".into(), title: "Vehicles stop ferrying from here".into(), style: "half", available: true },
     ];
     for (i, (r, name)) in crate::resources::ALL.iter().enumerate() {
-        let cap = route.cap(*r);
+        let cap = route.caps.iter().find(|(g, _)| g.id() == *r).map_or(0, |(_, n)| *n);
         v.push(CardButton {
             code: UI_ROUTE_GOOD + i as u8,
             label: format!("{} {name}: {}", resource_icon(*r), crate::routes::cap_text(cap)),
@@ -833,7 +768,7 @@ fn route_buttons(route: Option<&crate::routes::Route>, dest: Option<&str>, picki
 }
 
 /// The upgrade button on a house's or windmill's card.
-fn building_upgrade_button(b: &crate::buildings::Building, keep_level: u8, stock: &Stockpile) -> Option<CardButton> {
+fn building_upgrade_button(b: &crate::view::Building, keep_level: u8, stock: &Stockpile) -> Option<CardButton> {
     use crate::buildings::BuildingKind;
     let cost = b.kind.upgrade_cost()?;
     let (label, available) = if b.upgraded {
@@ -882,18 +817,3 @@ pub fn resource_icon(r: vs_economy::ResourceId) -> &'static str {
     }
 }
 
-/// What a store holds, e.g. "120/200 wood" or "Wood 40 · stone 12 (100 each)".
-fn store_text(s: &crate::storage::Store) -> String {
-    if s.single {
-        return match s.resource() {
-            Some(r) => format!("{}/{} {}", s.total(), s.capacity, crate::resources::name(r).to_lowercase()),
-            None => format!("Empty · holds {} of one resource", s.capacity),
-        };
-    }
-    let held: Vec<String> = crate::resources::ALL
-        .iter()
-        .filter(|(r, _)| s.items.get(*r) > 0)
-        .map(|(r, name)| format!("{name} {}", s.items.get(*r)))
-        .collect();
-    if held.is_empty() { format!("Empty · {} of each", s.capacity) } else { format!("{} ({} each)", held.join(" · "), s.capacity) }
-}

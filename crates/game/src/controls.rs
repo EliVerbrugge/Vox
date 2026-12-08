@@ -9,20 +9,20 @@
 
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec2, IVec3, Mat4, Vec2, Vec3};
-use vs_core::{App, FrameTime, Input, Key, MouseButton, NetId, Plugin, Position};
-use vs_physics::CharacterBody;
+use vs_core::{App, FrameTime, Input, Key, MouseButton, NetId, Plugin};
 use vs_render::RenderQueue;
 use vs_voxel::{BlockRegistry, RayHit, VoxelWorld, raycast};
 
 use crate::FrameSet;
+use crate::known;
+use crate::records::Records;
 use crate::actions::{Action, ActionQueue, Dir, LineKind, Rect, Resource, UpgradeTarget};
-use crate::enemy::{WavePhase, Waves};
 use crate::keep::Keep;
 use crate::materials::Material;
 use crate::menu::Menu;
 use crate::navigation::Navigation;
 use crate::resources::{self, Stockpile};
-use crate::buildings::{self, Building, BuildingKind};
+use crate::buildings::{self, BuildingKind};
 use crate::turrets::TurretKind;
 use crate::workers::{Jobs, wall_cost};
 use crate::world_edits::{MAX_AREA, Planner, clamp_rect, line as grid_line};
@@ -265,7 +265,8 @@ pub struct Controls {
     pub tool: Tool,
     /// Doorway direction the player picked with R (`None`: along the wall it's put in).
     pub door_axis: Option<IVec2>,
-    pub selection: Vec<Entity>,
+    /// The units picked (the local player's own), by id.
+    pub selection: Vec<NetId>,
     /// Voxel under the cursor.
     pub hover: Option<RayHit>,
     /// Where a left-drag started: screen position and the voxel under it.
@@ -312,7 +313,7 @@ pub struct Inspected {
     /// Where the tag points (a little above it).
     pub anchor: Vec3,
     /// A unit, which the tag follows (and goes when it dies).
-    pub unit: Option<Entity>,
+    pub unit: Option<NetId>,
 }
 
 const PAN_SPEED: f32 = 1.1;
@@ -322,8 +323,6 @@ const MAX_DISTANCE: f32 = 320.0;
 const CLICK_PIXELS: f32 = 6.0;
 pub const WALL_HEIGHT: i32 = 3;
 
-/// Units the player can pick (workers and soldiers), with their owner.
-type SelectableQuery<'w, 's> = Query<'w, 's, (Entity, &'static Position, &'static CharacterBody, Option<&'static crate::players::Owner>, &'static NetId), With<crate::military::Selectable>>;
 
 pub struct ControlsPlugin;
 
@@ -791,51 +790,52 @@ pub struct PlannerParams<'w> {
     blocks: Res<'w, Blocks>,
     nav: Res<'w, Navigation>,
     forest: Res<'w, Forest>,
-    keep: crate::players::Mine<'w, Keep>,
-    keeps: Res<'w, crate::players::PerPlayer<Keep>>,
-    jobs: crate::players::Mine<'w, Jobs>,
     book: Res<'w, crate::rules::RuleBook>,
+    records: Res<'w, Records>,
+}
+
+/// What a [`Planner`] reads that the records say (keeps, the job board), in the game's terms.
+pub struct PlanParts {
+    keep: Keep,
+    keeps: Vec<Keep>,
+    jobs: Jobs,
+    docks: Vec<IVec2>,
 }
 
 impl PlannerParams<'_> {
-    pub fn planner(&self) -> Planner<'_> {
+    pub fn parts(&self) -> PlanParts {
+        let r = &*self.records;
+        let me = known::me(r);
+        // (Naval turrets go near one of this player's finished docks.)
+        let docks = r
+            .buildings()
+            .filter(|(b, _)| b.owner == me.0 && b.kind == BuildingKind::Dock && b.stage == crate::view::Stage::Done)
+            .map(|(b, _)| {
+                let (lo, hi) = known::footprint(b);
+                (lo + hi) / 2
+            })
+            .collect();
+        PlanParts { keep: known::my_keep(r), keeps: known::keeps(r), jobs: known::jobs(r), docks }
+    }
+
+    pub fn planner<'a>(&'a self, parts: &'a PlanParts) -> Planner<'a> {
         Planner {
             world: &self.world,
             reg: &self.reg,
             blocks: &self.blocks,
             nav: &self.nav,
             forest: &self.forest,
-            keep: &self.keep,
-            keeps: &self.keeps.0,
-            jobs: &self.jobs,
-            docks: &[],
+            keep: &parts.keep,
+            keeps: &parts.keeps,
+            jobs: &parts.jobs,
+            docks: &parts.docks,
             book: &self.book,
         }
     }
 }
 
-/// What the building cards' buttons read: routes, the HUD's numbers, forges.
-type CardParams<'w, 's> = (Query<'w, 's, (&'static crate::routes::Route, &'static NetId)>, Res<'w, crate::hud::HudState>, Query<'w, 's, (&'static NetId, &'static crate::forge::Forge)>);
-
 #[allow(clippy::too_many_arguments)]
-pub fn tool_input(
-    input: Res<Input>,
-    rq: Res<RenderQueue>,
-    pp: PlannerParams,
-    stock: crate::players::Mine<Stockpile>,
-    mut controls: ResMut<Controls>,
-    mut queue: ResMut<ActionQueue>,
-    waves: crate::players::Mine<Waves>,
-    menu: Res<Menu>,
-    workers: SelectableQuery,
-    soldiers: Query<(), With<crate::military::Soldier>>,
-    keep: crate::players::Mine<Keep>,
-    buildings_q: Query<(&Building, &NetId)>,
-    orders: crate::players::Mine<crate::workers::WorkerOrders>,
-    owners: Query<(&Building, &crate::players::Owner)>,
-    local: Res<crate::players::LocalPlayer>,
-    (routes, hud, forges): CardParams,
-) {
+pub fn tool_input(input: Res<Input>, rq: Res<RenderQueue>, pp: PlannerParams, mut controls: ResMut<Controls>, mut queue: ResMut<ActionQueue>, menu: Res<Menu>, hud: Res<crate::hud::HudState>) {
     let c = &mut *controls;
     if menu.open {
         c.drag = None;
@@ -845,10 +845,23 @@ pub fn tool_input(
     // Train/recruit: one per press, five with Shift held (no more than there's room for: the
     // rest would be refused).
     let batch = if input.key_down(Key::Shift) { SHIFT_TRAIN.min(hud.room).max(1) } else { 1 };
-    // (Naval turrets go near one of this player's docks.)
-    let docks: Vec<IVec2> = owners.iter().filter(|(b, o)| o.0 == local.0 && b.kind == BuildingKind::Dock && b.complete).map(|(b, _)| buildings::footprint_centre(b)).collect();
-    let planner = Planner { docks: &docks, ..pp.planner() };
+    let parts = pp.parts();
+    let planner = pp.planner(&parts);
     let nav = &*pp.nav;
+    let records = &*pp.records;
+    let book = &*pp.book;
+    let me = known::me(records);
+    let keep = &parts.keep;
+    let stock = known::stockpile(records);
+    let player = records.player.as_ref();
+    // Buildings by the records: all of them, and the one picked.
+    let building = |id: NetId| match records.things.get(&id.0) {
+        Some(crate::view::Thing::Building(b)) => Some(b),
+        _ => None,
+    };
+    // The player's own units, with their bodies; soldiers among them.
+    let mine: Vec<(&crate::view::Unit, vs_core::Aabb)> = records.units().filter(|u| u.owner == Some(me.0)).map(|u| (u, known::body(book, u))).collect();
+    let is_soldier = |id: &NetId| mine.iter().any(|(u, _)| u.id == id.0 && known::stats(book, u).is_some_and(|s| s.role != crate::rules::Role::Worker));
 
     // --- Pending order: confirm or discard. -----------------------------------------------
     let up_down = input.key_pressed(Key::Up) as i32 - input.key_pressed(Key::Down) as i32;
@@ -887,10 +900,10 @@ pub fn tool_input(
         }
     }
 
-    let taken: Vec<(IVec2, IVec2)> = buildings_q.iter().map(|(b, _)| b.footprint()).collect();
+    let taken: Vec<(IVec2, IVec2)> = records.buildings().filter(|(_, ghost)| !ghost).map(|(b, _)| known::footprint(b)).collect();
 
     // --- Selected building: card actions. --------------------------------------------------
-    let selected = c.selected_building.and_then(|id| buildings_q.iter().find(|(_, n)| **n == id).map(|(b, _)| b.clone()));
+    let selected = c.selected_building.and_then(building).cloned();
     if selected.is_none() {
         c.selected_building = None;
         c.moving = None;
@@ -902,14 +915,14 @@ pub fn tool_input(
             c.pending = None;
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_BUILDING_DESTROY)) {
-            let (lo, hi) = b.footprint();
+            let (lo, hi) = known::footprint(b);
             let preview = (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z))).collect();
             c.pending = Some(PendingOrder {
                 action: Action::Destroy { id: id.0 },
                 summary: format!("Destroy {}? Workers take it down", b.kind.name()),
                 tool: Tool::Deconstruct,
                 preview,
-                anchor: b.center() + Vec3::Y * 3.0,
+                anchor: known::centre(b) + Vec3::Y * 3.0,
                 allowed: true,
                 dig: None,
                 wall: None,
@@ -936,11 +949,11 @@ pub fn tool_input(
             queue.push(Action::SetRoute { from: id.0, to: None });
         }
         for (i, (resource, _)) in crate::resources::ALL.iter().enumerate() {
-            if input.key_pressed(Key::Ui(crate::hud::UI_ROUTE_GOOD + i as u8)) {
-                let now = routes.iter().find(|(_, n)| **n == id).map_or(0, |(r, _)| r.cap(*resource));
-                if let Some(resource) = Resource::of(*resource) {
-                    queue.push(Action::SetRouteCap { from: id.0, resource, cap: crate::routes::Route::next_cap(now) });
-                }
+            if input.key_pressed(Key::Ui(crate::hud::UI_ROUTE_GOOD + i as u8))
+                && let Some(resource) = Resource::of(*resource)
+            {
+                let now = b.route.as_ref().and_then(|r| r.caps.iter().find(|(g, _)| *g == resource)).map_or(0, |(_, n)| *n);
+                queue.push(Action::SetRouteCap { from: id.0, resource, cap: crate::routes::Route::next_cap(now) });
             }
         }
         if input.key_pressed(Key::Ui(crate::hud::UI_CENTER_TRAIN)) {
@@ -968,7 +981,7 @@ pub fn tool_input(
         if b.kind == BuildingKind::Blacksmith {
             for (code, delta) in [(crate::hud::UI_SMITH_LESS, -1), (crate::hud::UI_SMITH_MORE, 1)] {
                 if input.key_pressed(Key::Ui(code)) {
-                    let now = forges.iter().find(|(n, _)| **n == id).map_or(0, |(_, f)| f.assigned);
+                    let now = b.smiths.map_or(0, |s| s.assigned);
                     let count = (now as i16 + delta).clamp(0, crate::forge::MAX_SMITHS as i16) as u8;
                     queue.push(Action::SetSmiths { building: id.0, count });
                 }
@@ -1049,17 +1062,17 @@ pub fn tool_input(
             c.door_axis = Some(if (b - a).x != 0 { IVec2::Y } else { IVec2::X });
             c.pending = None;
         } else {
-            queue.push(Action::Shelter { on: !orders.recall });
+            queue.push(Action::Shelter { on: !player.is_some_and(|p| p.recall) });
         }
     }
     if c.tool != Tool::Door {
         c.door_axis = None;
     }
-    if input.key_pressed(Key::Char('N')) && matches!(waves.phase, WavePhase::Intermission { .. }) {
+    if input.key_pressed(Key::Char('N')) && player.is_some_and(|p| p.wave.phase == crate::view::WavePhase::Waiting) {
         queue.push(Action::CallWave);
     }
-    c.selection.retain(|e| workers.contains(*e));
-    c.selected_soldiers = c.selection.iter().filter(|e| soldiers.contains(**e)).count();
+    c.selection.retain(|id| mine.iter().any(|(u, _)| u.id == id.0));
+    c.selected_soldiers = c.selection.iter().filter(|id| is_soldier(id)).count();
     if c.selected_soldiers == 0 || c.tool != Tool::Select {
         c.defending = false;
     } else if input.key_pressed(Key::Char('G')) {
@@ -1074,8 +1087,8 @@ pub fn tool_input(
         if std::mem::take(&mut c.defending) {
             // Defend mode: this click picks the spot.
             if let Some(col) = hover_col.filter(|col| nav.surface_at(*col).is_some()) {
-                let units: Vec<NetId> = c.selection.iter().filter(|e| soldiers.contains(**e)).filter_map(|e| workers.get(*e).ok().map(|(.., id)| *id)).collect();
-                queue.push(Action::Defend { units: units.iter().map(|u| u.0).collect(), at: col.to_array() });
+                let units: Vec<u32> = c.selection.iter().filter(|id| is_soldier(id)).map(|id| id.0).collect();
+                queue.push(Action::Defend { units, at: col.to_array() });
             }
         } else {
             c.drag = Some((input.cursor, c.hover.map(|h| h.voxel)));
@@ -1115,7 +1128,7 @@ pub fn tool_input(
     {
         if let (Some(id), Some(b), Some(col)) = (c.moving, selected.as_ref(), hover_col) {
             // Pick the new spot for the building being moved.
-            let others: Vec<(IVec2, IVec2)> = buildings_q.iter().filter(|(_, n)| **n != id).map(|(b, _)| b.footprint()).collect();
+            let others: Vec<(IVec2, IVec2)> = records.buildings().filter(|(o, ghost)| o.id != id.0 && !ghost).map(|(o, _)| known::footprint(o)).collect();
             let (summary, allowed) = match buildings::plan(b.kind, col, &planner, &others) {
                 Ok(_) => (format!("Move {} here?", b.kind.name()), true),
                 Err(why) => (format!("Can't move here: {why}"), false),
@@ -1140,41 +1153,38 @@ pub fn tool_input(
                 if let Some(from) = c.routing.take() {
                     // Picking a route's far end: the store building clicked (the card stays on
                     // the near end).
-                    let hit = buildings_q
-                        .iter()
-                        .filter(|(b, n)| **n != from && b.complete && crate::routes::can_route(b.kind))
-                        .filter_map(|(b, id)| {
-                            let lo = b.blocks.iter().map(|(p, _)| p.as_vec3()).fold(Vec3::splat(f32::MAX), Vec3::min);
-                            let hi = b.blocks.iter().map(|(p, _)| p.as_vec3() + Vec3::ONE).fold(Vec3::splat(f32::MIN), Vec3::max);
-                            crate::draw::ray_aabb(origin, dir, &vs_core::Aabb::new(lo, hi + Vec3::Y * 0.5)).map(|t| (t, *id))
+                    let hit = records
+                        .buildings()
+                        .filter(|(b, ghost)| !ghost && b.id != from.0 && b.stage == crate::view::Stage::Done && crate::routes::can_route(b.kind))
+                        .filter_map(|(b, _)| {
+                            let bx = known::building_box(nav, b);
+                            crate::draw::ray_aabb(origin, dir, &vs_core::Aabb::new(bx.min, bx.max + Vec3::Y * 0.5)).map(|t| (t, b.id))
                         })
                         .min_by(|a, b| a.0.total_cmp(&b.0));
                     if let Some((_, to)) = hit {
-                        queue.push(Action::SetRoute { from: from.0, to: Some(to.0) });
+                        queue.push(Action::SetRoute { from: from.0, to: Some(to) });
                     }
                     c.selected_building = Some(from);
                     return;
                 }
                 // (Only your own units: other players' aren't yours to order.)
-                let me = keep.player();
-                let hit = workers
+                let hit = mine
                     .iter()
-                    .filter(|(.., o, _)| o.map_or(crate::players::PlayerId(0), |o| o.0) == me)
-                    .filter_map(|(e, _, b, ..)| crate::draw::ray_aabb(origin, dir, &b.aabb().inflate(0.2)).map(|t| (t, e)))
+                    .filter(|(u, _)| u.state != crate::view::UnitState::Sheltered)
+                    .filter_map(|(u, b)| crate::draw::ray_aabb(origin, dir, &b.inflate(0.2)).map(|t| (t, NetId(u.id))))
                     .min_by(|a, b| a.0.total_cmp(&b.0));
-                c.selection = hit.map(|(_, e)| vec![e]).unwrap_or_default();
+                c.selection = hit.map(|(_, id)| vec![id]).unwrap_or_default();
                 // No unit under the cursor: maybe a building.
                 c.selected_building = if hit.is_some() {
                     None
                 } else {
-                    buildings_q
-                        .iter()
-                        .filter_map(|(b, id)| {
-                            let lo = b.blocks.iter().map(|(p, _)| p.as_vec3()).fold(Vec3::splat(f32::MAX), Vec3::min);
-                            let hi = b.blocks.iter().map(|(p, _)| p.as_vec3() + Vec3::ONE).fold(Vec3::splat(f32::MIN), Vec3::max);
+                    records
+                        .buildings()
+                        .filter_map(|(b, _)| {
+                            let bx = known::building_box(nav, b);
                             // Turret heads float above their pillar.
-                            let hi = if matches!(b.kind, BuildingKind::Turret(_)) { hi + Vec3::Y * 1.2 } else { hi };
-                            crate::draw::ray_aabb(origin, dir, &vs_core::Aabb::new(lo, hi)).map(|t| (t, *id))
+                            let hi = if matches!(b.kind, BuildingKind::Turret(_)) { bx.max + Vec3::Y * 1.2 } else { bx.max };
+                            crate::draw::ray_aabb(origin, dir, &vs_core::Aabb::new(bx.min, hi)).map(|t| (t, NetId(b.id)))
                         })
                         .min_by(|a, b| a.0.total_cmp(&b.0))
                         .map(|(_, id)| id)
@@ -1187,12 +1197,11 @@ pub fn tool_input(
                 };
             } else {
                 let (lo, hi) = (start_px.min(input.cursor), start_px.max(input.cursor));
-                let me = keep.player();
-                c.selection = workers
+                c.selection = mine
                     .iter()
-                    .filter(|(.., o, _)| o.map_or(crate::players::PlayerId(0), |o| o.0) == me)
-                    .filter(|(_, p, ..)| world_to_screen(vp, &input, p.0).is_some_and(|s| s.cmpge(lo).all() && s.cmple(hi).all()))
-                    .map(|(e, ..)| e)
+                    .filter(|(u, _)| u.state != crate::view::UnitState::Sheltered)
+                    .filter(|(_, b)| world_to_screen(vp, &input, b.center()).is_some_and(|s| s.cmpge(lo).all() && s.cmple(hi).all()))
+                    .map(|(u, _)| NetId(u.id))
                     .collect();
             }
         } else if let Some(b) = hover_col {
@@ -1230,8 +1239,7 @@ pub fn tool_input(
         } else if let (false, Some(col)) = (c.selection.is_empty(), hover_col)
             && nav.surface_at(col).is_some()
         {
-            let units: Vec<NetId> = c.selection.iter().filter_map(|e| workers.get(*e).ok().map(|(.., id)| *id)).collect();
-            queue.push(Action::Move { units: units.iter().map(|u| u.0).collect(), to: col.to_array() });
+            queue.push(Action::Move { units: c.selection.iter().map(|u| u.0).collect(), to: col.to_array() });
         }
     }
 }
@@ -1276,15 +1284,18 @@ fn inspect_click(
     rq: Res<RenderQueue>,
     mut controls: ResMut<Controls>,
     mut pressed_at: Local<Option<Vec2>>,
-    units: Query<(Entity, &CharacterBody, &crate::players::Owner, Has<crate::military::Soldier>), Or<(With<crate::workers::Worker>, With<crate::military::Soldier>)>>,
-    buildings: Query<(&Building, &crate::players::Owner)>,
-    keeps: Res<crate::players::PerPlayer<Keep>>,
+    records: Res<Records>,
+    book: Res<crate::rules::RuleBook>,
+    nav: Res<Navigation>,
 ) {
+    // Players' units (not enemies), with their bodies.
+    let units: Vec<(&crate::view::Unit, vs_core::Aabb)> = records.units().filter(|u| u.owner.is_some() && u.state != crate::view::UnitState::Sheltered).map(|u| (u, known::body(&book, u))).collect();
+    let above = |b: &vs_core::Aabb| b.center() + Vec3::Y * ((b.max.y - b.min.y) * 0.5 + 1.0);
     // A tag on a unit follows it, and goes when it does.
-    if let Some(e) = controls.inspected.as_ref().and_then(|i| i.unit) {
-        controls.inspected = match units.get(e) {
-            Ok((_, body, ..)) => controls.inspected.take().map(|i| Inspected { anchor: body.aabb().center() + Vec3::Y * (body.half_extents.y + 1.0), ..i }),
-            Err(_) => None,
+    if let Some(id) = controls.inspected.as_ref().and_then(|i| i.unit) {
+        controls.inspected = match units.iter().find(|(u, _)| u.id == id.0) {
+            Some((_, body)) => controls.inspected.take().map(|i| Inspected { anchor: above(body), ..i }),
+            None => None,
         };
     }
     if input.button_pressed(MouseButton::Left) {
@@ -1299,25 +1310,25 @@ fn inspect_click(
     }
     let (origin, dir) = cursor_ray(&rq, &input);
     let mut best: Option<(f32, Inspected)> = None;
-    let mut consider = |t: f32, what: String, owner: crate::players::PlayerId, anchor: Vec3, unit: Option<Entity>| {
+    let mut consider = |t: f32, what: String, owner: crate::players::PlayerId, anchor: Vec3, unit: Option<NetId>| {
         if best.as_ref().is_none_or(|(bt, _)| t < *bt) {
             best = Some((t, Inspected { what, owner, anchor, unit }));
         }
     };
-    for (e, body, owner, soldier) in &units {
-        if let Some(t) = crate::draw::ray_aabb(origin, dir, &body.aabb().inflate(0.2)) {
-            consider(t, (if soldier { "Soldier" } else { "Worker" }).into(), owner.0, body.aabb().center() + Vec3::Y * (body.half_extents.y + 1.0), Some(e));
+    for (u, body) in &units {
+        if let Some(t) = crate::draw::ray_aabb(origin, dir, &body.inflate(0.2)) {
+            let worker = known::stats(&book, u).is_some_and(|s| s.role == crate::rules::Role::Worker);
+            consider(t, (if worker { "Worker" } else { "Soldier" }).into(), crate::players::PlayerId(u.owner.unwrap_or(0)), above(body), Some(NetId(u.id)));
         }
     }
-    for (b, owner) in &buildings {
-        let lo = b.blocks.iter().map(|(p, _)| p.as_vec3()).fold(Vec3::splat(f32::MAX), Vec3::min);
-        let hi = b.blocks.iter().map(|(p, _)| p.as_vec3() + Vec3::ONE).fold(Vec3::splat(f32::MIN), Vec3::max);
-        let hi = if matches!(b.kind, BuildingKind::Turret(_)) { hi + Vec3::Y * 1.2 } else { hi };
-        if let Some(t) = crate::draw::ray_aabb(origin, dir, &vs_core::Aabb::new(lo, hi)) {
-            consider(t, b.kind.name().to_string(), owner.0, b.center() + Vec3::Y * 3.5, None);
+    for (b, _) in records.buildings() {
+        let bx = known::building_box(&nav, b);
+        let hi = if matches!(b.kind, BuildingKind::Turret(_)) { bx.max + Vec3::Y * 1.2 } else { bx.max };
+        if let Some(t) = crate::draw::ray_aabb(origin, dir, &vs_core::Aabb::new(bx.min, hi)) {
+            consider(t, b.kind.name().to_string(), crate::players::PlayerId(b.owner), known::centre(b) + Vec3::Y * 3.5, None);
         }
     }
-    for (p, k) in keeps.iter() {
+    for (p, k) in known::keeps(&records).iter().enumerate().map(|(i, k)| (crate::players::PlayerId(i as u8), k)) {
         let lo = (k.base - IVec3::new(k.half, 0, k.half)).as_vec3();
         let hi = (k.base + IVec3::new(k.half + 1, k.height + 3, k.half + 1)).as_vec3();
         if let Some(t) = crate::draw::ray_aabb(origin, dir, &vs_core::Aabb::new(lo, hi)) {
@@ -1328,13 +1339,17 @@ fn inspect_click(
 }
 
 /// Keep the approval bubble attached to its spot in the world as the camera moves.
-fn place_bubble(input: Res<Input>, rq: Res<RenderQueue>, keep: crate::players::Mine<Keep>, mut controls: ResMut<Controls>, buildings: Query<(&Building, &NetId)>) {
+fn place_bubble(input: Res<Input>, rq: Res<RenderQueue>, records: Res<Records>, mut controls: ResMut<Controls>) {
     let vp = view_proj(&rq, &input);
+    let keep = known::my_keep(&records);
     controls.pending_screen = controls.pending.as_ref().and_then(|o| world_to_screen(vp, &input, o.anchor));
     let sel = controls.selected_building;
     controls.selected_screen = sel
-        .and_then(|id| buildings.iter().find(|(_, n)| **n == id))
-        .and_then(|(b, _)| world_to_screen(vp, &input, b.center() + Vec3::Y * 3.5));
+        .and_then(|id| match records.things.get(&id.0) {
+            Some(crate::view::Thing::Building(b)) => Some(b),
+            _ => None,
+        })
+        .and_then(|b| world_to_screen(vp, &input, known::centre(b) + Vec3::Y * 3.5));
     controls.inspected_screen = controls.inspected.as_ref().and_then(|i| world_to_screen(vp, &input, i.anchor));
     if controls.keep_selected {
         let top = keep.base.as_vec3() + Vec3::new(0.5, keep.height as f32 + 4.0, 0.5);

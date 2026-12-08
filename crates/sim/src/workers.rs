@@ -71,6 +71,12 @@ impl Jobs {
     pub fn is_reserved(&self, p: IVec3) -> bool {
         self.reserved.contains(&p)
     }
+
+    /// No jobs, these cells reserved (a client's view of a board, from its job sites, for
+    /// planning against).
+    pub fn reserving(cells: impl IntoIterator<Item = IVec3>) -> Self {
+        Self { board: JobBoard::default(), reserved: cells.into_iter().collect() }
+    }
 }
 
 pub(crate) fn job_key(job: &WorkJob, forest: &Forest) -> IVec3 {

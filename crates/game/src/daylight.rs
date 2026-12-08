@@ -158,16 +158,16 @@ fn place_lights(
     preview: Res<LightPreview>,
     day: Res<AlwaysDay>,
     mesh: Res<crate::draw::UnitMesh>,
-    keeps: Option<Res<crate::players::PerPlayer<crate::keep::Keep>>>,
+    records: Option<Res<crate::records::Records>>,
     nav: Option<Res<crate::navigation::Navigation>>,
-    lamps: Query<(&crate::buildings::Building, &vs_power::Powered)>,
     mut rq: ResMut<RenderQueue>,
 ) {
+    let keeps: Vec<crate::keep::Keep> = records.as_ref().map(|r| r.players.iter().filter(|s| !s.fallen).map(|s| crate::known::keep(s, None)).collect()).unwrap_or_default();
     let strength = lamp_strength(drawn_time(&time, &preview, &day));
     let t = frame.elapsed as f32;
     let scale = |c: [f32; 3], s: f32| c.map(|v| v * s);
     // Torches round every keep.
-    for (keep, nav) in keeps.iter().flat_map(|k| k.0.iter()).filter(|k| !k.destroyed()).filter_map(|k| nav.as_ref().map(|n| (k, n))) {
+    for (keep, nav) in keeps.iter().filter_map(|k| nav.as_ref().map(|n| (k, n))) {
         let c = keep.base.as_vec3() + Vec3::new(0.5, 0.0, 0.5);
         let r = keep.half as f32 + TORCH_OUT;
         for (i, (dx, dz)) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].into_iter().enumerate() {
@@ -182,9 +182,9 @@ fn place_lights(
             rq.light(vs_render::PointLight { position: flame + Vec3::Y * 0.3, color: scale(TORCH_COLOR, strength * flicker), radius: TORCH_RADIUS });
         }
     }
-    for (b, powered) in &lamps {
-        if b.kind == crate::buildings::BuildingKind::Lamp && b.complete && powered.0 {
-            let head = b.origin.as_vec3() + Vec3::new(0.5, 2.5, 0.5);
+    for (b, _) in records.iter().flat_map(|r| r.buildings()) {
+        if b.kind == crate::buildings::BuildingKind::Lamp && b.stage == crate::view::Stage::Done && b.powered == Some(true) {
+            let head = Vec3::new(b.area.min[0] as f32 + 0.5, b.floor as f32 + 2.5, b.area.min[1] as f32 + 0.5);
             rq.light(vs_render::PointLight { position: head + Vec3::Y * 0.6, color: scale(LAMP_COLOR, strength), radius: LAMP_RADIUS });
         }
     }
