@@ -136,6 +136,7 @@ impl NetSession {
                     self.player = player;
                     let mut app = vs_game::build_app_as(&c, vs_game::players::PlayerId(player));
                     app.world.insert_resource(vs_game::players::PlayerNames(names));
+                    app.world.insert_resource(vs_game::feed::FromFeed);
                     events.push(NetEvent::NewGame(app));
                     self.started = true;
                     // (We read the game's records too, as any client could.)
@@ -161,6 +162,7 @@ impl NetSession {
                     // Frames before this were for the game being replaced (a full one follows).
                     self.frames.clear();
                     app.world.insert_resource(vs_game::players::PlayerPresence(self.presence.clone()));
+                    app.world.insert_resource(vs_game::feed::FromFeed);
                     let players = vs_game::players::count(&app.world);
                     let mode = app.world.resource::<vs_game::maps::GameConfig>().mode.label();
                     events.push(NetEvent::NewGame(app));

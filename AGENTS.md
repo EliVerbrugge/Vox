@@ -100,8 +100,8 @@ Semver is the workspace version (`vs_game::save::VERSION`). Newer builds must lo
 In the browser the simulation runs in a Web Worker (`crates/web/src/sim_worker.rs`,
 `js/sim_worker.js`). Single player there is a `vs_net_protocol::host::LocalMatch`, the server's match code spoken to
 through the same protocol. The page holds a **mirror** `App` whose fixed schedule never runs; each
-batch of ticks the worker sends a `replica::Frame` that `Mirror::apply` writes in, so drawing,
-HUD and controls read ordinary components and resources. Commands, pause, save and load go over
+batch of ticks the worker sends a `replica::Frame` (blocks, projectiles, effects, sight) that
+`Mirror::apply` writes in, and the `State` feed's records, which drawing, HUD and controls read. Commands, pause, save and load go over
 as `ToSim`. `?worker=0` runs everything on the page thread.
 
 The worker also meshes changed chunks (`world::ChunkRemesher`, nearest the page's camera first,
@@ -110,18 +110,21 @@ performance line shows page CPU per frame and the worker's ms per tick and frame
 hidden or embedded pane throttles fps, so trust the CPU numbers there). Browser builds use
 wasm SIMD (`.cargo/config.toml`); `?mode=hashcheck` must still say PASS after changes to it.
 
-Frames are made per player and filtered by what they see (fog of war, `vs_sim::vision`;
-`Replicator::capture_players`): a mirror holds only its player's view, and its sight as
-`vision::Fog`. Tests that compare a mirror with the simulation use `replica::fingerprint_for`.
+Frames and records are made per player and filtered by what they see (fog of war,
+`vs_sim::vision`; `Replicator::capture_players`, `view::Viewer`): a mirror holds only the blocks
+its player has seen, and its sight as `vision::Fog`.
 
-State that presentation or input reads must be replicated:
+Presentation and input read the feeds' records (`vs_game::records::Records`, from
+`vs_sim::view`), never mirrored components: frames carry only the world (block edits,
+projectiles, effects, sight). State a player sees or uses:
 
-- component: derive serde, add it to `entity_records!` in `replica.rs` (`#[serde(skip)]`
-  simulation-only fields);
-- resource: derive serde, add it to `replicated_resources!` with a new tag;
+- goes into a record in `view.rs` (`#[serde(default)]` only: postcard carries records through
+  the worker, so no `skip_serializing_if`), then the schema;
+- shared algorithms needing simulation types get them built from records (`vs_game::known`);
 - effects started by the simulation go through `Effects`.
 
-`cargo tg replica` checks a mirror fed only frames matches the simulation.
+`cargo tg replica` checks a mirror fed only frames has the simulation's world, and that the
+page's records are the game's as its player sees it.
 
 ## Conventions
 

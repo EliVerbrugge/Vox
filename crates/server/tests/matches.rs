@@ -1,6 +1,7 @@
 //! Real server, real WebSockets, headless clients that show the matches the server runs: each
 //! builds the match's world, applies the server's frames and sends its player's commands.
 
+use vs_game::records::Records;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -122,11 +123,20 @@ async fn answered_client(url: String, role: Role, name: &'static str, mut play: 
                     ServerMsg::Start { config, player, token: tk, .. } => {
                         (me, token) = (player, tk);
                         app = Some(vs_game::build_app_as(&config.to_config().unwrap(), PlayerId(player)));
+                        // (Its units and state come in the records, as the page's do.)
+                        say(&mut ws, &ClientMsg::Watch(vs_net_protocol::Feed::State)).await;
                     }
                     ServerMsg::Resync { player, names, snapshot } => {
                         let mut a = vs_net_protocol::resync_app(&snapshot, player, names).unwrap();
                         vs_game::players::set_local(&mut a.world, PlayerId(player));
+                        a.world.insert_resource(Records::default());
                         app = Some(a);
+                        say(&mut ws, &ClientMsg::Watch(vs_net_protocol::Feed::State)).await;
+                    }
+                    ServerMsg::State(s) => {
+                        if let Some(a) = app.as_mut() {
+                            a.world.get_resource_or_insert_with(Records::default).apply(&s);
+                        }
                     }
                     ServerMsg::Ping { seq, .. } => say(&mut ws, &ClientMsg::Pong(seq)).await,
                     ServerMsg::Answers(list) => answers.extend(list),
@@ -186,8 +196,10 @@ fn train_two(until: u64) -> Script {
     Script { at: 30, cmds: vec![Action::Train { unit: "worker".into(), at: None }, Action::Train { unit: "worker".into(), at: None }], until }
 }
 
+/// Player `p`'s workers, by a client's records.
 fn workers(app: &mut App, p: u8) -> u32 {
-    vs_game::players::count_owned::<vs_game::workers::Worker>(&mut app.world, PlayerId(p))
+    let book = app.world.resource::<vs_game::rules::RuleBook>().clone();
+    app.world.resource::<Records>().count(&book, p).workers
 }
 
 /// A client that doesn't mirror the simulation needs only the protocol number (no game
@@ -324,7 +336,6 @@ async fn wrong_versions_are_refused() {
 /// up showing the same game, with the orders each gave.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_players_show_the_same_match_and_one_rejoins() {
-    use vs_game::replica::fingerprint;
     let url = start_server(10, creative()).await;
     let ann = tokio::spawn(client(url.clone(), Role::Host { players: 2, mode: MatchMode::Coop { waves: 5 } }, "Ann", train_two(3000), None));
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -340,8 +351,8 @@ async fn two_players_show_the_same_match_and_one_rejoins() {
         }
     }
     // Bea (back after dropping out) shows what the server has.
-    let (fa, fb) = (fingerprint(&mut ann.world), fingerprint(&mut bea.world));
-    assert!(fb.0.len() >= fa.0.len().saturating_sub(5), "Bea sees the units ({} vs {})", fb.0.len(), fa.0.len());
+    let (fa, fb) = (ann.world.resource::<Records>().units().count(), bea.world.resource::<Records>().units().count());
+    assert!(fb >= fa.saturating_sub(5), "Bea sees the units ({fb} vs {fa})");
 }
 
 /// Every command gets an answer under its number, and only its sender hears it: done, or
@@ -572,7 +583,7 @@ impl Play for Bot {
         cmds
     }
     fn done(&mut self, _: u8, app: &mut App, tick: u64) -> bool {
-        app.world.resource::<PerPlayer<vs_game::stats::GameStats>>().0.iter().all(|s| s.over) || tick >= self.until
+        app.world.resource::<Records>().player.as_ref().is_some_and(|p| p.over) || tick >= self.until
     }
 }
 
@@ -594,11 +605,12 @@ async fn four_bots_survive_their_own_waves_together() {
     let mut mes = Vec::new();
     for b in bots {
         let (me, app) = tokio::time::timeout(Duration::from_secs(300), b).await.expect("finished in time").unwrap();
-        let waves: Vec<u32> = app.world.resource::<PerPlayer<vs_game::enemy::Waves>>().0.iter().map(|w| w.wave).collect();
-        let won: Vec<bool> = app.world.resource::<PerPlayer<vs_game::stats::GameStats>>().0.iter().map(|s| s.won).collect();
-        println!("player {me}: waves {waves:?}, won {won:?}");
+        let records = app.world.resource::<Records>();
+        let waves: Vec<u32> = records.players.iter().map(|s| s.wave).collect();
+        let won = records.player.as_ref().is_some_and(|p| p.won);
+        println!("player {me}: waves {waves:?}, won {won}");
         assert_eq!(waves, [1, 1, 1, 1], "everyone beat their own first wave");
-        assert_eq!(won, [true; 4], "a co-op win for all four");
+        assert!(won, "a co-op win for all four (player {me})");
         mes.push(me);
     }
     mes.sort();

@@ -2701,6 +2701,7 @@ fn net_pump(s: &mut State, session: &mut net::NetSession) {
 
 /// The game's records came (a `State`): into the mirror's `Records`, which the HUD reads.
 fn take_records(app: &mut vs_core::App, state: &vs_game::view::State) {
+    app.world.insert_resource(vs_game::feed::FromFeed);
     app.world.get_resource_or_insert_with(vs_game::records::Records::default).apply(state);
 }
 

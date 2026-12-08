@@ -1,10 +1,10 @@
-//! A mirror that only applies replicated frames ends up showing exactly what the simulation
-//! has (the setup used when the simulation runs on a worker thread). Mirrors are built the way
+//! A mirror that only applies replicated frames ends up with the simulation's world (the setup
+//! used when the simulation runs on a worker thread), and the page's records are the game's. Mirrors are built the way
 //! the page builds them: from the simulation's world snapshot, without generating the world.
 
 use vs_core::App;
 use vs_game::commands::CommandQueue;
-use vs_game::replica::{Frame, FromSim, Mirror, SimCore, ToSim, WorldSnapshot, build_mirror, fingerprint};
+use vs_game::replica::{Frame, FromSim, Mirror, SimCore, ToSim, WorldSnapshot, build_mirror};
 use vs_net_protocol::{ClientMsg, Feed, ServerMsg};
 use vs_voxel::VoxelWorld;
 
@@ -25,22 +25,10 @@ fn said(core: &mut SimCore) -> (Vec<Frame>, Vec<ServerMsg>) {
     (frames, rest)
 }
 
-/// The mirror shows what the simulation has: all of it (`player` `None`: frames for everyone),
-/// or what that player sees of it (frames made for them: fog of war).
+/// The mirror's world is the simulation's: all of it (`player` `None`: frames for everyone), or
+/// where that player looks (frames made for them: fog of war). (Units, buildings and the
+/// player's state reach the page in the records: see the last tests here.)
 fn check_same(sim: &mut App, mirror: &mut App, player: Option<usize>, when: &str) {
-    let a = match player {
-        Some(p) => vs_game::replica::fingerprint_for(&mut sim.world, p),
-        None => fingerprint(&mut sim.world),
-    };
-    let b = fingerprint(&mut mirror.world);
-    let only_sim: Vec<_> = a.0.keys().filter(|k| !b.0.contains_key(k)).collect();
-    let only_mirror: Vec<_> = b.0.keys().filter(|k| !a.0.contains_key(k)).collect();
-    assert!(only_sim.is_empty() && only_mirror.is_empty(), "{when}: entities only in the simulation {only_sim:?}, only in the mirror {only_mirror:?}");
-    let differ: Vec<_> = a.0.iter().filter(|(k, v)| b.0.get(k) != Some(v)).map(|(k, _)| k).collect();
-    assert!(differ.is_empty(), "{when}: entities differ: {differ:?}");
-    for ((ta, va), (tb, vb)) in a.1.iter().zip(&b.1) {
-        assert_eq!((ta, va), (tb, vb), "{when}: resource {ta} differs");
-    }
     // Every block either side changed is the same on both (where the player looks now).
     let (sw, mw) = (sim.world.resource::<VoxelWorld>(), mirror.world.resource::<VoxelWorld>());
     let vision = sim.world.resource::<vs_game::vision::Vision>();

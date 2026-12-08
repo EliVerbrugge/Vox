@@ -325,10 +325,9 @@ Each step is shippable on its own.
    watches (`ClientMsg::Watch(Feed::State)`: a full `ServerMsg::State`, then one per turn with
    what changed). Updates are per player (the player state and job panel; with fog of war the
    entities too). In the JSON Schema. Protocol 19. As built:
-   - **`replica::Frame` stays on the wire** for our 3D client, which still mirrors the
-     simulation from it; it moves to the records in a later step (step 8d). Moving it means
-     reworking its HUD, drawing and controls, which read 25 components and 14 resources the
-     records deliberately leave out.
+   - **`replica::Frame` stayed on the wire** for our 3D client, which mirrored the simulation
+     from it, until step 8d moved it onto the records; frames now carry only blocks,
+     projectiles, effects and sight.
    - Changed things are sent whole, not field by field (records are small; simpler clients).
    - The keep is in the player's state, not a `Building` (it isn't one in the simulation).
    - No `facing` or `target` on units yet, no `Blast`/`UnderAttack` events (the simulation
@@ -396,20 +395,25 @@ Each step is shippable on its own.
      out for every match (about 0.1 ms a turn for four players; filtering the four frames
      about 0.25 ms). Protocol 25. As built: a rejoining player still starts from a save of the
      whole game, and block damage (`BlockDamage`) isn't filtered.
-   - **8d. Our client on the records (started).** HUD, drawing and controls read the feeds'
-     records instead of mirrored components, one panel at a time, until frames can go.
-     So far: the page watches `State` in single player (from its `LocalMatch`, through the
-     worker) and in multiplayer (from the server), and keeps it in `vs_game::records::Records`.
-     The status line, the keep's health, the resources panel and the job panel read it,
-     falling back to the mirror until the first `State` has come. For that the records gained
-     the player's `power` and `free_workers` and each order's `busy` and `focus` (optional,
-     so older clients are unaffected). Measured on four players: about 0.1 ms a turn and
-     7.5 KB of JSON per player per turn (p99 19 KB; measured with the `siege` scenario of `crates/bot`).
-     Still on the mirror: drawing (units, buildings, carts, effects), controls (selection,
-     planning on the page's copy of the world), the building card, the tech tree, the
-     minimap, the game-over summary and the multiplayer player list. They need more in the
-     records first (turret aim, farm growth, stores, cart heading, unit sizes, timers), then
-     frames can stop.
+   - **8d. Our client on the records (done).** Drawing, controls, the HUD panels, the
+     building card, the tech tree, the minimap and the game-over summary read the feeds'
+     records (`vs_game::records::Records`) instead of mirrored components. The page watches
+     `State` in single player (from its `LocalMatch`, through the worker) and in multiplayer
+     (from the server); with `?worker=0` the page works its records out itself
+     (`vs_game::feed`). Shared algorithms that need simulation types (the planner, job
+     reservations) get them built from the records (`vs_game::known`). For that the records
+     gained what drawing and the panels need: unit effects and guard posts; building stores,
+     plans, growth, turret heads and guns, smiths, ferry routes; cart heading and posts; charge
+     fuses; the player's recall, trades and stats; every player's summary (`players`, sent when
+     it changes) and the job sites (`jobs`, `jobs_done`). All optional, protocol unchanged.
+     Records grew from 7.5 to 9.1 KB of JSON per turn for the busiest of four players
+     (`siege --profile`).
+     **Frames now carry only the world**: block edits, projectiles, effects and the player's
+     sight, no entity records and no resources. Measured with `perf::replication_cost`: a wave
+     with chopping went from 2.7 KB a tick to under 0.05 KB, a 50 000-job dig order from
+     19.5 KB, capture from 0.04 ms to under 0.01 ms.
+     Later: a block feed (edits and sight in the documented protocol, as JSON for other
+     clients), after which `replica::Frame` could go entirely.
 
 9. **The lattice and its shapes (done).** `vs_core::lattice` is the one definition of the map's
    cells and neighbours (`Lattice::SQUARE8`, which navigation takes its steps from, in the same

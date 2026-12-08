@@ -249,7 +249,7 @@ mod tests {
     use vs_core::App;
     use vs_sim::commands::PlayerCommand;
     use vs_sim::players::PlayerId as Player;
-    use vs_sim::replica::{Frame, Mirror, fingerprint_for};
+    use vs_sim::replica::{Frame, Mirror};
 
     #[test]
     fn a_match_logs_slow_turns_at_once_and_its_load_once_a_minute() {
@@ -279,16 +279,9 @@ mod tests {
         }
     }
 
-    /// The client shows player `p` exactly what they see of the server's game: the things in
-    /// their sight (and theirs), their resources, the blocks where they look, their sight.
+    /// The client shows player `p`'s world as they see it of the server's game: the blocks where
+    /// they look, their sight. (Their things and state come in the records, not frames.)
     fn same(server: &mut MatchSim, client: &mut App, p: u8, when: &str) {
-        let a = fingerprint_for(server.world(), p as usize);
-        let mut q = client.world.query::<(bevy_ecs::entity::Entity, &vs_core::NetId)>();
-        let ids: Vec<u32> = q.iter(&client.world).map(|(_, id)| id.0).collect();
-        let b = vs_sim::replica::fingerprint(&mut client.world);
-        let differ: Vec<_> = a.0.keys().chain(b.0.keys()).filter(|k| a.0.get(k) != b.0.get(k)).collect();
-        assert!(differ.is_empty(), "{when}: entities differ: {differ:?} (client has {})", ids.len());
-        assert_eq!(a.1, b.1, "{when}: resources differ");
         // Every block either side changed is the same on both, where the player looks now.
         let w = server.world();
         let mut changed: Vec<_> = w.resource::<vs_voxel::VoxelWorld>().changes().map(|(p, _)| p).collect();
@@ -305,9 +298,8 @@ mod tests {
     }
 
     /// Two players' orders go to the server; one client mirrors from the start (built from the
-    /// config), another joins halfway (from a save and a full frame). Each ends up showing
-    /// exactly what their player sees of the server's game, from their frames alone, and not
-    /// what they don't.
+    /// config), another joins halfway (from a save and a full frame). Each ends up with the
+    /// world their player sees of the server's game, from their frames alone.
     #[test]
     fn clients_fed_only_frames_show_the_server_s_game() {
         let config = config();
@@ -345,13 +337,6 @@ mod tests {
         }
         let bea = bea.as_mut().unwrap();
         same(&mut server, bea, 1, "Bea, who joined halfway");
-        // Fog hid things: Bea's mirror has fewer of the game's units than the server, none of
-        // Ann's, and nothing of Ann's stockpile.
-        let owned = |w: &mut bevy_ecs::world::World, p: u8| w.query::<&vs_sim::players::Owner>().iter(w).filter(|o| o.0 == Player(p)).count();
-        assert!(owned(server.world(), 0) > 0 && owned(&mut bea.world, 0) == 0, "Ann's things are out of Bea's sight");
-        let stock = |w: &bevy_ecs::world::World| w.resource::<vs_sim::players::PerPlayer<vs_sim::resources::Stockpile>>()[Player(0)].clone();
-        assert_ne!(stock(server.world()), stock(&bea.world), "Ann's stockpile isn't Bea's business");
-        assert_eq!(stock(&bea.world), Default::default());
         assert!(server.tick() >= 1200);
         // (Something happened worth mirroring: the dig changed blocks, the workers were trained.)
         let dug = server.world().resource::<vs_voxel::VoxelWorld>().changes().count();

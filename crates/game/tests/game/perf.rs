@@ -96,7 +96,7 @@ fn replication_cost() {
             let t = Instant::now();
             let f = rep.capture(&mut app.world);
             cap += t.elapsed();
-            bytes += f.entities.iter().map(|(_, b)| b.len()).sum::<usize>() + f.resources.iter().map(|(_, b)| b.len()).sum::<usize>();
+            bytes += f.encode().len();
         }
         let n = ticks as f64;
         println!(

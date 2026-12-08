@@ -63,11 +63,11 @@ impl Plugin for MenuPlugin {
 fn toggle_menu(
     input: Res<Input>,
     controls: Res<Controls>,
-    stats: crate::players::Mine<crate::stats::GameStats>,
+    records: Res<crate::records::Records>,
     mut menu: ResMut<Menu>,
     mut sim: ResMut<SimControl>,
 ) {
-    if !input.key_pressed(Key::Escape) || stats.over {
+    if !input.key_pressed(Key::Escape) || records.player.as_ref().is_some_and(|p| p.over) {
         return;
     }
     if menu.open {

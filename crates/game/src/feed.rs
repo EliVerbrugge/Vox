@@ -9,6 +9,10 @@ use crate::records::Records;
 
 pub struct FeedPlugin;
 
+/// This app's records come from a feed (a server's, or a worker's): it doesn't work them out.
+#[derive(Resource)]
+pub struct FromFeed;
+
 impl Plugin for FeedPlugin {
     fn build(&self, app: &mut App) {
         app.world.insert_resource(Records::default());
@@ -19,7 +23,7 @@ impl Plugin for FeedPlugin {
 /// The local player's records, brought up to date whenever the game moved on (a mirror's come
 /// from the feed instead).
 fn local_records(world: &mut World, mut viewer: Local<Option<(vs_sim::view::Viewer, u64)>>) {
-    if world.contains_resource::<crate::replica::MirrorApp>() {
+    if world.contains_resource::<crate::replica::MirrorApp>() || world.contains_resource::<FromFeed>() {
         return;
     }
     let me = world.get_resource::<crate::players::LocalPlayer>().map_or(crate::players::PlayerId(0), |p| p.0);
