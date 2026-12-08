@@ -450,16 +450,15 @@ pub fn tile_at(world: &mut World, at: [i32; 2]) -> Option<Tile> {
 /// as it is now. (A tile out of sight keeps, for them, how it was when last seen.)
 pub fn changes_for(world: &mut World, all: &TileChanges, p: crate::players::PlayerId, sight: Option<&[crate::vision::Change]>) -> TileChanges {
     let vision = world.resource::<crate::vision::Vision>();
-    let mut tiles: Vec<TileChange> = all.tiles.iter().filter(|c| vision.sees(p, c.at)).copied().collect();
-    let newly: Vec<[i32; 2]> = sight.map_or_else(Vec::new, |s| s.iter().filter(|(_, st)| *st == crate::vision::VISIBLE).map(|(at, _)| *at).collect());
+    // (By tile: thousands come into sight in a turn when units march, each told once.)
+    let mut tiles: std::collections::BTreeMap<(i32, i32), TileChange> = all.tiles.iter().filter(|c| vision.sees(p, c.at)).map(|c| ((c.at[0], c.at[1]), *c)).collect();
     let tm = world.resource::<TileMap>();
-    for at in newly {
-        if !tiles.iter().any(|c| c.at == at)
-            && let Some(tile) = tm.get(at)
+    for (at, _) in sight.unwrap_or_default().iter().filter(|(_, st)| *st == crate::vision::VISIBLE) {
+        if let std::collections::btree_map::Entry::Vacant(e) = tiles.entry((at[0], at[1]))
+            && let Some(tile) = tm.get(*at)
         {
-            tiles.push(TileChange { at, tile });
+            e.insert(TileChange { at: *at, tile });
         }
     }
-    tiles.sort_by_key(|c| (c.at[0], c.at[1]));
-    TileChanges { tick: all.tick, tiles }
+    TileChanges { tick: all.tick, tiles: tiles.into_values().collect() }
 }
