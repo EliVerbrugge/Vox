@@ -2655,7 +2655,7 @@
                     "kind": "Ranged",
                     "projectile_speed": 0.0,
                     "radius": 0.0,
-                    "range": 13.0
+                    "range": 22.0
                   }
                 ],
                 "cost": [

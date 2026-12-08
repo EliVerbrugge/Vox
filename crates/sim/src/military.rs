@@ -126,7 +126,7 @@ pub fn archer_cost() -> Cost {
 
 pub const ARCHER_HP: f32 = 15.0;
 /// How far an archer shoots (blocks), and needs a clear line to its target.
-pub const ARCHER_RANGE: f32 = 13.0;
+pub const ARCHER_RANGE: f32 = 22.0;
 pub(crate) const ARROW_DAMAGE: f32 = 2.0;
 pub(crate) const ARCHER_INTERVAL: f32 = 1.1;
 /// An arrow does this much of a sword blow's damage to a keep.

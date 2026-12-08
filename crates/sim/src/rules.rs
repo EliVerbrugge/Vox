@@ -672,7 +672,7 @@ impl Rules {
         r.waves = Some(WaveRules {
             base: "enemy".into(),
             mix: vec![
-                WaveMix { kind: "brute".into(), from: 8, pick: Pick::Last { count: 1, more_every: 5 } },
+                WaveMix { kind: "brute".into(), from: 8, pick: Pick::Last { count: 1, more_every: crate::maps::BRUTE_EVERY } },
                 WaveMix { kind: "runner".into(), from: 1, pick: Pick::EveryNth { n: 2 } },
                 WaveMix { kind: "enemy_archer".into(), from: 3, pick: Pick::EveryNth { n: 3 } },
             ],
@@ -1301,7 +1301,7 @@ mod tests {
         table.waves = Some(WaveRules {
             base: "enemy".into(),
             mix: vec![
-                WaveMix { kind: "brute".into(), from: settings.brutes_from, pick: Pick::Last { count: 1, more_every: 5 } },
+                WaveMix { kind: "brute".into(), from: settings.brutes_from, pick: Pick::Last { count: 1, more_every: crate::maps::BRUTE_EVERY } },
                 WaveMix { kind: "enemy_archer".into(), from: settings.archers_from, pick: Pick::EveryNth { n: 3 } },
             ],
         });

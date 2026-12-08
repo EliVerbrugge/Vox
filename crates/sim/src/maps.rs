@@ -251,6 +251,9 @@ impl WorldSettings {
     }
 }
 
+/// Waves from one more brute to the next, once they've begun.
+pub const BRUTE_EVERY: u32 = 2;
+
 /// How tough the waves are. Chosen in the survival menu; saved with the game.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -296,7 +299,7 @@ fn archers_default() -> u32 {
 
 impl Default for EnemySettings {
     fn default() -> Self {
-        Self { health: 6.0, health_per_wave: 2.0, speed: 3.8, first_wave: 8, per_wave: 5, damage: 3.0, structure_damage: 2, archers_from: 3, brutes_from: 10, brute_health: 12.0 }
+        Self { health: 6.0, health_per_wave: 2.0, speed: 4.6, first_wave: 8, per_wave: 5, damage: 3.0, structure_damage: 2, archers_from: 3, brutes_from: 10, brute_health: 12.0 }
     }
 }
 
@@ -309,9 +312,9 @@ impl EnemySettings {
     pub fn presets() -> [(&'static str, EnemySettings); 3] {
         let normal = EnemySettings::default();
         [
-            ("Easy", EnemySettings { health: 4.0, health_per_wave: 1.0, speed: 3.3, damage: 2.0, structure_damage: 1, first_wave: 6, per_wave: 4, archers_from: 4, brutes_from: 14, brute_health: 8.0 }),
+            ("Easy", EnemySettings { health: 4.0, health_per_wave: 1.0, speed: 4.0, damage: 2.0, structure_damage: 1, first_wave: 6, per_wave: 4, archers_from: 4, brutes_from: 14, brute_health: 8.0 }),
             ("Normal", normal),
-            ("Hard", EnemySettings { health: 9.0, health_per_wave: 3.0, speed: 4.5, damage: 4.0, structure_damage: 3, first_wave: 10, per_wave: 7, archers_from: 2, brutes_from: 7, brute_health: 16.0 }),
+            ("Hard", EnemySettings { health: 9.0, health_per_wave: 3.0, speed: 5.4, damage: 4.0, structure_damage: 3, first_wave: 10, per_wave: 7, archers_from: 2, brutes_from: 7, brute_health: 16.0 }),
         ]
     }
 
@@ -341,9 +344,9 @@ impl EnemySettings {
     }
 
     /// How many brutes (big, much tougher enemies) wave `wave` has: none before wave
-    /// `brutes_from`, then one, and another every five waves.
+    /// `brutes_from`, then one, and another every [`BRUTE_EVERY`] waves.
     pub fn brute_count(&self, wave: u32) -> u32 {
-        if self.brutes_from == 0 || wave < self.brutes_from { 0 } else { 1 + (wave - self.brutes_from) / 5 }
+        if self.brutes_from == 0 || wave < self.brutes_from { 0 } else { 1 + (wave - self.brutes_from) / BRUTE_EVERY }
     }
 
     /// Is the `nth` enemy of wave `wave` (counting from 0) a brute? They come last.

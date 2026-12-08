@@ -248,7 +248,9 @@ pub fn url_shortcut() -> Option<usize> {
 // Enemy settings (survival screen)
 // ---------------------------------------------------------------------------------------------
 
-const ENEMY_KEY: &str = "voxel-siege.enemies";
+/// (Renamed when the defaults change a lot, so a browser doesn't keep starting games with the
+/// old ones: `.v2` with enemies a fifth faster.)
+const ENEMY_KEY: &str = "voxel-siege.enemies.v2";
 
 /// Input ids of the enemy settings fields.
 const ENEMY_FIELDS: [&str; 10] = ["es-health", "es-health-wave", "es-speed", "es-first", "es-per-wave", "es-damage", "es-structure", "es-archers", "es-brutes", "es-brute-health"];
