@@ -274,6 +274,8 @@ struct HudExtra<'w, 's> {
     forges: Query<'w, 's, (&'static vs_core::NetId, &'static crate::forge::Forge)>,
     markets: Res<'w, crate::markets::NeutralMarkets>,
     traders: Query<'w, 's, &'static crate::markets::Trader>,
+    /// The game as the feed's records tell it, once they've come (see `records`).
+    records: Option<Res<'w, crate::records::Records>>,
     routes: Query<'w, 's, (&'static crate::routes::Route, &'static vs_core::NetId)>,
     names: Res<'w, crate::players::PlayerNames>,
     presence: Res<'w, crate::players::PlayerPresence>,
@@ -325,38 +327,51 @@ fn update_hud(
     let stores: Vec<(&crate::storage::Store, bool)> = all_stores.iter().filter(|(.., o)| mine(*o)).map(|(s, k, _)| (s, k)).collect();
     let soldiers = all_soldiers.iter().filter(|o| mine(*o)).count();
     let enemies = all_enemies.iter().filter(|w| w.map_or(PlayerId(0), |w| w.0) == me).count();
+    // The status line and the keep: from the records once they've come (any client could
+    // show them so), else from the mirror.
+    let line = match extra.records.as_deref().and_then(|r| r.player.as_ref().map(|p| (r, p))) {
+        Some((r, p)) => {
+            let c = r.count(&extra.book, me.0);
+            (p.wave.number, c.enemies as usize, c.workers as usize, c.soldiers as usize, r.jobs_left() as usize, (p.keep.hp, p.keep.max_hp))
+        }
+        None => (waves.wave, enemies, workers.len(), soldiers, jobs.board.len(), (keep.hp, keep.max_hp)),
+    };
+    let (wave, enemies, worker_count, soldiers, jobs_left, keep_hp) = line;
     let h = &mut *hud;
     h.status.clear();
-    let _ = write!(
-        h.status,
-        "Wave {} · Enemies {} · Workers {} · Soldiers {} · Jobs {}",
-        waves.wave,
-        enemies,
-        workers.len(),
-        soldiers,
-        jobs.board.len()
-    );
+    let _ = write!(h.status, "Wave {wave} · Enemies {enemies} · Workers {worker_count} · Soldiers {soldiers} · Jobs {jobs_left}");
     let _ = write!(h.status, " · {}", crate::daylight::clock_text(extra.time.tick));
-    h.status_short = format!("Wave {} · Enemies {} · {}", waves.wave, enemies, crate::daylight::clock_text(extra.time.tick).replacen("Day ", "D", 1));
-    h.keep_hp = (keep.hp, keep.max_hp);
+    h.status_short = format!("Wave {wave} · Enemies {enemies} · {}", crate::daylight::clock_text(extra.time.tick).replacen("Day ", "D", 1));
+    h.keep_hp = keep_hp;
 
+    // The resources panel: from the records once they've come, else from the mirror.
+    let from_records = extra.records.as_deref().and_then(|r| r.player.as_ref());
     h.resources.clear();
     for (r, name) in ALL {
-        h.resources.push(ResourceView { icon: resource_icon(r), name, value: stock.0.get(r).to_string(), warn: false });
+        let value = match from_records {
+            Some(p) => p.stock.iter().find(|(x, _)| x.id() == r).map_or(0, |(_, n)| *n),
+            None => stock.0.get(r),
+        };
+        h.resources.push(ResourceView { icon: resource_icon(r), name, value: value.to_string(), warn: false });
     }
-    h.resources.push(ResourceView {
-        icon: "⚡",
-        name: "Power (supply / demand)",
+    let (supply, demand, short) = match from_records {
+        Some(p) => (p.power.supply as f32, p.power.demand as f32, p.power.short),
         // (Each player's own grid.)
-        value: format!("{:.0}/{:.0}", extra.power.of(me.0 as u32).supply, extra.power.of(me.0 as u32).demand),
-        warn: extra.power.of(me.0 as u32).unmet > 0.0,
-    });
-    let pop = crate::players::population::count(
-        workers.len() + soldiers,
-        buildings.iter().filter(|(.., o)| mine(*o)).map(|(b, ..)| b),
-        extra.demands.iter().filter(|(_, o)| mine(*o)).map(|(d, _)| d),
-        &extra.book,
-    );
+        None => {
+            let g = extra.power.of(me.0 as u32);
+            (g.supply, g.demand, g.unmet > 0.0)
+        }
+    };
+    h.resources.push(ResourceView { icon: "⚡", name: "Power (supply / demand)", value: format!("{supply:.0}/{demand:.0}"), warn: short });
+    let pop = match from_records {
+        Some(p) => crate::players::population::Population { units: p.population.units, queued: p.population.queued, cap: p.population.cap },
+        None => crate::players::population::count(
+            workers.len() + soldiers,
+            buildings.iter().filter(|(.., o)| mine(*o)).map(|(b, ..)| b),
+            extra.demands.iter().filter(|(_, o)| mine(*o)).map(|(d, _)| d),
+            &extra.book,
+        ),
+    };
     h.resources.push(ResourceView {
         icon: "🏠",
         name: "Population (workers and soldiers; +N: being trained; the keep has room for 10, each house 5 more)",
@@ -479,30 +494,56 @@ fn update_hud(
             s.0 += j.site;
             s.1 += 1;
         }
-        let worker_count = workers.len() as u32;
-        h.free_workers = priorities.free();
         h.keep_upgrade = keep.upgrading.map(|left| (keep.level + 1, (1.0 - left / crate::keep::UPGRADE_SECS).clamp(0.0, 1.0), left));
-        h.orders = priorities
-            .list
-            .iter()
-            .filter_map(|o| {
-                let (left, busy) = remaining.get(&o.id).copied().unwrap_or((0, 0));
-                // Standing orders only show while they have work.
-                (left > 0 || !o.permanent).then(|| OrderView {
-                    id: o.id,
-                    label: o.label.clone(),
-                    remaining: left,
-                    total: o.total.max(left),
-                    workers: busy,
-                    cap: o.cap,
-                    reserved: o.reserved,
-                    limit: o.cap.unwrap_or(worker_count).min(worker_count),
-                    all_workers: worker_count,
-                    permanent: o.permanent,
-                    focus: sites.get(&o.id).map(|(sum, n)| (*sum / *n as f32).to_array()),
+        // The job panel: from the records once they've come, else from the mirror.
+        if let Some((r, p)) = extra.records.as_deref().and_then(|r| r.player.as_ref().map(|p| (r, p))) {
+            let worker_count = worker_count as u32;
+            h.free_workers = p.free_workers;
+            h.orders = r
+                .orders
+                .iter()
+                .filter_map(|o| {
+                    let left = o.total.saturating_sub(o.done);
+                    (left > 0 || !o.permanent).then(|| OrderView {
+                        id: o.order,
+                        label: o.label.clone(),
+                        remaining: left,
+                        total: o.total,
+                        workers: o.busy,
+                        cap: o.max,
+                        reserved: o.workers,
+                        limit: o.max.unwrap_or(worker_count).min(worker_count),
+                        all_workers: worker_count,
+                        permanent: o.permanent,
+                        focus: o.focus.map(|f| [f[0] + 0.5, f[1], f[2] + 0.5]),
+                    })
                 })
-            })
-            .collect();
+                .collect();
+        } else {
+            let worker_count = workers.len() as u32;
+            h.free_workers = priorities.free();
+            h.orders = priorities
+                .list
+                .iter()
+                .filter_map(|o| {
+                    let (left, busy) = remaining.get(&o.id).copied().unwrap_or((0, 0));
+                    // Standing orders only show while they have work.
+                    (left > 0 || !o.permanent).then(|| OrderView {
+                        id: o.id,
+                        label: o.label.clone(),
+                        remaining: left,
+                        total: o.total.max(left),
+                        workers: busy,
+                        cap: o.cap,
+                        reserved: o.reserved,
+                        limit: o.cap.unwrap_or(worker_count).min(worker_count),
+                        all_workers: worker_count,
+                        permanent: o.permanent,
+                        focus: sites.get(&o.id).map(|(sum, n)| (*sum / *n as f32).to_array()),
+                    })
+                })
+                .collect();
+        }
     }
     h.building = controls.selected_building.and_then(|id| buildings.iter().find(|(_, n, ..)| **n == id)).map(|(b, id, turret, farm, powered, store, mount, ruined, owner)| {
         let health = mount.map(|m| crate::turrets::health(m, &extra.damage, &extra.registry, &extra.blocks));

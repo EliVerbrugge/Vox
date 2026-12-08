@@ -53,6 +53,8 @@ pub enum NetEvent {
     BackToLobby,
     /// What came of our commands.
     Answers(Vec<vs_game::commands::Answer>),
+    /// The game as the feed's records tell it.
+    State(Box<vs_game::view::State>),
 }
 
 /// How long to wait between reconnection attempts (ms).
@@ -136,6 +138,8 @@ impl NetSession {
                     app.world.insert_resource(vs_game::players::PlayerNames(names));
                     events.push(NetEvent::NewGame(app));
                     self.started = true;
+                    // (We read the game's records too, as any client could.)
+                    self.send(&ClientMsg::Watch(vs_net_protocol::Feed::State));
                     self.status = format!("Multiplayer · player {} of {players} · {}", player + 1, c.mode.label());
                     let code = self.lobby.lobby.as_ref().map(|l| l.code.clone()).unwrap_or_default();
                     *self.rejoin.borrow_mut() = Some((code.clone(), token.clone()));
@@ -162,6 +166,8 @@ impl NetSession {
                     events.push(NetEvent::NewGame(app));
                     self.player = player;
                     self.started = true;
+                    // (Feeds belong to a connection: a rejoining one asks again.)
+                    self.send(&ClientMsg::Watch(vs_net_protocol::Feed::State));
                     self.status = format!("Multiplayer · player {} of {players} · {mode}", player + 1);
                 }
                 Err(e) => self.status = format!("Couldn't get back into the match: {e}"),
@@ -181,7 +187,8 @@ impl NetSession {
             ServerMsg::Answers(list) => events.push(NetEvent::Answers(list)),
             // (This client plans its orders itself, on its own copy of the world.)
             ServerMsg::Planned { .. } => {}
-            // (Our client mirrors the game from frames, so it doesn't watch tiles or records.)
+            ServerMsg::State(s) if self.started => events.push(NetEvent::State(s)),
+            // (Our client draws the world from its blocks: it doesn't watch the tiles.)
             ServerMsg::Map(_) | ServerMsg::Tiles(_) | ServerMsg::State(_) => {}
             ServerMsg::BackToLobby => {
                 self.started = false;

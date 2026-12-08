@@ -2672,6 +2672,7 @@ fn net_pump(s: &mut State, session: &mut net::NetSession) {
                 net::NetEvent::Chat(from, player, text) => add_chat(&from, player, &text),
                 net::NetEvent::BackToLobby => s.back_to_lobby(),
                 net::NetEvent::Answers(list) => show_refusals(&list),
+                net::NetEvent::State(state) => take_records(&mut s.app, &state),
             }
         }
     }
@@ -2695,6 +2696,11 @@ fn net_pump(s: &mut State, session: &mut net::NetSession) {
         session.last_turn_at = now();
     }
     set_text("net-status", &session.status_line());
+}
+
+/// The game's records came (a `State`): into the mirror's `Records`, which the HUD reads.
+fn take_records(app: &mut vs_core::App, state: &vs_game::view::State) {
+    app.world.get_resource_or_insert_with(vs_game::records::Records::default).apply(state);
 }
 
 /// One frame with the simulation on its worker: bring the mirror up to date with what the
@@ -2753,6 +2759,7 @@ fn sim_frame(s: &mut State, dt: f32) {
             }
             FromSim::Failed(e) => alert(&e),
             FromSim::Answers(list) => show_refusals(&list),
+            FromSim::State(state) => take_records(&mut s.app, &state),
             FromSim::Perf { tick_ms, capture_ms, frame_kb, busy, mesh_ms, ticks, systems } => {
                 s.sim_perf = Some(SimPerf { tick_ms, capture_ms, frame_kb, busy, mesh_ms, ticks });
                 s.sim_systems = systems;

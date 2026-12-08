@@ -161,8 +161,9 @@ something, what changed (`{"Unwatch": "State"}` stops them; after rejoining, ask
   Enemies and neutrals (the rules' camps and roamers) have no `owner`.
 - A building's `stage`: `Blueprint` (goods on their way: `demand`), `{"Building": percent}`,
   `Done`, `Ruin`, `Demolishing`.
-- `player` is your own state (stock, population, keep, wave, research, offers, over and won)
-  and `orders` your job panel (each order's priority, workers, limit, jobs done of total),
+- `player` is your own state (stock, population, keep, wave, research, offers, over and won,
+  power supply and demand, workers no job has) and `orders` your job panel (each order's
+  priority, workers, limit, jobs done of total, jobs being worked on, where its work is),
   each sent when it changed.
 - `events`: `Arrow`, `Poof`, `WaveStarted`, `Built`, `Destroyed`, `GameOver`.
 - Positions are `[x, y, z]` with `y` the height, rounded to hundredths; health to tenths.

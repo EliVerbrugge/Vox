@@ -12,6 +12,7 @@ pub mod draw;
 pub mod hud;
 pub mod menu;
 pub mod minimap;
+pub mod records;
 pub mod replica;
 pub mod tech;
 

@@ -75,6 +75,8 @@ pub enum FromSim {
     Meshes(Vec<RemoteMesh>),
     /// What came of the local player's commands (by sequence number).
     Answers(Vec<crate::commands::Answer>),
+    /// The game as the feed's records tell it (the match's `State`, for `records::Records`).
+    State(Box<crate::view::State>),
 }
 
 /// A chunk mesh made by the simulation worker: chunk position, vertices (raw `Vertex` bytes)
@@ -152,7 +154,10 @@ impl SimCore {
     /// for the drawing side to build its mirror from.
     pub fn set_local(&mut self, app: vs_core::App) -> FromSim {
         let world = FromSim::World(Box::new(WorldSnapshot::capture(&app.world)));
-        self.start(Game::Local(vs_net_protocol::host::LocalMatch::new(app)));
+        let mut m = vs_net_protocol::host::LocalMatch::new(app);
+        // (The page reads the game's records too, as any client of the protocol could.)
+        m.send(vs_net_protocol::ClientMsg::Watch(vs_net_protocol::Feed::State));
+        self.start(Game::Local(m));
         world
     }
 

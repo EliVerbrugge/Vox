@@ -171,7 +171,8 @@ impl Worker {
                 self.post(&FromSim::Frame(bytes));
             }
             ServerMsg::Answers(list) => self.post(&FromSim::Answers(list)),
-            // (The page plans on its own copy of the world and doesn't watch the feeds yet.)
+            ServerMsg::State(s) => self.post(&FromSim::State(s)),
+            // (The page plans on its own copy of the world and doesn't watch the tiles.)
             _ => {}
         }
     }
@@ -191,6 +192,7 @@ impl Worker {
                     NetEvent::Rejoin(r) => self.post(&FromSim::Rejoin(r)),
                     NetEvent::Chat(from, player, text) => self.post(&FromSim::Chat(from, player, text)),
                     NetEvent::Answers(list) => self.from_game(ServerMsg::Answers(list)),
+                    NetEvent::State(s) => self.from_game(ServerMsg::State(s)),
                     NetEvent::BackToLobby => {
                         // No game to run until the next one starts.
                         self.core.game = None;

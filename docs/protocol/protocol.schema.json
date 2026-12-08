@@ -3687,11 +3687,32 @@
       "description": "One line of the job panel.",
       "type": "object",
       "properties": {
+        "busy": {
+          "description": "Jobs of it being worked on now.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
         "done": {
           "description": "Jobs done of the `total` it started with.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "focus": {
+          "description": "Where its work is (the middle of its jobs left, to the block), if it has any.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 3,
+          "minItems": 3
         },
         "label": {
           "type": "string"
@@ -3992,6 +4013,13 @@
       "description": "A player's own state: what their HUD shows.",
       "type": "object",
       "properties": {
+        "free_workers": {
+          "description": "Workers no job has (they help the highest job on the list with work).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
         "keep": {
           "$ref": "#/$defs/Keep"
         },
@@ -4014,6 +4042,15 @@
         },
         "population": {
           "$ref": "#/$defs/Population"
+        },
+        "power": {
+          "description": "Their power grid.",
+          "$ref": "#/$defs/Power",
+          "default": {
+            "demand": 0,
+            "short": false,
+            "supply": 0
+          }
         },
         "research": {
           "description": "Turret upgrade levels bought.",
@@ -4082,6 +4119,30 @@
         "units",
         "queued",
         "cap"
+      ]
+    },
+    "Power": {
+      "description": "A player's power grid: what their producers supply and their consumers ask for (whole\nunits), and whether some ask goes unmet.",
+      "type": "object",
+      "properties": {
+        "demand": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "short": {
+          "type": "boolean"
+        },
+        "supply": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "supply",
+        "demand",
+        "short"
       ]
     },
     "Rect": {

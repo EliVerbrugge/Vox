@@ -250,3 +250,44 @@ fn single_player_speaks_the_protocol_feeds_and_plans_included() {
     core.run_ticks(1.0);
     assert!(!said(&mut core).1.iter().any(|m| matches!(m, ServerMsg::State(_))));
 }
+
+/// The page reads the game's records (step 8d): single player watches them from the start,
+/// they reach the page through the worker's messages, and what the page holds is what the game
+/// tells its player: every thing they know of, their own state, their orders.
+#[test]
+fn the_page_s_records_are_the_game_s_as_its_player_sees_it() {
+    let mut core = SimCore::default();
+    let _world = core.handle(ToSim::Start(vs_game::maps::GameConfig::default())).expect("the world");
+    let chop = vs_game::actions::Action::Chop { area: vs_game::actions::Rect { min: [-30, -30], max: [30, 30] } };
+    core.send(ClientMsg::Actions(vec![(1, chop)]));
+    let mut records = vs_game::records::Records::default();
+    let mut fulls = 0;
+    for _ in 0..900 {
+        core.run_ticks(1.0 / 30.0);
+        for m in said(&mut core).1 {
+            if let ServerMsg::State(s) = m {
+                // (As a server sends it, JSON, and as the worker posts it to the page.)
+                let ServerMsg::State(s) = vs_net_protocol::decode::<ServerMsg>(&vs_net_protocol::encode(&ServerMsg::State(s))).unwrap() else { panic!("records") };
+                let FromSim::State(s) = FromSim::decode(&FromSim::State(s).encode()).unwrap() else { panic!("records") };
+                fulls += usize::from(s.full);
+                records.apply(&s);
+            }
+        }
+    }
+    assert_eq!(fulls, 1, "watched from the start, in full once");
+    let app = core.app().unwrap();
+    let now = vs_game::view::full(&mut app.world, vs_game::players::PlayerId(0));
+    let things: std::collections::BTreeMap<u32, vs_game::view::Thing> = now.spawned.into_iter().map(|t| (t.id(), t)).collect();
+    let (mine, theirs): (Vec<_>, Vec<_>) = records.things.keys().partition(|id| things.contains_key(id));
+    assert!(theirs.iter().all(|id| records.ghosts.contains(id)), "anything else the page knows of is a building last seen");
+    assert_eq!(mine.len(), things.len());
+    assert!(things.iter().all(|(id, t)| records.things.get(id) == Some(t)), "every thing as the game has it");
+    assert_eq!(records.player, now.player, "the player's state");
+    assert_eq!(Some(records.orders.clone()), now.orders, "their orders");
+    // The status line's counts come out as the mirror's would.
+    let book = app.world.resource::<vs_game::rules::RuleBook>().clone();
+    let c = records.count(&book, 0);
+    let workers = vs_game::players::count_owned::<vs_game::workers::Worker>(&mut app.world, vs_game::players::PlayerId(0));
+    assert_eq!(c.workers, workers);
+    assert!(records.jobs_left() > 0, "the chop's trees are still being felled");
+}

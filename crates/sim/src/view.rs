@@ -192,6 +192,22 @@ pub struct Player {
     /// The match is over for this player (their keep fell, or the match was decided).
     pub over: bool,
     pub won: bool,
+    /// Their power grid.
+    #[serde(default)]
+    pub power: Power,
+    /// Workers no job has (they help the highest job on the list with work).
+    #[serde(default)]
+    pub free_workers: u32,
+}
+
+/// A player's power grid: what their producers supply and their consumers ask for (whole
+/// units), and whether some ask goes unmet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Power {
+    pub supply: u32,
+    pub demand: u32,
+    pub short: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -277,6 +293,12 @@ pub struct Order {
     pub total: u32,
     /// A standing order (it stays when it has no jobs, and can't be cancelled).
     pub permanent: bool,
+    /// Jobs of it being worked on now.
+    #[serde(default)]
+    pub busy: u32,
+    /// Where its work is (the middle of its jobs left, to the block), if it has any.
+    #[serde(default)]
+    pub focus: Option<Pos>,
 }
 
 /// Something that happened.
@@ -554,22 +576,32 @@ fn player(world: &mut World, p: PlayerId) -> Player {
         offers,
         over: stats.over,
         won: stats.won,
+        power: {
+            let g = world.resource::<vs_power::PowerStats>().of(p.0 as u32);
+            Power { supply: g.supply.round() as u32, demand: g.demand.round() as u32, short: g.unmet > 0.0 }
+        },
+        free_workers: world.resource::<PerPlayer<crate::orders::Orders>>()[p].free(),
     }
 }
 
 /// A player's job panel now.
 fn orders(world: &World, p: PlayerId) -> Vec<Order> {
-    let mut left: BTreeMap<u32, u32> = BTreeMap::new();
+    // Per order: jobs left, of them being worked on, and the sum of their sites.
+    let mut left: BTreeMap<u32, (u32, u32, vs_core::glam::Vec3)> = BTreeMap::new();
     for (_, j) in world.resource::<PerPlayer<crate::workers::Jobs>>()[p].board.iter() {
-        *left.entry(j.group).or_default() += 1;
+        let e = left.entry(j.group).or_default();
+        e.0 += 1;
+        e.1 += j.claimed_by.is_some() as u32;
+        e.2 += j.site;
     }
     world.resource::<PerPlayer<crate::orders::Orders>>()[p]
         .list
         .iter()
         .enumerate()
         .map(|(i, o)| {
-            let left = left.get(&o.id).copied().unwrap_or(0);
-            Order { order: o.id, label: o.label.clone(), priority: i as u32, workers: o.reserved, max: o.cap, done: o.total.saturating_sub(left), total: o.total.max(left), permanent: o.permanent }
+            let (left, busy, sum) = left.get(&o.id).copied().unwrap_or_default();
+            let focus = (left > 0).then(|| (sum / left as f32).floor().to_array());
+            Order { order: o.id, label: o.label.clone(), priority: i as u32, workers: o.reserved, max: o.cap, done: o.total.saturating_sub(left), total: o.total.max(left), permanent: o.permanent, busy, focus }
         })
         .collect()
 }

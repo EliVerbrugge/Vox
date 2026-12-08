@@ -396,8 +396,20 @@ Each step is shippable on its own.
      out for every match (about 0.1 ms a turn for four players; filtering the four frames
      about 0.25 ms). Protocol 25. As built: a rejoining player still starts from a save of the
      whole game, and block damage (`BlockDamage`) isn't filtered.
-   - **8d. Our client on the records.** HUD, drawing and controls read the feeds' records
-     instead of mirrored components, one panel at a time, until frames can go.
+   - **8d. Our client on the records (started).** HUD, drawing and controls read the feeds'
+     records instead of mirrored components, one panel at a time, until frames can go.
+     So far: the page watches `State` in single player (from its `LocalMatch`, through the
+     worker) and in multiplayer (from the server), and keeps it in `vs_game::records::Records`.
+     The status line, the keep's health, the resources panel and the job panel read it,
+     falling back to the mirror until the first `State` has come. For that the records gained
+     the player's `power` and `free_workers` and each order's `busy` and `focus` (optional,
+     so older clients are unaffected). Measured on four players: about 0.1 ms a turn and
+     7.5 KB of JSON per player per turn (p99 19 KB; `profile_match --records`).
+     Still on the mirror: drawing (units, buildings, carts, effects), controls (selection,
+     planning on the page's copy of the world), the building card, the tech tree, the
+     minimap, the game-over summary and the multiplayer player list. They need more in the
+     records first (turret aim, farm growth, stores, cart heading, unit sizes, timers), then
+     frames can stop.
 
 9. **The lattice and its shapes (done).** `vs_core::lattice` is the one definition of the map's
    cells and neighbours (`Lattice::SQUARE8`, which navigation takes its steps from, in the same

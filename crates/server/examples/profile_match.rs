@@ -55,6 +55,8 @@ fn main() {
 
     // (`--creative`: no enemy waves.)
     let creative = std::env::args().any(|a| a == "--creative");
+    // (`--records`: every player watches the records feed, as JSON.)
+    let records = std::env::args().any(|a| a == "--records");
     let config = GameConfig { players, world: WorldSettings::for_players(players), mode: MatchMode::LastKeepStanding, creative, ..Default::default() };
     let t = Instant::now();
     let mut sim = MatchSim::new(&config, vs_net_protocol::TURN_TICKS);
@@ -89,6 +91,7 @@ fn main() {
     let turns = (minutes * 60.0 * 1000.0 / vs_net_protocol::TURN_MS as f64) as u32;
     let march_at = (60.0 * 1000.0 / vs_net_protocol::TURN_MS as f64) as u32;
     let (mut turn_ms, mut tick_ms, mut frame_ms, mut frame_kb) = (Samples::default(), Samples::default(), Samples::default(), Samples::default());
+    let (mut records_ms, mut records_kb) = (Samples::default(), Samples::default());
     let mut systems: std::collections::BTreeMap<&'static str, (f64, f64, u32)> = std::collections::BTreeMap::new();
     let wall = Instant::now();
     let _ = vs_core::profile::take();
@@ -114,6 +117,17 @@ fn main() {
         turn_ms.0.push(ticks_done + encode);
         frame_ms.0.push(encode);
         frame_kb.0.push(biggest as f64 / 1024.0);
+        if records {
+            if turn == 0 {
+                for p in 0..players {
+                    let _ = sim.full_state(p);
+                }
+            }
+            let t = Instant::now();
+            let sizes: Vec<usize> = sim.state_changes().map_or_else(Vec::new, |s| s.iter().map(|s| vs_net_protocol::encode(&vs_net_protocol::ServerMsg::State(Box::new(s.clone()))).len()).collect());
+            records_ms.0.push(t.elapsed().as_secs_f64() * 1000.0);
+            records_kb.0.push(sizes.iter().copied().max().unwrap_or(0) as f64 / 1024.0);
+        }
         for (name, st) in vs_core::profile::take() {
             let e = systems.entry(name).or_default();
             e.0 += st.total_ms;
@@ -131,6 +145,10 @@ fn main() {
     println!("{}", tick_ms.line("tick"));
     println!("{}", frame_ms.line("frame encode"));
     println!("{}", frame_kb.line("frame size").replace(" ms", " KB"));
+    if records {
+        println!("{}", records_kb.line("records a turn, JSON (biggest player's)").replace(" ms", " KB"));
+        println!("{}", records_ms.line("records: encoding them"));
+    }
     println!("\nwhere the ticks' time goes (scopes nest: a system's time includes its parts):");
     let mut rows: Vec<_> = systems.into_iter().collect();
     rows.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
