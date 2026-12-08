@@ -19,7 +19,7 @@ use vs_core::glam::{IVec2, IVec3, UVec2, Vec3};
 use vs_nav::{NavGraph, NodeId, Splice};
 use vs_voxel::{BlockId, BlockRegistry, VoxelWorld};
 
-use crate::navigation::{CLIMB_COST, DIG_COST_PER_BLOCK, EMPTY, JUMP_HEADROOM, STAND_HEADROOM, Surface, VoxelNavGraph, WATER_COST, scan_column};
+use crate::navigation::{CLIMB_COST, DIG_COST_PER_BLOCK, EMPTY, HEADROOM_CAP, JUMP_HEADROOM, STAND_HEADROOM, Surface, VoxelNavGraph, WATER_COST, scan_column};
 
 /// Places to stand a column keeps (its top, and one beneath).
 pub const LEVELS: usize = 2;
@@ -252,7 +252,9 @@ impl TileNavGraph {
             1 => from.headroom >= JUMP_HEADROOM,
             // Out of the water up a bank two high: swimmers haul themselves up.
             2 => from.water && !to.water && from.headroom >= JUMP_HEADROOM,
-            d if d < 0 => -d <= max_drop && to.headroom as i32 >= -d + STAND_HEADROOM as i32,
+            // (Room to fall into: open from the landing up past where it fell from. Headroom
+            // is counted only up to its cap, which stands for "that or more".)
+            d if d < 0 => -d <= max_drop && (to.headroom >= HEADROOM_CAP || to.headroom as i32 >= -d + STAND_HEADROOM as i32),
             _ => false,
         }
     }

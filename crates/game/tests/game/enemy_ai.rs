@@ -274,3 +274,45 @@ fn turrets_cannot_shoot_through_the_ground_but_fire_over_walls() {
     assert_eq!(app.world.get::<Health>(hidden).unwrap().hp, 1000.0, "nothing was shot through the rock");
     assert!(app.world.get::<Health>(behind_wall).unwrap().hp < 1000.0, "the turret fired over the player's wall");
 }
+
+/// A moat around the keep `depth` deep, filled with water up to `below` blocks under the rim.
+fn flooded_moat(app: &mut App, depth: i32, below: i32) {
+    dig_moat(app, 7, 9, depth);
+    let keep = p0::<Keep>(&app.world).clone();
+    let water = app.world.resource::<vs_game::world::Blocks>().water;
+    let mut vw = app.world.resource_mut::<VoxelWorld>();
+    for z in -9..=9i32 {
+        for x in -9..=9i32 {
+            if x.abs().max(z.abs()) >= 7 {
+                for y in keep.base.y - depth..keep.base.y - below {
+                    vw.set(IVec3::new(keep.base.x + x, y, keep.base.z + z), water);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn enemies_dig_their_way_out_of_a_moat_too_steep_to_climb() {
+    let enemies = EnemySettings { first_wave: 6, health: 500.0, archers_from: 0, ..Default::default() };
+    let mut app = vs_game::build_app_with(&GameConfig { enemies, ..Default::default() });
+    // Water four below the rim: too high a bank to haul out of.
+    flooded_moat(&mut app, 7, 4);
+    run(&mut app, 0.5);
+    field_ready(&mut app);
+    app.world.resource_mut::<CommandQueue>().push(PlayerCommand::CallWave);
+    // (A drop into the moat deeper than six blocks once cut the keep off from the enemies'
+    // field: no spawn point had a way to it, and the wave never came.) It comes in two batches.
+    run(&mut app, 3.0);
+    let mut q = app.world.query_filtered::<(), bevy_ecs::query::With<vs_game::enemy::Enemy>>();
+    assert_eq!(q.iter(&app.world).count(), 6, "the whole wave came");
+    let hp = p0::<Keep>(&app.world).hp;
+    for _ in 0..60 {
+        run(&mut app, 5.0);
+        if p0::<Keep>(&app.world).hp < hp {
+            break;
+        }
+    }
+    let after = p0::<Keep>(&app.world).hp;
+    assert!(after < hp, "enemies got out of the moat and reached the keep (keep hp {hp} -> {after})");
+}

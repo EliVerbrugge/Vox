@@ -30,16 +30,53 @@ pub struct Gait {
     pub swims: bool,
     /// Climbs ladders.
     pub climbs: bool,
+    /// Dives: swimming into something with open water under it (a wall or a deck standing in
+    /// the water), it goes under, then floats up on the far side.
+    pub dives: bool,
 }
 
 impl Gait {
     /// Something on legs: swims and climbs ladders.
     pub const fn walker(jump: f32, climb_out: f32) -> Self {
-        Self { jump, climb_out, swims: true, climbs: true }
+        Self { jump, climb_out, swims: true, climbs: true, dives: false }
+    }
+
+    /// The same, diving under what's in its way in the water.
+    pub const fn diving(self) -> Self {
+        Self { dives: true, ..self }
     }
 
     /// A cart: rolls, hops up a block, neither swims nor climbs.
-    pub const CART: Gait = Gait { jump: 8.5, climb_out: 8.5, swims: false, climbs: false };
+    pub const CART: Gait = Gait { jump: 8.5, climb_out: 8.5, swims: false, climbs: false, dives: false };
+}
+
+/// How fast a diver sinks (blocks a second).
+const DIVE_SPEED: f32 = 2.5;
+/// Deepest a diver goes under what's in its way (blocks below its feet).
+const DIVE_DEPTH: i32 = 4;
+
+/// A swimmer heading `dir` has something solid in its way (at its own height or just over its
+/// head) but open water under it, within [`DIVE_DEPTH`], with room to sink to it: it should
+/// dive, or stay down.
+fn should_dive(body: &CharacterBody, dir: Vec2, geo: &VoxelGeometry) -> bool {
+    let b = body.aabb();
+    let ahead = b.center() + Vec3::new(dir.x, 0.0, dir.y) * (body.half_extents.x + 0.6);
+    let (ax, az) = (ahead.x.floor() as i32, ahead.z.floor() as i32);
+    let (hx, hz) = (b.center().x.floor() as i32, b.center().z.floor() as i32);
+    let (bottom, top) = (b.min.y.floor() as i32, b.max.y.floor() as i32);
+    let cell = |x: i32, y: i32, z: i32| geo.world.get(vs_core::glam::IVec3::new(x, y, z));
+    let solid = |x, y, z| geo.registry.is_solid(cell(x, y, z));
+    let wet = |x, y, z| geo.registry.is_liquid(cell(x, y, z));
+    // (Up to a block over its head: once under, it stays down until it's past.)
+    if !(bottom..=top + 1).any(|y| solid(ax, y, az)) {
+        return false;
+    }
+    // (Room for its height: blocks it needs, not the cells it overlaps now.)
+    let tall = (b.max.y - b.min.y).ceil() as i32;
+    (0..=DIVE_DEPTH).any(|k| {
+        let y0 = bottom - k;
+        (y0..y0 + tall).all(|y| wet(ax, y, az)) && (y0..bottom).all(|y| wet(hx, y, hz))
+    })
 }
 
 /// What happened in a [`walk`] step.
@@ -63,12 +100,15 @@ pub fn walk(body: &mut CharacterBody, wish: &mut Vec2, next: Option<Vec3>, gait:
     body.velocity.x = wish.x;
     body.velocity.z = wish.y;
     body.velocity += gravity * dt;
-    if swimming {
+    let diving = swimming && gait.dives && *wish != Vec2::ZERO && should_dive(body, wish.normalize(), geo);
+    if diving {
+        body.velocity.y = -DIVE_SPEED;
+    } else if swimming {
         crate::water::float(body, dt);
     }
     let climbing = gait.climbs && crate::navigation::ladders::climb(geo.world, geo.registry, body, next);
     let res = move_and_slide(body, dt, geo, scratch);
-    if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && *wish != Vec2::ZERO && !climbing {
+    if (res.blocked[0] || res.blocked[2]) && (body.grounded || swimming) && *wish != Vec2::ZERO && !climbing && !diving {
         body.velocity.y = if swimming { gait.climb_out } else { gait.jump };
     }
     Step { swimming, climbing }

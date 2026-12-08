@@ -36,7 +36,8 @@ pub const WATER_COST: f32 = 4.0;
 pub(crate) const STAND_HEADROOM: u8 = 2;
 /// Stepping up one block needs room to jump.
 pub(crate) const JUMP_HEADROOM: u8 = 3;
-const HEADROOM_CAP: u8 = 8;
+/// Headroom is counted up to this (a surface with this much may have any amount more).
+pub(crate) const HEADROOM_CAP: u8 = 8;
 
 #[derive(Debug, Clone)]
 pub struct VoxelNavGraph {
@@ -408,7 +409,9 @@ impl VoxelNavGraph {
             1 => from.headroom >= JUMP_HEADROOM,
             // Out of the water up a bank two high: swimmers haul themselves up.
             2 => from.water && !to.water && from.headroom >= JUMP_HEADROOM,
-            d if d < 0 => -d <= max_drop && to.headroom as i32 >= -d + STAND_HEADROOM as i32,
+            // (Room to fall into: open from the landing up past where it fell from. Headroom
+            // is counted only up to its cap, which stands for "that or more".)
+            d if d < 0 => -d <= max_drop && (to.headroom >= HEADROOM_CAP || to.headroom as i32 >= -d + STAND_HEADROOM as i32),
             _ => false,
         }
     }

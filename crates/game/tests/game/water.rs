@@ -438,3 +438,57 @@ fn a_worker_in_the_water_swims_only_to_get_out_never_across_to_work() {
     let path = nav.find_path(swimmer, Goal::Reach { block: bank, beside: true }).expect("a way to the bank");
     assert!(path.iter().all(|p| p.x < (base.x + 15) as f32), "never out towards the island: {path:?}");
 }
+
+#[test]
+fn enemies_dive_under_a_wall_standing_in_the_water() {
+    use vs_core::glam::{Vec2, Vec3};
+    use vs_physics::{CharacterBody, PhysicsConfig};
+    use vs_voxel_adapters::VoxelGeometry;
+    let mut app = vs_game::build_app_with(&vs_game::maps::GameConfig { creative: true, ..Default::default() });
+    run(&mut app, 0.5);
+    // A pool five deep east of the keep, and across it a wall from above the water down to two
+    // blocks off the bottom.
+    let base = p0::<Keep>(&app.world).base;
+    let g = base.y - 1;
+    let (water, stone, wall) = {
+        let b = app.world.resource::<Blocks>();
+        (b.water, b.stone, b.wall)
+    };
+    {
+        let mut w = app.world.resource_mut::<VoxelWorld>();
+        for z in -3..=3i32 {
+            for x in 10..=24 {
+                for y in g - 6..=g + 6 {
+                    let b = if z.abs() == 3 || x == 10 || x == 24 || y == g - 6 {
+                        stone
+                    } else if x == 17 && y >= g - 3 {
+                        wall
+                    } else if y < g {
+                        water
+                    } else {
+                        BlockId::AIR
+                    };
+                    w.set(IVec3::new(base.x + x, y, base.z + z), b);
+                }
+            }
+        }
+    }
+    run(&mut app, 0.2);
+    let gravity = app.world.resource::<PhysicsConfig>().gravity;
+    let world = app.world.resource::<VoxelWorld>();
+    let registry = app.world.resource::<vs_voxel::BlockRegistry>();
+    let geo = VoxelGeometry { world, registry, passable: &[] };
+    let mut body = CharacterBody::new(Vec3::new((base.x + 13) as f32 + 0.5, (g - 2) as f32, base.z as f32 + 0.5), vs_game::enemy::ENEMY_HALF);
+    let mut scratch = Vec::new();
+    let mut deepest = f32::MAX;
+    for _ in 0..30 * 20 {
+        let mut wish = Vec2::new(3.8, 0.0);
+        vs_game::physics::walk(&mut body, &mut wish, None, &vs_game::enemy::GAIT, &geo, gravity, 1.0 / 30.0, &mut scratch);
+        deepest = deepest.min(body.position.y);
+        if body.position.x > (base.x + 19) as f32 {
+            break;
+        }
+    }
+    assert!(body.position.x > (base.x + 19) as f32, "it got past the wall (at {:?}, deepest {deepest})", body.position - base.as_vec3());
+    assert!(deepest < (g - 3) as f32, "by going under it (deepest {deepest}, wall's foot at {})", g - 3);
+}

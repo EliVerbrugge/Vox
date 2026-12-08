@@ -78,8 +78,8 @@ impl BlockDamage {
 
 const JUMP_SPEED: f32 = 8.5;
 /// How an enemy gets about (see `physics::walk`): out of the water up a bank two blocks high,
-/// as the walking graph allows.
-const GAIT: crate::physics::Gait = crate::physics::Gait::walker(JUMP_SPEED, 12.0);
+/// as the walking graph allows, and under what stands in the water in its way.
+pub const GAIT: crate::physics::Gait = crate::physics::Gait::walker(JUMP_SPEED, 12.0).diving();
 pub const ENEMY_HALF: Vec3 = Vec3::new(0.35, 0.8, 0.35);
 /// Brutes stand twice as tall and a little wider.
 pub const BRUTE_HALF: Vec3 = Vec3::new(0.45, 1.5, 0.45);
