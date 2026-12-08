@@ -11,6 +11,8 @@ tg = "test --profile fast -p vs-game --test game --target-dir target/test"
 cw = "check -p vs-web --target wasm32-unknown-unknown"
 # Lints, as CI would run them.
 lint = "clippy --workspace --all-targets --target-dir target/test"
+# The headless client: `cargo bot list`, `cargo bot <scenario> [--short] [--profile] …`.
+bot = "run --release -p vs-bot --"
 
 # Browser builds use WebAssembly SIMD (every WebGPU-capable browser supports it): glam's vector
 # types and the compiler's auto-vectorised loops use 128-bit lanes. `?mode=hashcheck` confirms

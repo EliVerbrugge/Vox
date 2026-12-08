@@ -104,8 +104,13 @@ impl MatchSim {
 
     /// [`MatchSim::turn`], adding each tick's time (ms) to `ticks` (profiling).
     pub fn turn_timed(&mut self, cmds: Vec<Order>, ticks: &mut impl Extend<f64>) -> Vec<Frame> {
+        self.run_timed(cmds, self.turn_ticks, ticks)
+    }
+
+    /// [`MatchSim::run`], adding each tick's time (ms) to `ticks` (profiling).
+    pub fn run_timed(&mut self, cmds: Vec<Order>, n: u32, ticks: &mut impl Extend<f64>) -> Vec<Frame> {
         self.queue(cmds);
-        for _ in 0..self.turn_ticks {
+        for _ in 0..n {
             let t = std::time::Instant::now();
             self.app.run_tick();
             ticks.extend([t.elapsed().as_secs_f64() * 1000.0]);
@@ -221,6 +226,15 @@ pub struct LocalMatch {
     seats: Vec<Seat>,
 }
 
+/// A measured run ([`LocalMatch::run_measured`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Measured {
+    /// The biggest player's frame, encoded.
+    pub frame_bytes: usize,
+    /// Encoding every player's frame.
+    pub frame_ms: f64,
+}
+
 /// What one player is told, and what they asked for.
 struct Seat {
     out: VecDeque<ServerMsg>,
@@ -303,6 +317,22 @@ impl LocalMatch {
     /// feeds they watch, as the server sends them after a turn.
     pub fn run(&mut self, ticks: u32) {
         let frames = self.sim.run(std::mem::take(&mut self.orders), ticks);
+        self.tell(frames);
+    }
+
+    /// [`LocalMatch::run`], measured as the server's turns are: each tick's time (ms) goes to
+    /// `tick_ms`, and every player's frame is encoded (the server sends them all).
+    pub fn run_measured(&mut self, ticks: u32, tick_ms: &mut impl Extend<f64>) -> Measured {
+        let frames = self.sim.run_timed(std::mem::take(&mut self.orders), ticks, tick_ms);
+        let t = std::time::Instant::now();
+        let biggest = frames.iter().map(|f| f.encode().len()).max().unwrap_or(0);
+        let measured = Measured { frame_bytes: biggest, frame_ms: t.elapsed().as_secs_f64() * 1000.0 };
+        self.tell(frames);
+        measured
+    }
+
+    /// What each player is told after a run.
+    fn tell(&mut self, frames: Vec<Frame>) {
         let answers = self.sim.answers();
         // (Worked out for every player once anyone watches.)
         let mut states = self.sim.state_changes().map(|s| s.into_iter());

@@ -2197,6 +2197,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "vs-bot"
+version = "0.20.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "vs-core",
+ "vs-net-protocol",
+ "vs-sim",
+]
+
+[[package]]
 name = "vs-combat"
 version = "0.20.0"
 dependencies = [

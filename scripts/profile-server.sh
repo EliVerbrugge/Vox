@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Profile a server-run match: the server's own match simulation under a heavy scripted load
-# (crates/server/examples/profile_match.rs), reporting tick and turn times against the 66 ms
-# turn clock and where the time goes (per system, path searches, flow-field work).
+# Profile a server-run match: the headless client's `siege` scenario (crates/bot) played locally,
+# the server's own match code under a heavy load, reporting tick and turn times against the 66 ms
+# turn clock, frame and record sizes, and where the time goes (per system).
 #
-#   scripts/profile-server.sh                      # 4 players, 50 more workers each, 4 minutes
-#   scripts/profile-server.sh --players 8 --workers 80 --minutes 6
+#   scripts/profile-server.sh                      # siege: 4 players, 30 workers each, 4 minutes
+#   scripts/profile-server.sh --players 8 --minutes 6
 #   scripts/profile-server.sh --threads 1          # path searches one after another, to compare
+#   scripts/profile-server.sh --scenario smoke     # another scenario (cargo bot list)
 #   scripts/profile-server.sh --perf               # also record with `perf` (a flame graph's input)
 #
 # With --perf it runs under `perf record -g` and prints the hottest functions (needs `perf`;
@@ -15,13 +16,20 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 perf=0
+scenario=siege
 args=()
-for a in "$@"; do
-    if [[ "$a" == "--perf" ]]; then perf=1; else args+=("$a"); fi
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --perf) perf=1 ;;
+        --scenario) scenario="$2"; shift ;;
+        *) args+=("$1") ;;
+    esac
+    shift
 done
 # (Debug symbols for perf; full optimisation as the server is built.)
-CARGO_PROFILE_RELEASE_DEBUG=true nice -n 10 cargo build --release -p vs-server --example profile_match
-bin=target/release/examples/profile_match
+CARGO_PROFILE_RELEASE_DEBUG=true nice -n 10 cargo build --release -p vs-bot
+bin=target/release/vs-bot
+args=("$scenario" --profile "${args[@]}")
 if [[ $perf == 1 ]]; then
     # (A software clock: works without root, whatever kernel.perf_event_paranoid says.)
     perf record -e cpu-clock -F 999 -g -o target/profile-server.perf -- "$bin" "${args[@]}"

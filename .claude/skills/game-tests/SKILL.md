@@ -27,6 +27,13 @@ Tests build into `target/test`, so they never wait on the dev server's wasm buil
   (that makes another binary to link); add a module to `tests/game/` and to `main.rs` if no
   existing area fits.
 - Other crates keep their own `tests/` (e.g. `vs-voxel-adapters`, `vs-server`).
+- **A feature a player can use, played through the protocol**: a step and an expectation in a
+  scenario of `crates/bot/src/scenarios.rs` (a new scenario if none fits; list it in `all()`).
+  Simulated players see only what the protocol tells them (`View`: records, tiles, answers,
+  plans), and set up only as a lobby can: no cheats. `crates/bot/tests/scenarios.rs` plays
+  each scenario's short form in `cargo t`; `cargo bot <name>` plays it in full and prints what
+  each step did and was refused. If a scenario can't be written from the protocol, the records
+  lack something: add it there.
 
 Pick the existing area file: `features` (player-facing mechanics), `enemy_ai`, `water`
 (water, bridges), `logistics`, `transport` (carts, boats, docks), `economy`, `saves`,

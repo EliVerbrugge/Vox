@@ -16,6 +16,7 @@ members = [
     "crates/game",
     "crates/net-protocol",
     "crates/server",
+    "crates/bot",
     "crates/web",
 ]
 
@@ -40,6 +41,7 @@ vs-voxel-adapters = { path = "crates/voxel-adapters" }
 vs-game = { path = "crates/game" }
 vs-sim = { path = "crates/sim" }
 vs-net-protocol = { path = "crates/net-protocol" }
+vs-bot = { path = "crates/bot" }
 
 # External
 bevy_ecs = "0.20.1"

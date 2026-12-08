@@ -404,7 +404,7 @@ Each step is shippable on its own.
      falling back to the mirror until the first `State` has come. For that the records gained
      the player's `power` and `free_workers` and each order's `busy` and `focus` (optional,
      so older clients are unaffected). Measured on four players: about 0.1 ms a turn and
-     7.5 KB of JSON per player per turn (p99 19 KB; `profile_match --records`).
+     7.5 KB of JSON per player per turn (p99 19 KB; measured with the `siege` scenario of `crates/bot`).
      Still on the mirror: drawing (units, buildings, carts, effects), controls (selection,
      planning on the page's copy of the world), the building card, the tech tree, the
      minimap, the game-over summary and the multiplayer player list. They need more in the

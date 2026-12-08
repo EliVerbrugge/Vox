@@ -82,9 +82,13 @@ matches are measured with `cargo bot … --profile`.
    re-exports it) and `client::Tiles` (the map kept up to date from `Map` and `Tiles`).
    `LocalMatch` plays any number of seats. `MatchSetup` builds a match's config from lobby
    settings, for the server's lobbies and for the local runner alike.
-2. **`crates/bot` with the local runner.** `View`, helpers, `Scenario`, expectations, report.
-   `profile_match`'s load becomes the `siege` scenario (without its cheats: the most workers a
-   lobby allows, trained beyond that), `scripts/profile-server.sh` runs it, `profile_match` goes.
+2. **`crates/bot` with the local runner (done).** `View`, helpers, `Scenario`, expectations,
+   report; `cargo bot`. `profile_match`'s load became the `siege` scenario, without its cheats
+   (30 workers and 12 soldiers each, the most a lobby gives, instead of 50 more workers added to
+   the world); `scripts/profile-server.sh` runs it, and `profile_match` is gone. `smoke` and
+   `siege` run short in `cargo t`. On its first run the bot found a server bug: the tile feed's
+   changes per player (`tiles::changes_for`) were quadratic in the tiles coming into sight, and
+   a march across the map stalled the match for minutes.
 3. **The server runner**, with `--mirror`. `load_clients` becomes the `crossings` scenario (its
    bridge and tunnel checks become expectations); `load_clients` goes.
 4. **In the workflow.** Short scenarios in `cargo t`, the `cargo bot` alias, AGENTS.md and the

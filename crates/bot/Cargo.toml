@@ -1,0 +1,14 @@
+[package]
+name = "vs-bot"
+description = "The headless client: simulated players who play only through the protocol, scenarios that are tests, a local and a server runner."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# (Never vs-game: a simulated player sees what the protocol tells it, not the simulation.)
+vs-core.workspace = true
+vs-sim.workspace = true
+vs-net-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true

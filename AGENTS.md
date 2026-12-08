@@ -59,6 +59,7 @@ meshes, cost grids and spatial queries, and the voxel world connects only throug
 | `game` | What the player sees and controls: drawing, HUD, controls, menus, chunk meshes, on top of `sim` (re-exports its modules) | anything |
 | `net-protocol` | Messages between clients and the server (lobbies, commands, frames), and the match both the server and single player run (`host`) | `core`, `sim` |
 | `server` | `vs-server`: lobbies, runs matches and streams them to clients | `sim`, `net-protocol` |
+| `bot` | `vs-bot`: the headless client. Simulated players who play only through the protocol, scenarios with expectations, local runner | `sim`, `net-protocol` (never `game`) |
 | `web` | WASM entry, canvas, simulation worker, HTML UI bridge | `game` and what it wires up |
 
 ## Commands
@@ -67,6 +68,10 @@ Rust lives in `%USERPROFILE%\.cargo\bin` (not always on PATH).
 
 - Browser: `trunk serve` → http://127.0.0.1:8080 (COOP/COEP headers come from `Trunk.toml`).
 - Tests: `cargo t` (all), `cargo tg <filter>` (game integration tests). Lint: `cargo lint`.
+- Headless client: `cargo bot list`, `cargo bot <scenario> [--short] [--profile]`
+  (`docs/headless-plan.md`). A feature a player can use gets a scenario step and an expectation
+  in `crates/bot/src/scenarios.rs`, played through the protocol; whole-match performance claims
+  are measured with `scripts/profile-server.sh` (the `siege` scenario).
   Web compile check: `cargo cw`. Aliases live in `.cargo/config.toml`.
 - Skills: `game-tests` before writing or changing tests; `verify-in-browser` before calling a
   UI change done.

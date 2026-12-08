@@ -1,0 +1,61 @@
+//! `vs-bot` (`cargo bot`): run a scenario.
+//!
+//!   cargo bot list
+//!   cargo bot <scenario> [--short] [--players N] [--minutes M] [--profile] [--threads N]
+//!                        [--json report.json]
+//!
+//! Exits 1 if an expectation failed or a step that had to succeed was refused.
+
+fn arg(name: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+}
+
+fn flag(name: &str) -> bool {
+    std::env::args().any(|a| a == name)
+}
+
+fn main() {
+    let Some(name) = std::env::args().nth(1).filter(|a| !a.starts_with("--")) else {
+        eprintln!("usage: cargo bot list | cargo bot <scenario> [--short] [--players N] [--minutes M] [--profile] [--threads N] [--json FILE]");
+        std::process::exit(2);
+    };
+    if name == "list" {
+        for s in vs_bot::scenarios::all() {
+            println!("{:<12} {} ({} players, {} min; short {} min)", s.name, s.about, s.players, s.minutes, s.short_minutes);
+        }
+        return;
+    }
+    let Some(scenario) = vs_bot::scenarios::find(&name) else {
+        eprintln!("no scenario \"{name}\" (cargo bot list)");
+        std::process::exit(2);
+    };
+    // Path searches on as many threads as the server would use.
+    let threads = arg("--threads").and_then(|s| s.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, 8));
+    vs_sim::navigation::set_path_threads(threads);
+    let options = vs_bot::Options {
+        short: flag("--short"),
+        minutes: arg("--minutes").and_then(|s| s.parse().ok()),
+        players: arg("--players").and_then(|s| s.parse().ok()),
+        profile: flag("--profile"),
+        stop_when_settled: false,
+        progress: true,
+    };
+    eprintln!("{}: {} (path searches on {threads} threads)", scenario.name, scenario.about);
+    let report = match vs_bot::run(&scenario, &options) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
+    print!("{report}");
+    if let Some(path) = arg("--json")
+        && let Err(e) = std::fs::write(&path, report.json())
+    {
+        eprintln!("{path}: {e}");
+    }
+    if !report.passed() {
+        std::process::exit(1);
+    }
+}
