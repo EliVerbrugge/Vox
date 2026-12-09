@@ -56,7 +56,7 @@ pub struct GameConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct StartSettings {
-    pub workers: u8,
+    pub workers: u16,
     pub soldiers: u8,
     pub goods_times: u8,
 }
@@ -69,13 +69,14 @@ impl Default for StartSettings {
 
 impl StartSettings {
     /// The lobby's choices.
-    pub const WORKERS: [u8; 6] = [3, 6, 10, 15, 20, 30];
+    pub const WORKERS: [u16; 6] = [3, 6, 10, 15, 20, 30];
     pub const SOLDIERS: [u8; 5] = [0, 2, 4, 8, 12];
     pub const GOODS: [(u8, &'static str); 4] = [(1, "Normal goods"), (2, "Double goods"), (5, "Five times the goods"), (20, "Plenty of goods")];
 
-    /// (Workers up to 200: more than the lobby offers, for the biggest games we measure.)
+    /// (Workers up to 500 and soldiers up to 40: more than the lobby offers, for the stress test,
+    /// `vs_sim::bench::STRESS_WORKERS`.)
     pub fn sanitized(self) -> Self {
-        Self { workers: self.workers.clamp(1, 200), soldiers: self.soldiers.min(20), goods_times: self.goods_times.clamp(1, 20) }
+        Self { workers: self.workers.clamp(1, 500), soldiers: self.soldiers.min(40), goods_times: self.goods_times.clamp(1, 20) }
     }
 }
 

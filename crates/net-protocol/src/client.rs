@@ -56,9 +56,9 @@ impl Records {
             self.ghosts.remove(&t.id());
             self.things.insert(t.id(), t.clone());
         }
-        for &vs_sim::view::Moved(id, pos) in &s.moved {
+        for (id, by) in s.moved.iter() {
             if let Some(t) = self.things.get_mut(&id) {
-                t.move_to(pos);
+                t.move_by(by);
             }
         }
         for id in &s.gone {

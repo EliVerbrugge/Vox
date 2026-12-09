@@ -149,7 +149,7 @@ something, what changed (`{"Unwatch": "State"}` stops them; after rejoining, ask
                                      "area": {"min": [9, -1], "max": [11, 1]}, "floor": 27,
                                      "stage": {"Building": 35}, "upgraded": false, "powered": null,
                                      "store": [], "demand": []}}],
-           "moved": [[51, [3.75, 27.0, -2.25]], [12, [40.1, 26.0, 7.5]]],
+           "moved": [12, 25, 0, -3, 39, 0, 0, 40],
            "gone": [17],
            "sight_changes": {"visible": [4, -9, 5, -9], "explored": [-12, 3]},
            "player": null, "orders": null,
@@ -158,8 +158,11 @@ something, what changed (`{"Unwatch": "State"}` stops them; after rejoining, ask
 
 - **Things** are `Unit`, `Building`, `Vehicle` (carts, boats, trade carts) and `Charge`, each with
   an `id`. `spawned` are new, `changed` are sent whole, `gone` are ids to forget. A unit
-  whose only change is where it is comes in `moved` instead, as `[id, [x, y, z]]` (most
-  changes are units walking). A `full` update lists every thing: forget any it doesn't list.
+  whose only change is where it is comes in `moved` instead (most changes are units walking),
+  packed as four numbers a unit: its id as the step from the unit before (the first from 0),
+  then how far it moved since you were last told, along x, y and z, in hundredths of a block.
+  Above, unit 12 moved 0.25 along x and -0.03 along z, and unit 51 0.4 along z. Positions are
+  whole hundredths, so work in hundredths (`(round(x * 100) + dx) / 100`) to stay exact. A `full` update lists every thing: forget any it doesn't list.
 - A unit's `kind` is its kind's id in the match's rules ("worker", "soldier", "archer", "enemy",
   "enemy_archer", "brute", or a kind of the rules' own; the rules come in `Start`'s config).
   Train one with `{"Train": {"unit": "spearman", "at": null}}`.
@@ -226,8 +229,9 @@ Each player sees what their units, buildings and keep see (and their allies'; a 
 structure's sight is in the rules). The feeds tell them only that:
 
 - The first `Map` holds the tiles the player has seen; the rest are `null` in the palette.
-  `Tiles` come only for tiles in sight, and for every tile that has just come into sight (as it
-  is now). A tile out of sight stays, for the player, as it was when last seen. When most of
+  `Tiles` come only for tiles in sight, and for a tile that has just come into sight if the
+  player hasn't seen it before or it changed while out of their sight (as it is now), as
+  blocks do. A tile out of sight stays, for the player, as it was when last seen. When most of
   the map comes into sight at once (a player whose game is over sees everything), a whole
   `Map` comes instead of the `Tiles`: apply it as the first one.
 - The first `State` lists only what the player sees, with their whole view (`sight`: runs of

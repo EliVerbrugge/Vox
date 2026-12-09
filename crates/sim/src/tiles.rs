@@ -174,20 +174,26 @@ impl TileUpdate {
     }
 }
 
-/// More sight changes in a turn than this and a player is sent the whole map instead.
+/// More sight changes in a turn than this (or than a 256th of the map) and a player is sent the
+/// whole map instead.
 const SIGHT_CHANGES_MAX: usize = 4096;
 
 /// What each player watching is told of this turn's tiles: `all` (from [`take_changes`]) as
 /// they see it, or the whole map as they know it after big sight changes (`sight`, from
 /// `vision::refresh`, per player).
 pub fn updates(world: &mut World, all: &TileChanges, players: usize, sight: Option<&[Vec<crate::vision::Change>]>) -> Vec<TileUpdate> {
+    // (A big map's whole is costly to make and to send: 4 million tiles on eight players' map,
+    // a quarter of a second each. Only for a good part of it.)
+    let area = world.resource::<TileMap>().grid.as_ref().map_or(0, |g| g.tiles.len());
+    let whole_map_from = SIGHT_CHANGES_MAX.max(area / 256);
     (0..players)
         .map(|p| {
             let (p, mine) = (crate::players::PlayerId(p as u8), sight.and_then(|s| s.get(p)).map(|v| v.as_slice()));
-            if mine.is_some_and(|c| c.len() > SIGHT_CHANGES_MAX) {
+            let changes = changes_for(world, all, p, mine);
+            if changes.tiles.len() > whole_map_from {
                 TileUpdate::Map(Box::new(map_seen(world, Some(p))))
             } else {
-                TileUpdate::Changes(changes_for(world, all, p, mine))
+                TileUpdate::Changes(changes)
             }
         })
         .collect()
@@ -223,6 +229,41 @@ struct Grid {
     tiles: Vec<Tile>,
     /// Tiles that changed since the last [`take_changes`] (x, z).
     changed: std::collections::BTreeSet<(i32, i32)>,
+    /// Per player (as many as have been told anything), a bit a tile: set where what they were
+    /// told is out of date (never seen, or changed out of their sight), to tell them once it
+    /// comes into sight. Unset: they know it as it is.
+    stale: Vec<Vec<u64>>,
+}
+
+impl Grid {
+    fn is_stale(&self, p: usize, i: usize) -> bool {
+        self.stale.get(p).is_none_or(|s| s[i / 64] >> (i % 64) & 1 == 1)
+    }
+
+    fn set_stale(&mut self, p: usize, i: usize, on: bool) {
+        if let Some(s) = self.stale.get_mut(p) {
+            let bit = 1u64 << (i % 64);
+            if on { s[i / 64] |= bit } else { s[i / 64] &= !bit }
+        }
+    }
+
+    /// Player `p` was just told the tiles they've seen as they are now (a whole map): only
+    /// those they haven't seen are stale.
+    fn told_all(&mut self, p: usize, vision: &crate::vision::Vision) {
+        if self.stale.len() <= p {
+            self.stale.resize(p + 1, Vec::new());
+        }
+        let mut bits = vec![0u64; self.tiles.len().div_ceil(64)];
+        for z in 0..self.depth {
+            for x in 0..self.width {
+                if vision.state(crate::players::PlayerId(p as u8), [self.origin.x + x, self.origin.y + z]) == crate::vision::UNSEEN {
+                    let i = (z * self.width + x) as usize;
+                    bits[i / 64] |= 1 << (i % 64);
+                }
+            }
+        }
+        self.stale[p] = bits;
+    }
 }
 
 impl Grid {
@@ -383,7 +424,7 @@ fn refresh(world: &mut World) {
                             tiles.push(read.tile(x, z));
                         }
                     }
-                    map.grid = Some(Grid { origin: IVec2::new(lo.x, lo.z), width, depth, tiles, changed: Default::default() });
+                    map.grid = Some(Grid { origin: IVec2::new(lo.x, lo.z), width, depth, tiles, changed: Default::default(), stale: Vec::new() });
                 }
                 Some(grid) => {
                     let columns = vw.take_edited_columns();
@@ -422,6 +463,14 @@ pub fn map_for(world: &mut World, p: crate::players::PlayerId) -> Map {
 
 fn map_seen(world: &mut World, seen_by: Option<crate::players::PlayerId>) -> Map {
     refresh(world);
+    if let Some(p) = seen_by {
+        world.resource_scope(|world, mut tm: Mut<TileMap>| {
+            let vision = world.resource::<crate::vision::Vision>();
+            if let Some(g) = tm.grid.as_mut() {
+                g.told_all(p.index(), vision);
+            }
+        });
+    }
     let tick = world.resource::<vs_core::Time>().tick;
     let tm = world.resource::<TileMap>();
     let vision = world.resource::<crate::vision::Vision>();
@@ -480,19 +529,35 @@ pub fn tile_at(world: &mut World, at: [i32; 2]) -> Option<Tile> {
 }
 
 /// Of the tiles that changed (`all`, from [`take_changes`]), what player `p` is told: those in
-/// their sight, and every tile that has just come into sight (`sight`, from `vision::refresh`),
-/// as it is now. (A tile out of sight keeps, for them, how it was when last seen.)
+/// their sight, and each tile that has just come into sight (`sight`, from `vision::refresh`)
+/// that they haven't seen before or that changed out of their sight, as it is now. (A tile out
+/// of sight keeps, for them, how it was when last seen. Units walking bring thousands of tiles
+/// into sight a turn, nearly all as they were: those aren't sent again.)
 pub fn changes_for(world: &mut World, all: &TileChanges, p: crate::players::PlayerId, sight: Option<&[crate::vision::Change]>) -> TileChanges {
-    let vision = world.resource::<crate::vision::Vision>();
-    // (By tile: thousands come into sight in a turn when units march, each told once.)
-    let mut tiles: std::collections::BTreeMap<(i32, i32), TileChange> = all.tiles.iter().filter(|c| vision.sees(p, c.at)).map(|c| ((c.at[0], c.at[1]), *c)).collect();
-    let tm = world.resource::<TileMap>();
-    for (at, _) in sight.unwrap_or_default().iter().filter(|(_, st)| *st == crate::vision::VISIBLE) {
-        if let std::collections::btree_map::Entry::Vacant(e) = tiles.entry((at[0], at[1]))
-            && let Some(tile) = tm.get(*at)
-        {
-            e.insert(TileChange { at: *at, tile });
+    world.resource_scope(|world, mut tm: Mut<TileMap>| {
+        let vision = world.resource::<crate::vision::Vision>();
+        let Some(g) = tm.grid.as_mut() else { return TileChanges { tick: all.tick, tiles: Vec::new() } };
+        let mut tiles = Vec::new();
+        for c in &all.tiles {
+            let Some(i) = g.index(c.at[0], c.at[1]) else { continue };
+            if vision.sees(p, c.at) {
+                tiles.push(*c);
+            } else {
+                g.set_stale(p.index(), i, true);
+            }
         }
-    }
-    TileChanges { tick: all.tick, tiles: tiles.into_values().collect() }
+        // Come into sight: those they don't know as they are.
+        for (at, _) in sight.unwrap_or_default().iter().filter(|(_, st)| *st == crate::vision::VISIBLE) {
+            let Some(i) = g.index(at[0], at[1]) else { continue };
+            if g.is_stale(p.index(), i) {
+                g.set_stale(p.index(), i, false);
+                tiles.push(TileChange { at: *at, tile: g.tiles[i] });
+            }
+        }
+        // (In x, then z order, each tile once: a changed tile's change and its coming into
+        // sight are the same tile now. The sort is stable, so the change, first, is kept.)
+        tiles.sort_by_key(|c| (c.at[0], c.at[1]));
+        tiles.dedup_by_key(|c| c.at);
+        TileChanges { tick: all.tick, tiles }
+    })
 }

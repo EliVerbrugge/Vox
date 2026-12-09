@@ -3967,27 +3967,13 @@
         }
       ]
     },
-    "Moved": {
-      "description": "A unit that only moved: its id and where it is now (`[id, [x, y, z]]`).",
+    "Moves": {
+      "description": "Units that only moved since last told, four numbers a unit, one after another: its id as\nthe step from the unit before it (the first from 0; ids come in order), then how far it moved\nsince the player was last told where it is, along x, y and z, in hundredths of a block.\n`[51, 25, 0, -3, 2, 0, 0, 40]`: unit 51 moved 0.25 along x and -0.03 along z, unit 53 0.4\nalong z. (Most of a busy turn's records are units walking: these are a third the size of\n`[id, [x, y, z]]` and compress far better.)",
       "type": "array",
-      "maxItems": 2,
-      "minItems": 2,
-      "prefixItems": [
-        {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        {
-          "type": "array",
-          "items": {
-            "type": "number",
-            "format": "float"
-          },
-          "maxItems": 3,
-          "minItems": 3
-        }
-      ]
+      "items": {
+        "type": "integer",
+        "format": "int32"
+      }
     },
     "NeutralRules": {
       "description": "Units of the neutral side, out in the wilds: they fight every player (not the waves).",
@@ -5512,8 +5498,8 @@
         },
         "workers": {
           "type": "integer",
-          "format": "uint8",
-          "maximum": 255,
+          "format": "uint16",
+          "maximum": 65535,
           "minimum": 0
         }
       },
@@ -5581,12 +5567,9 @@
           }
         },
         "moved": {
-          "description": "Units that only moved since last told: `[id, pos]`.",
-          "type": "array",
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/Moved"
-          }
+          "description": "Units that only moved since last told, packed (see [`Moves`]).",
+          "$ref": "#/$defs/Moves",
+          "default": []
         },
         "orders": {
           "description": "The job panel, when it changed.",

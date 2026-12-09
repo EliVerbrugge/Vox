@@ -34,7 +34,7 @@ use vs_sim::commands::Answer;
 use vs_sim::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 28;
+pub const PROTOCOL: u32 = 29;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -327,10 +327,11 @@ pub fn decode<T: for<'de> Deserialize<'de>>(text: &str) -> Result<T, String> {
 /// Messages to a client that asked for compression ([`ClientMsg::Hello`]'s `compress`) are
 /// sent compressed from this size of JSON (bytes) up; smaller ones gain little.
 pub const COMPRESS_FROM: usize = 512;
-/// How hard [`deflate`] works (miniz levels 0 to 10). Measured on busy turns' records: 6
-/// makes them 10× smaller at 0.8 ms per 100 KB of JSON; 2 only 8.7× (0.3 ms), 9 no smaller
-/// than 6 (1.4 ms).
-const DEFLATE_LEVEL: u8 = 6;
+/// How hard [`deflate`] works (miniz levels 0 to 10). Measured on the stress test's records
+/// (`cargo bot stress`, eight players with 500 workers each): level 6 made them 8.4× smaller
+/// at 3× the CPU of level 3 (7.5×), the server's biggest cost after the game itself. Level 1
+/// is faster still but sends a third more.
+const DEFLATE_LEVEL: u8 = 3;
 
 /// A message's JSON, compressed as a client that asked for it gets it: raw DEFLATE.
 pub fn deflate(json: &str) -> Vec<u8> {

@@ -530,9 +530,9 @@ pub struct State {
     pub spawned: Vec<Thing>,
     /// Things that changed, each in full (units that only moved come in `moved` instead).
     pub changed: Vec<Thing>,
-    /// Units that only moved since last told: `[id, pos]`.
+    /// Units that only moved since last told, packed (see [`Moves`]).
     #[serde(default)]
-    pub moved: Vec<Moved>,
+    pub moved: Moves,
     /// Things that are gone (by id).
     pub gone: Vec<u32>,
     /// Things that went out of sight (by id): still there as far as anyone knows (keep a
@@ -648,10 +648,46 @@ fn rgba(c: [f32; 4]) -> [u8; 4] {
     c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
-/// A unit that only moved: its id and where it is now (`[id, [x, y, z]]`).
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Units that only moved since last told, four numbers a unit, one after another: its id as
+/// the step from the unit before it (the first from 0; ids come in order), then how far it moved
+/// since the player was last told where it is, along x, y and z, in hundredths of a block.
+/// `[51, 25, 0, -3, 2, 0, 0, 40]`: unit 51 moved 0.25 along x and -0.03 along z, unit 53 0.4
+/// along z. (Most of a busy turn's records are units walking: these are a third the size of
+/// `[id, [x, y, z]]` and compress far better.)
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct Moved(pub u32, pub Pos);
+pub struct Moves(pub Vec<i32>);
+
+impl Moves {
+    /// Unit `step` ids after the last one pushed (or after 0) moved by `by` (hundredths).
+    fn push(&mut self, step: u32, by: [i32; 3]) {
+        self.0.extend([step as i32, by[0], by[1], by[2]]);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Units listed.
+    pub fn len(&self) -> usize {
+        self.0.len() / 4
+    }
+
+    /// Each unit's id and how far it moved (hundredths of a block: see [`Thing::move_by`]).
+    pub fn iter(&self) -> impl Iterator<Item = (u32, [i32; 3])> + '_ {
+        let mut id = 0u32;
+        self.0.as_chunks::<4>().0.iter().map(move |m| {
+            id = id.wrapping_add(m[0] as u32);
+            (id, [m[1], m[2], m[3]])
+        })
+    }
+}
+
+/// A coordinate in hundredths of a block (positions in records are whole hundredths).
+fn hundredths(v: f32) -> i32 {
+    (v * 100.0).round() as i32
+}
 
 /// Tiles whose sight changed, by what they are now: each list is the tiles' `x, z` one after
 /// another (`[x, z, x, z, …]`), in z, then x order.
@@ -694,10 +730,20 @@ impl SightChanges {
 }
 
 impl Thing {
-    /// Move it to `pos` (a unit: see [`State::moved`]; other things don't move this way).
+    /// Move it to `pos` (a unit; other things don't move this way).
     pub fn move_to(&mut self, pos: Pos) {
         if let Thing::Unit(u) = self {
             u.pos = pos;
+        }
+    }
+
+    /// Move it by `by`, in hundredths of a block (a unit: see [`State::moved`]). Exactly where
+    /// the game has it, as positions are whole hundredths.
+    pub fn move_by(&mut self, by: [i32; 3]) {
+        if let Thing::Unit(u) = self {
+            for (c, d) in u.pos.iter_mut().zip(by) {
+                *c = (hundredths(*c) + d) as f32 / 100.0;
+            }
         }
     }
 }
@@ -1030,20 +1076,18 @@ fn summaries(world: &mut World) -> Vec<PlayerSummary> {
 
 /// Player `p`'s jobs, by id.
 fn job_sites(world: &World, p: PlayerId) -> BTreeMap<u32, JobSite> {
+    world.resource::<PerPlayer<crate::workers::Jobs>>()[p].board.iter().map(|(id, j)| (id.0, job_site(world, id.0, j))).collect()
+}
+
+/// Job `id` (`j`) as a player is told it.
+fn job_site(world: &World, id: u32, j: &vs_jobs::Job<crate::workers::WorkJob>) -> JobSite {
     use crate::workers::WorkJob as W;
-    let forest = world.resource::<crate::world::Forest>();
-    world.resource::<PerPlayer<crate::workers::Jobs>>()[p]
-        .board
-        .iter()
-        .map(|(id, j)| {
-            let (at, reach) = match j.data {
-                W::Dig(c) | W::Build(c, _) | W::Construct(c, _) | W::Harvest(c) => (c, 0),
-                W::Chop(i) => forest.trees.get(i).map_or((j.site.floor().as_ivec3(), 0), |t| (t.top(), t.leaf_radius)),
-                _ => (j.site.floor().as_ivec3(), 0),
-            };
-            (id.0, JobSite { id: id.0, kind: job_kind(&j.data), order: j.group, at: at.to_array(), reach })
-        })
-        .collect()
+    let (at, reach) = match j.data {
+        W::Dig(c) | W::Build(c, _) | W::Construct(c, _) | W::Harvest(c) => (c, 0),
+        W::Chop(i) => world.resource::<crate::world::Forest>().trees.get(i).map_or((j.site.floor().as_ivec3(), 0), |t| (t.top(), t.leaf_radius)),
+        _ => (j.site.floor().as_ivec3(), 0),
+    };
+    JobSite { id, kind: job_kind(&j.data), order: j.group, at: at.to_array(), reach }
 }
 
 /// A player's job panel now.
@@ -1099,9 +1143,19 @@ fn only_moved(a: &Unit, b: &Unit) -> bool {
     (*id, owner, *hp, *max_hp, state, carrying, guard) == (a.id, &a.owner, a.hp, a.max_hp, &a.state, &a.carrying, &a.guard) && *kind == a.kind && *effects == a.effects
 }
 
-fn seen_by(world: &World, p: PlayerId, all: &BTreeMap<u32, Thing>) -> BTreeMap<u32, Thing> {
+fn seen_by(world: &World, p: PlayerId, all: &BTreeMap<u32, Thing>) -> Vec<u32> {
     let (vision, allies) = (world.resource::<crate::vision::Vision>(), allies(world, p));
-    all.iter().filter(|(_, t)| seen(vision, p, &allies, t)).map(|(id, t)| (*id, t.clone())).collect()
+    all.iter().filter(|(_, t)| seen(vision, p, &allies, t)).map(|(id, _)| *id).collect()
+}
+
+/// How a thing differs from the last update.
+enum Diff {
+    Same,
+    /// A unit that only walked: how far (hundredths of a block, see [`Moves`]).
+    Moved([i32; 3]),
+    Changed,
+    /// Not there last time.
+    New,
 }
 
 fn ensure_sight(world: &mut World) {
@@ -1126,9 +1180,9 @@ pub fn full(world: &mut World, p: PlayerId) -> State {
     State {
         tick: world.resource::<Time>().tick,
         full: true,
-        spawned: seen_by(world, p, &all).into_values().collect(),
+        spawned: seen_by(world, p, &all).into_iter().map(|id| all[&id].clone()).collect(),
         changed: Vec::new(),
-        moved: Vec::new(),
+        moved: Moves::default(),
         gone: Vec::new(),
         hidden: Vec::new(),
         sight: Some(sight),
@@ -1145,13 +1199,18 @@ pub fn full(world: &mut World, p: PlayerId) -> State {
 
 /// Remembers what it last told each player, to tell them what changed.
 pub struct Viewer {
-    /// Per player, the things they were last told of (in their sight, or theirs).
-    known: Vec<BTreeMap<u32, Thing>>,
+    /// Every thing as the last update (or [`Viewer::watch`]) saw it. A player told of a thing
+    /// last time was told it as it is here (they're told every change while they see it), so
+    /// what changed is worked out once for everyone, not once a player.
+    last: BTreeMap<u32, Thing>,
+    /// Per player, the ids of the things they were last told of (in their sight, or theirs), in
+    /// order.
+    known: Vec<Vec<u32>>,
     players: Vec<(Player, Vec<Order>)>,
     /// Everyone's summaries, as last told.
     summaries: Vec<PlayerSummary>,
     /// Per player, the ids of the jobs on their board they were last told of.
-    jobs: Vec<std::collections::BTreeSet<u32>>,
+    jobs: Vec<Vec<u32>>,
     /// Per player, the shots they were last told of.
     shots: Vec<Vec<Shot>>,
     /// Per player, whether they're told anything (the others' updates aren't worked out).
@@ -1170,7 +1229,7 @@ impl Viewer {
         let summaries = summaries(world);
         let shots = ps.iter().map(|&p| shots(world, p)).collect();
         let watching = vec![true; ps.len()];
-        Self { known, players, summaries, jobs, shots, watching }
+        Self { last: all, known, players, summaries, jobs, shots, watching }
     }
 
     /// A viewer for nobody yet: each player is added by [`Viewer::watch`] (a match's players,
@@ -1180,7 +1239,7 @@ impl Viewer {
         let ps = players(world);
         let players = ps.iter().copied().map(|p| (player(world, p), orders(world, p))).collect();
         let n = ps.len();
-        Self { known: vec![BTreeMap::new(); n], players, summaries: summaries(world), jobs: vec![Default::default(); n], shots: vec![Vec::new(); n], watching: vec![false; n] }
+        Self { last: BTreeMap::new(), known: vec![Vec::new(); n], players, summaries: summaries(world), jobs: vec![Default::default(); n], shots: vec![Vec::new(); n], watching: vec![false; n] }
     }
 
     /// From now on tell player `p` what changes, starting from the game as it is now (what
@@ -1190,8 +1249,11 @@ impl Viewer {
         if i >= self.watching.len() {
             return;
         }
+        // (Between turns: the game is as the last update saw it, so the others' `known` still
+        // matches `last`.)
         let all = things(world);
         self.known[i] = seen_by(world, p, &all);
+        self.last = all;
         self.jobs[i] = job_sites(world, p).into_keys().collect();
         self.players[i] = (player(world, p), orders(world, p));
         self.shots[i] = shots(world, p);
@@ -1209,6 +1271,19 @@ impl Viewer {
             self.summaries = now_summaries.clone();
             now_summaries
         });
+        // What changed since the last update, worked out once (in id order, as `all`).
+        let diffs: Vec<Diff> = all
+            .iter()
+            .map(|(id, t)| match self.last.get(id) {
+                None => Diff::New,
+                Some(old) if old == t => Diff::Same,
+                Some(Thing::Unit(a)) => match t {
+                    Thing::Unit(b) if only_moved(a, b) => Diff::Moved(std::array::from_fn(|i| hundredths(b.pos[i]) - hundredths(a.pos[i]))),
+                    _ => Diff::Changed,
+                },
+                Some(_) => Diff::Changed,
+            })
+            .collect();
         let mut out = Vec::new();
         for p in players(world) {
             // (Nobody to tell: nothing worked out.)
@@ -1226,24 +1301,43 @@ impl Viewer {
                 })
                 .collect();
             if self.known.len() <= p.index() {
-                self.known.resize(p.index() + 1, BTreeMap::new());
+                self.known.resize(p.index() + 1, Vec::new());
             }
-            let known = &mut self.known[p.index()];
-            let (mut spawned, mut changed, mut moved, mut gone, mut hidden) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            // What they see now, compared with what they were told, which is brought up to date
-            // as it goes: only what's new or changed is copied (most of a big game stands still
-            // or only moves, and a copy of every unit for every player each turn was most of
-            // the records' time).
-            let mut now_ids: Vec<u32> = Vec::new();
-            for (id, t) in all.iter().filter(|(_, t)| seen(vision, p, &allies, t)) {
-                now_ids.push(*id);
-                match known.get_mut(id) {
-                    None => {
-                        spawned.push(t.clone());
-                        known.insert(*id, t.clone());
+            let told = std::mem::take(&mut self.known[p.index()]);
+            let (mut spawned, mut changed, mut moved, mut gone, mut hidden) = (Vec::new(), Vec::new(), Moves::default(), Vec::new(), Vec::new());
+            let mut last_moved = 0u32;
+            // What they see now, against what they were told (both in id order): new to them
+            // goes whole, the rest as it changed for everyone (most of a big game stands still
+            // or only walks).
+            let mut now_ids: Vec<u32> = Vec::with_capacity(told.len());
+            let mut k = 0;
+            for ((id, t), diff) in all.iter().zip(&diffs) {
+                // (Ids they were told of that come before this one: out of sight, or gone.)
+                while k < told.len() && told[k] < *id {
+                    hidden.push(told[k]);
+                    k += 1;
+                }
+                let was_told = k < told.len() && told[k] == *id;
+                k += usize::from(was_told);
+                if !seen(vision, p, &allies, t) {
+                    if was_told {
+                        hidden.push(*id);
                     }
-                    Some(old) if old != t => {
-                        if let (Thing::Building(a), Thing::Building(b)) = (&*old, t) {
+                    continue;
+                }
+                now_ids.push(*id);
+                if !was_told {
+                    spawned.push(t.clone());
+                    continue;
+                }
+                match diff {
+                    Diff::Same => {}
+                    Diff::Moved(by) => {
+                        moved.push(id - last_moved, *by);
+                        last_moved = *id;
+                    }
+                    Diff::Changed | Diff::New => {
+                        if let (Some(Thing::Building(a)), Thing::Building(b)) = (self.last.get(id), t) {
                             if b.stage == Stage::Done && a.stage != Stage::Done {
                                 events.push(Event::Built { id: *id });
                             }
@@ -1251,31 +1345,23 @@ impl Viewer {
                                 events.push(Event::Destroyed { id: *id });
                             }
                         }
-                        // (Most changes are units walking: those go as just where they are.)
-                        match (&*old, t) {
-                            (Thing::Unit(a), Thing::Unit(b)) if only_moved(a, b) => moved.push(Moved(*id, b.pos)),
-                            _ => changed.push(t.clone()),
-                        }
-                        *old = t.clone();
+                        changed.push(t.clone());
                     }
-                    Some(_) => {}
                 }
             }
-            // (`now_ids` is in id order, as the map is.)
-            known.retain(|id, old| {
-                if now_ids.binary_search(id).is_ok() {
+            hidden.extend_from_slice(&told[k..]);
+            // Of those no longer seen: gone from the game, or only out of sight.
+            hidden.retain(|id| {
+                if all.contains_key(id) {
                     return true;
                 }
-                if all.contains_key(id) {
-                    hidden.push(*id);
-                } else {
-                    gone.push(*id);
-                    if matches!(old, Thing::Building(b) if b.stage != Stage::Ruin) {
-                        events.push(Event::Destroyed { id: *id });
-                    }
+                gone.push(*id);
+                if matches!(self.last.get(id), Some(Thing::Building(b)) if b.stage != Stage::Ruin) {
+                    events.push(Event::Destroyed { id: *id });
                 }
                 false
             });
+            self.known[p.index()] = now_ids;
             // (Many changes at once, e.g. the whole map coming into sight when the game is over,
             // go as the whole sight: runs are far smaller.)
             let mine = sight.and_then(|s| s.get(p.index()));
@@ -1311,11 +1397,23 @@ impl Viewer {
             if self.jobs.len() <= p.index() {
                 self.jobs.resize(p.index() + 1, Default::default());
             }
-            let sites = job_sites(world, p);
+            // (Both in id order, merged: a big board holds thousands of jobs, of which a turn
+            // adds and takes a few. Only the new are made into sites.)
             let told = &mut self.jobs[p.index()];
-            let jobs: Vec<JobSite> = sites.iter().filter(|(id, _)| !told.contains(id)).map(|(_, s)| *s).collect();
-            let jobs_done: Vec<u32> = told.iter().filter(|id| !sites.contains_key(id)).copied().collect();
-            *told = sites.into_keys().collect();
+            let board = &world.resource::<PerPlayer<crate::workers::Jobs>>()[p].board;
+            let (mut jobs, mut jobs_done, mut now) = (Vec::new(), Vec::new(), Vec::with_capacity(board.len()));
+            let mut was = told.iter().copied().peekable();
+            for (id, j) in board.iter() {
+                while let Some(old) = was.next_if(|&old| old < id.0) {
+                    jobs_done.push(old);
+                }
+                if was.next_if_eq(&id.0).is_none() {
+                    jobs.push(job_site(world, id.0, j));
+                }
+                now.push(id.0);
+            }
+            jobs_done.extend(was);
+            *told = now;
             if self.shots.len() <= p.index() {
                 self.shots.resize(p.index() + 1, Vec::new());
             }
@@ -1343,6 +1441,7 @@ impl Viewer {
                 shots: shots_changed,
             });
         }
+        self.last = all;
         out
     }
 }

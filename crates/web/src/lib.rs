@@ -2238,17 +2238,18 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
     if let Some(settings) = document.get_element_by_id("room-settings") {
         let s = state.clone();
         listen(settings.as_ref(), "change", move |_: web_sys::Event| {
-            let pick = |id: &str| element(id).and_then(|e| e.dyn_into::<web_sys::HtmlSelectElement>().ok()).and_then(|s| s.value().parse::<u8>().ok()).unwrap_or(0);
+            let pick = |id: &str| element(id).and_then(|e| e.dyn_into::<web_sys::HtmlSelectElement>().ok()).and_then(|s| s.value().parse::<u16>().ok()).unwrap_or(0);
+            let small = |id: &str| u8::try_from(pick(id)).unwrap_or(u8::MAX);
             let checked = |id: &str| element(id).and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()).is_some_and(|i| i.checked());
             // The map: a preset ("p<index>") or one of the host's own ("c<index>").
             let map = element("room-map").and_then(|e| e.dyn_into::<web_sys::HtmlSelectElement>().ok()).map(|s| s.value()).unwrap_or_default();
-            let start = vs_game::maps::StartSettings { workers: pick("room-workers"), soldiers: pick("room-soldiers"), goods_times: pick("room-goods") };
+            let start = vs_game::maps::StartSettings { workers: pick("room-workers"), soldiers: small("room-soldiers"), goods_times: small("room-goods") };
             with_state(&s, |st| {
                 let (preset, custom_map) = match map.split_at(map.len().min(1)) {
                     ("c", i) => (0, i.parse::<usize>().ok().and_then(|i| st.saved.get(i).cloned())),
                     (_, i) => (i.parse().unwrap_or(0), None),
                 };
-                let msg = vs_net_protocol::ClientMsg::LobbySettings { map: preset, difficulty: pick("room-difficulty"), creative: checked("room-creative"), pick_starts: checked("room-pick"), custom_map, start };
+                let msg = vs_net_protocol::ClientMsg::LobbySettings { map: preset, difficulty: small("room-difficulty"), creative: checked("room-creative"), pick_starts: checked("room-pick"), custom_map, start };
                 st.send_lobby(msg);
             });
         })?;

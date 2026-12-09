@@ -341,6 +341,7 @@ pub(crate) fn enemy_ai(
     mut damage: ResMut<BlockDamage>,
     mut q: EnemiesQuery,
     mut workers: Friendlies,
+    friend_at: FriendsAt,
     turrets: Query<(&TurretMount, &NetId)>,
     config: Res<GameConfig>,
     book: Res<crate::rules::RuleBook>,
@@ -369,6 +370,8 @@ pub(crate) fn enemy_ai(
     let standing: Vec<Vec3> =
         pillars.iter().map(|(_, b)| *b).filter(|b| world.get(*b) != BlockId::AIR).map(|b| b.as_vec3() + Vec3::splat(0.5)).collect();
     let mut digs: Vec<IVec3> = Vec::new();
+    let friends = FriendGrid::new(&friend_at);
+    let mut near_friends: Vec<Entity> = Vec::new();
     for (mut enemy, mut body, mut position, status, _, guard) in &mut q {
         let here = Vec2::new(body.position.x, body.position.z);
         let target = target_keep(&keeps, body.position);
@@ -385,16 +388,13 @@ pub(crate) fn enemy_ai(
                 keep.hp = (keep.hp - settings.damage * melee.damage * melee.against.keep).max(0.0);
                 enemy.attack_cooldown = melee.interval;
             }
-        } else if enemy.ranged && archer_shoots(&mut enemy, &body, &world, &registry, keep, &mut workers, &pillars, &mut digs, &mut fx, settings, kind.attack()) {
+        } else if enemy.ranged && archer_shoots(&mut enemy, &body, &world, &registry, keep, &mut workers, &friends, &mut near_friends, &pillars, &mut digs, &mut fx, settings, kind.attack()) {
             // Standing still and shooting.
         } else {
             // Hit a worker in reach, otherwise march.
             let center = body.aabb().center();
             // Nearest friendly in reach; ties go to the lowest NetId.
-            let victim = workers
-                .iter_mut()
-                .filter(|(p, h, w, _)| !w.is_some_and(|w| w.sheltered) && !h.dead() && p.0.distance_squared(center) < melee.range * melee.range)
-                .min_by(|a, b| a.0.0.distance_squared(center).total_cmp(&b.0.0.distance_squared(center)).then(a.3.cmp(b.3)));
+            let victim = friends.nearest(&workers, center, melee.range, &mut near_friends, |_| true).and_then(|e| workers.get_mut(e).ok());
             // A turret pillar close by: smash it (the turret falls when its pillar breaks).
             let pillar = standing.iter().copied().find(|b| b.distance_squared(center) < TURRET_REACH * TURRET_REACH);
             // Nearest turret within aggro range (first in NetId order on ties).
@@ -512,6 +512,58 @@ type EnemiesQuery<'w, 's> = Query<'w, 's, (&'static mut Enemy, &'static mut Char
 type Friendlies<'w, 's> =
     Query<'w, 's, (&'static Position, &'static mut Health, Option<&'static Worker>, &'static NetId), (With<crate::military::Friendly>, Without<Enemy>)>;
 
+/// Where every friendly unit is (to put them in a [`FriendGrid`]).
+type FriendsAt<'w, 's> = Query<'w, 's, (Entity, &'static Position), (With<crate::military::Friendly>, Without<Enemy>)>;
+
+/// Friendly units by 4-block column cell, as the tick began (nothing moves them during
+/// `enemy_ai`): an enemy looking for one in reach asks the cells round it, not every unit on
+/// the map (hundreds of enemies, thousands of workers). Lookups only, never iterated.
+struct FriendGrid {
+    cells: vs_core::hash::FastHashMap<IVec2, Vec<Entity>>,
+}
+
+const FRIEND_CELL: f32 = 4.0;
+
+impl FriendGrid {
+    fn new(friends: &FriendsAt) -> Self {
+        let mut cells: vs_core::hash::FastHashMap<IVec2, Vec<Entity>> = Default::default();
+        for (e, p) in friends {
+            cells.entry(Self::cell(p.0)).or_default().push(e);
+        }
+        Self { cells }
+    }
+
+    fn cell(at: Vec3) -> IVec2 {
+        (Vec2::new(at.x, at.z) / FRIEND_CELL).floor().as_ivec2()
+    }
+
+    /// The friendly units that may be within `r` of `at` (and some further).
+    fn near(&self, at: Vec3, r: f32, out: &mut Vec<Entity>) {
+        out.clear();
+        let (lo, hi) = (Self::cell(at - Vec3::splat(r)), Self::cell(at + Vec3::splat(r)));
+        for z in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                if let Some(c) = self.cells.get(&IVec2::new(x, z)) {
+                    out.extend_from_slice(c);
+                }
+            }
+        }
+    }
+
+    /// Of the friendly units within `r` of `at` (not sheltered, not dead) that `ok` allows,
+    /// the nearest (ties: the lowest NetId).
+    fn nearest(&self, workers: &Friendlies, at: Vec3, r: f32, scratch: &mut Vec<Entity>, ok: impl Fn(Vec3) -> bool) -> Option<Entity> {
+        self.near(at, r, scratch);
+        scratch
+            .iter()
+            .filter_map(|&e| workers.get(e).ok().map(|(p, h, w, id)| (e, p.0, h, w, *id)))
+            .filter(|(_, p, h, w, _)| !w.is_some_and(|w| w.sheltered) && !h.dead() && p.distance_squared(at) < r * r)
+            .filter(|(_, p, ..)| ok(*p))
+            .min_by(|a, b| a.1.distance_squared(at).total_cmp(&b.1.distance_squared(at)).then(a.4.cmp(&b.4)))
+            .map(|(e, ..)| e)
+    }
+}
+
 /// An archer with something in range and in sight shoots at it (an arrow whenever it's ready)
 /// and returns true: it stands still meanwhile. Targets, in order: the nearest friendly unit,
 /// the nearest turret pillar, the keep. Arrows hit instantly.
@@ -523,6 +575,8 @@ fn archer_shoots(
     registry: &BlockRegistry,
     keep: &mut Keep,
     workers: &mut Friendlies,
+    friends: &FriendGrid,
+    scratch: &mut Vec<Entity>,
     pillars: &[(NetId, IVec3)],
     digs: &mut Vec<IVec3>,
     fx: &mut Effects,
@@ -534,11 +588,7 @@ fn archer_shoots(
     let ready = enemy.attack_cooldown <= 0.0;
     let clear = |to: Vec3| line_clear(world, registry, eye, to);
 
-    let victim = workers
-        .iter_mut()
-        .filter(|(p, h, w, _)| !w.is_some_and(|w| w.sheltered) && !h.dead() && p.0.distance_squared(eye) < range2)
-        .filter(|(p, ..)| clear(p.0))
-        .min_by(|a, b| a.0.0.distance_squared(eye).total_cmp(&b.0.0.distance_squared(eye)).then(a.3.cmp(b.3)));
+    let victim = friends.nearest(workers, eye, atk.range, scratch, clear).and_then(|e| workers.get_mut(e).ok());
     if let Some((p, mut h, _, _)) = victim {
         if ready {
             h.damage(settings.damage * atk.damage * atk.against.units);

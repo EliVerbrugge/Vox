@@ -41,7 +41,11 @@ pub fn horde_enemies() -> crate::maps::EnemySettings {
 }
 
 /// Workers each player starts with in the horde.
-pub const HORDE_WORKERS: u8 = 200;
+pub const HORDE_WORKERS: u16 = 200;
+
+/// Workers each player starts with in the stress test (the headless client's `stress`): well
+/// past the horde, to find where a server runs out.
+pub const STRESS_WORKERS: u16 = 500;
 
 /// The biggest game we aim to run well (the browser's `?bench=horde`): eight players in co-op
 /// on `map`, 220 units each (200 workers, 20 soldiers) and plenty of goods, waves of hundreds.

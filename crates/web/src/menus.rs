@@ -472,13 +472,13 @@ pub fn render_lobby(doc: &Document, ui: &vs_net_protocol::LobbyUi, saved: &[(Str
             map_options.push_str(&format!(r#"<option value="c{i}"{}>✏️ {}</option>"#, if custom == Some(name.as_str()) { " selected" } else { "" }, escape(name)));
         }
         let level_options: String = levels.iter().enumerate().map(|(i, (name, _))| format!(r#"<option value="{i}"{}>{}</option>"#, if i == level { " selected" } else { "" }, escape(name))).collect();
-        let pick = |id: &str, title: &str, options: Vec<(u8, String)>, now: u8| {
+        let pick = |id: &str, title: &str, options: Vec<(u16, String)>, now: u16| {
             let opts: String = options.into_iter().map(|(v, label)| format!(r#"<option value="{v}"{}>{}</option>"#, if v == now { " selected" } else { "" }, escape(&label))).collect();
             format!(r#"<select id="{id}" title="{title}">{opts}</select>"#)
         };
         let workers = pick("room-workers", "Workers each player starts with", vs_game::maps::StartSettings::WORKERS.iter().map(|&n| (n, format!("{n} workers"))).collect(), start.workers);
-        let soldiers = pick("room-soldiers", "Soldiers each player starts with", vs_game::maps::StartSettings::SOLDIERS.iter().map(|&n| (n, if n == 0 { "No soldiers".into() } else { format!("{n} soldiers") })).collect(), start.soldiers);
-        let goods = pick("room-goods", "Goods each player starts with", vs_game::maps::StartSettings::GOODS.iter().map(|&(t, n)| (t, n.to_string())).collect(), start.goods_times);
+        let soldiers = pick("room-soldiers", "Soldiers each player starts with", vs_game::maps::StartSettings::SOLDIERS.iter().map(|&n| (n.into(), if n == 0 { "No soldiers".into() } else { format!("{n} soldiers") })).collect(), start.soldiers.into());
+        let goods = pick("room-goods", "Goods each player starts with", vs_game::maps::StartSettings::GOODS.iter().map(|&(t, n)| (t.into(), n.to_string())).collect(), start.goods_times.into());
         format!(
             r#"<select id="room-map" title="Map (✏️: your own, from the map editor)">{map_options}</select><select id="room-difficulty" title="How tough the waves are">{level_options}</select>{workers}{soldiers}{goods}<label class="check"><input type="checkbox" id="room-creative"{}> No enemies</label><label class="check" title="Before the match, everyone has 60 seconds to pick where they start (otherwise starts are dealt at random)"><input type="checkbox" id="room-pick"{}> Pick starts</label>"#,
             if lobby.creative { " checked" } else { "" },

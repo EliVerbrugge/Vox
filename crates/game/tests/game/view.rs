@@ -26,9 +26,9 @@ impl Client {
         for t in s.spawned.into_iter().chain(s.changed) {
             self.things.insert(t.id(), t);
         }
-        for vs_game::view::Moved(id, pos) in s.moved {
+        for (id, by) in s.moved.iter() {
             if let Some(t) = self.things.get_mut(&id) {
-                t.move_to(pos);
+                t.move_by(by);
             }
         }
         // (Out of sight: a real client might keep a ghost; this one forgets it.)

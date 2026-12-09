@@ -4,7 +4,7 @@
 // (client.js) and the headless bot (bot.mjs); runs in browsers and in Node.
 
 // Must match the server's (vs_net_protocol::PROTOCOL; a test checks).
-export const PROTOCOL = 28;
+export const PROTOCOL = 29;
 
 // The game as the client knows it: the map's tiles, the things on it, the player's own state.
 export class Game {
@@ -58,10 +58,14 @@ export class Game {
       const [type, record] = Object.entries(t)[0];
       this.things.set(record.id, { type, ...record });
     }
-    // Units that only moved: [id, [x, y, z]].
-    for (const [id, pos] of s.moved ?? []) {
+    // Units that only moved, four numbers each: the id's step from the one before (from 0),
+    // then how far it moved along x, y and z in hundredths of a block. (Positions are whole
+    // hundredths: worked in integers, they stay exactly the server's.)
+    const m = s.moved ?? [];
+    for (let i = 0, id = 0; i + 3 < m.length; i += 4) {
+      id += m[i];
       const t = this.things.get(id);
-      if (t) t.pos = pos;
+      if (t) t.pos = t.pos.map((c, k) => (Math.round(c * 100) + m[i + 1 + k]) / 100);
     }
     for (const id of s.gone) this.things.delete(id);
     // Out of sight: buildings stay as ghosts where they were last seen; the rest are forgotten.

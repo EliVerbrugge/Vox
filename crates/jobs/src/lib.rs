@@ -73,7 +73,8 @@ impl<T> JobBoard<T> {
         self.jobs.iter().map(|(&id, j)| (id, j))
     }
 
-    /// Nearest unclaimed job whose retry time has passed and which `accept` allows.
+    /// Nearest unclaimed job whose retry time has passed and which `accept` allows (asked only
+    /// of jobs nearer than the best so far: it should only look).
     pub fn find_nearest(&self, from: Vec3, now: u64, mut accept: impl FnMut(&T) -> bool) -> Option<JobId> {
         self.find_nearest_where(from, now, |j| accept(&j.data))
     }
@@ -82,13 +83,16 @@ impl<T> JobBoard<T> {
     pub fn find_nearest_where(&self, from: Vec3, now: u64, mut accept: impl FnMut(&Job<T>) -> bool) -> Option<JobId> {
         let mut best: Option<(f32, JobId)> = None;
         for (&id, job) in &self.jobs {
-            if job.claimed_by.is_some() || job.retry_at > now || !accept(job) {
+            if job.claimed_by.is_some() || job.retry_at > now {
                 continue;
             }
+            // (Distance first: `accept` may be costly, and a job no nearer than the best so far
+            // can't win whatever it says. The first of equally near ones wins either way.)
             let d = job.site.distance_squared(from);
-            if best.is_none_or(|(bd, _)| d < bd) {
-                best = Some((d, id));
+            if best.is_some_and(|(bd, _)| d >= bd) || !accept(job) {
+                continue;
             }
+            best = Some((d, id));
         }
         best.map(|(_, id)| id)
     }
@@ -98,13 +102,15 @@ impl<T> JobBoard<T> {
     pub fn find_nearest_with_id(&self, from: Vec3, now: u64, mut accept: impl FnMut(JobId, &Job<T>) -> bool) -> Option<JobId> {
         let mut best: Option<(f32, JobId)> = None;
         for (&id, job) in &self.jobs {
-            if job.claimed_by.is_some() || job.retry_at > now || !accept(id, job) {
+            if job.claimed_by.is_some() || job.retry_at > now {
                 continue;
             }
+            // (Distance first, as in `find_nearest_where`.)
             let d = job.site.distance_squared(from);
-            if best.is_none_or(|(bd, _)| d < bd) {
-                best = Some((d, id));
+            if best.is_some_and(|(bd, _)| d >= bd) || !accept(id, job) {
+                continue;
             }
+            best = Some((d, id));
         }
         best.map(|(_, id)| id)
     }

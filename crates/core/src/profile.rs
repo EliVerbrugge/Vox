@@ -9,7 +9,21 @@ use std::sync::OnceLock;
 static CLOCK: OnceLock<fn() -> f64> = OnceLock::new();
 
 thread_local! {
-    static STATS: RefCell<BTreeMap<&'static str, Stat>> = const { RefCell::new(BTreeMap::new()) };
+    // By the name's address, not its text: a server measures all the time, some scopes run
+    // once a unit a tick (millions a minute), and comparing names took longer than the timing.
+    // (One name can sit at more than one address: `take` adds those up.)
+    static STATS: RefCell<crate::hash::FastHashMap<usize, (&'static str, Stat)>> = RefCell::new(Default::default());
+}
+
+/// Add `ms` to scope `name`'s statistics.
+fn add(name: &'static str, ms: f64) {
+    STATS.with(|s| {
+        let mut s = s.borrow_mut();
+        let (_, st) = s.entry(name.as_ptr() as usize).or_insert((name, Stat::default()));
+        st.total_ms += ms;
+        st.max_ms = st.max_ms.max(ms);
+        st.count += 1;
+    });
 }
 
 /// Time spent in one named scope since the last [`take`].
@@ -40,14 +54,7 @@ pub fn scope(name: &'static str) -> Option<Scope> {
 
 impl Drop for Scope {
     fn drop(&mut self) {
-        let ms = (self.clock)() - self.start;
-        STATS.with(|s| {
-            let mut s = s.borrow_mut();
-            let st = s.entry(self.name).or_default();
-            st.total_ms += ms;
-            st.max_ms = st.max_ms.max(ms);
-            st.count += 1;
-        });
+        add(self.name, (self.clock)() - self.start);
     }
 }
 
@@ -57,13 +64,7 @@ pub fn record(name: &'static str, ms: f64) {
     if CLOCK.get().is_none() {
         return;
     }
-    STATS.with(|s| {
-        let mut s = s.borrow_mut();
-        let st = s.entry(name).or_default();
-        st.total_ms += ms;
-        st.max_ms = st.max_ms.max(ms);
-        st.count += 1;
-    });
+    add(name, ms);
 }
 
 /// The clock's time now (ms), if measuring is on.
@@ -73,5 +74,14 @@ pub fn now() -> Option<f64> {
 
 /// Everything measured since the last call (and start again).
 pub fn take() -> Vec<(&'static str, Stat)> {
-    STATS.with(|s| std::mem::take(&mut *s.borrow_mut()).into_iter().collect())
+    let all = STATS.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    // (By name, in name order.)
+    let mut by_name: BTreeMap<&'static str, Stat> = BTreeMap::new();
+    for (_, (name, st)) in all {
+        let e = by_name.entry(name).or_default();
+        e.total_ms += st.total_ms;
+        e.max_ms = e.max_ms.max(st.max_ms);
+        e.count += st.count;
+    }
+    by_name.into_iter().collect()
 }

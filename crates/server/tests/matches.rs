@@ -514,9 +514,9 @@ async fn a_client_sees_the_game_as_records_and_its_new_worker_in_them() {
                     for t in s.spawned.into_iter().chain(s.changed) {
                         things.insert(t.id(), t);
                     }
-                    for vs_game::view::Moved(id, pos) in s.moved {
+                    for (id, by) in s.moved.iter() {
                         if let Some(t) = things.get_mut(&id) {
-                            t.move_to(pos);
+                            t.move_by(by);
                         }
                     }
                     for id in s.gone {
@@ -619,7 +619,7 @@ async fn four_bots_survive_their_own_waves_together() {
         let records = app.world.resource::<Records>();
         let waves: Vec<u32> = records.players.iter().map(|s| s.wave).collect();
         let won = records.player.as_ref().is_some_and(|p| p.won);
-        println!("player {me}: waves {waves:?}, won {won}");
+        println!("player {me}: waves {waves:?}, won {won}, over {:?}, tick {}, stats {:?}", records.player.as_ref().map(|p| p.over), records.tick, records.player.as_ref().map(|p| (p.wave.number, p.stats.enemies_killed)));
         assert_eq!(waves, [1, 1, 1, 1], "everyone beat their own first wave");
         assert!(won, "a co-op win for all four (player {me})");
         mes.push(me);

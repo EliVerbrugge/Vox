@@ -74,6 +74,9 @@ Rust lives in `%USERPROFILE%\.cargo\bin` (not always on PATH).
   in `crates/bot/src/scenarios.rs`, played through the protocol; whole-match performance claims
   are measured with `scripts/profile-server.sh` (the `siege` scenario; `--scenario horde` for the
   biggest game we aim to run well, which the browser plays as `?mode=survival&bench=horde`).
+  Server sizing: `scripts/stress-server.sh` runs the real server on a few cores (`--cores 4`)
+  with several matches at once (`--games 8` of `stress`: eight players of 500 workers) played
+  in real time, and reports whether they kept up and the server's CPU against its cores.
   Web compile check: `cargo cw`. Aliases live in `.cargo/config.toml`.
 - Skills: `game-tests` before writing or changing tests; `verify-in-browser` before calling a
   UI change done.

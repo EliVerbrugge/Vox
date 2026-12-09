@@ -837,9 +837,10 @@ pub(crate) fn worker_ai(
                     // highest-priority order with such a block close by (not just the nearest
                     // block, or two digs side by side ignore their order in the panel).
                     Some((r, n)) if n < CARRY_CAPACITY => {
+                        // (Distance first: the rest read the world, for thousands of jobs.)
                         let near = |j: &vs_jobs::Job<WorkJob>| {
-                            matches!(j.data, WorkJob::Dig(p) if blocks.dig_yield(world.get(p)).is_none_or(|(y, _)| y == r)
-                                && p.as_vec3().distance(pos) < 12.0
+                            matches!(j.data, WorkJob::Dig(p) if p.as_vec3().distance(pos) < 12.0
+                                && blocks.dig_yield(world.get(p)).is_none_or(|(y, _)| y == r)
                                 && dig_tops.ready_in(&world, &reg, p, j.group))
                         };
                         // Rank by place in the panel; orders at their max are skipped, jobs outside
@@ -887,6 +888,33 @@ pub(crate) fn worker_ai(
                                 }
                             }
                         };
+                        // The nearest ready job of the first order `rank` ranks (lowest first) that has
+                        // one: what `pick` gives asked order by order, declines and all (an order
+                        // whose nearest jobs are turned down `MAX_DECLINES` times gives none).
+                        let pick_ranked = |rank: &dyn Fn(&vs_jobs::Job<WorkJob>) -> Option<usize>, costed: bool| -> Option<JobId> {
+                            let mut declined: Vec<(JobId, usize)> = Vec::new();
+                            let gave_up = |declined: &[(JobId, usize)], k: usize| declined.iter().filter(|(_, r)| *r == k).count() >= MAX_DECLINES;
+                            loop {
+                                let mut best: Option<(usize, f32, JobId)> = None;
+                                for (id, j) in jobs.board.iter() {
+                                    if j.claimed_by.is_some() || j.retry_at > tick {
+                                        continue;
+                                    }
+                                    let Some(k) = rank(j) else { continue };
+                                    // (Rank and distance first: `ready` reads the world.)
+                                    let d = j.site.distance_squared(pos);
+                                    if best.is_some_and(|(bk, bd, _)| k > bk || k == bk && d >= bd) || gave_up(&declined, k) || declined.iter().any(|(x, _)| *x == id) || !ready(j) {
+                                        continue;
+                                    }
+                                    best = Some((k, d, id));
+                                }
+                                let (k, _, id) = best?;
+                                if !costed || !patient || big_board || worth_sending(&jobs.board, id, pos, &idle_at, tick, &world, &reg, &haul, speed) {
+                                    return Some(id);
+                                }
+                                declined.push((id, k));
+                            }
+                        };
                         let list = &ctx.priorities[player].list;
                         let short = |o: &&crate::orders::Order| on(o) < o.reserved.min(o.cap.unwrap_or(u32::MAX));
                         let below = |o: &&crate::orders::Order| o.cap.is_none_or(|cap| on(o) < cap);
@@ -894,11 +922,14 @@ pub(crate) fn worker_ai(
                         // (A worker counts toward the order it's on until it takes a job elsewhere,
                         // so finishing a job doesn't make its order look short to everyone else.)
                         // Workers the player reserved for an order go to it whatever the walk.
-                        list.iter()
-                            .filter(short)
-                            .find_map(|o| pick(&|j| j.group == o.id && ready(j), false))
-                            .or_else(|| list.iter().filter(below).find_map(|o| pick(&|j| j.group == o.id && ready(j), true)))
-                            .or_else(|| pick(&|j| !list.iter().any(|o| o.id == j.group) && ready(j), true))
+                        // (Each in one pass over the board, the orders ranked by their place in the
+                        // list, not a pass an order: big boards hold thousands of jobs.)
+                        let rank_of = |keep: &dyn Fn(&&crate::orders::Order) -> bool| -> Vec<(u32, usize)> { list.iter().enumerate().filter(|(_, o)| keep(o)).map(|(i, o)| (o.id, i)).collect() };
+                        let (shorts, belows) = (rank_of(&short), rank_of(&below));
+                        let in_list = |g: u32| list.iter().any(|o| o.id == g);
+                        pick_ranked(&|j| shorts.iter().find(|(g, _)| *g == j.group).map(|&(_, i)| i), false)
+                            .or_else(|| pick_ranked(&|j| belows.iter().find(|(g, _)| *g == j.group).map(|&(_, i)| i), true))
+                            .or_else(|| pick(&|j| !in_list(j.group) && ready(j), true))
                     }
                 } };
                 // Nothing free: a dig block holding up its layer, claimed by a worker much

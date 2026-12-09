@@ -13,7 +13,7 @@ use crate::{Scenario, mins, secs};
 
 /// Every scenario, by name.
 pub fn all() -> Vec<Scenario> {
-    vec![smoke(), keep(), siege(), crossings(), horde()]
+    vec![smoke(), keep(), siege(), crossings(), horde(), stress()]
 }
 
 pub fn find(name: &str) -> Option<Scenario> {
@@ -232,6 +232,56 @@ pub fn horde() -> Scenario {
                 v.wall(a, b, 2, Material::StoneWall);
             })
             .must_succeed();
+            for (i, at) in [5.0, 80.0, 160.0, 240.0].into_iter().enumerate() {
+                s.at(secs(at), &format!("call wave {}", i + 1), |v| {
+                    v.call_wave();
+                });
+            }
+            s.expect("enemies killed", mins(5.0), |v| v.records.player.as_ref().is_some_and(|p| p.stats.enemies_killed >= 30));
+        })
+}
+
+/// A stress test well past the horde: eight players with 540 units each (500 workers and 40
+/// soldiers), the same work round their keeps, and the horde's waves called four times. For
+/// sizing servers (how many such games a machine runs), not a game we promise runs well.
+pub fn stress() -> Scenario {
+    Scenario::new("stress", "eight players with 540 units each (500 workers), at work all match, waves of hundreds called four times")
+        .players(8)
+        .mode(MatchMode::Coop { waves: 50 })
+        .start(StartSettings { workers: vs_sim::bench::STRESS_WORKERS, soldiers: 40, goods_times: 20 })
+        .enemies(vs_sim::bench::horde_enemies())
+        .minutes(5.0, 1.0)
+        .each_player(|s, _| {
+            // Work for 500 hands for the whole match: the forest for 100 blocks round, four big
+            // pits (some 6000 blocks to dig and carry home) and a walled square round the keep,
+            // and a second round of pits halfway through.
+            s.at(secs(1.0), "fell trees", |v| {
+                v.chop(v.around_keep(100));
+            })
+            .must_succeed()
+            .at(secs(1.0), "dig pits", |v| {
+                for (dx, dz) in [(45, 0), (-45, 0), (0, 45), (0, -45)] {
+                    let pit = v.near_keep([dx - 10, dz - 10], [dx + 10, dz + 10]);
+                    let floor = v.ground(v.from_keep(dx, dz)) - 4;
+                    v.dig(pit, floor);
+                }
+            })
+            .must_succeed()
+            .at(secs(1.0), "build walls", |v| {
+                let c = [(-28, -28), (28, -28), (28, 28), (-28, 28)];
+                for k in 0..4 {
+                    let (a, b) = (c[k], c[(k + 1) % 4]);
+                    v.wall(v.from_keep(a.0, a.1), v.from_keep(b.0, b.1), 3, Material::StoneWall);
+                }
+            })
+            // (Not must_succeed: a side can be refused where the keep or water is in the way.)
+            .at(secs(150.0), "dig more pits", |v| {
+                for (dx, dz) in [(45, 45), (-45, 45), (45, -45), (-45, -45)] {
+                    let pit = v.near_keep([dx - 10, dz - 10], [dx + 10, dz + 10]);
+                    let floor = v.ground(v.from_keep(dx, dz)) - 4;
+                    v.dig(pit, floor);
+                }
+            });
             for (i, at) in [5.0, 80.0, 160.0, 240.0].into_iter().enumerate() {
                 s.at(secs(at), &format!("call wave {}", i + 1), |v| {
                     v.call_wave();
