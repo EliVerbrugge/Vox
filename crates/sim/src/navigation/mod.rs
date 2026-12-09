@@ -364,7 +364,11 @@ impl LiveField {
 /// full field there is about 220 ms), so such changes are worked out again, a slice per tick.
 const FIELD_REPAIR_BUDGET: usize = 60_000;
 /// Ticks between finishing a field from scratch and starting another (while edits keep
-/// coming the enemies follow a field up to this much older; it halves the work when they do).
+/// coming the enemies follow a field up to this much older). With hundreds of workers digging
+/// and building, every change waits for the next field (too much for a repair), so a field
+/// was being worked out nine ticks in ten: 2 seconds' rest there was a field every 20 s and a
+/// tenth of the server's tick. 8 seconds cuts that work by a third, for enemies that are up to
+/// 6 seconds later to find a new wall or gap.
 const FIELD_REBUILD_REST: u32 = (2.0 * crate::FIXED_HZ) as u32;
 /// Flow-field work per tick when worked out from scratch (nodes, roughly; counted in work, not
 /// time, so every peer finishes on the same tick). Measured in the browser: about 2 ms a tick
@@ -651,6 +655,9 @@ impl Navigation {
         let goals = keep_goals(keeps);
         if !goals.is_empty() && goals != self.goals {
             self.goals = goals;
+            // (No rest before working it out again: the enemies would march on to the fallen
+            // keep meanwhile.)
+            self.enemy.rest = 0;
         }
     }
 

@@ -5,7 +5,7 @@
 //! (see [`crate::storage`]). Building walls and supplying demands fetch goods from the nearest
 //! store that has them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use bevy_ecs::prelude::*;
 use vs_combat::Health;
@@ -315,7 +315,9 @@ const SEARCH_EVERY_TICKS: u64 = 3;
 const IDLE_BACKOFF_TICKS: u64 = 8;
 /// ...only with more jobs than this on the board (below it, scanning is cheap).
 const BACKOFF_ABOVE_JOBS: usize = 2000;
-/// Job searches allowed per tick across all workers on a big board.
+/// Job searches allowed per tick across all workers on a big board. (It was one for each path
+/// thread, so a match went differently on a server with more cores than in the browser; now
+/// the same everywhere, at the browser's.)
 const SEARCHES_PER_TICK: u32 = 1;
 
 /// Seconds a builder waits for its cell to clear before giving the job back.
@@ -475,6 +477,9 @@ pub struct WorkerContext<'w, 's> {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Where goods go, by who or what they're for: a demand's site and radius, a worker's feet.
+type Sites = vs_core::hash::FastHashMap<NetId, (IVec3, i32)>;
+
 pub(crate) fn worker_ai(
     time: Res<Time>,
     physics: Res<PhysicsConfig>,
@@ -497,11 +502,12 @@ pub(crate) fn worker_ai(
     let dt = time.fixed_dt;
     let tick = time.tick;
     // Where goods go: demands' sites, and workers (by their id: deliveries to builders).
-    let mut sites: std::collections::BTreeMap<NetId, (IVec3, i32)> = ctx.demands.iter().map(|(d, id)| (*id, (d.site, d.radius))).collect();
+    // (These are only looked up, never gone through: a fast hash, made every tick for thousands.)
+    let mut sites: Sites = ctx.demands.iter().map(|(d, id)| (*id, (d.site, d.radius))).collect();
     sites.extend(workers.iter().map(|(_, b, .., id, _)| (*id, (b.position.floor().as_ivec3(), 0))));
     // What each worker carries (to see who can take a delivery), and the goods handed over this
     // tick (to whom, what), given after everyone has moved.
-    let carry_of: std::collections::BTreeMap<NetId, Option<(ResourceId, u32)>> = workers.iter().map(|(w, .., id, _)| (*id, w.carrying)).collect();
+    let carry_of: vs_core::hash::FastHashMap<NetId, Option<(ResourceId, u32)>> = workers.iter().map(|(w, .., id, _)| (*id, w.carrying)).collect();
     let mut handoffs: Vec<(NetId, ResourceId, u32)> = Vec::new();
     let mut occupied: Vec<Aabb> = others.iter().map(|b| b.aabb()).collect();
     occupied.extend(workers.iter().filter(|(w, ..)| !w.sheltered).map(|(_, b, ..)| b.aabb()));
@@ -509,8 +515,8 @@ pub(crate) fn worker_ai(
     // Where each worker is, by agent id (to see who is nearer to a job), and by column (to keep
     // out of each other's way): as the tick begins. (Made once for every player's workers, not
     // again for each player: with eight players of 200 that was a fifth of the workers' time.)
-    let positions: std::collections::BTreeMap<u64, Vec3> = workers.iter().map(|(_, b, _, _, id, _)| (id.0 as u64, b.position)).collect();
-    let crowd = Crowd::new(positions.iter().map(|(&id, &p)| (id, p)));
+    let crowd = Crowd::new(workers.iter().map(|(_, b, _, _, id, _)| (id.0 as u64, b.position)));
+    let positions: vs_core::hash::FastHashMap<u64, Vec3> = workers.iter().map(|(_, b, _, _, id, _)| (id.0 as u64, b.position)).collect();
     let mut near = Vec::new();
 
     // Each player's workers work from that player's job board, stores and orders.
@@ -538,41 +544,78 @@ pub(crate) fn worker_ai(
     // Orders with jobs waiting out a back-off (nobody could get to them): when one of their
     // blocks is dug or built, those close by are offered again (a way may have opened).
     let mut waiting: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    // (Thousands of jobs a player, every tick: an order's jobs mostly come one after another,
+    // so they're counted as a run and added to the maps when the order changes.)
+    #[derive(Default)]
+    struct Run {
+        group: u32,
+        claimed: u32,
+        waiting: bool,
+        builds: Vec<(ResourceId, u32)>,
+    }
+    let mut run = Run::default();
+    let flush = |run: &mut Run, busy: &mut std::collections::BTreeMap<u32, u32>, waiting: &mut std::collections::BTreeSet<u32>, to_build: &mut std::collections::BTreeMap<(u32, ResourceId), u32>| {
+        if run.claimed > 0 {
+            *busy.entry(run.group).or_default() += run.claimed;
+        }
+        if run.waiting {
+            waiting.insert(run.group);
+        }
+        for (r, n) in run.builds.drain(..) {
+            *to_build.entry((run.group, r)).or_default() += n;
+        }
+        run.claimed = 0;
+        run.waiting = false;
+    };
     for (id, j) in jobs.board.iter() {
-        if j.claimed_by.is_some() {
-            *busy.entry(j.group).or_default() += 1;
+        if j.group != run.group {
+            flush(&mut run, &mut busy, &mut waiting, &mut to_build);
+            run.group = j.group;
         }
-        if j.retry_at > tick {
-            waiting.insert(j.group);
-        }
+        run.claimed += u32::from(j.claimed_by.is_some());
+        run.waiting |= j.retry_at > tick;
         match j.data {
-            WorkJob::Build(_, b) => *to_build.entry((j.group, blocks.build_cost(b).0)).or_default() += 1,
+            WorkJob::Build(_, b) => {
+                let r = blocks.build_cost(b).0;
+                match run.builds.iter_mut().find(|(br, _)| *br == r) {
+                    Some((_, n)) => *n += 1,
+                    None => run.builds.push((r, 1)),
+                }
+            }
             WorkJob::Bring(to, r, _) => {
                 brings.insert(to, (id, j.group, r, j.claimed_by.is_some()));
             }
             _ => {}
         }
     }
+    flush(&mut run, &mut busy, &mut waiting, &mut to_build);
     let building_with = |r: ResourceId| to_build.keys().any(|&(_, br)| br == r);
     // Workers on each order: those on one of its jobs, and those between its jobs (walking back,
     // delivering, looking for the next one) by the order they last worked for. Counting only
     // claimed jobs made an order look short for a moment every time a worker finished a job,
     // and workers from elsewhere came over while its own went off to other orders.
     let mut assigned: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
-    for (w, .., owner) in workers.iter() {
-        if owner.0 == player && w.last_order != 0 {
-            *assigned.entry(w.last_order).or_default() += 1;
-        }
-    }
     // Where this player's workers with nothing to do are standing (to leave a job to the nearest).
-    let idle_at: Vec<Vec3> = workers.iter().filter(|(w, _, _, _, _, o)| o.0 == player && w.task == Task::Idle && !w.sheltered && w.carrying.is_none()).map(|(_, b, ..)| b.position).collect();
+    let mut idle_at: Vec<Vec3> = Vec::new();
     // Builders with a load for their order (order, where, what): its blocks there are theirs
     // to build, rather than for others to walk all the way from storage for.
-    let loaded: Vec<(u32, Vec3, ResourceId)> = workers
-        .iter()
-        .filter(|(w, .., o)| o.0 == player && w.last_order != 0 && matches!(w.task, Task::Idle | Task::Work(_)))
-        .filter_map(|(w, b, ..)| w.carrying.map(|(r, _)| (w.last_order, b.position, r)))
-        .collect();
+    let mut loaded: Vec<(u32, Vec3, ResourceId)> = Vec::new();
+    for (w, b, .., owner) in workers.iter() {
+        if owner.0 != player {
+            continue;
+        }
+        if w.last_order != 0 {
+            *assigned.entry(w.last_order).or_default() += 1;
+            if matches!(w.task, Task::Idle | Task::Work(_))
+                && let Some((r, _)) = w.carrying
+            {
+                loaded.push((w.last_order, b.position, r));
+            }
+        }
+        if w.task == Task::Idle && !w.sheltered && w.carrying.is_none() {
+            idle_at.push(b.position);
+        }
+    }
     // Which dig layers are open: worked out again only when jobs come or go.
     let rev = jobs.board.revision();
     let cache = &mut dig_cache[pi];
@@ -583,8 +626,8 @@ pub(crate) fn worker_ai(
     }
     let dig_tops = &cache.as_ref().expect("just filled").1;
     // On a big board, job searches (a scan of every job, then a path) are rationed per tick.
-    // (Every few ticks, a few for each path thread: they're searched side by side.)
-    let mut searches_left = SEARCHES_PER_TICK * SEARCH_EVERY_TICKS as u32 * crate::navigation::path_threads() as u32;
+    // (Every few ticks, a few ticks' worth: their paths are searched together.)
+    let mut searches_left = SEARCHES_PER_TICK * SEARCH_EVERY_TICKS as u32;
     let keep_goal = Goal::Near { column: orders.keep_column, radius: orders.keep_radius, level: None };
     // Path searches for jobs taken and deliveries started this tick, done together after the
     // workers' turns (see `Navigation::find_paths`): who, the search, what it's for.
@@ -701,7 +744,7 @@ pub(crate) fn worker_ai(
         let step = if wish == Vec2::ZERO && !afloat && !laddered && crate::physics::at_rest(&body, &geo) {
             crate::physics::Step { swimming: false, climbing: false }
         } else {
-            let _p = vs_core::profile::scope("workers: physics");
+            let _p = vs_core::profile::fine("workers: physics");
             crate::physics::walk(&mut body, &mut wish, w.path.first().copied(), &GAIT, &geo, physics.gravity, dt, &mut scratch)
         };
         let climbing = step.climbing;
@@ -743,7 +786,7 @@ pub(crate) fn worker_ai(
         let job_alive = |id: JobId, jobs: &Jobs| jobs.board.get(id).is_some_and(|j| j.claimed_by == Some(agent));
         match w.task {
             Task::Idle => {
-                let _p = vs_core::profile::scope("workers: idle (job search)");
+                let _p = vs_core::profile::fine("workers: idle (job search)");
                 // Standing where a block is about to be built? Step aside first, or nobody can
                 // ever place it.
                 let feet = pos.floor().as_ivec3();
@@ -1507,24 +1550,40 @@ fn abandon(w: &mut Worker, jobs: &mut Jobs, tick: u64) {
 
 /// Highest designated dig block per column and per order, so excavations go down one layer at
 /// a time.
-pub(crate) struct DigTops(HashMap<IVec2, i32>, std::collections::BTreeMap<u32, i32>, std::collections::BTreeSet<u32>);
+pub(crate) struct DigTops(vs_core::hash::FastHashMap<IVec2, i32>, std::collections::BTreeMap<u32, i32>, std::collections::BTreeSet<u32>);
 
 impl DigTops {
     /// `free`: orders dug without the layer rules (tunnels: dug from each end inward, wherever a
     /// worker can reach; a level passage can't trap anyone).
     fn from_board(board: &JobBoard<WorkJob>, free: &std::collections::BTreeSet<u32>) -> Self {
-        let mut m: HashMap<IVec2, i32> = HashMap::new();
-        let mut orders = std::collections::BTreeMap::new();
+        // (Worked out again whenever jobs come or go: most ticks, on a big board. A fast hash
+        // (only looked up), and an order's top kept while its jobs run on, as they mostly do.)
+        let mut m = vs_core::hash::FastHashMap::<IVec2, i32>::with_capacity_and_hasher(board.len(), Default::default());
+        let mut orders: std::collections::BTreeMap<u32, i32> = std::collections::BTreeMap::new();
+        let mut run: Option<(u32, i32)> = None;
         for (_, j) in board.iter() {
             if let WorkJob::Dig(p) = j.data {
-                if free.contains(&j.group) {
-                    continue;
+                match &mut run {
+                    Some((g, top)) if *g == j.group => {
+                        *top = (*top).max(p.y);
+                    }
+                    _ => {
+                        if free.contains(&j.group) {
+                            continue;
+                        }
+                        if let Some((g, top)) = run.replace((j.group, p.y)) {
+                            let o = orders.entry(g).or_insert(top);
+                            *o = (*o).max(top);
+                        }
+                    }
                 }
                 let e = m.entry(IVec2::new(p.x, p.z)).or_insert(p.y);
                 *e = (*e).max(p.y);
-                let o = orders.entry(j.group).or_insert(p.y);
-                *o = (*o).max(p.y);
             }
+        }
+        if let Some((g, top)) = run {
+            let o = orders.entry(g).or_insert(top);
+            *o = (*o).max(top);
         }
         Self(m, orders, free.clone())
     }
@@ -1654,7 +1713,7 @@ fn task_goal(
     jobs: &Jobs,
     forest: &Forest,
     stores: &StoreQuery,
-    sites: &std::collections::BTreeMap<NetId, (IVec3, i32)>,
+    sites: &Sites,
     blocks: &Blocks,
     player: PlayerId,
     from: Vec3,
@@ -1698,7 +1757,7 @@ enum Then {
 }
 
 /// Where a worker stands to do a job.
-fn work_goal(job: &WorkJob, forest: &Forest, sites: &std::collections::BTreeMap<NetId, (IVec3, i32)>, blocks: &Blocks) -> Option<Goal> {
+fn work_goal(job: &WorkJob, forest: &Forest, sites: &Sites, blocks: &Blocks) -> Option<Goal> {
     match *job {
         WorkJob::Dig(p) => Some(Goal::Reach { block: p, beside: false }),
         WorkJob::Chop(i) => Some(Goal::Reach { block: forest.trees[i].base, beside: true }),
@@ -1798,7 +1857,7 @@ pub fn stalled_workers(world: &mut World, min_idle: u32) -> Vec<Stall> {
             continue;
         }
         ready.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let sites = std::collections::BTreeMap::new();
+        let sites = Sites::default();
         let reachable: Vec<(u32, String, [i32; 3])> = ready
             .iter()
             .take(8)

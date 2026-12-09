@@ -7,7 +7,7 @@
 //! only draw them). Open the game with `?mode=mp` (or
 //! `?mode=mp&server=wss://HOST/ws` for another server). The 2D reference client (plain
 //! JavaScript, `clients/2d`) is at `http://HOST:PORT/2d/`. `--path-threads`: threads a match's path
-//! searches are spread over (default: every core but one, at most 8). Profiling a match:
+//! searches are spread over (default 1: matches already run side by side). Profiling a match:
 //! `scripts/profile-server.sh`.
 
 use std::path::PathBuf;
@@ -31,9 +31,11 @@ async fn main() {
     let _ = log::set_logger(&Logger).map(|_| log::set_max_level(log::LevelFilter::Info));
     let mut args = std::env::args().skip(1);
     let (mut port, mut turn_ms, mut static_dir, mut creative, mut max_lobbies) = (9000u16, vs_net_protocol::TURN_MS, None, false, 32usize);
-    // Path searches in parallel: every core but one by default (the hub and the matches' own
-    // threads have that), at most 8.
-    let mut path_threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, 8);
+    // Path searches one after another by default. A batch holds three searches on average, and
+    // threads started for each batch (with their search memory to set up again) cost more than
+    // they saved: measured on the 8 x 500 workers `stress` match on 4 cores, 3 threads took 21%
+    // longer and 25% more CPU than 1. Several matches keep the cores busy anyway.
+    let mut path_threads = 1;
     while let Some(a) = args.next() {
         if a == "--creative" {
             creative = true;

@@ -7,6 +7,7 @@
 #   scripts/profile-server.sh --players 8 --minutes 6
 #   scripts/profile-server.sh --threads 1          # path searches one after another, to compare
 #   scripts/profile-server.sh --scenario smoke     # another scenario (cargo bot list)
+#   VS_PROFILE_FINE=1 scripts/profile-server.sh    # also time each unit's parts (slows the run: off on servers)
 #   scripts/profile-server.sh --perf               # also record with `perf` (a flame graph's input)
 #
 # With --perf it runs under `perf record -g` and prints the hottest functions (needs `perf`;

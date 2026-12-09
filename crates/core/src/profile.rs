@@ -39,6 +39,24 @@ pub fn set_clock(clock: fn() -> f64) {
     let _ = CLOCK.set(clock);
 }
 
+static FINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Also measure the [`fine`] scopes (off by default: they run once a unit a tick, and timing
+/// them cost a server 14% of its turn).
+pub fn set_fine(on: bool) {
+    FINE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Like [`scope`], for a scope that runs once a unit a tick or more: measured only when
+/// [`set_fine`] turned that on. (Two clock reads and a table update each time: with eight
+/// players of 500 workers, 8,000 of them a tick took a turn from 15.5 ms to 18.)
+pub fn fine(name: &'static str) -> Option<Scope> {
+    if !FINE.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    scope(name)
+}
+
 /// Measures until dropped (if measuring is on).
 pub struct Scope {
     name: &'static str,

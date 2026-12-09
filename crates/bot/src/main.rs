@@ -35,8 +35,8 @@ fn main() {
         eprintln!("no scenario \"{name}\" (cargo bot list)");
         std::process::exit(2);
     };
-    // Path searches on as many threads as the server would use.
-    let threads = arg("--threads").and_then(|s| s.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, 8));
+    // Path searches on as many threads as the server uses (1, see its main.rs).
+    let threads = arg("--threads").and_then(|s| s.parse().ok()).unwrap_or(1);
     vs_sim::navigation::set_path_threads(threads);
     let options = vs_bot::Options {
         short: flag("--short"),

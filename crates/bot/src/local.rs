@@ -118,4 +118,6 @@ fn profile_clock() {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now);
     vs_core::profile::set_clock(|| START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0));
+    // (`VS_PROFILE_FINE=1`: also the scopes run once a unit a tick, which slow the run down.)
+    vs_core::profile::set_fine(std::env::var_os("VS_PROFILE_FINE").is_some_and(|v| v == "1"));
 }

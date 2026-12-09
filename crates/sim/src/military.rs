@@ -335,6 +335,11 @@ const PILLAR_HITS: u8 = 2;
 const BREACH_AFTER: f32 = 1.0;
 
 /// Something a soldier can go for, as it was at the start of the tick.
+/// The cell of the foe grid in [`soldier_ai`] that `at` is in.
+fn foe_cell(at: Vec3) -> vs_core::glam::IVec2 {
+    vs_core::glam::IVec2::new((at.x / 8.0).floor() as i32, (at.z / 8.0).floor() as i32)
+}
+
 #[derive(Clone, Copy)]
 struct Foe {
     entity: Entity,
@@ -404,6 +409,16 @@ fn soldier_ai(
     };
     structures.sort_by_key(|(id, ..)| *id);
     drop(structures_scope);
+    // Foes any soldier could go for (wave enemies; rival units only in a game with rivals),
+    // by 8-block cell: a soldier looks in the cells round it, not at every unit on the map
+    // (thousands of workers have a team). Lookups only, never gone through.
+    let mut foe_cells: vs_core::hash::FastHashMap<vs_core::glam::IVec2, Vec<u32>> = Default::default();
+    for (i, f) in foes.iter().enumerate() {
+        if f.wave || versus && f.team.is_some() {
+            foe_cells.entry(foe_cell(f.at)).or_default().push(i as u32);
+        }
+    }
+    let mut nearby: Vec<u32> = Vec::new();
     let mut hits: Vec<(vs_core::NetId, vs_core::NetId, Entity, f32)> = Vec::new();
     let mut keep_hits: Vec<(PlayerId, f32)> = Vec::new();
     let mut digs: Vec<vs_core::glam::IVec3> = Vec::new();
@@ -438,8 +453,23 @@ fn soldier_ai(
         let rival = |team: Option<vs_combat::Team>| versus && vs_combat::is_target(my_team, false, team);
         // The nearest wave enemy or rival unit (ties: lowest NetId), else a rival turret, else a
         // rival keep.
-        let unit = foes
+        // (Everything `near` allows is in the cells round the post or the soldier.)
+        let (around, reach) = match guard {
+            Some(post) => (post, DEFEND_RADIUS),
+            None => (center, AGGRO_RANGE),
+        };
+        nearby.clear();
+        let (lo, hi) = (foe_cell(around - Vec3::splat(reach)), foe_cell(around + Vec3::splat(reach)));
+        for cz in lo.y..=hi.y {
+            for cx in lo.x..=hi.x {
+                if let Some(c) = foe_cells.get(&vs_core::glam::IVec2::new(cx, cz)) {
+                    nearby.extend_from_slice(c);
+                }
+            }
+        }
+        let unit = nearby
             .iter()
+            .map(|&i| &foes[i as usize])
             .filter(|f| f.entity != me && (f.wave || rival(f.team)) && near(f.at))
             .min_by(|a, b| a.at.distance(center).total_cmp(&b.at.distance(center)).then(a.id.cmp(&b.id)))
             .map(|f| Aim::Unit(f.entity, f.at));

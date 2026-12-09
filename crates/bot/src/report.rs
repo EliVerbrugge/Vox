@@ -209,7 +209,7 @@ impl fmt::Display for Report {
         }
         if !c.systems.is_empty() {
             writeln!(f, "\nwhere the ticks' time goes (scopes nest: a system's time includes its parts):")?;
-            for (name, share, total, count, max) in c.systems.iter().take(16) {
+            for (name, share, total, count, max) in c.systems.iter().take(24) {
                 writeln!(f, "  {name:<28} {share:>6.1}% of the time  {total:>8.0} ms total  {count:>7} times  max {max:>6.2} ms")?;
             }
         }
