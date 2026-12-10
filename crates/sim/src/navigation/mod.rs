@@ -369,7 +369,7 @@ const FIELD_REPAIR_BUDGET: usize = 60_000;
 /// was being worked out nine ticks in ten: 2 seconds' rest there was a field every 20 s and a
 /// tenth of the server's tick. 8 seconds cuts that work by a third, for enemies that are up to
 /// 6 seconds later to find a new wall or gap.
-const FIELD_REBUILD_REST: u32 = (2.0 * crate::FIXED_HZ) as u32;
+const FIELD_REBUILD_REST: u32 = (8.0 * crate::FIXED_HZ) as u32;
 /// Flow-field work per tick when worked out from scratch (nodes, roughly; counted in work, not
 /// time, so every peer finishes on the same tick). Measured in the browser: about 2 ms a tick
 /// at this rate, so a slow device keeps up; a field of the default map (1.4 million nodes)
@@ -680,7 +680,9 @@ impl Navigation {
     /// `Err` says where they differ.
     pub fn check_enemy_field(&self) -> Result<usize, String> {
         let Some(f) = self.enemy.field() else { return Err("no field yet".into()) };
-        if self.enemy.pending.is_some() || self.enemy.rebuild_due {
+        // (A field just worked out from scratch has the edits made meanwhile repaired on the next
+        // tick: until then it's a tick behind them.)
+        if self.enemy.pending.is_some() || self.enemy.rebuild_due || !self.enemy.dirty.is_empty() || !self.enemy.orphans.is_empty() {
             return Err("being worked out again".into());
         }
         let fresh = FlowField::compute(&FieldKind::Enemies.view(&self.dig_graph), &self.enemy_goals());
