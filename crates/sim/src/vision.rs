@@ -126,6 +126,13 @@ impl Grid {
     }
 }
 
+/// A disc of radius `r` round a tile, row by row from `-ceil(r)` to `ceil(r)`: how far each
+/// row reaches either side (the tiles with `dx² + dz² <= r²`; -1: none).
+fn disc_rows(r: f32) -> Vec<i32> {
+    let ri = r.ceil() as i32;
+    (-ri..=ri).map(|dz| (0..=ri).rev().find(|&dx| ((dx * dx + dz * dz) as f32) <= r * r).unwrap_or(-1)).collect()
+}
+
 /// Work everyone's sight out if it never has been (a first watcher's start).
 pub fn ensure(world: &mut World) {
     if world.resource::<Vision>().grid.is_none() {
@@ -145,16 +152,16 @@ pub fn refresh(world: &mut World) -> Option<Vec<Vec<Change>>> {
     // Where each player sees from: (centre, radius).
     let mut sources: Vec<Vec<(Vec3, f32)>> = vec![Vec::new(); players];
     {
-        let book = world.resource::<crate::rules::RuleBook>().clone();
         let mut q = world.query::<(&vs_core::Position, &Owner, Option<&crate::workers::Worker>, Option<&crate::military::Soldier>)>();
+        let mut buildings = world.query::<(&crate::buildings::Building, &Owner)>();
+        let book = world.resource::<crate::rules::RuleBook>();
         for (pos, o, w, s) in q.iter(world) {
             let kind = w.map(|w| w.kind).or(s.map(|s| s.kind));
             if let (Some(k), Some(list)) = (kind, sources.get_mut(o.0.index())) {
                 list.push((pos.0, book.kind(k).sight));
             }
         }
-        let mut q = world.query::<(&crate::buildings::Building, &Owner)>();
-        for (b, o) in q.iter(world) {
+        for (b, o) in buildings.iter(world) {
             if let Some(list) = sources.get_mut(o.0.index()) {
                 list.push((b.center(), b.stats(&book).sight));
             }
@@ -202,17 +209,29 @@ pub fn refresh(world: &mut World) -> Option<Vec<Vec<Change>>> {
             // Tiles in sight marked on the map, then read off it in order. (A list of every
             // source's tiles, sorted and made unique, was most of the time: a big colony's
             // sources overlap, half a million tiles for a few tens of thousands seen.)
+            // (Each source's disc a row at a time: thousands of workers, a few hundred tiles
+            // each.)
             let mut seen = vec![false; all];
+            let mut spans: Vec<(u32, Vec<i32>)> = Vec::new();
             for q in (0..players).filter(|&q| q == p || team(q) == team(p)) {
                 for &(c, r) in &sources[q] {
                     let (cx, cz, ri) = (c.x.floor() as i32, c.z.floor() as i32, r.ceil() as i32);
-                    for dz in -ri..=ri {
-                        for dx in -ri..=ri {
-                            if ((dx * dx + dz * dz) as f32) <= r * r
-                                && let Some(i) = g.index([cx + dx, cz + dz])
-                            {
-                                seen[i] = true;
-                            }
+                    let half = match spans.iter().position(|(k, _)| *k == r.to_bits()) {
+                        Some(i) => &spans[i].1,
+                        None => {
+                            spans.push((r.to_bits(), disc_rows(r)));
+                            &spans.last().expect("just pushed").1
+                        }
+                    };
+                    for (dz, &w) in (-ri..=ri).zip(half) {
+                        let z = cz + dz - g.origin.y;
+                        if w < 0 || !(0..g.depth).contains(&z) {
+                            continue;
+                        }
+                        let (x0, x1) = ((cx - w - g.origin.x).max(0), (cx + w - g.origin.x).min(g.width - 1));
+                        if x0 <= x1 {
+                            let row = (z * g.width) as usize;
+                            seen[row + x0 as usize..=row + x1 as usize].fill(true);
                         }
                     }
                 }

@@ -790,9 +790,9 @@ fn job_kind(job: &crate::workers::WorkJob) -> JobKind {
 }
 
 /// Every thing on the map as a record, by id.
-fn things(world: &mut World) -> BTreeMap<u32, Thing> {
+fn things(world: &mut World) -> Things {
     use crate::workers::Task;
-    let mut out = BTreeMap::new();
+    let mut out = Things::default();
     let hp = |h: Option<&vs_combat::Health>| h.map_or((0.0, 0.0), |h| (round(h.hp, 10.0), round(h.max, 10.0)));
     let moving = |b: Option<&vs_physics::CharacterBody>| b.is_some_and(|b| b.velocity.x * b.velocity.x + b.velocity.z * b.velocity.z > 0.01);
 
@@ -847,7 +847,6 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
             wanted.insert(b, amounts(&d.needs));
         }
     }
-    let structures = world.resource::<crate::rules::RuleBook>().clone();
     // Fortress guns, by id.
     let mut guns: BTreeMap<u32, Gun> = BTreeMap::new();
     let mut q = world.query::<(&NetId, &vs_combat::Turret, &crate::turrets::FortressGun, &Position)>();
@@ -869,6 +868,7 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
         (Option<&crate::buildings::Farm>, Option<&vs_combat::Turret>, Option<&crate::turrets::TurretMount>, Option<&Position>),
     )>();
     let vw = world.resource::<vs_voxel::VoxelWorld>();
+    let structures = world.resource::<crate::rules::RuleBook>();
     let (damage, registry, blocks) = (world.resource::<crate::enemy::BlockDamage>(), world.resource::<vs_voxel::BlockRegistry>(), world.resource::<crate::world::Blocks>());
     for ((id, b, o, ruin, demolishing, powered, store), (farm, turret, mount, head)) in q.iter(world) {
         let stage = if ruin {
@@ -952,7 +952,45 @@ fn things(world: &mut World) -> BTreeMap<u32, Thing> {
     for (id, c, o) in q.iter(world) {
         out.insert(id.0, Thing::Charge(Charge { id: id.0, owner: o.0.0, at: [c.at.x, c.at.z], height: c.at.y, armed: c.armed, lit: c.fuse.is_some(), fuse: c.fuse.map(|f| round(f.max(0.0), 10.0)) }));
     }
+    out.sort();
     out
+}
+
+/// Every thing by id, in id order: gathered unordered, then sorted once (a map built one by
+/// one, thousands of units a turn in no order, took most of the time to make them).
+#[derive(Default)]
+struct Things(Vec<(u32, Thing)>);
+
+impl Things {
+    /// (Before [`Things::sort`].)
+    fn insert(&mut self, id: u32, t: Thing) {
+        self.0.push((id, t));
+    }
+
+    /// In id order; of two with one id, the one inserted last (as a map would keep).
+    fn sort(&mut self) {
+        self.0.sort_by_key(|(id, _)| *id);
+        self.0.dedup_by(|later, kept| {
+            if later.0 == kept.0 {
+                std::mem::swap(later, kept);
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    fn get(&self, id: &u32) -> Option<&Thing> {
+        self.0.binary_search_by_key(id, |(i, _)| *i).ok().map(|i| &self.0[i].1)
+    }
+
+    fn contains_key(&self, id: &u32) -> bool {
+        self.get(id).is_some()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&u32, &Thing)> {
+        self.0.iter().map(|(id, t)| (id, t))
+    }
 }
 
 /// A player's own state now.
@@ -1143,7 +1181,7 @@ fn only_moved(a: &Unit, b: &Unit) -> bool {
     (*id, owner, *hp, *max_hp, state, carrying, guard) == (a.id, &a.owner, a.hp, a.max_hp, &a.state, &a.carrying, &a.guard) && *kind == a.kind && *effects == a.effects
 }
 
-fn seen_by(world: &World, p: PlayerId, all: &BTreeMap<u32, Thing>) -> Vec<u32> {
+fn seen_by(world: &World, p: PlayerId, all: &Things) -> Vec<u32> {
     let (vision, allies) = (world.resource::<crate::vision::Vision>(), allies(world, p));
     all.iter().filter(|(_, t)| seen(vision, p, &allies, t)).map(|(id, _)| *id).collect()
 }
@@ -1180,7 +1218,7 @@ pub fn full(world: &mut World, p: PlayerId) -> State {
     State {
         tick: world.resource::<Time>().tick,
         full: true,
-        spawned: seen_by(world, p, &all).into_iter().map(|id| all[&id].clone()).collect(),
+        spawned: seen_by(world, p, &all).into_iter().filter_map(|id| all.get(&id).cloned()).collect(),
         changed: Vec::new(),
         moved: Moves::default(),
         gone: Vec::new(),
@@ -1202,7 +1240,7 @@ pub struct Viewer {
     /// Every thing as the last update (or [`Viewer::watch`]) saw it. A player told of a thing
     /// last time was told it as it is here (they're told every change while they see it), so
     /// what changed is worked out once for everyone, not once a player.
-    last: BTreeMap<u32, Thing>,
+    last: Things,
     /// Per player, the ids of the things they were last told of (in their sight, or theirs), in
     /// order.
     known: Vec<Vec<u32>>,
@@ -1239,7 +1277,7 @@ impl Viewer {
         let ps = players(world);
         let players = ps.iter().copied().map(|p| (player(world, p), orders(world, p))).collect();
         let n = ps.len();
-        Self { last: BTreeMap::new(), known: vec![Vec::new(); n], players, summaries: summaries(world), jobs: vec![Default::default(); n], shots: vec![Vec::new(); n], watching: vec![false; n] }
+        Self { last: Things::default(), known: vec![Vec::new(); n], players, summaries: summaries(world), jobs: vec![Default::default(); n], shots: vec![Vec::new(); n], watching: vec![false; n] }
     }
 
     /// From now on tell player `p` what changes, starting from the game as it is now (what

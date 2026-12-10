@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use vs_core::hash::{FastHashMap, FastHashSet};
 
 use vs_core::bevy_ecs::prelude::*;
 use vs_core::glam::IVec3;
@@ -12,8 +12,10 @@ use crate::BlockId;
 /// navigation) can update incrementally.
 #[derive(Resource, Default)]
 pub struct VoxelWorld {
-    chunks: HashMap<ChunkPos, Chunk>,
-    dirty_chunks: HashSet<ChunkPos>,
+    /// (A fast hash: every block read anywhere looks its chunk up here, and std's hasher was
+    /// most of the cost of a read. The order chunks come out in decides nothing.)
+    chunks: FastHashMap<ChunkPos, Chunk>,
+    dirty_chunks: FastHashSet<ChunkPos>,
     edits: Vec<IVec3>,
     /// Rolling hash of every block change in order (for desync detection).
     edit_hash: u64,

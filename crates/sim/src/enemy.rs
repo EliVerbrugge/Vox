@@ -1,7 +1,7 @@
 //! Enemy waves: spawn on a ring around the keep, follow the flow field, dig through walls,
 //! attack workers they bump into, and batter the keep.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use bevy_ecs::prelude::*;
 use vs_combat::{Health, Hostile, Status};
@@ -347,7 +347,7 @@ pub(crate) fn enemy_ai(
     book: Res<crate::rules::RuleBook>,
     mut fx: ResMut<Effects>,
     mut scratch: Local<Vec<Aabb>>,
-    mut buckets: Local<HashMap<IVec2, Vec<(NetId, Vec2)>>>,
+    mut buckets: Local<vs_core::hash::FastHashMap<IVec2, Vec<(NetId, Vec2)>>>,
 ) {
     let _profile = vs_core::profile::scope("enemy_ai");
     let dt = time.fixed_dt;
