@@ -34,7 +34,7 @@ use vs_sim::commands::Answer;
 use vs_sim::maps::ConfigWire;
 
 /// Bumped on any incompatible change to the messages below.
-pub const PROTOCOL: u32 = 29;
+pub const PROTOCOL: u32 = 30;
 /// Simulation ticks per turn (the game runs at 30 Hz: one turn = 66 ms).
 pub const TURN_TICKS: u32 = 2;
 pub const TURN_MS: u64 = 66;
@@ -335,7 +335,47 @@ const DEFLATE_LEVEL: u8 = 3;
 
 /// A message's JSON, compressed as a client that asked for it gets it: raw DEFLATE.
 pub fn deflate(json: &str) -> Vec<u8> {
-    miniz_oxide::deflate::compress_to_vec(json.as_bytes(), DEFLATE_LEVEL)
+    Deflater::default().deflate(json)
+}
+
+/// Compresses message after message as [`deflate`] does, reusing its compressor: setting one
+/// up (hundreds of kilobytes of tables) was a third of the time it took to compress a turn's
+/// records. One per connection.
+pub struct Deflater(miniz_oxide::deflate::core::CompressorOxide);
+
+impl Default for Deflater {
+    fn default() -> Self {
+        use miniz_oxide::deflate::core::{CompressorOxide, create_comp_flags_from_zip_params};
+        Self(CompressorOxide::new(create_comp_flags_from_zip_params(DEFLATE_LEVEL.into(), 0, 0)))
+    }
+}
+
+impl Deflater {
+    /// `json`, compressed (raw DEFLATE, as [`deflate`]).
+    pub fn deflate(&mut self, json: &str) -> Vec<u8> {
+        use miniz_oxide::deflate::core::{TDEFLFlush, TDEFLStatus, compress};
+        self.0.reset();
+        let mut input = json.as_bytes();
+        let mut out = vec![0; (input.len() / 2).max(64)];
+        let mut at = 0;
+        loop {
+            let (status, read, wrote) = compress(&mut self.0, input, &mut out[at..], TDEFLFlush::Finish);
+            at += wrote;
+            match status {
+                TDEFLStatus::Done => {
+                    out.truncate(at);
+                    return out;
+                }
+                TDEFLStatus::Okay => {
+                    input = &input[read..];
+                    if out.len() - at < 64 {
+                        out.resize(out.len() * 2, 0);
+                    }
+                }
+                _ => unreachable!("compressing to memory can't fail"),
+            }
+        }
+    }
 }
 
 /// A compressed message's JSON (see [`deflate`]).
@@ -370,6 +410,17 @@ impl From<vs_sim::tiles::TileUpdate> for ServerMsg {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reused_deflater_compresses_as_a_fresh_one() {
+        let mut d = super::Deflater::default();
+        let texts: Vec<String> = (0..6).map(|i| format!("{{\"moved\":[{}]}}", (0..i * 4000).map(|n| ((n * 7919 + i) % 251).to_string()).collect::<Vec<_>>().join(","))).collect();
+        for t in texts.iter().chain(texts.iter().rev()) {
+            let fresh = miniz_oxide::deflate::compress_to_vec(t.as_bytes(), super::DEFLATE_LEVEL);
+            assert_eq!(d.deflate(t), fresh, "{} bytes", t.len());
+            assert_eq!(super::inflate(&fresh).unwrap(), *t);
+        }
+    }
+
     use super::*;
 
     #[test]

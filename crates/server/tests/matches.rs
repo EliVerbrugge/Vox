@@ -494,6 +494,7 @@ async fn a_client_sees_the_game_as_records_and_its_new_worker_in_them() {
     say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), compress: false }).await;
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;
     let mut things: std::collections::BTreeMap<u32, Thing> = Default::default();
+    let mut steps = vs_sim::view::Steps::default();
     let mut started = false;
     let mut start_workers = None;
     let workers = |things: &std::collections::BTreeMap<u32, Thing>| things.values().filter(|t| matches!(t, Thing::Unit(u) if u.kind == "worker" && u.owner == Some(0))).count();
@@ -511,14 +512,10 @@ async fn a_client_sees_the_game_as_records_and_its_new_worker_in_them() {
                     if s.full {
                         things.clear();
                     }
-                    for t in s.spawned.into_iter().chain(s.changed) {
-                        things.insert(t.id(), t);
+                    for t in s.spawned.iter().chain(&s.changed) {
+                        things.insert(t.id(), t.clone());
                     }
-                    for (id, by) in s.moved.iter() {
-                        if let Some(t) = things.get_mut(&id) {
-                            t.move_by(by);
-                        }
-                    }
+                    steps.apply(&s, &mut things);
                     for id in s.gone {
                         things.remove(&id);
                     }

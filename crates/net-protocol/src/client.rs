@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_ecs::prelude::*;
 use vs_sim::tiles::{Map, Tile, TileChanges};
-use vs_sim::view::{Building, JobSite, Order, Player, PlayerSummary, State, Thing, Unit};
+use vs_sim::view::{Building, JobSite, Order, Player, PlayerSummary, State, Steps, Thing, Unit};
 
 /// What the records say (see the module docs).
 #[derive(Resource, Debug, Default, Clone)]
@@ -32,6 +32,8 @@ pub struct Records {
     pub jobs: BTreeMap<u32, JobSite>,
     /// Bumped with every `State` taken in.
     pub version: u32,
+    /// Units walking on (see `view::Moves`).
+    steps: Steps,
 }
 
 impl Records {
@@ -56,11 +58,7 @@ impl Records {
             self.ghosts.remove(&t.id());
             self.things.insert(t.id(), t.clone());
         }
-        for (id, by) in s.moved.iter() {
-            if let Some(t) = self.things.get_mut(&id) {
-                t.move_by(by);
-            }
-        }
+        self.steps.apply(s, &mut self.things);
         for id in &s.gone {
             self.things.remove(id);
             self.ghosts.remove(id);

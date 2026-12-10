@@ -181,6 +181,7 @@ pub(crate) fn wave_director(
     config: Res<GameConfig>,
     book: Res<crate::rules::RuleBook>,
     bounds: Res<crate::world::WorldBounds>,
+    camps: Option<Res<crate::neutrals::Camps>>,
     enemies: Query<&WaveOf, With<Enemy>>,
 ) {
     let _profile = vs_core::profile::scope("wave_director");
@@ -194,7 +195,14 @@ pub(crate) fn wave_director(
         nav.ensure_field();
     }
     // The field leads to the keeps still standing.
-    nav.set_keeps(&keeps);
+    // (Roamers set out from the camps, or the map's corners once they're cleared.)
+    let starts = if book.neutrals.roamers.is_empty() {
+        Vec::new()
+    } else {
+        let camps = camps.iter().flat_map(|c| c.list.iter().map(|c| Vec2::new(c.at.x as f32, c.at.z as f32)));
+        camps.chain(spawn_corners(&bounds)).collect()
+    };
+    nav.set_keeps(&keeps, &bounds, starts);
     let settings = &config.enemies;
     let dt = time.fixed_dt;
     let players = keeps.len();

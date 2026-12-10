@@ -4,7 +4,7 @@
 // (client.js) and the headless bot (bot.mjs); runs in browsers and in Node.
 
 // Must match the server's (vs_net_protocol::PROTOCOL; a test checks).
-export const PROTOCOL = 29;
+export const PROTOCOL = 30;
 
 // The game as the client knows it: the map's tiles, the things on it, the player's own state.
 export class Game {
@@ -12,6 +12,7 @@ export class Game {
     this.map = null; // { origin: [x, z], width, depth }
     this.tiles = null; // one tile record per column, row by row (x first)
     this.things = new Map(); // id -> { type: "Unit" | "Building" | "Vehicle" | "Charge", ...record }
+    this.steps = new Map(); // id -> [dx, dy, dz]: units walking on (see applyState)
     this.player = null; // the player's own state (stock, keep, wave, …)
     this.orders = []; // the job panel
     this.tick = 0;
@@ -53,20 +54,37 @@ export class Game {
   // A `State` message: things spawned, changed (whole) and gone, the player's state and job
   // panel when they changed. Returns its events.
   applyState(s) {
-    if (s.full) this.things.clear();
+    if (s.full) {
+      this.things.clear();
+      this.steps.clear();
+    }
     for (const t of [...s.spawned, ...s.changed]) {
       const [type, record] = Object.entries(t)[0];
       this.things.set(record.id, { type, ...record });
+      // (Sent whole: it stands until listed in `moved`.)
+      this.steps.delete(record.id);
     }
     // Units that only moved, four numbers each: the id's step from the one before (from 0),
     // then how far it moved along x, y and z in hundredths of a block. (Positions are whole
-    // hundredths: worked in integers, they stay exactly the server's.)
+    // hundredths: worked in integers, they stay exactly the server's.) A unit not listed walks
+    // on by the step it was last listed with, until listed with another ([0, 0, 0]: it stops).
     const m = s.moved ?? [];
+    const move = (id, by) => {
+      const t = this.things.get(id);
+      if (t) t.pos = t.pos.map((c, k) => (Math.round(c * 100) + by[k]) / 100);
+    };
+    const listed = new Map();
     for (let i = 0, id = 0; i + 3 < m.length; i += 4) {
       id += m[i];
-      const t = this.things.get(id);
-      if (t) t.pos = t.pos.map((c, k) => (Math.round(c * 100) + m[i + 1 + k]) / 100);
+      listed.set(id, [m[i + 1], m[i + 2], m[i + 3]]);
     }
+    for (const [id, step] of this.steps) if (!listed.has(id)) move(id, step);
+    for (const [id, by] of listed) {
+      move(id, by);
+      if (by.every((d) => d === 0)) this.steps.delete(id);
+      else this.steps.set(id, by);
+    }
+    for (const id of [...s.gone, ...(s.hidden ?? [])]) this.steps.delete(id);
     for (const id of s.gone) this.things.delete(id);
     // Out of sight: buildings stay as ghosts where they were last seen; the rest are forgotten.
     for (const id of s.hidden ?? []) {

@@ -50,11 +50,11 @@ pub fn run(s: &Scenario, o: &Options) -> Result<Report, String> {
                 if o.profile {
                     match &msg {
                         ServerMsg::State(_) => {
-                            let json = vs_net_protocol::encode(&msg);
+                            let json = as_sent(&msg, "wire: records JSON", "wire: records deflate");
                             biggest_records = biggest_records.max(json.len());
                             crate::report::count_parts(&json, &mut parts);
                         }
-                        ServerMsg::Blocks(_) => biggest_blocks = biggest_blocks.max(vs_net_protocol::encode(&msg).len()),
+                        ServerMsg::Blocks(_) => biggest_blocks = biggest_blocks.max(as_sent(&msg, "wire: blocks JSON", "wire: blocks deflate").len()),
                         _ => {}
                     }
                 }
@@ -120,4 +120,21 @@ fn profile_clock() {
     vs_core::profile::set_clock(|| START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0));
     // (`VS_PROFILE_FINE=1`: also the scopes run once a unit a tick, which slow the run down.)
     vs_core::profile::set_fine(std::env::var_os("VS_PROFILE_FINE").is_some_and(|v| v == "1"));
+}
+
+/// What the server does with a message for a client that asks for compression (as ours do):
+/// encode it, and deflate it if it's big enough (a compressor kept for the next, as the
+/// server keeps one per connection). Timed as `json` and `deflate` (the server
+/// does this for each player, outside the match's own profile); returns the JSON.
+fn as_sent(msg: &ServerMsg, json: &'static str, deflate: &'static str) -> String {
+    let t = Instant::now();
+    let text = vs_net_protocol::encode(msg);
+    vs_core::profile::record(json, t.elapsed().as_secs_f64() * 1000.0);
+    if text.len() >= vs_net_protocol::COMPRESS_FROM {
+        let t = Instant::now();
+        thread_local! { static DEFLATER: std::cell::RefCell<vs_net_protocol::Deflater> = Default::default(); }
+        std::hint::black_box(DEFLATER.with(|d| d.borrow_mut().deflate(&text)));
+        vs_core::profile::record(deflate, t.elapsed().as_secs_f64() * 1000.0);
+    }
+    text
 }

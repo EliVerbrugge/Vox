@@ -520,8 +520,19 @@ impl FlowFieldJob {
 
     /// The finished field. Call after [`step`](Self::step) returned true.
     pub fn finish(self) -> FlowField {
+        let mut field = FlowField::default();
+        self.finish_into(&mut field);
+        field
+    }
+
+    /// The finished field, written over `field` (in its arrays: a big map's field is tens of
+    /// megabytes, not worth allocating and paging in afresh each time).
+    pub fn finish_into(self, field: &mut FlowField) {
         debug_assert!(self.done);
-        FlowField { distance: self.best.iter().map(|b| b.0).collect(), next: self.best.iter().map(|b| b.1).collect() }
+        field.distance.clear();
+        field.distance.extend(self.best.iter().map(|b| b.0));
+        field.next.clear();
+        field.next.extend(self.best.iter().map(|b| b.1));
     }
 }
 

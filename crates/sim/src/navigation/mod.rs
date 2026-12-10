@@ -27,6 +27,11 @@ pub struct Navigation {
     enemy: LiveField,
     /// Where enemies head: the ring of columns round each standing keep, with that keep's floor.
     goals: Vec<(IVec2, i32)>,
+    /// The part of the map the enemies' field covers: round each standing keep, out past where
+    /// its waves appear (see [`Region`]); `None`: all of it.
+    region: Option<Region>,
+    /// Where else enemies set out from (camps sending roamers), as the region was made for.
+    starts: Vec<Vec2>,
     /// A mirror that doesn't simulate (see `replica`): only the walking graph is kept (the
     /// enemy graph and flow field are the simulation's business).
     mirror: bool,
@@ -144,7 +149,7 @@ pub(crate) fn update_carry_fields(
         }
         goals.sort_unstable();
         goals.dedup();
-        f.live.update(g, goals, CARRY_WORK_PER_TICK, CARRY_REPAIR_BUDGET);
+        f.live.update(g, goals, None, CARRY_WORK_PER_TICK, CARRY_REPAIR_BUDGET);
     }
 }
 
@@ -158,40 +163,158 @@ enum FieldKind {
 }
 
 impl FieldKind {
-    fn view(self, g: &TileNavGraph) -> Exact<vs_voxel_adapters::TileNavView<'_>> {
-        Exact(match self {
+    /// The graph its field is over, cut down to `region` if there is one.
+    fn view<'a>(self, g: &'a TileNavGraph, region: Option<&'a Region>) -> Exact<'a, vs_voxel_adapters::TileNavView<'a>> {
+        let view = match self {
             FieldKind::Enemies => g.diggers(),
             FieldKind::Carriers => g.dry_walkers(),
-        })
+        };
+        Exact(view, region.map(|r| (g, r)))
+    }
+}
+
+/// The columns of the map a field covers: a field over a region is the field of the graph with
+/// every edge into or out of the region left out (nodes outside it can't reach a goal).
+///
+/// The enemies' field covers a disc round each standing keep reaching past its waves' spawn
+/// points, and a band from wherever else enemies set out (camps sending roamers, a fallen keep's
+/// attackers) to the nearest standing keep: a field over the whole of a big map is mostly land
+/// nobody crosses (eight keeps on a 2048-block map: two thirds of it). By the map, not by the
+/// distance along the way: a pit dug by a keep is costly to climb out of, and must still lead
+/// out. Beyond it an enemy walks straight at its keep.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Region {
+    origin: IVec2,
+    width: u32,
+    /// A bit per column, row by row.
+    bits: Vec<u64>,
+}
+
+/// How far past the farthest wave spawn point (from its keep) the enemies' field reaches, and
+/// how wide a band from another start is (either side): waves appear round about a spawn point,
+/// and enemies stray chasing units or detour round a lake.
+const REGION_MARGIN: f32 = 72.0;
+
+impl Region {
+    /// For keeps `keeps` and enemies also setting out from `starts`; `None` if that's the whole
+    /// map anyway.
+    fn new(bounds: &WorldBounds, keeps: &crate::players::PerPlayer<Keep>, starts: &[Vec2]) -> Option<Self> {
+        let centre = |k: &Keep| Vec2::new(k.base.x as f32, k.base.z as f32);
+        let standing: Vec<Vec2> = keeps.iter().filter(|(_, k)| !k.destroyed()).map(|(_, k)| centre(k)).collect();
+        if standing.is_empty() {
+            return None;
+        }
+        let reach = keeps
+            .iter()
+            .filter(|(_, k)| !k.destroyed())
+            .flat_map(|(p, k)| crate::enemy::spawn_points(bounds, keeps, p).map(|s| s.distance(centre(k))))
+            .fold(0.0f32, f32::max);
+        let r = reach + REGION_MARGIN;
+        let (min, max) = (bounds.min_block(), bounds.max_block());
+        let origin = IVec2::new(min.x, min.z);
+        let size = IVec2::new(max.x - min.x, max.z - min.z);
+        // (A disc covering the map's corners: the whole map.)
+        let corners = [origin, IVec2::new(max.x, min.z), IVec2::new(min.x, max.z), max.truncate().with_y(max.z)].map(|c| c.as_vec2());
+        if standing.iter().any(|k| corners.iter().all(|c| c.distance(*k) <= r)) {
+            return None;
+        }
+        let width = size.x.max(0) as u32;
+        let mut region = Self { origin, width, bits: vec![0u64; (width as usize * size.y.max(0) as usize).div_ceil(64)] };
+        let nearest = |p: Vec2| standing.iter().copied().min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p))).unwrap_or(p);
+        for &k in &standing {
+            region.band(k, k, r, size);
+        }
+        // A fallen keep's attackers are all round it, as far as its waves came from.
+        for (_, k) in keeps.iter().filter(|(_, k)| k.destroyed()) {
+            region.band(centre(k), nearest(centre(k)), r, size);
+        }
+        for &p in starts {
+            region.band(p, nearest(p), REGION_MARGIN, size);
+        }
+        Some(region)
+    }
+
+    /// Add the columns within `r` of the segment from `a` to `b` (map columns; `size`: the map's).
+    fn band(&mut self, a: Vec2, b: Vec2, r: f32, size: IVec2) {
+        let (a, b) = (a - self.origin.as_vec2(), b - self.origin.as_vec2());
+        let lo = (a.min(b) - Vec2::splat(r)).floor().as_ivec2().max(IVec2::ZERO);
+        let hi = (a.max(b) + Vec2::splat(r)).ceil().as_ivec2().min(size - IVec2::ONE);
+        let ab = b - a;
+        let len2 = ab.length_squared();
+        for z in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let p = Vec2::new(x as f32, z as f32);
+                let t = if len2 > 0.0 { ((p - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                if p.distance_squared(a + ab * t) <= r * r {
+                    let i = x as usize + z as usize * self.width as usize;
+                    self.bits[i / 64] |= 1 << (i % 64);
+                }
+            }
+        }
+    }
+
+    fn contains(&self, column: IVec2) -> bool {
+        let c = column - self.origin;
+        if c.x < 0 || c.y < 0 || c.x as u32 >= self.width {
+            return false;
+        }
+        let i = c.x as usize + c.y as usize * self.width as usize;
+        self.bits.get(i / 64).is_some_and(|b| b >> (i % 64) & 1 == 1)
     }
 }
 
 /// A graph with every edge cost rounded to 1/64. Sums of such costs are exact in `f32`, so routes
 /// made of the same steps in another order cost exactly the same: a field repair then finds
 /// the many equally short ways round a change and stops there (with √2 diagonals the sums
-/// differ in the last bit and every change spreads across the map).
-struct Exact<G>(G);
+/// differ in the last bit and every change spreads across the map). With a region, only the
+/// edges within it.
+struct Exact<'a, G>(G, Option<(&'a TileNavGraph, &'a Region)>);
+
+impl<G> Exact<'_, G> {
+    fn inside(&self, node: NodeId) -> bool {
+        self.1.is_none_or(|(g, r)| r.contains(g.node_column(node)))
+    }
+
+    /// Round the costs of the edges from `from` on, and leave out those leaving the region.
+    fn finish(&self, out: &mut Vec<(NodeId, f32)>, from: usize) {
+        for e in &mut out[from..] {
+            e.1 = (e.1 / COST_STEP).round() * COST_STEP;
+        }
+        if self.1.is_some() {
+            let mut i = from;
+            while i < out.len() {
+                if self.inside(out[i].0) {
+                    i += 1;
+                } else {
+                    out.swap_remove(i);
+                }
+            }
+        }
+    }
+}
 
 /// Edge costs are multiples of this.
 const COST_STEP: f32 = 1.0 / 64.0;
 
-impl<G: NavGraph> NavGraph for Exact<G> {
+impl<G: NavGraph> NavGraph for Exact<'_, G> {
     fn node_count(&self) -> usize {
         self.0.node_count()
     }
     fn neighbors(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>) {
+        if !self.inside(node) {
+            return;
+        }
         let from = out.len();
         self.0.neighbors(node, out);
-        for e in &mut out[from..] {
-            e.1 = (e.1 / COST_STEP).round() * COST_STEP;
-        }
+        self.finish(out, from);
     }
     fn predecessors(&self, node: NodeId, out: &mut Vec<(NodeId, f32)>) {
+        if !self.inside(node) {
+            return;
+        }
         let from = out.len();
         self.0.predecessors(node, out);
-        for e in &mut out[from..] {
-            e.1 = (e.1 / COST_STEP).round() * COST_STEP;
-        }
+        self.finish(out, from);
     }
     fn position(&self, node: NodeId) -> Vec3 {
         self.0.position(node)
@@ -216,6 +339,8 @@ pub(crate) struct LiveField {
     /// Nodes whose next step was renumbered away (live ids): repaired with the dirty columns.
     orphans: Vec<NodeId>,
     pending: Option<PendingField>,
+    /// The part of the map `field` covers (`None`: all of it).
+    region: Option<Region>,
     /// Ticks to wait before working it out from scratch again (after one finishes); a repair
     /// that failed meanwhile leaves `rebuild_due` set until then.
     rest: u32,
@@ -231,11 +356,12 @@ struct PendingField {
     goals: Vec<NodeId>,
     /// Columns changed while it ran (repaired once it's done).
     dirty: BTreeSet<(i32, i32)>,
+    region: Option<Region>,
 }
 
 impl LiveField {
     fn new(kind: FieldKind) -> Self {
-        Self { kind, field: FlowField::default(), ready: false, goals: Vec::new(), dirty: BTreeSet::new(), orphans: Vec::new(), pending: None, rest: 0, rebuild_due: false, repairs: 0, rebuilds: 0 }
+        Self { kind, field: FlowField::default(), ready: false, goals: Vec::new(), dirty: BTreeSet::new(), orphans: Vec::new(), pending: None, region: None, rest: 0, rebuild_due: false, repairs: 0, rebuilds: 0 }
     }
 
     /// The field to follow, if there is one (node ids of the live graph).
@@ -269,13 +395,28 @@ impl LiveField {
 
     /// Bring the field up to date with `graph` and `goals` (live node ids, sorted): a slice of
     /// `work` on a field being worked out from scratch, and a repair of up to `budget`.
-    fn update(&mut self, graph: &TileNavGraph, goals: Vec<NodeId>, work: usize, budget: usize) {
+    /// Work it out from scratch again from the next update (dropping one under way).
+    fn renew(&mut self) {
+        self.pending = None;
+        if self.ready {
+            self.rebuild_due = true;
+            self.rest = 0;
+        }
+    }
+
+    /// The graph its field is over.
+    fn view<'a>(&'a self, graph: &'a TileNavGraph) -> Exact<'a, vs_voxel_adapters::TileNavView<'a>> {
+        self.kind.view(graph, self.region.as_ref())
+    }
+
+    /// … over `region` (of the map; `None`: all of it) if it starts one from scratch.
+    fn update(&mut self, graph: &TileNavGraph, goals: Vec<NodeId>, region: Option<&Region>, work: usize, budget: usize) {
         self.rest = self.rest.saturating_sub(1);
         // A rebuild waiting out its rest: edits pile up for it (no repair attempts meanwhile).
         if self.rebuild_due {
             if self.rest == 0 {
                 self.rebuild_due = false;
-                self.start(graph, goals);
+                self.start(graph, goals, region);
             }
             return;
         }
@@ -285,7 +426,7 @@ impl LiveField {
             && !p.job.is_done()
         {
             let _t = vs_core::profile::scope("field: rebuild slice");
-            p.job.step(&self.kind.view(graph), work);
+            p.job.step(&self.kind.view(graph, p.region.as_ref()), work);
             // (Finishing waits for the next tick; edits made meanwhile are caught up then.)
             if !p.job.is_done() || work != usize::MAX {
                 return;
@@ -299,8 +440,9 @@ impl LiveField {
             self.orphans.clear();
             // It followed the live graph as it went: what changed meanwhile is repaired next tick.
             self.orphans = p.job.orphans().to_vec();
-            self.field = p.job.finish();
+            p.job.finish_into(&mut self.field);
             self.goals = p.goals;
+            self.region = p.region;
             self.dirty.extend(p.dirty);
             if work != usize::MAX {
                 return;
@@ -317,7 +459,7 @@ impl LiveField {
             seeds.dedup();
             self.dirty.clear();
             let t = vs_core::profile::scope("field: repair");
-            let ok = self.field.repair(&self.kind.view(graph), &seeds, &self.goals, &goals, budget);
+            let ok = self.field.repair(&self.kind.view(graph, self.region.as_ref()), &seeds, &self.goals, &goals, budget);
             drop(t);
             if ok {
                 self.goals = goals;
@@ -330,30 +472,30 @@ impl LiveField {
             return;
         }
         if !self.ready && self.pending.is_none() {
-            self.start(graph, goals);
+            self.start(graph, goals, region);
         }
     }
 
-    fn start(&mut self, graph: &TileNavGraph, goals: Vec<NodeId>) {
+    fn start(&mut self, graph: &TileNavGraph, goals: Vec<NodeId>, region: Option<&Region>) {
         let _t = vs_core::profile::scope("field: rebuild start");
         self.rebuilds += 1;
         // (The snapshot has every edit so far.)
         self.dirty.clear();
         self.orphans.clear();
         // (On the live graph: no snapshot to copy.)
-        let job = FlowFieldJob::new(&self.kind.view(graph), &goals);
-        self.pending = Some(PendingField { job, goals, dirty: BTreeSet::new() });
+        let job = FlowFieldJob::new(&self.kind.view(graph, region), &goals);
+        self.pending = Some(PendingField { job, goals, dirty: BTreeSet::new(), region: region.cloned() });
     }
 
     /// Finish now if there's no field to follow yet.
-    fn finish_now(&mut self, graph: &TileNavGraph, goals: Vec<NodeId>) {
+    fn finish_now(&mut self, graph: &TileNavGraph, goals: Vec<NodeId>, region: Option<&Region>) {
         if self.ready {
             return;
         }
         if self.pending.is_none() {
-            self.start(graph, goals.clone());
+            self.start(graph, goals.clone(), region);
         }
-        self.update(graph, goals, usize::MAX, usize::MAX);
+        self.update(graph, goals, region, usize::MAX, usize::MAX);
     }
 }
 
@@ -365,11 +507,12 @@ impl LiveField {
 const FIELD_REPAIR_BUDGET: usize = 60_000;
 /// Ticks between finishing a field from scratch and starting another (while edits keep
 /// coming the enemies follow a field up to this much older). With hundreds of workers digging
-/// and building, every change waits for the next field (too much for a repair), so a field
-/// was being worked out nine ticks in ten: 2 seconds' rest there was a field every 20 s and a
-/// tenth of the server's tick. 8 seconds cuts that work by a third, for enemies that are up to
-/// 6 seconds later to find a new wall or gap.
-const FIELD_REBUILD_REST: u32 = (8.0 * crate::FIXED_HZ) as u32;
+/// and building, every change waits for the next field (too much for a repair). On the stress
+/// map (eight keeps, 4000 workers) a field over the whole map took 17 s, so with 8 s' rest
+/// enemies followed one up to 25 s old, and it was being worked out seven ticks in ten. Over
+/// the discs round the keeps ([`Region`]) one takes 6 s: with 12 s' rest a field is at most
+/// 18 s old and worked out a third of the ticks.
+const FIELD_REBUILD_REST: u32 = (12.0 * crate::FIXED_HZ) as u32;
 /// Flow-field work per tick when worked out from scratch (nodes, roughly; counted in work, not
 /// time, so every peer finishes on the same tick). Measured in the browser: about 2 ms a tick
 /// at this rate, so a slow device keeps up; a field of the default map (1.4 million nodes)
@@ -651,9 +794,22 @@ impl Navigation {
 
     /// Head for the keeps still standing: when one falls, the field is worked out again without
     /// it, and its attackers go on to the next nearest. (Once none stand, nothing changes.)
-    pub fn set_keeps(&mut self, keeps: &crate::players::PerPlayer<Keep>) {
+    /// Enemies also set out from `starts` (camps sending roamers): the field reaches from there.
+    pub fn set_keeps(&mut self, keeps: &crate::players::PerPlayer<Keep>, bounds: &WorldBounds, starts: Vec<Vec2>) {
         let goals = keep_goals(keeps);
-        if !goals.is_empty() && goals != self.goals {
+        if goals.is_empty() {
+            return;
+        }
+        if goals != self.goals || starts != self.starts {
+            let region = Region::new(bounds, keeps, &starts);
+            self.starts = starts;
+            if region != self.region {
+                self.region = region;
+                // (Worked out again over the new region, rather than repaired.)
+                self.enemy.renew();
+            }
+        }
+        if goals != self.goals {
             self.goals = goals;
             // (No rest before working it out again: the enemies would march on to the fallen
             // keep meanwhile.)
@@ -685,7 +841,7 @@ impl Navigation {
         if self.enemy.pending.is_some() || self.enemy.rebuild_due || !self.enemy.dirty.is_empty() || !self.enemy.orphans.is_empty() {
             return Err("being worked out again".into());
         }
-        let fresh = FlowField::compute(&FieldKind::Enemies.view(&self.dig_graph), &self.enemy_goals());
+        let fresh = FlowField::compute(&self.enemy.view(&self.dig_graph), &self.enemy_goals());
         if f.distance.len() != fresh.distance.len() {
             return Err(format!("{} nodes, the graph has {}", f.distance.len(), fresh.distance.len()));
         }
@@ -699,7 +855,7 @@ impl Navigation {
     /// Benchmarks: work out the enemies' field from scratch, timing each phase (ms) with
     /// `clock`, and how many slices of `work` it took.
     pub fn time_enemy_field(&self, work: usize, clock: &dyn Fn() -> f64) -> (Vec<(&'static str, f64)>, usize) {
-        let view = FieldKind::Enemies.view(&self.dig_graph);
+        let view = FieldKind::Enemies.view(&self.dig_graph, self.region.as_ref());
         let mut job = FlowFieldJob::new(&view, &self.enemy_goals());
         let mut phases: Vec<(&'static str, f64)> = Vec::new();
         let mut slices = 0;
@@ -715,6 +871,11 @@ impl Navigation {
                 return (phases, slices);
             }
         }
+    }
+
+    /// Does the enemies' field cover world column `column` (see [`Region`])?
+    pub fn enemy_field_covers(&self, column: IVec2) -> bool {
+        self.region.as_ref().is_none_or(|r| r.contains(column))
     }
 
     /// The enemies' field: repairs done and times worked out from scratch.
@@ -735,7 +896,7 @@ impl Navigation {
             return;
         }
         let goals = self.enemy_goals();
-        self.enemy.finish_now(&self.dig_graph, goals);
+        self.enemy.finish_now(&self.dig_graph, goals, self.region.as_ref());
     }
 
     /// Keep the enemies' field up to date: a slice of work if it's being worked out from
@@ -745,7 +906,7 @@ impl Navigation {
             return;
         }
         let goals = self.enemy_goals();
-        self.enemy.update(&self.dig_graph, goals, FIELD_WORK_PER_TICK, FIELD_REPAIR_BUDGET);
+        self.enemy.update(&self.dig_graph, goals, self.region.as_ref(), FIELD_WORK_PER_TICK, FIELD_REPAIR_BUDGET);
     }
 }
 
@@ -770,7 +931,7 @@ impl Plugin for NavPlugin {
             let dig = g.pop().expect("two graphs");
             (g.pop().expect("two graphs"), dig)
         };
-        let nav = Navigation { dig_graph, graph, enemy: LiveField::new(FieldKind::Enemies), goals: keep_goals(&keeps), mirror, no_enemies: creative, walk_changes: Vec::new(), walk_areas: std::sync::OnceLock::new() };
+        let nav = Navigation { dig_graph, graph, enemy: LiveField::new(FieldKind::Enemies), goals: keep_goals(&keeps), region: Region::new(&bounds, &keeps, &[]), starts: Vec::new(), mirror, no_enemies: creative, walk_changes: Vec::new(), walk_areas: std::sync::OnceLock::new() };
         // (The enemy flow field builds a slice per tick from the start, see `ensure_field`.)
         if !mirror {
             // (Now, with the world being built, rather than on the first turn that searches.)

@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 
 use bevy_ecs::prelude::*;
+use vs_core::hash::FastHashMap;
 use vs_core::{NetId, Position, Time};
 use vs_economy::{ResourceId, Stock};
 
@@ -530,7 +531,8 @@ pub struct State {
     pub spawned: Vec<Thing>,
     /// Things that changed, each in full (units that only moved come in `moved` instead).
     pub changed: Vec<Thing>,
-    /// Units that only moved since last told, packed (see [`Moves`]).
+    /// Units that only moved since last told, packed (see [`Moves`]). A unit not listed walks
+    /// on by the step it was last listed with (see [`Steps`]).
     #[serde(default)]
     pub moved: Moves,
     /// Things that are gone (by id).
@@ -654,6 +656,11 @@ fn rgba(c: [f32; 4]) -> [u8; 4] {
 /// `[51, 25, 0, -3, 2, 0, 0, 40]`: unit 51 moved 0.25 along x and -0.03 along z, unit 53 0.4
 /// along z. (Most of a busy turn's records are units walking: these are a third the size of
 /// `[id, [x, y, z]]` and compress far better.)
+///
+/// A unit that makes the same step again isn't listed: it walks on by its last step each update
+/// until it's listed with another (`[0, 0, 0]` when it stops), comes in whole (`spawned` or
+/// `changed`: it then stands until listed) or goes (`gone`, `hidden`). [`Steps`] keeps that.
+/// (A third of the units walking in a busy game make the same step as the turn before.)
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -681,6 +688,46 @@ impl Moves {
             id = id.wrapping_add(m[0] as u32);
             (id, [m[1], m[2], m[3]])
         })
+    }
+}
+
+/// What a client keeps to follow [`Moves`]: each unit's last step, for those walking on.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Steps(std::collections::BTreeMap<u32, [i32; 3]>);
+
+impl Steps {
+    /// Move `things` as update `s` says: call after its `spawned` and `changed` are in, before
+    /// its `gone` and `hidden` are forgotten.
+    pub fn apply(&mut self, s: &State, things: &mut std::collections::BTreeMap<u32, Thing>) {
+        if s.full {
+            self.0.clear();
+        }
+        for t in s.spawned.iter().chain(&s.changed) {
+            self.0.remove(&t.id());
+        }
+        // Those not listed walk on (both in id order).
+        let mut listed = s.moved.iter().map(|(id, _)| id).peekable();
+        for (id, step) in &self.0 {
+            while listed.next_if(|l| l < id).is_some() {}
+            if listed.peek() != Some(id)
+                && let Some(t) = things.get_mut(id)
+            {
+                t.move_by(*step);
+            }
+        }
+        for (id, by) in s.moved.iter() {
+            if let Some(t) = things.get_mut(&id) {
+                t.move_by(by);
+            }
+            if by == [0; 3] {
+                self.0.remove(&id);
+            } else {
+                self.0.insert(id, by);
+            }
+        }
+        for id in s.gone.iter().chain(&s.hidden) {
+            self.0.remove(id);
+        }
     }
 }
 
@@ -1253,6 +1300,12 @@ pub struct Viewer {
     shots: Vec<Vec<Shot>>,
     /// Per player, whether they're told anything (the others' updates aren't worked out).
     watching: Vec<bool>,
+    /// The step each unit made in the last update (those that moved): a player who was told
+    /// it then thinks it walks on by that step (see [`Moves`]).
+    steps: FastHashMap<u32, [i32; 3]>,
+    /// Per player, the units they were last told of whole (in id order): they think those
+    /// stand still, whatever step they made.
+    whole: Vec<Vec<u32>>,
 }
 
 impl Viewer {
@@ -1261,13 +1314,15 @@ impl Viewer {
         ensure_sight(world);
         let all = things(world);
         let ps = players(world);
-        let known = ps.iter().map(|&p| seen_by(world, p, &all)).collect();
+        let known: Vec<Vec<u32>> = ps.iter().map(|&p| seen_by(world, p, &all)).collect();
         let jobs = ps.iter().map(|&p| job_sites(world, p).into_keys().collect()).collect();
         let players = ps.iter().copied().map(|p| (player(world, p), orders(world, p))).collect();
         let summaries = summaries(world);
         let shots = ps.iter().map(|&p| shots(world, p)).collect();
         let watching = vec![true; ps.len()];
-        Self { last: all, known, players, summaries, jobs, shots, watching }
+        // (Each player's first update lists everything whole.)
+        let whole = known.clone();
+        Self { last: all, known, players, summaries, jobs, shots, watching, steps: FastHashMap::default(), whole }
     }
 
     /// A viewer for nobody yet: each player is added by [`Viewer::watch`] (a match's players,
@@ -1277,7 +1332,7 @@ impl Viewer {
         let ps = players(world);
         let players = ps.iter().copied().map(|p| (player(world, p), orders(world, p))).collect();
         let n = ps.len();
-        Self { last: Things::default(), known: vec![Vec::new(); n], players, summaries: summaries(world), jobs: vec![Default::default(); n], shots: vec![Vec::new(); n], watching: vec![false; n] }
+        Self { last: Things::default(), known: vec![Vec::new(); n], players, summaries: summaries(world), jobs: vec![Default::default(); n], shots: vec![Vec::new(); n], watching: vec![false; n], steps: FastHashMap::default(), whole: vec![Vec::new(); n] }
     }
 
     /// From now on tell player `p` what changes, starting from the game as it is now (what
@@ -1291,6 +1346,7 @@ impl Viewer {
         // matches `last`.)
         let all = things(world);
         self.known[i] = seen_by(world, p, &all);
+        self.whole[i] = self.known[i].clone();
         self.last = all;
         self.jobs[i] = job_sites(world, p).into_keys().collect();
         self.players[i] = (player(world, p), orders(world, p));
@@ -1322,6 +1378,15 @@ impl Viewer {
                 Some(_) => Diff::Changed,
             })
             .collect();
+        // The step each unit makes now.
+        let mut steps = FastHashMap::default();
+        for ((id, _), d) in all.iter().zip(&diffs) {
+            if let Diff::Moved(by) = d
+                && *by != [0; 3]
+            {
+                steps.insert(*id, *by);
+            }
+        }
         let mut out = Vec::new();
         for p in players(world) {
             // (Nobody to tell: nothing worked out.)
@@ -1342,6 +1407,14 @@ impl Viewer {
                 self.known.resize(p.index() + 1, Vec::new());
             }
             let told = std::mem::take(&mut self.known[p.index()]);
+            if self.whole.len() <= p.index() {
+                self.whole.resize(p.index() + 1, Vec::new());
+            }
+            let told_whole = std::mem::take(&mut self.whole[p.index()]);
+            let mut was_whole = told_whole.iter().copied().peekable();
+            let mut in_full = Vec::new();
+            // A unit walking on unlisted (see below).
+            let mut walker = None;
             let (mut spawned, mut changed, mut moved, mut gone, mut hidden) = (Vec::new(), Vec::new(), Moves::default(), Vec::new(), Vec::new());
             let mut last_moved = 0u32;
             // What they see now, against what they were told (both in id order): new to them
@@ -1366,13 +1439,21 @@ impl Viewer {
                 now_ids.push(*id);
                 if !was_told {
                     spawned.push(t.clone());
+                    in_full.push(*id);
                     continue;
                 }
+                // (What step they think it makes: none if they were last told it whole.)
+                while was_whole.next_if(|w| w < id).is_some() {}
+                let thinks = if was_whole.peek() == Some(id) { [0; 3] } else { self.steps.get(id).copied().unwrap_or([0; 3]) };
                 match diff {
-                    Diff::Same => {}
-                    Diff::Moved(by) => {
-                        moved.push(id - last_moved, *by);
-                        last_moved = *id;
+                    Diff::Same | Diff::Moved(_) => {
+                        let by = if let Diff::Moved(by) = diff { *by } else { [0; 3] };
+                        if by != thinks {
+                            moved.push(id - last_moved, by);
+                            last_moved = *id;
+                        } else if by != [0; 3] && walker.is_none() {
+                            walker = Some((*id, by));
+                        }
                     }
                     Diff::Changed | Diff::New => {
                         if let (Some(Thing::Building(a)), Thing::Building(b)) = (self.last.get(id), t) {
@@ -1384,6 +1465,7 @@ impl Viewer {
                             }
                         }
                         changed.push(t.clone());
+                        in_full.push(*id);
                     }
                 }
             }
@@ -1399,7 +1481,15 @@ impl Viewer {
                 }
                 false
             });
+            // (An update in which units walk on lists one at least, so it isn't empty: empty
+            // ones aren't sent, and nothing would walk on.)
+            if moved.is_empty()
+                && let Some((id, by)) = walker
+            {
+                moved.push(id, by);
+            }
             self.known[p.index()] = now_ids;
+            self.whole[p.index()] = in_full;
             // (Many changes at once, e.g. the whole map coming into sight when the game is over,
             // go as the whole sight: runs are far smaller.)
             let mine = sight.and_then(|s| s.get(p.index()));
@@ -1480,6 +1570,7 @@ impl Viewer {
             });
         }
         self.last = all;
+        self.steps = steps;
         out
     }
 }

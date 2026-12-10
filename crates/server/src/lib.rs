@@ -262,6 +262,7 @@ async fn connection(socket: WebSocket, events: mpsc::UnboundedSender<Event>, sil
     // dropped network) even if it never said goodbye.
     let writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(PING_EVERY.min(silent / 3));
+        let mut deflater = vs_net_protocol::Deflater::default();
         loop {
             tokio::select! {
                 wire = out_rx.recv() => {
@@ -269,7 +270,7 @@ async fn connection(socket: WebSocket, events: mpsc::UnboundedSender<Event>, sil
                     let Wire::Text(text) = wire;
                     // (Compressed here, on the connection's own task, not the hub's.)
                     let msg = if compress && text.len() >= vs_net_protocol::COMPRESS_FROM {
-                        Message::Binary(vs_net_protocol::deflate(&text).into())
+                        Message::Binary(deflater.deflate(&text).into())
                     } else {
                         Message::Text(text.into())
                     };

@@ -13,6 +13,7 @@ use vs_game::view::{Event, Stage, State, Thing, Viewer};
 #[derive(Default)]
 struct Client {
     things: BTreeMap<u32, Thing>,
+    steps: vs_game::view::Steps,
     player: Option<vs_game::view::Player>,
     orders: Vec<vs_game::view::Order>,
     events: Vec<Event>,
@@ -23,14 +24,10 @@ impl Client {
         if s.full {
             self.things.clear();
         }
-        for t in s.spawned.into_iter().chain(s.changed) {
-            self.things.insert(t.id(), t);
+        for t in s.spawned.iter().chain(&s.changed) {
+            self.things.insert(t.id(), t.clone());
         }
-        for (id, by) in s.moved.iter() {
-            if let Some(t) = self.things.get_mut(&id) {
-                t.move_by(by);
-            }
-        }
+        self.steps.apply(&s, &mut self.things);
         // (Out of sight: a real client might keep a ghost; this one forgets it.)
         for id in s.gone.into_iter().chain(s.hidden) {
             self.things.remove(&id);

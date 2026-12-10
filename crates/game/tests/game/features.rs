@@ -1270,7 +1270,41 @@ fn the_enemy_field_stays_exact_as_the_world_is_edited() {
         world: vs_game::maps::WorldSettings { half_chunks: 6, river_x: 60.0, river_amplitude: 18.0, river_wavelength: 240.0, spawn_radius: 100.0, extra_rivers: 1, ..Default::default() },
         ..Default::default()
     };
-    let mut app = vs_game::build_app_with(&config);
+    field_stays_exact(vs_game::build_app_with(&config), IVec2::ZERO);
+}
+
+/// In a match the enemies' field covers only round the keeps, out past where waves appear (not
+/// the far corners of the map), and stays exact there as the world is edited.
+#[test]
+fn a_match_enemy_field_covers_round_the_keeps_and_stays_exact() {
+    use vs_game::players::{PerPlayer, PlayerId};
+    let config = vs_game::maps::GameConfig {
+        players: 2,
+        world: vs_game::maps::WorldSettings { half_chunks: 6, river_x: 60.0, river_amplitude: 18.0, river_wavelength: 240.0, extra_rivers: 1, ..Default::default() },
+        ..Default::default()
+    };
+    let app = vs_game::build_app_with(&config);
+    let keeps = app.world.resource::<PerPlayer<Keep>>().clone();
+    let bounds = *app.world.resource::<vs_game::world::WorldBounds>();
+    let nav = app.world.resource::<Navigation>();
+    for p in [PlayerId(0), PlayerId(1)] {
+        for s in vs_game::enemy::spawn_points(&bounds, &keeps, p) {
+            assert!(nav.enemy_field_covers(s.floor().as_ivec2()), "player {p:?}'s spawn point {s}");
+        }
+    }
+    // The corner of the map farthest from both keeps.
+    let (min, max) = (bounds.min_block(), bounds.max_block());
+    let corners = [IVec2::new(min.x, min.z), IVec2::new(max.x - 1, min.z), IVec2::new(min.x, max.z - 1), IVec2::new(max.x - 1, max.z - 1)];
+    let far = |c: &IVec2| keeps.0.iter().map(|k| (IVec2::new(k.base.x, k.base.z) - *c).as_vec2().length()).fold(f32::MAX, f32::min);
+    let corner = corners.into_iter().max_by(|a, b| far(a).total_cmp(&far(b))).unwrap();
+    assert!(!nav.enemy_field_covers(corner), "not the far corner {corner}");
+    let centre = IVec2::new(keeps[PlayerId(0)].base.x, keeps[PlayerId(0)].base.z);
+    field_stays_exact(app, centre);
+}
+
+/// Edits round `centre` (walls near it, pits and mines further out): after each batch the
+/// enemies' field is exactly the one worked out from scratch.
+fn field_stays_exact(mut app: App, centre: IVec2) {
     run(&mut app, 0.2);
     app.world.resource_mut::<Navigation>().ensure_field();
     app.world.resource::<Navigation>().check_enemy_field().unwrap_or_else(|e| panic!("before any edit: {e}"));
@@ -1288,7 +1322,7 @@ fn the_enemy_field_stays_exact_as_the_world_is_edited() {
         let edits: Vec<(IVec3, bool)> = (0..1 + rand(6))
             .map(|_| {
                 let spread = if near { 16 } else { 120 };
-                let c = IVec2::new(rand(2 * spread) - spread, rand(2 * spread) - spread);
+                let c = centre + IVec2::new(rand(2 * spread) - spread, rand(2 * spread) - spread);
                 let y = app.world.resource::<Navigation>().surface_at(c).map_or(20, |s| s.y);
                 if rand(3) == 0 { (IVec3::new(c.x, y - 1, c.y), false) } else { (IVec3::new(c.x, y + rand(2), c.y), true) }
             })
@@ -1305,7 +1339,7 @@ fn the_enemy_field_stays_exact_as_the_world_is_edited() {
         let mut waited = 0;
         while app.world.resource::<Navigation>().check_enemy_field() == Err("being worked out again".into()) && waited < 4000 {
             if waited < 40 && waited % 4 == 0 {
-                let c = IVec2::new(rand(240) - 120, rand(240) - 120);
+                let c = centre + IVec2::new(rand(240) - 120, rand(240) - 120);
                 let y = app.world.resource::<Navigation>().surface_at(c).map_or(20, |s| s.y);
                 let (p, solid) = if rand(2) == 0 { (IVec3::new(c.x, y - 1, c.y), false) } else { (IVec3::new(c.x, y, c.y), true) };
                 app.world.resource_mut::<vs_voxel::VoxelWorld>().set(p, if solid { stone } else { vs_voxel::BlockId::AIR });

@@ -3968,7 +3968,7 @@
       ]
     },
     "Moves": {
-      "description": "Units that only moved since last told, four numbers a unit, one after another: its id as\nthe step from the unit before it (the first from 0; ids come in order), then how far it moved\nsince the player was last told where it is, along x, y and z, in hundredths of a block.\n`[51, 25, 0, -3, 2, 0, 0, 40]`: unit 51 moved 0.25 along x and -0.03 along z, unit 53 0.4\nalong z. (Most of a busy turn's records are units walking: these are a third the size of\n`[id, [x, y, z]]` and compress far better.)",
+      "description": "Units that only moved since last told, four numbers a unit, one after another: its id as\nthe step from the unit before it (the first from 0; ids come in order), then how far it moved\nsince the player was last told where it is, along x, y and z, in hundredths of a block.\n`[51, 25, 0, -3, 2, 0, 0, 40]`: unit 51 moved 0.25 along x and -0.03 along z, unit 53 0.4\nalong z. (Most of a busy turn's records are units walking: these are a third the size of\n`[id, [x, y, z]]` and compress far better.)\n\nA unit that makes the same step again isn't listed: it walks on by its last step each update\nuntil it's listed with another (`[0, 0, 0]` when it stops), comes in whole (`spawned` or\n`changed`: it then stands until listed) or goes (`gone`, `hidden`). [`Steps`] keeps that.\n(A third of the units walking in a busy game make the same step as the turn before.)",
       "type": "array",
       "items": {
         "type": "integer",
@@ -5567,7 +5567,7 @@
           }
         },
         "moved": {
-          "description": "Units that only moved since last told, packed (see [`Moves`]).",
+          "description": "Units that only moved since last told, packed (see [`Moves`]). A unit not listed walks\non by the step it was last listed with (see [`Steps`]).",
           "$ref": "#/$defs/Moves",
           "default": []
         },

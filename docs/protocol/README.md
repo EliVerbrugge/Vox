@@ -162,7 +162,10 @@ something, what changed (`{"Unwatch": "State"}` stops them; after rejoining, ask
   packed as four numbers a unit: its id as the step from the unit before (the first from 0),
   then how far it moved since you were last told, along x, y and z, in hundredths of a block.
   Above, unit 12 moved 0.25 along x and -0.03 along z, and unit 51 0.4 along z. Positions are
-  whole hundredths, so work in hundredths (`(round(x * 100) + dx) / 100`) to stay exact. A `full` update lists every thing: forget any it doesn't list.
+  whole hundredths, so work in hundredths (`(round(x * 100) + dx) / 100`) to stay exact. A unit
+  making the same step again isn't listed: keep each unit's last step, and move every unit an
+  update doesn't list by it, until it's listed with another (`0, 0, 0` when it stops), comes in
+  `spawned` or `changed` (it then stands until listed) or goes (`gone`, `hidden`). A `full` update lists every thing: forget any it doesn't list.
 - A unit's `kind` is its kind's id in the match's rules ("worker", "soldier", "archer", "enemy",
   "enemy_archer", "brute", or a kind of the rules' own; the rules come in `Start`'s config).
   Train one with `{"Train": {"unit": "spearman", "at": null}}`.
