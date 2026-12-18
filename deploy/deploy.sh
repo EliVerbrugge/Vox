@@ -27,7 +27,7 @@ if [[ $what == server || $what == both ]]; then
   docker build -t vox-server:latest .
   echo "== shipping it"
   docker save vox-server:latest | gzip | ssh "$target" 'gunzip | docker load'
-  echo "== restarting it"
-  ssh "$target" "cd $VPS_DIR && docker compose up -d vox-server"
+  echo "== restarting it if it is running (it starts on demand: vps-infra, games/vox.env)"
+  ssh "$target" "$VPS_DIR/scripts/game.sh update vox"
 fi
 echo "== done"
