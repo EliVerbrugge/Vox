@@ -1,4 +1,4 @@
-//! Front-end screens: main menu, survival map picker, and the map maker (paint biomes on a
+//! Front-end screens: main menu, single-player setup, lobbies, saved games, and the map maker (paint biomes on a
 //! grid; the game generates terrain from it). Custom maps live in `localStorage`.
 
 use vs_game::maps::{self, MAP_CELLS};
@@ -14,7 +14,8 @@ pub enum Screen {
     /// In game.
     None,
     Main,
-    Survival,
+    /// Setting up a single-player game: map, survival or creative, enemies, fog of war.
+    Single,
     /// Multiplayer: the open lobbies, to join one or open your own.
     LobbyBrowser,
     /// Multiplayer: the lobby you're in, until its host starts the match.
@@ -52,7 +53,7 @@ fn escape(s: &str) -> String {
 }
 
 pub fn show(doc: &Document, screen: Screen) {
-    for (id, s) in [("main-menu", Screen::Main), ("survival-menu", Screen::Survival), ("editor", Screen::Editor), ("saves-menu", Screen::Saves), ("lobby-browser", Screen::LobbyBrowser), ("lobby-room", Screen::LobbyRoom)] {
+    for (id, s) in [("main-menu", Screen::Main), ("single-menu", Screen::Single), ("editor", Screen::Editor), ("saves-menu", Screen::Saves), ("lobby-browser", Screen::LobbyBrowser), ("lobby-room", Screen::LobbyRoom)] {
         if let Some(e) = el(doc, id) {
             let _ = e.style().set_property("display", if screen == s { "flex" } else { "none" });
         }
@@ -116,31 +117,48 @@ fn river_valley_preview() -> BiomeMap {
     m
 }
 
-/// Fill the survival screen: presets, then saved maps.
-pub fn render_survival(doc: &Document, saved: &[SavedMap]) {
+/// The map picked for a single-player game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapPick {
+    Preset(usize),
+    /// One of the player's own.
+    Saved(usize),
+}
+
+/// Fill the single-player screen's maps (presets, then the player's own), the picked one marked.
+pub fn render_maps(doc: &Document, saved: &[SavedMap], pick: MapPick) {
     let mut html = String::new();
+    let tile = |id: String, picked: bool, name: &str, about: &str| {
+        let (active, pressed) = if picked { (" active", "true") } else { ("", "false") };
+        format!(
+            r#"<button class="map-pick{active}" data-ui="pick:{id}" aria-pressed="{pressed}" title="{}"><canvas width="128" height="128" data-thumb="{id}"></canvas><b>{}</b></button>"#,
+            escape(about),
+            escape(name)
+        )
+    };
     for (i, p) in maps::presets().iter().enumerate() {
-        html.push_str(&format!(
-            r#"<div class="map-card"><canvas width="128" height="128" data-thumb="preset:{i}"></canvas><div class="map-info"><b>{}</b><span>{}</span></div><div class="map-actions"><button class="primary" data-ui="play:preset:{i}">Play</button></div></div>"#,
-            escape(p.name),
-            escape(p.description)
-        ));
-    }
-    if saved.is_empty() {
-        html.push_str(r#"<p class="hint">Maps you draw in the map maker show up here.</p>"#);
+        html.push_str(&format!(r#"<div class="map-tile">{}</div>"#, tile(format!("preset:{i}"), pick == MapPick::Preset(i), p.name, p.description)));
     }
     for (i, (name, _)) in saved.iter().enumerate() {
         html.push_str(&format!(
-            r#"<div class="map-card"><canvas width="128" height="128" data-thumb="saved:{i}"></canvas><div class="map-info"><b>{}</b><span>Your map</span></div><div class="map-actions"><button class="primary" data-ui="play:saved:{i}">Play</button><button data-ui="edit:saved:{i}">Edit</button><button class="danger" data-ui="delete:saved:{i}">Delete</button></div></div>"#,
-            escape(name)
+            r#"<div class="map-tile">{}<div class="map-edit"><button data-ui="edit:saved:{i}">Edit</button><button data-ui="delete:saved:{i}">Delete</button></div></div>"#,
+            tile(format!("saved:{i}"), pick == MapPick::Saved(i), name, "Your map")
         ));
     }
-    if let Some(list) = el(doc, "survival-list") {
+    if let Some(list) = el(doc, "map-list") {
         list.set_inner_html(&html);
     }
-    // Thumbnails.
     let presets = maps::presets();
-    if let Ok(canvases) = doc.query_selector_all("#survival-list canvas[data-thumb]") {
+    set_text(
+        doc,
+        "map-about",
+        match pick {
+            MapPick::Preset(i) => presets.get(i).map_or("", |p| p.description),
+            MapPick::Saved(_) => "Your own map.",
+        },
+    );
+    // Thumbnails.
+    if let Ok(canvases) = doc.query_selector_all("#map-list canvas[data-thumb]") {
         for i in 0..canvases.length() {
             let Some(c) = canvases.item(i).and_then(|n| n.dyn_into::<HtmlCanvasElement>().ok()) else { continue };
             let Some(tag) = c.get_attribute("data-thumb") else { continue };
@@ -245,7 +263,7 @@ pub fn url_shortcut() -> Option<usize> {
 
 
 // ---------------------------------------------------------------------------------------------
-// Enemy settings (survival screen)
+// Enemy settings (single-player screen)
 // ---------------------------------------------------------------------------------------------
 
 /// (Renamed when the defaults change a lot, so a browser doesn't keep starting games with the
@@ -272,6 +290,19 @@ pub fn store_enemy_settings(s: &maps::EnemySettings) {
 
 fn input(doc: &Document, id: &str) -> Option<HtmlInputElement> {
     doc.get_element_by_id(id)?.dyn_into::<HtmlInputElement>().ok()
+}
+
+/// Mark survival or creative as chosen; creative has no enemies to set up.
+pub fn render_mode(doc: &Document, creative: bool) {
+    for (mode, on) in [("survival", !creative), ("creative", creative)] {
+        if let Some(b) = doc.query_selector(&format!("[data-ui=\"mode:{mode}\"]")).ok().flatten() {
+            let _ = b.class_list().toggle_with_force("active", on);
+        }
+    }
+    set_text(doc, "mode-hint", if creative { "No enemies: just build." } else { "Hold the keep against waves of enemies." });
+    if let Some(e) = el(doc, "enemy-settings") {
+        let _ = e.style().set_property("display", if creative { "none" } else { "" });
+    }
 }
 
 /// Fill the settings form, and highlight the matching difficulty preset (if any).
@@ -337,7 +368,7 @@ pub fn render_saves(files: &[crate::disk::SaveFile], folder: Option<&str>, note:
     for (i, f) in files.iter().enumerate() {
         let name = f.name.strip_suffix(".json").unwrap_or(&f.name);
         html.push_str(&format!(
-            r#"<div class="save-row"><button class="save-load" data-ui="saves:load:{i}" title="Load this game"><b>{}</b><span>{} · {:.0} KB</span></button><button class="x" data-ui="saves:delete:{i}" title="Delete this save">🗑</button></div>"#,
+            r#"<div class="save-row"><button class="save-load" data-ui="saves:load:{i}" title="Load this game"><b>{}</b><span>{} · {:.0} KB</span></button><button class="x" data-ui="saves:delete:{i}" title="Delete this save" aria-label="Delete this save">✕</button></div>"#,
             escape(name),
             crate::disk::when(f.modified),
             f.size / 1024.0,
@@ -408,7 +439,7 @@ pub fn render_lobby(doc: &Document, ui: &vs_net_protocol::LobbyUi, saved: &[(Str
     let mut html = String::new();
     for l in &ui.lobbies {
         html.push_str(&format!(
-            r#"<div class="lobby-row"><div class="lobby-info"><b>{}</b><span>{} · {}</span></div><span class="lobby-count">{}/{}</span><button class="primary" data-ui="lobby:join:{}">Join</button></div>"#,
+            r#"<div class="lobby-row"><div class="lobby-info"><b>{}</b><span>{} · {}</span></div><span class="lobby-count">{}/{}</span><button data-ui="lobby:join:{}">Join</button></div>"#,
             escape(&l.name),
             escape(&l.host),
             escape(&l.mode.label()),
@@ -418,7 +449,7 @@ pub fn render_lobby(doc: &Document, ui: &vs_net_protocol::LobbyUi, saved: &[(Str
         ));
     }
     if ui.lobbies.is_empty() {
-        html.push_str(r#"<p class="hint">No open lobbies yet. Open one below, or join a friend's with its code.</p>"#);
+        html.push_str(r#"<p class="hint">No open lobbies yet. Open your own, or join a friend's with its code.</p>"#);
     }
     if let Some(list) = el(doc, "lobby-list") {
         list.set_inner_html(&html);
@@ -437,7 +468,7 @@ pub fn render_lobby(doc: &Document, ui: &vs_net_protocol::LobbyUi, saved: &[(Str
         .iter()
         .enumerate()
         .map(|(i, name)| {
-            let tags = format!("{}{}", if i == 0 { " 👑 host" } else { "" }, if i == lobby.you as usize { " (you)" } else { "" });
+            let tags = format!("{}{}", if i == 0 { " host" } else { "" }, if i == lobby.you as usize { " (you)" } else { "" });
             // Last keep standing: who's allied with whom (each picks their own team).
             let team = lobby.teams.get(i).copied().unwrap_or(0);
             let side = if lobby.mode != vs_game::maps::MatchMode::LastKeepStanding {
@@ -469,7 +500,7 @@ pub fn render_lobby(doc: &Document, ui: &vs_net_protocol::LobbyUi, saved: &[(Str
         let mut map_options: String =
             maps.iter().enumerate().map(|(i, p)| format!(r#"<option value="p{i}"{}>{}</option>"#, if custom.is_none() && i == map { " selected" } else { "" }, escape(p.name))).collect();
         for (i, (name, _)) in saved.iter().enumerate() {
-            map_options.push_str(&format!(r#"<option value="c{i}"{}>✏️ {}</option>"#, if custom == Some(name.as_str()) { " selected" } else { "" }, escape(name)));
+            map_options.push_str(&format!(r#"<option value="c{i}"{}>{} (yours)</option>"#, if custom == Some(name.as_str()) { " selected" } else { "" }, escape(name)));
         }
         let level_options: String = levels.iter().enumerate().map(|(i, (name, _))| format!(r#"<option value="{i}"{}>{}</option>"#, if i == level { " selected" } else { "" }, escape(name))).collect();
         let pick = |id: &str, title: &str, options: Vec<(u16, String)>, now: u16| {
@@ -480,16 +511,18 @@ pub fn render_lobby(doc: &Document, ui: &vs_net_protocol::LobbyUi, saved: &[(Str
         let soldiers = pick("room-soldiers", "Soldiers each player starts with", vs_game::maps::StartSettings::SOLDIERS.iter().map(|&n| (n.into(), if n == 0 { "No soldiers".into() } else { format!("{n} soldiers") })).collect(), start.soldiers.into());
         let goods = pick("room-goods", "Goods each player starts with", vs_game::maps::StartSettings::GOODS.iter().map(|&(t, n)| (t.into(), n.to_string())).collect(), start.goods_times.into());
         format!(
-            r#"<select id="room-map" title="Map (✏️: your own, from the map editor)">{map_options}</select><select id="room-difficulty" title="How tough the waves are">{level_options}</select>{workers}{soldiers}{goods}<label class="check"><input type="checkbox" id="room-creative"{}> No enemies</label><label class="check" title="Before the match, everyone has 60 seconds to pick where they start (otherwise starts are dealt at random)"><input type="checkbox" id="room-pick"{}> Pick starts</label>"#,
+            r#"<select id="room-map" title="Map (yours come from the map maker)">{map_options}</select><select id="room-difficulty" title="How tough the waves are">{level_options}</select>{workers}{soldiers}{goods}<label class="check"><input type="checkbox" id="room-creative"{}> No enemies</label><label class="check" title="Before the match, everyone has 60 seconds to pick where they start (otherwise starts are dealt at random)"><input type="checkbox" id="room-pick"{}> Pick starts</label><label class="check" title="Players only see round their own units and buildings (and their allies')"><input type="checkbox" id="room-fog"{}> Fog of war</label>"#,
             if lobby.creative { " checked" } else { "" },
-            if lobby.pick_starts { " checked" } else { "" }
+            if lobby.pick_starts { " checked" } else { "" },
+            if lobby.fog { " checked" } else { "" }
         )
     } else {
         format!(
-            r#"<span class="hint">{} · {}{} · {} workers{} · {}</span>"#,
+            r#"<span class="hint">{} · {}{}{} · {} workers{} · {}</span>"#,
             escape(lobby.custom_map.as_deref().unwrap_or(maps.get(map).map_or("", |p| p.name))),
             escape(levels.get(level).map_or("", |l| l.0)),
             if lobby.creative { " · no enemies" } else { "" },
+            if lobby.fog { " · fog of war" } else { "" },
             start.workers,
             if start.soldiers > 0 { format!(", {} soldiers", start.soldiers) } else { String::new() },
             escape(&goods_name.to_lowercase())
@@ -502,7 +535,7 @@ pub fn render_lobby(doc: &Document, ui: &vs_net_protocol::LobbyUi, saved: &[(Str
     }
     let enough = lobby.players.len() >= lobby.min_to_start as usize;
     if let Some(b) = el(doc, "room-start") {
-        let _ = b.style().set_property("display", if host { "block" } else { "none" });
+        let _ = b.style().set_property("display", if host { "" } else { "none" });
         if enough {
             let _ = b.remove_attribute("disabled");
         } else {

@@ -64,6 +64,8 @@ pub struct Room {
     map: Option<u8>,
     difficulty: Option<u8>,
     creative: bool,
+    /// Fog of war.
+    fog: bool,
     /// Players pick their starts before the match (else the sites are dealt at random).
     pick_starts: bool,
     /// The host's own map (name, digits) instead of a preset.
@@ -118,6 +120,7 @@ impl Room {
             map: None,
             difficulty: None,
             creative: base.creative,
+            fog: base.fog,
             pick_starts: false,
             custom_map: None,
             start: Default::default(),
@@ -162,6 +165,7 @@ impl Room {
             map: self.map,
             difficulty: self.difficulty,
             creative: self.creative,
+            fog: self.fog,
             pick_starts: self.pick_starts,
             custom_map: self.custom_map.as_ref().map(|(name, _)| name.clone()),
             start: self.start,
@@ -221,8 +225,8 @@ impl Room {
         }
     }
 
-    /// The host picks the map, difficulty and whether enemies come (before the start).
-    pub fn settings(&mut self, conn: ConnId, map: u8, difficulty: u8, creative: bool, pick_starts: bool) -> Result<Vec<Out>, String> {
+    /// The host picks the map, difficulty, whether enemies come and fog of war (before the start).
+    pub fn settings(&mut self, conn: ConnId, map: u8, difficulty: u8, creative: bool, pick_starts: bool, fog: bool) -> Result<Vec<Out>, String> {
         if self.started || self.picking.is_some() {
             return Err("the game has already started".into());
         }
@@ -233,6 +237,7 @@ impl Room {
         // (Past the presets: the server's own enemies, as before any choice.)
         self.difficulty = ((difficulty as usize) < vs_sim::maps::EnemySettings::presets().len()).then_some(difficulty);
         self.creative = creative;
+        self.fog = fog;
         self.pick_starts = pick_starts;
         Ok(self.announce())
     }
@@ -348,6 +353,7 @@ impl Room {
             start: self.start,
             rules: self.rules.clone(),
             creative: self.creative,
+            fog: self.fog,
             teams: self.members.iter().map(|m| m.team).collect(),
         };
         let mut config = setup.config(&self.config, players);
@@ -793,12 +799,12 @@ mod tests {
         let mut room = room(3, MatchMode::Coop { waves: 5 });
         room.join(2, "Bea").unwrap();
         room.join(3, "Cy").unwrap();
-        assert!(room.settings(2, 1, 2, true, false).is_err(), "only the host");
-        room.settings(1, 1, 2, true, false).unwrap();
+        assert!(room.settings(2, 1, 2, true, false, false).is_err(), "only the host");
+        room.settings(1, 1, 2, true, false, true).unwrap();
         let seats = seats(&room.start(1, &mut tokens()).unwrap());
         let config = seats[0].2.to_config().unwrap();
         assert!(matches!(config.map, vs_sim::maps::MapChoice::Painted(_)), "the second preset is a painted map");
-        assert_eq!((config.enemies, config.creative), (vs_sim::maps::EnemySettings::presets()[2].1, true));
+        assert_eq!((config.enemies, config.creative, config.fog), (vs_sim::maps::EnemySettings::presets()[2].1, true, true));
         for _ in 0..5 {
             room.next_turn();
         }
@@ -826,7 +832,7 @@ mod tests {
         let mut room = self::room(3, MatchMode::Coop { waves: 5 });
         room.join(2, "Bea").unwrap();
         room.join(3, "Cy").unwrap();
-        room.settings(1, 0, 1, false, true).unwrap();
+        room.settings(1, 0, 1, false, true, false).unwrap();
         let out = room.start(1, &mut tokens()).unwrap();
         assert!(out.iter().all(|o| matches!(&o.msg, ServerMsg::Lobby(v) if v.picking.as_ref().is_some_and(|p| p.seconds_left == vs_net_protocol::PICK_SECS))), "picking, not started: {out:?}");
         room.pick(2, [100, -50]).unwrap();
@@ -848,7 +854,7 @@ mod tests {
         // Time running out starts it with whatever was picked.
         let mut room = self::room(2, MatchMode::Coop { waves: 5 });
         room.join(2, "Bea").unwrap();
-        room.settings(1, 0, 1, false, true).unwrap();
+        room.settings(1, 0, 1, false, true, false).unwrap();
         room.start(1, &mut tokens()).unwrap();
         room.pick(2, [5, 5]).unwrap();
         let mut begun = Vec::new();

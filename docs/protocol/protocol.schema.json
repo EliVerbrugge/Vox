@@ -1734,7 +1734,7 @@
           ]
         },
         {
-          "description": "The host picks the map (`vs_sim::maps::presets` index, or a map of their own: name and\n`BiomeMap::to_digits`), difficulty (`EnemySettings::presets` index; past them, the\nserver's own enemies), whether enemies come at all, and what everyone starts with.",
+          "description": "The host picks the map (`vs_sim::maps::presets` index, or a map of their own: name and\n`BiomeMap::to_digits`), difficulty (`EnemySettings::presets` index; past them, the\nserver's own enemies), whether enemies come at all, whether there is fog of war, and what\neveryone starts with.",
           "type": "object",
           "properties": {
             "LobbySettings": {
@@ -1765,6 +1765,10 @@
                   "format": "uint8",
                   "maximum": 255,
                   "minimum": 0
+                },
+                "fog": {
+                  "type": "boolean",
+                  "default": false
                 },
                 "map": {
                   "type": "integer",
@@ -1980,6 +1984,10 @@
         },
         "enemies": {
           "$ref": "#/$defs/EnemySettings"
+        },
+        "fog": {
+          "type": "boolean",
+          "default": false
         },
         "map": {
           "$ref": "#/$defs/MapWire"
@@ -3687,6 +3695,11 @@
           "default": null,
           "maximum": 255,
           "minimum": 0
+        },
+        "fog": {
+          "description": "Fog of war: players only see round their own things (otherwise the whole map).",
+          "type": "boolean",
+          "default": false
         },
         "map": {
           "description": "The host's choices: map preset, difficulty preset (`None`: the server's), no enemies.",

@@ -838,41 +838,209 @@ fn draw_effects(time: Res<vs_core::FrameTime>, mut fx: ResMut<crate::effects::Ef
 /// is drawn a texel per few blocks.
 const FOG_MASK_MAX: i32 = 2048;
 
-/// Fog of war over the ground (the local player's sight, `vision::Fog`, from the frames):
-/// unseen ground nearly black, explored ground greyed and dimmed, what's in sight as lit. Laid
-/// over the world as the renderer's ground mask, again whenever the sight changes; none
-/// without a sight (the page's own simulation, `?worker=0`, sees everything).
-fn draw_fog(fog: Option<Res<crate::vision::Fog>>, mut rq: ResMut<RenderQueue>, mut drawn: Local<Option<Option<u32>>>) {
-    let _profile = vs_core::profile::scope("page: draw_fog");
-    let version = fog.as_ref().map(|f| f.version);
-    if *drawn == Some(version) {
-        return;
+/// How far the fog's edges are softened, texels either side.
+const FOG_SOFT: usize = 2;
+
+/// How long the fog takes to lift or settle after the sight changes, seconds.
+const FOG_EASE: f32 = 0.35;
+
+/// The fog is kept up in squares this many texels a side: only those whose sight changed are
+/// worked out and sent to the GPU again.
+const FOG_SQUARE: usize = 32;
+
+/// The fog as last drawn, on its way to what the player sees now.
+#[derive(Default)]
+struct FogMask {
+    /// The sight it was made from (`Fog::version`); `None`: none yet.
+    version: Option<Option<u32>>,
+    /// Blocks per texel, and texels across and down (0: no mask drawn).
+    step: usize,
+    width: usize,
+    height: usize,
+    /// The sight it was made from, tile by tile, and as texels (hard edges).
+    tiles: Vec<u8>,
+    hard: Vec<u8>,
+    /// What's drawn now.
+    shown: Vec<u8>,
+    /// Squares still easing, by (row, column).
+    easing: std::collections::BTreeMap<(usize, usize), Easing>,
+}
+
+/// A square of the fog easing from one picture to another.
+struct Easing {
+    from: Vec<u8>,
+    to: Vec<u8>,
+    /// How far along (1: there).
+    t: f32,
+}
+
+impl FogMask {
+    /// The texels of a square: columns and rows.
+    fn square(&self, (row, col): (usize, usize)) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
+        let (x, y) = (col * FOG_SQUARE, row * FOG_SQUARE);
+        (x..(x + FOG_SQUARE).min(self.width), y..(y + FOG_SQUARE).min(self.height))
     }
-    *drawn = Some(version);
-    let Some(fog) = fog.filter(|f| f.width > 0 && f.depth > 0) else {
-        rq.set_ground_mask(None);
-        return;
-    };
-    // (Blocks per texel; a texel shows the most anyone sees of its blocks.)
-    let step = ((fog.width.max(fog.depth) + FOG_MASK_MAX - 1) / FOG_MASK_MAX).max(1);
-    let (w, h) = ((fog.width + step - 1) / step, (fog.depth + step - 1) / step);
-    let level = |s: u8| match s {
-        crate::vision::VISIBLE => 255u8,
-        crate::vision::EXPLORED => 128,
-        _ => 0,
-    };
-    let mut data = vec![0u8; (w * h) as usize];
-    if step == 1 {
-        for (d, &s) in data.iter_mut().zip(&fog.tiles) {
-            *d = level(s);
+
+    /// Take in the sight as it is now: the squares where it changed.
+    fn look(&mut self, fog: &crate::vision::Fog) -> Vec<(usize, usize)> {
+        let (w, d, step) = (fog.width as usize, fog.depth as usize, self.step);
+        let mut changed = Vec::new();
+        for row in 0..self.height.div_ceil(FOG_SQUARE) {
+            for col in 0..self.width.div_ceil(FOG_SQUARE) {
+                let (xs, ys) = self.square((row, col));
+                let (tx, tz) = (xs.start * step..(xs.end * step).min(w), ys.start * step..(ys.end * step).min(d));
+                if tz.clone().all(|z| self.tiles[z * w + tx.start..z * w + tx.end] == fog.tiles[z * w + tx.start..z * w + tx.end]) {
+                    continue;
+                }
+                // (A texel shows the most anyone sees of its blocks.)
+                for y in ys.clone() {
+                    self.hard[y * self.width + xs.start..y * self.width + xs.end].fill(0);
+                }
+                for z in tz {
+                    for x in tx.clone() {
+                        let level = match fog.tiles[z * w + x] {
+                            crate::vision::VISIBLE => 255u8,
+                            crate::vision::EXPLORED => 128,
+                            _ => 0,
+                        };
+                        let t = &mut self.hard[z / step * self.width + x / step];
+                        *t = (*t).max(level);
+                    }
+                }
+                changed.push((row, col));
+            }
         }
-    } else {
-        for z in 0..fog.depth {
-            for x in 0..fog.width {
-                let d = &mut data[((z / step) * w + x / step) as usize];
-                *d = (*d).max(level(fog.tiles[(z * fog.width + x) as usize]));
+        self.tiles.clone_from(&fog.tiles);
+        changed
+    }
+
+    /// A square with its edges softened: each texel the mean of those `FOG_SOFT` round it (the
+    /// map's edge repeats).
+    fn soft(&self, at: (usize, usize)) -> Vec<u8> {
+        let (xs, ys) = self.square(at);
+        let r = FOG_SOFT as isize;
+        let n = (2 * FOG_SOFT + 1) as u32;
+        let clamp = |v: isize, len: usize| v.clamp(0, len as isize - 1) as usize;
+        // Along the rows first (with the rows just above and below), then down the columns.
+        let rows = ys.start as isize - r..ys.end as isize + r;
+        let mut across: Vec<u32> = Vec::with_capacity(rows.len() * xs.len());
+        for y in rows {
+            let line = &self.hard[clamp(y, self.height) * self.width..][..self.width];
+            across.extend(xs.clone().map(|x| (-r..=r).map(|d| line[clamp(x as isize + d, self.width)] as u32).sum::<u32>()));
+        }
+        let w = xs.len();
+        (0..ys.len() * w).map(|i| (((0..n as usize).map(|k| across[i + k * w]).sum::<u32>() + n * n / 2) / (n * n)) as u8).collect()
+    }
+}
+
+/// Fog of war over the ground (the local player's sight, `vision::Fog`, from the frames):
+/// unseen ground under mist, explored ground faded, what's in sight as lit. Laid over the world
+/// as the renderer's ground mask with soft edges, easing to the new sight whenever it changes;
+/// none when everything is in sight (no fog) or without a sight (the page's own simulation,
+/// `?worker=0`, sees everything).
+fn draw_fog(fog: Option<Res<crate::vision::Fog>>, time: Res<FrameTime>, mut rq: ResMut<RenderQueue>, mut mask: Local<FogMask>) {
+    let _profile = vs_core::profile::scope("page: draw_fog");
+    let mask = &mut *mask;
+    let version = fog.as_ref().map(|f| f.version);
+    if mask.version != Some(version) {
+        let Some(fog) = fog.filter(|f| f.width > 0 && f.depth > 0 && f.tiles.iter().any(|&s| s != crate::vision::VISIBLE)) else {
+            *mask = FogMask { version: Some(version), ..Default::default() };
+            rq.set_ground_mask(None);
+            return;
+        };
+        mask.version = Some(version);
+        let step = ((fog.width.max(fog.depth) + FOG_MASK_MAX - 1) / FOG_MASK_MAX).max(1) as usize;
+        let (w, h) = ((fog.width as usize).div_ceil(step), (fog.depth as usize).div_ceil(step));
+        // A new map: all of it, as it is at once.
+        let fresh = (mask.step, mask.width, mask.height) != (step, w, h) || mask.tiles.len() != fog.tiles.len();
+        if fresh {
+            // (No tile has this state: every square counts as changed.)
+            let tiles = vec![u8::MAX; fog.tiles.len()];
+            *mask = FogMask { version: Some(version), step, width: w, height: h, tiles, hard: vec![0; w * h], shown: vec![0; w * h], ..Default::default() };
+        }
+        // (Softening reaches into the squares beside the changed ones.)
+        let mut squares = std::collections::BTreeSet::new();
+        for (row, col) in mask.look(&fog) {
+            for r in row.saturating_sub(1)..=(row + 1).min((h - 1) / FOG_SQUARE) {
+                for c in col.saturating_sub(1)..=(col + 1).min((w - 1) / FOG_SQUARE) {
+                    squares.insert((r, c));
+                }
+            }
+        }
+        for at in squares {
+            let to = mask.soft(at);
+            let (xs, ys) = mask.square(at);
+            if fresh {
+                for (y, line) in ys.zip(to.chunks(xs.len())) {
+                    mask.shown[y * w + xs.start..y * w + xs.end].copy_from_slice(line);
+                }
+                continue;
+            }
+            // (Already on its way there: let it carry on.)
+            if mask.easing.get(&at).is_some_and(|e| e.to == to) {
+                continue;
+            }
+            let from: Vec<u8> = ys.flat_map(|y| &mask.shown[y * w + xs.start..y * w + xs.end]).copied().collect();
+            if from == to {
+                mask.easing.remove(&at);
+            } else {
+                mask.easing.insert(at, Easing { from, to, t: 0.0 });
+            }
+        }
+        if fresh {
+            let origin = [fog.origin.x as f32, fog.origin.y as f32];
+            rq.set_ground_mask(Some(vs_render::GroundMask { origin, texel: step as f32, width: w as u32, height: h as u32, data: mask.shown.clone() }));
+        }
+    }
+    // The squares on their way, a step further.
+    let mut easing = std::mem::take(&mut mask.easing);
+    easing.retain(|&at, e| {
+        e.t = (e.t + time.frame_dt / FOG_EASE).min(1.0);
+        let k = (e.t * 256.0) as i32;
+        let data: Vec<u8> = e.from.iter().zip(&e.to).map(|(&a, &b)| (a as i32 + (b as i32 - a as i32) * k / 256) as u8).collect();
+        let (xs, ys) = mask.square(at);
+        let patch = vs_render::MaskPatch { x: xs.start as u32, y: ys.start as u32, width: xs.len() as u32, height: ys.len() as u32, data };
+        for (y, line) in ys.zip(patch.data.chunks(xs.len())) {
+            mask.shown[y * mask.width + xs.start..y * mask.width + xs.end].copy_from_slice(line);
+        }
+        rq.patch_ground_mask(patch);
+        e.t < 1.0
+    });
+    mask.easing = easing;
+}
+
+#[cfg(test)]
+mod fog_tests {
+    use super::*;
+    use crate::vision::{EXPLORED, Fog, UNSEEN, VISIBLE};
+
+    /// However the sight changed on the way, the fog kept up square by square ends as the fog
+    /// made afresh from the same sight.
+    #[test]
+    fn fog_kept_up_in_squares_is_the_fog_made_afresh() {
+        let sight = |cx: i32, cz: i32, version: u32| {
+            let (width, depth) = (150, 101);
+            let tiles = (0..depth).flat_map(|z| (0..width).map(move |x| {
+                let d = (x - cx).pow(2) + (z - cz).pow(2);
+                if d < 200 { VISIBLE } else if d < 900 { EXPLORED } else { UNSEEN }
+            }));
+            Fog { origin: IVec2::ZERO, width, depth, tiles: tiles.collect(), version }
+        };
+        let whole = |fog: &Fog| {
+            let mut m = FogMask { step: 1, width: 150, height: 101, tiles: vec![u8::MAX; fog.tiles.len()], hard: vec![0; fog.tiles.len()], ..Default::default() };
+            assert_eq!(m.look(fog).len(), 5 * 4, "all of it is new");
+            m
+        };
+        let mut kept = whole(&sight(20, 20, 0));
+        for step in 1..12 {
+            let fog = sight(20 + step * 9, 20 + step * 5, step as u32);
+            assert!(kept.look(&fog).len() < 20, "only round where it moved");
+            let afresh = whole(&fog);
+            for row in 0..4 {
+                for col in 0..5 {
+                    assert_eq!(kept.soft((row, col)), afresh.soft((row, col)), "square {row}, {col} after step {step}");
+                }
             }
         }
     }
-    rq.set_ground_mask(Some(vs_render::GroundMask { origin: [fog.origin.x as f32, fog.origin.y as f32], texel: step as f32, width: w as u32, height: h as u32, data }));
 }

@@ -30,7 +30,7 @@ struct Globals {
 @group(2) @binding(0) var ground_mask: texture_2d<f32>;
 @group(2) @binding(1) var ground_sampler: sampler;
 
-// How much of the world shows at `p` under the ground mask: 1 lit, 0.5 dimmed, 0 dark.
+// How much of the world shows at `p` under the ground mask: 1 lit, 0.5 faded, 0 under mist.
 fn mask_at(p: vec3<f32>) -> f32 {
     if (g.ground_mask.z <= 0.0) {
         return 1.0;
@@ -384,17 +384,35 @@ fn shade(i: VsOut, variation: f32) -> vec3<f32> {
         rgb = albedo * (ambient * ao + g.sun_color.rgb * ndl * vis * (0.55 + 0.45 * ao) + point_lights(i.world_pos, n) * (0.6 + 0.4 * ao));
     }
 
-    // Under the ground mask (the world only): greyed and dimmed where it's half, nearly black
-    // where it's nothing.
-    if (variation > 0.0) {
-        let m = mask_at(i.world_pos);
-        let grey = vec3<f32>(dot(rgb, vec3<f32>(0.299, 0.587, 0.114)));
-        rgb = mix(grey, rgb, smoothstep(0.55, 1.0, m)) * mix(0.1, 1.0, m);
+    // Under the ground mask (the world only): faded where it's half, under drifting mist where
+    // it's nothing.
+    if (variation > 0.0 && g.ground_mask.z > 0.0) {
+        let p = i.world_pos.xz;
+        // (Its edges waver a little, so they don't follow the blocks.)
+        let waver = vec2<f32>(vnoise(p * 0.22 + time * 0.10), vnoise(p.yx * 0.22 - time * 0.08)) - 0.5;
+        let m = mask_at(i.world_pos + vec3<f32>(waver.x, 0.0, waver.y) * 3.0);
+        if (m < 0.995) {
+            let drift = vec2<f32>(time * 0.35, time * 0.16);
+            let mist = vnoise(p * 0.045 + drift * 0.10) * 0.65 + vnoise(p * 0.13 - drift * 0.12) * 0.35;
+            rgb = under_mask(rgb, m, mist);
+        }
     }
 
     let dist = distance(i.world_pos, g.camera_pos.xyz);
     let fog = 1.0 - exp(-pow(dist * g.fog.a, 2.0));
     return mix(rgb, g.fog.rgb, clamp(fog, 0.0, 1.0));
+}
+
+// A lit colour of the world as the ground mask shows it: `m` 1 as it is; 0.5 faded, cool and
+// dim; 0 under mist, with a hint of the lie of the land. `mist` (0..1): how thick it is here.
+// The mist takes the light of the hour (the sky's).
+fn under_mask(rgb: vec3<f32>, m: f32, mist: f32) -> vec3<f32> {
+    let grey = dot(rgb, vec3<f32>(0.299, 0.587, 0.114));
+    let faded = mix(vec3<f32>(grey), rgb, 0.35) * vec3<f32>(0.44, 0.49, 0.60);
+    let seen = mix(faded, rgb, smoothstep(0.52, 1.0, m));
+    let sky = dot(g.sky_ambient.rgb, vec3<f32>(0.299, 0.587, 0.114));
+    let cloud = vec3<f32>(0.20, 0.26, 0.36) * sky * (0.45 + 0.75 * mist) + grey * 0.06;
+    return mix(cloud, seen, smoothstep(0.02, 0.48, m));
 }
 
 // Simple shading, for rendering without a GPU (the low setting): the block's colour lit by
@@ -442,8 +460,7 @@ fn fs_simple(i: SimpleOut) -> @location(0) vec4<f32> {
     var rgb = i.rgb;
     if (i.masked > 0.5) {
         let m = mask_at(vec3<f32>(i.place.x, 0.0, i.place.z));
-        let grey = vec3<f32>(dot(rgb, vec3<f32>(0.299, 0.587, 0.114)));
-        rgb = mix(grey, rgb, smoothstep(0.55, 1.0, m)) * mix(0.1, 1.0, m);
+        rgb = under_mask(rgb, m, 0.5);
     }
     return vec4<f32>(mix(rgb, g.fog.rgb, i.place.y), 1.0);
 }

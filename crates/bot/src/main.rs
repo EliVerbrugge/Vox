@@ -2,12 +2,14 @@
 //!
 //!   cargo bot list
 //!   cargo bot <scenario> [--short] [--players N] [--minutes M] [--profile] [--threads N]
-//!                        [--server [URL]] [--mirror] [--json report.json]
+//!                        [--fog] [--server [URL]] [--mirror] [--json report.json]
 //!
 //! Locally by default (the match in this process, as fast as it runs). `--server`: against our
 //! own server in this process at the real turn clock, or the server at `URL`
 //! (`ws://host:port/ws`); `--mirror` also keeps each client's world from the blocks feed, as our
 //! 3D client does; `--turn-ms N` runs our own server's clock faster (66 is real time).
+//!
+//! `--fog`: under fog of war, whatever the scenario says.
 //!
 //! Exits 1 if an expectation failed or a step that had to succeed was refused.
 
@@ -22,7 +24,7 @@ fn flag(name: &str) -> bool {
 
 fn main() {
     let Some(name) = std::env::args().nth(1).filter(|a| !a.starts_with("--")) else {
-        eprintln!("usage: cargo bot list | cargo bot <scenario> [--short] [--players N] [--minutes M] [--profile] [--threads N] [--server [URL]] [--mirror] [--json FILE]");
+        eprintln!("usage: cargo bot list | cargo bot <scenario> [--short] [--players N] [--minutes M] [--profile] [--threads N] [--fog] [--server [URL]] [--mirror] [--json FILE]");
         std::process::exit(2);
     };
     if name == "list" {
@@ -31,10 +33,13 @@ fn main() {
         }
         return;
     }
-    let Some(scenario) = vs_bot::scenarios::find(&name) else {
+    let Some(mut scenario) = vs_bot::scenarios::find(&name) else {
         eprintln!("no scenario \"{name}\" (cargo bot list)");
         std::process::exit(2);
     };
+    if flag("--fog") {
+        scenario = scenario.fog();
+    }
     // Path searches on as many threads as the server uses (1, see its main.rs).
     let threads = arg("--threads").and_then(|s| s.parse().ok()).unwrap_or(1);
     vs_sim::navigation::set_path_threads(threads);

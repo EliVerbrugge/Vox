@@ -28,6 +28,10 @@ pub struct GameConfig {
     /// Creative: no enemies at all (building, gathering and costs as usual).
     #[serde(default)]
     pub creative: bool,
+    /// Fog of war: players are only told what they can see (see `vision`). Off: everyone sees
+    /// the whole map.
+    #[serde(default)]
+    pub fog: bool,
     /// How a match with several players is won.
     #[serde(default)]
     pub mode: MatchMode,
@@ -528,6 +532,8 @@ pub struct ConfigWire {
     #[serde(default)]
     pub creative: bool,
     #[serde(default)]
+    pub fog: bool,
+    #[serde(default)]
     pub mode: MatchMode,
     #[serde(default)]
     pub teams: Vec<u8>,
@@ -555,7 +561,7 @@ impl From<&GameConfig> for ConfigWire {
             MapChoice::RiverValley => MapWire::RiverValley,
             MapChoice::Painted(m) => MapWire::Painted(m.to_digits()),
         };
-        Self { map, enemies: c.enemies, world: c.world, players: c.players, creative: c.creative, mode: c.mode, teams: c.teams.clone(), starts: c.starts.clone(), start_seed: c.start_seed, start: c.start, rules: c.rules.clone() }
+        Self { map, enemies: c.enemies, world: c.world, players: c.players, creative: c.creative, fog: c.fog, mode: c.mode, teams: c.teams.clone(), starts: c.starts.clone(), start_seed: c.start_seed, start: c.start, rules: c.rules.clone() }
     }
 }
 
@@ -568,6 +574,6 @@ impl ConfigWire {
             MapWire::RiverValley => MapChoice::RiverValley,
             MapWire::Painted(d) => MapChoice::Painted(painted_from_digits(d).ok_or("damaged painted map")?),
         };
-        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized(), players: self.players.min(8), creative: self.creative, mode: self.mode, teams: self.teams.iter().take(8).map(|t| (*t).min(8)).collect(), starts: self.starts.iter().take(8).copied().collect(), start_seed: self.start_seed, start: self.start.sanitized(), rules: self.rules.clone() })
+        Ok(GameConfig { map, enemies: self.enemies.sanitized(), world: self.world.sanitized(), players: self.players.min(8), creative: self.creative, fog: self.fog, mode: self.mode, teams: self.teams.iter().take(8).map(|t| (*t).min(8)).collect(), starts: self.starts.iter().take(8).copied().collect(), start_seed: self.start_seed, start: self.start.sanitized(), rules: self.rules.clone() })
     }
 }

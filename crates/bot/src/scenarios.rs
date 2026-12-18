@@ -43,6 +43,7 @@ pub fn smoke() -> Scenario {
             v.mark("pit", pit, floor);
         })
         .must_succeed()
+        .expect("the whole map in sight", mins(1.0), |v| v.tiles.get(v.tiles.origin).is_some())
         .expect("a worker more", mins(1.0), |v| v.marked("workers at start").is_some_and(|(_, n)| v.mine(Role::Worker).len() as i32 > n))
         .expect("wood came in", mins(2.0), |v| v.marked("wood at start").is_some_and(|(_, w)| v.stock(Resource::Wood) as i32 >= w + 20))
         .expect("pit dug", mins(3.0), |v| v.marked("pit").is_some_and(|(r, floor)| v.dug(r, floor)));
@@ -52,7 +53,7 @@ pub fn smoke() -> Scenario {
 /// One player, no waves, the keep's own orders: a muster point where a new archer goes and
 /// stands guard, and a pit dug sheer (no steps down into it).
 pub fn keep() -> Scenario {
-    Scenario::new("keep", "one player sets the keep's muster point and recruits an archer who goes there, and digs a pit without steps (no waves)").creative().minutes(2.0, 2.0).each_player(|s, _| {
+    Scenario::new("keep", "one player sets the keep's muster point and recruits an archer who goes there, and digs a pit without steps (no waves, under fog of war)").creative().fog().minutes(2.0, 2.0).each_player(|s, _| {
         s.at(secs(2.0), "set a muster point and recruit an archer", |v| {
             let at = v.from_keep(-9, 9);
             v.set_muster(Some(at));
@@ -69,6 +70,7 @@ pub fn keep() -> Scenario {
             v.mark("pit", pit, floor);
         })
         .must_succeed()
+        .expect("the far corner unseen", mins(0.5), |v| v.tiles.width > 0 && v.tiles.get(v.tiles.origin).is_none() && v.tiles.get(v.from_keep(6, 0)).is_some())
         .expect("the recruit stands at the muster point", mins(1.0), |v| {
             v.marked("muster").is_some_and(|(r, newest)| {
                 v.records.units().any(|u| u.owner == Some(v.me) && u.id > newest as u32 && {
@@ -143,6 +145,8 @@ pub fn crossings() -> Scenario {
     Scenario::new("crossings", "four players in co-op, many jobs at once and a bridge or tunnel each over water near the keep, soldiers scouting, then marching across the map and home, waves at six minutes")
         .players(4)
         .mode(MatchMode::Coop { waves: 10 })
+        // (The soldiers scout: crossings are looked for where they've been.)
+        .fog()
         .start(StartSettings { workers: 30, soldiers: 8, goods_times: 20 })
         .minutes(8.0, 3.0)
         .each_player(|s, me| {

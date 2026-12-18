@@ -427,7 +427,7 @@ async fn plans_come_back_without_anything_being_done() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_sees_the_world_as_tiles_and_its_digging_in_them() {
     use vs_game::tiles::{Ground, Map, Tile};
-    let url = start_server(10, creative()).await;
+    let url = start_server(10, vs_game::maps::GameConfig { fog: true, ..creative() }).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
     say(&mut ws, &ClientMsg::Hello { protocol: PROTOCOL, version: version(), compress: false }).await;
     say(&mut ws, &ClientMsg::CreateLobby { name: String::new(), player: "Ann".into(), max_players: 1, mode: MatchMode::Coop { waves: 5 }, private: true }).await;

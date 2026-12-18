@@ -435,13 +435,24 @@ fn horde_worker() {
 #[test]
 #[ignore]
 fn horde_page() {
+    horde_page_with(false);
+}
+
+/// The same under fog of war (what drawing the fog costs: `page: draw_fog`).
+#[test]
+#[ignore]
+fn horde_page_fog() {
+    horde_page_with(true);
+}
+
+fn horde_page_with(fog: bool) {
     use vs_game::replica::{FromSim, WorldSnapshot};
     use vs_net_protocol::{ClientMsg, Feed, ServerMsg};
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now);
     vs_core::profile::set_clock(|| START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0));
     let map = vs_game::maps::presets().into_iter().next().unwrap().map;
-    let sim = vs_game::build_app_with(&vs_game::bench::horde_config(map));
+    let sim = vs_game::build_app_with(&vs_game::maps::GameConfig { fog, ..vs_game::bench::horde_config(map) });
     let FromSim::World(snapshot) = FromSim::decode(&FromSim::World(Box::new(WorldSnapshot::capture(&sim.world))).encode()).unwrap() else { panic!("a world") };
     let mut page = vs_game::replica::build_mirror(*snapshot);
     let mut m = vs_net_protocol::host::LocalMatch::new(sim);

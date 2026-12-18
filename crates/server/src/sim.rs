@@ -267,6 +267,7 @@ mod tests {
     fn config() -> vs_sim::maps::GameConfig {
         vs_sim::maps::GameConfig {
             players: 2,
+            fog: true,
             // (Rivals: in survival and co-op everyone shares sight.)
             mode: vs_sim::maps::MatchMode::LastKeepStanding,
             world: vs_sim::maps::WorldSettings { half_chunks: 6, river_x: 60.0, river_amplitude: 18.0, river_wavelength: 240.0, spawn_radius: 100.0, extra_rivers: 1, ..Default::default() },

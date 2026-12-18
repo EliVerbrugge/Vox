@@ -179,7 +179,7 @@ async fn client(i: u8, players: u8, s: &Scenario, o: &Options, url: &str, until:
                         asked = true;
                         let setup = &s.setup;
                         say(&mut ws, &ClientMsg::CreateLobby { name: format!("bot {}", s.name), player: name.clone(), max_players: players, mode: setup.mode, private: true }).await?;
-                        say(&mut ws, &ClientMsg::LobbySettings { map: setup.map.unwrap_or(0), difficulty: if s.enemies.is_some() { u8::MAX } else { setup.difficulty.unwrap_or(1) }, creative: setup.creative, pick_starts: false, custom_map: setup.custom_map.clone(), start: setup.start }).await?;
+                        say(&mut ws, &ClientMsg::LobbySettings { map: setup.map.unwrap_or(0), difficulty: if s.enemies.is_some() { u8::MAX } else { setup.difficulty.unwrap_or(1) }, creative: setup.creative, pick_starts: false, fog: setup.fog, custom_map: setup.custom_map.clone(), start: setup.start }).await?;
                         if setup.rules != vs_sim::rules::Rules::standard() {
                             say(&mut ws, &ClientMsg::LobbyRules(RulesChoice::Custom(setup.rules.clone()))).await?;
                         }

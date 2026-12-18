@@ -18,13 +18,15 @@ pub struct MatchSetup {
     pub rules: vs_sim::rules::Rules,
     /// No enemy waves.
     pub creative: bool,
+    /// Fog of war (off: everyone sees the whole map).
+    pub fog: bool,
     /// Each player's team (0: on their own), for last keep standing.
     pub teams: Vec<u8>,
 }
 
 impl Default for MatchSetup {
     fn default() -> Self {
-        Self { mode: MatchMode::default(), map: None, difficulty: None, custom_map: None, start: StartSettings::default(), rules: vs_sim::rules::Rules::standard(), creative: false, teams: Vec::new() }
+        Self { mode: MatchMode::default(), map: None, difficulty: None, custom_map: None, start: StartSettings::default(), rules: vs_sim::rules::Rules::standard(), creative: false, fog: false, teams: Vec::new() }
     }
 }
 
@@ -50,6 +52,7 @@ impl MatchSetup {
         config.start = self.start.sanitized();
         config.rules = self.rules.clone();
         config.creative = self.creative;
+        config.fog = self.fog;
         // A keep each: the map (unless the server was given one) grows with the players.
         if config.world == WorldSettings::default() {
             config.world = WorldSettings::for_players(players);

@@ -9,7 +9,7 @@ use vs_sim::maps::{GameConfig, MatchMode};
 
 #[test]
 fn every_seat_keeps_its_own_view_from_the_feeds() {
-    let setup = MatchSetup { mode: MatchMode::LastKeepStanding, ..Default::default() };
+    let setup = MatchSetup { mode: MatchMode::LastKeepStanding, fog: true, ..Default::default() };
     let config: GameConfig = setup.config(&(&GameConfig::default()).into(), 2).to_config().unwrap();
     let mut m = LocalMatch::new(vs_sim::build_app_with(&config));
     assert_eq!(m.players(), 2);

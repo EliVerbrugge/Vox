@@ -7,6 +7,11 @@ use vs_game::players::PlayerId;
 use vs_game::view::{Thing, Viewer};
 use vs_game::vision::{EXPLORED, UNSEEN, VISIBLE};
 
+/// A single-player game with fog of war.
+fn foggy() -> App {
+    vs_game::build_app_with(&vs_game::maps::GameConfig { fog: true, ..Default::default() })
+}
+
 fn sight(app: &App, p: u8, at: [i32; 2]) -> u8 {
     app.world.resource::<vs_game::vision::Vision>().state(PlayerId(p), at)
 }
@@ -33,7 +38,7 @@ fn teleport(app: &mut App, e: bevy_ecs::entity::Entity, at: IVec2) {
 /// explored once it's gone.
 #[test]
 fn players_see_round_their_keep_and_units_and_remember_where_they_have_been() {
-    let mut app = vs_game::build_app();
+    let mut app = foggy();
     hold_off_waves(&mut app);
     refresh(&mut app);
     let keep = p0::<vs_game::keep::Keep>(&app.world).base;
@@ -52,7 +57,7 @@ fn players_see_round_their_keep_and_units_and_remember_where_they_have_been() {
 
 /// Two rivals (last keep standing, no alliance), waves held off.
 fn rivals() -> App {
-    let config = vs_game::maps::GameConfig { players: 2, mode: vs_game::maps::MatchMode::LastKeepStanding, world: vs_game::maps::WorldSettings::for_players(2), ..Default::default() };
+    let config = vs_game::maps::GameConfig { fog: true, players: 2, mode: vs_game::maps::MatchMode::LastKeepStanding, world: vs_game::maps::WorldSettings::for_players(2), ..Default::default() };
     let mut app = vs_game::build_app_with(&config);
     hold_off_waves(&mut app);
     app
@@ -90,7 +95,7 @@ fn the_state_feed_tells_only_what_is_in_sight() {
 /// The map a player starts with holds the tiles round their start; the rest is unseen.
 #[test]
 fn the_first_map_holds_only_what_the_player_has_seen() {
-    let mut app = vs_game::build_app();
+    let mut app = foggy();
     let map = vs_game::tiles::map_for(&mut app.world, PlayerId(0));
     let (seen, all): (usize, usize) = map.regions.iter().fold((0, 0), |(s, a), r| (s + r.tiles().filter(Option::is_some).count(), a + r.tiles().count()));
     assert!(seen > 500 && seen < all / 10, "{seen} of {all} tiles");
@@ -108,4 +113,18 @@ fn the_fallen_see_everything() {
     assert_eq!(sight(&app, 0, [keep1.x, keep1.z]), VISIBLE, "over: the whole map");
     let all = vs_game::view::full(&mut app.world, PlayerId(0));
     assert!(all.spawned.iter().any(|t| matches!(t, Thing::Unit(u) if u.owner == Some(1))));
+}
+
+/// Without fog (the default) players see the whole map from the start: rivals too.
+#[test]
+fn without_fog_everyone_sees_everything() {
+    let config = vs_game::maps::GameConfig { fog: false, ..rivals().world.resource::<vs_game::maps::GameConfig>().clone() };
+    assert!(!vs_game::maps::GameConfig::default().fog, "off unless asked for");
+    let mut app = vs_game::build_app_with(&config);
+    hold_off_waves(&mut app);
+    let all = vs_game::view::full(&mut app.world, PlayerId(0));
+    let runs = &all.sight.as_ref().expect("the player's view comes with it").runs;
+    assert!(matches!(runs.as_slice(), [[s, _]] if *s == VISIBLE as u32), "all of it in sight: {} runs", runs.len());
+    assert!(all.spawned.iter().any(|t| matches!(t, Thing::Unit(u) if u.owner == Some(1))), "the rival's units are there");
+    assert!(refresh(&mut app).is_none(), "and it never changes");
 }

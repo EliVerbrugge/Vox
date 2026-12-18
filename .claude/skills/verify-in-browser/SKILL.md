@@ -23,7 +23,7 @@ you changed, then say exactly what you looked at and what you didn't.
   HUD stays empty and screenshots are stale, though the simulation worker keeps running.
 - The pane is small. For layout checks emulate a desktop (`resize_window` 1280x800) and reset
   it (`preset: "desktop"`) when done.
-- URLs: `/` main menu - `?mode=survival[&map=N]` straight into a game - `?mode=mp&server=ws://127.0.0.1:9001/ws`
+- URLs: `/` main menu - `?mode=survival[&map=N][&fog=1]` straight into a game (fog of war is off unless asked for) - `?mode=mp&server=ws://127.0.0.1:9001/ws`
   multiplayer - `?mode=hashcheck` determinism check in the browser (must say PASS) -
   `&bench=horde` (with `?mode=survival`) the biggest game we aim to run well: eight players in
   co-op with 200 workers and 20 soldiers each, all at work, waves of hundreds (each calls

@@ -90,12 +90,15 @@ pub enum ClientMsg {
     SetTeam(u8),
     /// The host picks the map (`vs_sim::maps::presets` index, or a map of their own: name and
     /// `BiomeMap::to_digits`), difficulty (`EnemySettings::presets` index; past them, the
-    /// server's own enemies), whether enemies come at all, and what everyone starts with.
+    /// server's own enemies), whether enemies come at all, whether there is fog of war, and what
+    /// everyone starts with.
     LobbySettings {
         map: u8,
         difficulty: u8,
         creative: bool,
         pick_starts: bool,
+        #[serde(default)]
+        fog: bool,
         #[serde(default)]
         custom_map: Option<(String, String)>,
         #[serde(default)]
@@ -184,6 +187,9 @@ pub struct LobbyView {
     pub difficulty: Option<u8>,
     #[serde(default)]
     pub creative: bool,
+    /// Fog of war: players only see round their own things (otherwise the whole map).
+    #[serde(default)]
+    pub fog: bool,
     /// Players pick where they start before the match (otherwise the sites are dealt at random).
     #[serde(default)]
     pub pick_starts: bool,

@@ -187,6 +187,10 @@ A client that wants the individual jobs (markers on the map) subscribes to `Jobs
 
 ### Fog of war
 
+A choice of the host's (`LobbySettings.fog`; in single player, the game setup screen's), off
+unless asked for (since 0.21.0). Without it every player's sight is the whole map, `visible`
+from the start. With it:
+
 Each player sees what their units and buildings see. The server filters the state stream per
 player, so hidden state never reaches a client (a modified client can't reveal it).
 
@@ -211,7 +215,7 @@ player, so hidden state never reaches a client (a modified client can't reveal i
 - **Simulation:** visibility is computed by the simulation (deterministic, from positions), but
   in this first version no gameplay reads it. Enemies and turrets act as they do now. A later
   version could make turrets need sight.
-- **Single player** gets fog too, against its waves: enemies appear as they come into sight.
+- **Single player** can have fog too, against its waves: enemies appear as they come into sight.
 - **Spectators and the end of a match** see everything.
 
 ### Events
@@ -380,7 +384,7 @@ Each step is shippable on its own.
      first, then the changes; a big change, like the whole map at the end, whole), which the
      mirror keeps as `vision::Fog`. The 3D client lays it over the world as the renderer's
      ground mask (`vs_render::GroundMask`, a texture sampled where the world is shaded):
-     unseen ground nearly black, explored ground greyed and dimmed. The minimap too. In
+     unseen ground under drifting mist, explored ground faded, with soft edges that ease. The minimap too. In
      multiplayer the worker passes the sight on from its own mirror. As built: the page's own
      fallback (`?worker=0`) has no fog; the status line counts the enemies in sight.
    - **8c. Frames filtered per player (done).** `Replicator::capture_players` encodes every

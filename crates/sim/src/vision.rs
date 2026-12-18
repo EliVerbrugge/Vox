@@ -148,6 +148,11 @@ pub fn refresh(world: &mut World) -> Option<Vec<Vec<Change>>> {
     if world.resource::<Vision>().grid.as_ref().is_some_and(|g| tick < g.at + EVERY) {
         return None;
     }
+    // (No fog: everyone sees everything from the start, and nothing ever changes.)
+    let fog = world.resource::<crate::maps::GameConfig>().fog;
+    if !fog && world.resource::<Vision>().grid.is_some() {
+        return None;
+    }
     let players = world.resource::<PerPlayer<crate::keep::Keep>>().0.len();
     // Where each player sees from: (centre, radius).
     let mut sources: Vec<Vec<(Vec3, f32)>> = vec![Vec::new(); players];
@@ -174,7 +179,8 @@ pub fn refresh(world: &mut World) -> Option<Vec<Vec<Change>>> {
     }
     let config = world.resource::<crate::maps::GameConfig>().clone();
     let team = |p: usize| crate::military::team_of(&config, PlayerId(p as u8));
-    let over: Vec<bool> = world.resource::<PerPlayer<crate::stats::GameStats>>().0.iter().map(|s| s.over).collect();
+    // Who sees everything.
+    let sees_all: Vec<bool> = world.resource::<PerPlayer<crate::stats::GameStats>>().0.iter().map(|s| s.over || !fog).collect();
     let bounds = *world.resource::<crate::world::WorldBounds>();
     let mut vision = world.resource_mut::<Vision>();
     let g = vision.grid.get_or_insert_with(|| {
@@ -190,9 +196,9 @@ pub fn refresh(world: &mut World) -> Option<Vec<Vec<Change>>> {
     let tile = |g: &Grid, i: u32| [g.origin.x + i as i32 % g.width, g.origin.y + i as i32 / g.width];
     #[allow(clippy::needless_range_loop)] // (each player's view, its sources and its changes)
     for p in 0..players {
-        // (A player whose game is over sees everything: once that's so, nothing changes.)
+        // (Once someone sees everything, nothing changes for them.)
         let all = (g.width * g.depth) as usize;
-        if over.get(p).copied().unwrap_or(false) && g.visible[p].len() == all {
+        if sees_all.get(p).copied().unwrap_or(false) && g.visible[p].len() == all {
             continue;
         }
         // What they saw dims; what they see now (theirs and their allies' sight) lights up.
@@ -201,7 +207,7 @@ pub fn refresh(world: &mut World) -> Option<Vec<Vec<Change>>> {
             g.players[p][i as usize] = EXPLORED;
         }
         let mut now: Vec<u32> = Vec::new();
-        if over.get(p).copied().unwrap_or(false) {
+        if sees_all.get(p).copied().unwrap_or(false) {
             now.extend(0..(g.width * g.depth) as u32);
         } else if let Some(seen) = by_team.get(&team(p)) {
             now.clone_from(seen);
@@ -238,7 +244,7 @@ pub fn refresh(world: &mut World) -> Option<Vec<Vec<Change>>> {
             }
             now.extend(seen.iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| i as u32));
         }
-        if !over.get(p).copied().unwrap_or(false) {
+        if !sees_all.get(p).copied().unwrap_or(false) {
             by_team.entry(team(p)).or_insert_with(|| now.clone());
         }
         for &i in &now {

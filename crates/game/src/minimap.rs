@@ -157,7 +157,7 @@ fn update_minimap(
 }
 
 /// The terrain picture: ground colour, lighter higher up; under fog of war (`fog`) unseen ground
-/// dark and explored ground greyed, as the world is drawn.
+/// under mist and explored ground faded, as the world is drawn.
 fn draw_terrain(m: &mut Minimap, nav: &Navigation, world: &VoxelWorld, reg: &BlockRegistry, fog: Option<&crate::vision::Fog>) {
     let n = SIZE as usize;
     m.pixels.resize(n * n * 4, 0);
@@ -179,10 +179,13 @@ fn draw_terrain(m: &mut Minimap, nav: &Navigation, world: &VoxelWorld, reg: &Blo
                 None => [0.1, 0.1, 0.12],
             };
             let rgb = match fog.map(|f| f.state([x, z])) {
-                Some(crate::vision::UNSEEN) => rgb.map(|c| c * 0.1),
+                Some(crate::vision::UNSEEN) => {
+                    let grey = (rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114) * 0.10;
+                    [0.11 + grey, 0.14 + grey, 0.20 + grey]
+                }
                 Some(crate::vision::EXPLORED) => {
                     let grey = rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114;
-                    [grey * 0.55; 3]
+                    [(0.65 * grey + 0.35 * rgb[0]) * 0.52, (0.65 * grey + 0.35 * rgb[1]) * 0.57, (0.65 * grey + 0.35 * rgb[2]) * 0.68]
                 }
                 _ => rgb,
             };

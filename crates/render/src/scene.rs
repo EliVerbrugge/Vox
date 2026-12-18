@@ -258,13 +258,15 @@ pub struct RenderQueue {
     pub cutaway: Option<Cutaway>,
     /// A new ground mask for the renderer to take (`Some(None)`: none any more).
     pub(crate) ground_mask: Option<Option<GroundMask>>,
+    /// Parts of it changed since.
+    pub(crate) mask_patches: Vec<MaskPatch>,
     /// The renderer drew no sun shadows last frame (set by it): what's just off screen can't
     /// cast any into view, so only what's on screen need be drawn.
     pub no_shadows: bool,
 }
 
 /// A picture laid over the world from above, a byte per texel: how much of the world geometry
-/// beneath shows (255 as lit, 128 dimmed and greyed, 0 almost black; in between blends). E.g.
+/// beneath shows (255 as lit, 128 faded, 0 under mist; in between blends). E.g.
 /// fog of war. Only geometry drawn with colour variation (the world) is masked; units and
 /// objects aren't. Outside it, the nearest edge texel applies.
 #[derive(Debug, Clone, PartialEq)]
@@ -276,6 +278,18 @@ pub struct GroundMask {
     pub width: u32,
     pub height: u32,
     /// Row by row (z), `width` bytes a row.
+    pub data: Vec<u8>,
+}
+
+/// New texels for part of the ground mask.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaskPatch {
+    /// Its first texel (column, row) in the mask.
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Row by row, `width` bytes a row.
     pub data: Vec<u8>,
 }
 
@@ -332,6 +346,12 @@ impl RenderQueue {
     /// until set again; setting it uploads it, so set it when it changes.
     pub fn set_ground_mask(&mut self, mask: Option<GroundMask>) {
         self.ground_mask = Some(mask);
+        self.mask_patches.clear();
+    }
+
+    /// Change part of the ground mask set last, without uploading the rest again.
+    pub fn patch_ground_mask(&mut self, patch: MaskPatch) {
+        self.mask_patches.push(patch);
     }
 
     /// Draw `mesh` see-through this frame (e.g. a blueprint), `opacity` from 0 to 1. The

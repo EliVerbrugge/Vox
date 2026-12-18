@@ -243,6 +243,12 @@ impl Scenario {
         self
     }
 
+    /// Fog of war: players see only round their own things.
+    pub fn fog(mut self) -> Self {
+        self.setup.fog = true;
+        self
+    }
+
     /// How long it plays in full, and in its short form (the tests).
     pub fn minutes(mut self, full: f64, short: f64) -> Self {
         (self.minutes, self.short_minutes) = (full, short);

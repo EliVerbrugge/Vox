@@ -8,6 +8,8 @@
          and Rust's defaults); `?mode=hashcheck` confirms the simulation still matches native. -->
     <link data-trunk rel="rust" href="Cargo.toml" data-wasm-opt="3" data-wasm-opt-params="--enable-simd --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue" />
     <link data-trunk rel="css" href="style.css" />
+    <!-- The menus' backdrop: a screenshot of the game. -->
+    <link data-trunk rel="copy-file" href="menu.webp" />
   </head>
   <body>
     <canvas id="game"></canvas>
@@ -58,11 +60,13 @@
     <div id="hud-banner"></div>
     <div id="unit-tag"></div>
     <div id="start-pick">
-      <div class="screen-panel wide">
-        <h2>Pick your start</h2>
-        <p id="pick-timer" class="tagline"></p>
+      <div class="screen-panel">
         <canvas id="pick-map" width="440" height="440" title="Click where you want your keep"></canvas>
-        <div id="pick-players" class="lobby-list"></div>
+        <div>
+          <h2>Pick your start</h2>
+          <p id="pick-timer" class="hint"></p>
+          <div id="pick-players" class="tiles"></div>
+        </div>
         <p class="hint">Click the map where you want your keep. Rings mark good spots; the game moves your keep to the nearest good ground.</p>
       </div>
     </div>
@@ -115,11 +119,11 @@
         <h2>Paused</h2>
         <div id="menu-main" class="stack">
           <button data-menu="resume">Resume</button>
-          <button data-ui="save-game">💾 Save game</button>
-          <button data-ui="load-game">📂 Load game</button>
+          <button data-ui="save-game">Save game</button>
+          <button data-ui="load-game">Load game</button>
           <button data-menu="restart">Restart game</button>
-          <button data-ui="graphics">🖥️ Graphics</button>
-          <button data-ui="capture-state" title="Workers standing around? This saves what they're all doing (and the game) to a file for troubleshooting">🩺 Capture state</button>
+          <button data-ui="graphics">Graphics</button>
+          <button data-ui="capture-state" title="Workers standing around? This saves what they're all doing (and the game) to a file for troubleshooting">Capture state</button>
           <button data-ui="main-menu">Main menu</button>
         </div>
         <div id="menu-confirm" class="stack">
@@ -134,7 +138,7 @@
     <div id="graphics" class="screen">
       <div class="screen-panel">
         <h2>Graphics</h2>
-        <div class="gfx-presets">
+        <div class="segments">
           <button data-ui="gfx:low">Low</button>
           <button data-ui="gfx:medium">Medium</button>
           <button data-ui="gfx:high">High</button>
@@ -163,7 +167,7 @@
         </div>
         <label class="gfx-check"><input type="checkbox" id="gfx-day"> Always daytime (no night: lighting only)</label>
         <label class="gfx-check"><input type="checkbox" id="gfx-perf"> Show performance stats (F3)</label>
-        <p class="menu-help">Saved on this device. If the game runs slowly or your device gets hot, try Low: it draws fewer pixels, skips shadows and uses simple shading (made for computers without a graphics card, and chosen for them to begin with). The frame rate setting caps how often it draws.</p>
+        <p class="menu-help">Saved on this device. If the game runs slowly or your device gets hot, try Low.</p>
         <div class="stack">
           <button class="primary" data-ui="graphics-close">Done</button>
         </div>
@@ -188,16 +192,18 @@
     <input type="file" id="load-file" accept=".json,application/json" hidden>
 
     <div id="saves-menu" class="screen front">
-      <div class="screen-panel wide">
-        <h2>Saved games</h2>
-        <p class="saves-folder" id="saves-folder"></p>
-        <div id="saves-list" class="saves-list"></div>
-        <div class="saves-actions">
-          <button data-ui="saves:folder" title="Save and load games in another folder">📁 Choose folder…</button>
-          <button data-ui="saves:file" title="Load a save file from anywhere">Open a file…</button>
-          <span class="grow"></span>
+      <div class="page">
+        <header class="page-head">
+          <h2>Load game</h2>
+          <p class="hint" id="saves-folder"></p>
+        </header>
+        <div id="saves-list" class="tiles"></div>
+        <footer class="page-foot">
           <button data-ui="saves:back">Back</button>
-        </div>
+          <span class="grow"></span>
+          <button data-ui="saves:folder" title="Save and load games in another folder">Choose folder…</button>
+          <button data-ui="saves:file" title="Load a save file from anywhere">Open a file…</button>
+        </footer>
       </div>
     </div>
 
@@ -205,7 +211,6 @@
     <div id="tech-tree" class="screen">
       <div class="screen-panel tech-panel">
         <h2>Tech tree</h2>
-        <p class="tech-help">Upgrade the keep to unlock more. Click the keep, or upgrade from here.</p>
         <div id="tech-body"></div>
         <div class="tech-actions"><button data-ui="tech:close">Close (Esc)</button></div>
       </div>
@@ -214,110 +219,151 @@
     <div id="upgrade-toast"><div class="ut-label"></div><div class="ut-bar"><div></div></div></div>
 
     <div id="main-menu" class="screen front">
-      <div class="screen-panel">
-        <h1>Voxel Siege</h1>
-        <p class="tagline">Build, gather, and hold the keep.</p>
-        <p class="version" id="game-version"></p>
-        <div class="stack">
-          <button class="primary big" data-ui="survival">⚔️ Survival</button>
-          <button class="big" data-ui="creative" title="No enemies: just build">🏗️ Creative</button>
-          <button class="big" data-ui="load-game">📂 Load game</button>
-          <button class="big" data-ui="multiplayer" title="Play with others: join or open a lobby on the server">🌐 Multiplayer</button>
-          <button class="big" data-ui="editor">🖌️ Map maker</button>
-          <button data-ui="graphics">🖥️ Graphics</button>
+      <h1>Voxel Siege</h1>
+      <nav class="main-nav">
+        <button data-ui="singleplayer">Single player</button>
+        <button data-ui="multiplayer" title="Play with others: join or open a lobby on the server">Multiplayer</button>
+        <button data-ui="load-game">Load game</button>
+        <button data-ui="editor">Map maker</button>
+        <button data-ui="graphics">Graphics</button>
+      </nav>
+      <p id="game-version"></p>
+    </div>
+
+    <div id="single-menu" class="screen front">
+      <div class="page">
+        <header class="page-head"><h2>Single player</h2></header>
+        <div class="columns setup">
+          <section>
+            <h3>Map</h3>
+            <p id="map-about" class="hint"></p>
+            <div id="map-list" class="tiles maps"></div>
+          </section>
+          <section class="side">
+            <h3>Game</h3>
+            <div class="segments">
+              <button data-ui="mode:survival" title="Hold the keep against waves of enemies">Survival</button>
+              <button data-ui="mode:creative" title="No enemies: just build">Creative</button>
+            </div>
+            <p id="mode-hint" class="hint"></p>
+            <label class="check" title="You only see round your own units and buildings"><input id="single-fog" type="checkbox" /> Fog of war</label>
+            <div id="enemy-settings">
+              <h3>Enemies</h3>
+              <div class="segments">
+                <button data-ui="enemies:0">Easy</button><button data-ui="enemies:1">Normal</button><button data-ui="enemies:2">Hard</button>
+              </div>
+              <details>
+                <summary>Customise</summary>
+                <div class="settings-grid">
+                  <label title="Hit points of a wave-1 enemy">Health <input type="number" id="es-health" min="1" max="500" step="1" /></label>
+                  <label title="Extra hit points each wave">+ per wave <input type="number" id="es-health-wave" min="0" max="100" step="0.5" /></label>
+                  <label title="Blocks per second (workers walk at about 4)">Speed <input type="number" id="es-speed" min="0.5" max="8" step="0.1" /></label>
+                  <label title="Enemies in the first wave">First wave <input type="number" id="es-first" min="1" max="200" step="1" /></label>
+                  <label title="Extra enemies each following wave">+ per wave <input type="number" id="es-per-wave" min="0" max="100" step="1" /></label>
+                  <label title="Damage per hit to units; the keep takes 1.5×">Damage <input type="number" id="es-damage" min="0" max="100" step="0.5" /></label>
+                  <label title="Hits per strike on walls and turret pillars">Wall damage <input type="number" id="es-structure" min="1" max="20" step="1" /></label>
+                  <label title="First wave with archers: ranged enemies that outrange most turrets (sniper towers outrange them). 0 = no archers">Archers from <input type="number" id="es-archers" min="0" max="1000" step="1" /></label>
+                  <label title="First wave with a brute: a big, slow, hard-hitting enemy (another every five waves). 0 = no brutes">Brutes from <input type="number" id="es-brutes" min="0" max="1000" step="1" /></label>
+                  <label title="A brute's health, as a multiple of a normal enemy's in its wave">Brute × <input type="number" id="es-brute-health" min="1" max="100" step="1" /></label>
+                </div>
+              </details>
+            </div>
+          </section>
         </div>
+        <footer class="page-foot">
+          <button data-ui="main-menu">Back</button>
+          <span class="grow"></span>
+          <button class="primary" data-ui="start">Start game</button>
+        </footer>
       </div>
     </div>
 
     <div id="lobby-browser" class="screen front">
-      <div class="screen-panel wide">
-        <h2>Multiplayer</h2>
-        <label class="field">Your name <input id="mp-name" type="text" maxlength="24" placeholder="Player" autocomplete="off" /></label>
-        <div class="settings-head"><b>Open lobbies</b><span class="grow"></span><button data-ui="lobby:refresh">Refresh</button></div>
-        <div id="lobby-list" class="lobby-list"></div>
-        <div class="settings-head"><b>Join with a code</b></div>
-        <div class="lobby-form">
-          <input id="mp-code" type="text" maxlength="8" placeholder="CODE" autocomplete="off" spellcheck="false" />
-          <button data-ui="lobby:joincode">Join</button>
-        </div>
-        <div class="settings-head"><b>Open your own</b></div>
-        <div class="lobby-form">
-          <input id="mp-lobby-name" type="text" maxlength="24" placeholder="Lobby name (optional)" autocomplete="off" />
-          <select id="mp-mode" title="How the match is won">
-            <option value="last-keep">Last keep standing</option>
-            <option value="coop:10">Co-op: survive 10 waves</option>
-            <option value="coop:20">Co-op: survive 20 waves</option>
-          </select>
-          <select id="mp-max" title="Most players">
-            <option value="2">2 players</option><option value="3">3 players</option><option value="4" selected>4 players</option>
-            <option value="5">5 players</option><option value="6">6 players</option><option value="8">8 players</option>
-          </select>
-          <label class="check"><input id="mp-private" type="checkbox" /> Private</label>
-          <button class="primary" data-ui="lobby:create">Create lobby</button>
+      <div class="page">
+        <header class="page-head">
+          <h2>Multiplayer</h2>
+          <label class="check">Your name <input id="mp-name" type="text" maxlength="24" placeholder="Player" autocomplete="off" /></label>
+        </header>
+        <div class="columns">
+          <section>
+            <h3>Open lobbies <button class="link" data-ui="lobby:refresh">Refresh</button></h3>
+            <div id="lobby-list" class="tiles"></div>
+          </section>
+          <section class="side">
+            <h3>Join with a code</h3>
+            <div class="row">
+              <input id="mp-code" type="text" maxlength="8" placeholder="CODE" autocomplete="off" spellcheck="false" />
+              <button data-ui="lobby:joincode">Join</button>
+            </div>
+            <h3>Open your own</h3>
+            <div class="form">
+              <input id="mp-lobby-name" type="text" maxlength="24" placeholder="Lobby name (optional)" autocomplete="off" />
+              <select id="mp-mode" title="How the match is won">
+                <option value="last-keep">Last keep standing</option>
+                <option value="coop:10">Co-op: survive 10 waves</option>
+                <option value="coop:20">Co-op: survive 20 waves</option>
+              </select>
+              <select id="mp-max" title="Most players">
+                <option value="2">2 players</option><option value="3">3 players</option><option value="4" selected>4 players</option>
+                <option value="5">5 players</option><option value="6">6 players</option><option value="8">8 players</option>
+              </select>
+              <label class="check"><input id="mp-private" type="checkbox" /> Private</label>
+              <button class="primary" data-ui="lobby:create">Create lobby</button>
+            </div>
+          </section>
         </div>
         <p id="lobby-notice" class="notice"></p>
-        <div class="stack"><button data-ui="lobby:back">Back</button></div>
+        <footer class="page-foot"><button data-ui="lobby:back">Back</button></footer>
       </div>
     </div>
 
     <div id="lobby-room" class="screen front">
-      <div class="screen-panel">
-        <h2 id="room-name">Lobby</h2>
-        <p class="tagline">Code <b id="room-code" class="code"></b></p>
-        <p id="room-meta" class="hint"></p>
-        <div id="room-members" class="lobby-list"></div>
-        <div id="room-settings" class="lobby-form"></div>
-        <p id="room-wait" class="hint"></p>
+      <div class="page">
+        <header class="page-head">
+          <h2 id="room-name">Lobby</h2>
+          <p class="hint">Code <b id="room-code" class="code"></b></p>
+          <p id="room-meta" class="hint"></p>
+        </header>
+        <div class="columns">
+          <section>
+            <h3>Players</h3>
+            <div id="room-members" class="tiles"></div>
+          </section>
+          <section class="side">
+            <h3>Game</h3>
+            <div id="room-settings" class="form"></div>
+          </section>
+        </div>
         <p id="room-notice" class="notice"></p>
-        <div class="stack">
-          <button id="room-start" class="primary big" data-ui="lobby:start">Start the game</button>
+        <footer class="page-foot">
           <button data-ui="lobby:leave">Leave lobby</button>
-        </div>
-      </div>
-    </div>
-
-    <div id="survival-menu" class="screen front">
-      <div class="screen-panel wide">
-        <h2 id="map-menu-title">Choose a map</h2>
-        <div id="enemy-settings">
-          <div class="settings-head">
-            <b>Enemies</b>
-            <span class="grow"></span>
-            <button data-ui="enemies:0">Easy</button><button data-ui="enemies:1">Normal</button><button data-ui="enemies:2">Hard</button>
-          </div>
-          <div class="settings-grid">
-            <label title="Hit points of a wave-1 enemy">Health <input type="number" id="es-health" min="1" max="500" step="1" /></label>
-            <label title="Extra hit points each wave">+ Health / wave <input type="number" id="es-health-wave" min="0" max="100" step="0.5" /></label>
-            <label title="Blocks per second (workers walk at about 4)">Speed <input type="number" id="es-speed" min="0.5" max="8" step="0.1" /></label>
-            <label title="Damage per hit to units; the keep takes 1.5×">Damage <input type="number" id="es-damage" min="0" max="100" step="0.5" /></label>
-            <label title="Enemies in the first wave">First wave <input type="number" id="es-first" min="1" max="200" step="1" /></label>
-            <label title="Extra enemies each following wave">+ Enemies / wave <input type="number" id="es-per-wave" min="0" max="100" step="1" /></label>
-            <label title="Hits per strike on walls and turret pillars">Structure damage <input type="number" id="es-structure" min="1" max="20" step="1" /></label>
-            <label title="First wave with archers: ranged enemies that outrange most turrets (sniper towers outrange them). 0 = no archers">Archers from wave <input type="number" id="es-archers" min="0" max="1000" step="1" /></label>
-            <label title="First wave with a brute: a big, slow, hard-hitting enemy (another every five waves). 0 = no brutes">Brutes from wave <input type="number" id="es-brutes" min="0" max="1000" step="1" /></label>
-            <label title="A brute's health, as a multiple of a normal enemy's in its wave">Brute health × <input type="number" id="es-brute-health" min="1" max="100" step="1" /></label>
-          </div>
-        </div>
-        <div id="survival-list"></div>
-        <div class="stack"><button data-ui="main-menu">Back</button></div>
+          <p id="room-wait" class="hint grow"></p>
+          <button id="room-start" class="primary" data-ui="lobby:start">Start the game</button>
+        </footer>
       </div>
     </div>
 
     <div id="editor" class="screen front">
-      <div class="editor-layout">
-        <div class="editor-side screen-panel">
+      <div class="page">
+        <header class="page-head">
           <h2>Map maker</h2>
-          <p class="hint">Paint biomes; the keep always starts in the centre (white square).</p>
-          <div id="brushes"></div>
-          <label class="field">Brush size <input id="brush-size" type="range" min="0" max="6" value="2" /></label>
-          <label class="field">Name <input id="map-name" type="text" maxlength="40" /></label>
-          <div class="stack">
-            <button class="primary" data-ui="save-map">Save map</button>
-            <button data-ui="clear-map">Clear</button>
-            <button data-ui="main-menu">Back</button>
-          </div>
+          <p class="hint">Paint the land. The keep starts in the middle.</p>
+        </header>
+        <div class="columns editor-layout">
+          <section class="canvas-cell"><canvas id="editor-canvas" width="512" height="512"></canvas></section>
+          <section class="side">
+            <h3>Brush</h3>
+            <div id="brushes"></div>
+            <label class="field">Size <input id="brush-size" type="range" min="0" max="6" value="2" /></label>
+            <label class="field">Map name <input id="map-name" type="text" maxlength="40" /></label>
+          </section>
         </div>
-        <canvas id="editor-canvas" width="512" height="512"></canvas>
+        <footer class="page-foot">
+          <button data-ui="main-menu">Back</button>
+          <span class="grow"></span>
+          <button data-ui="clear-map">Clear</button>
+          <button class="primary" data-ui="save-map">Save map</button>
+        </footer>
       </div>
     </div>
 

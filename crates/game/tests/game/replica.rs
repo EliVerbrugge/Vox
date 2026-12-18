@@ -62,7 +62,7 @@ fn mirror_of(sim: &App) -> App {
 
 #[test]
 fn a_mirror_fed_the_feeds_matches_the_simulation() {
-    let config = vs_game::determinism::check_config();
+    let config = vs_game::maps::GameConfig { fog: true, ..vs_game::determinism::check_config() };
     let mut sim = vs_game::build_app_with(&config);
     let mut mirror = mirror_of(&sim);
     let mut commands = vs_game::determinism::script(&mut sim);

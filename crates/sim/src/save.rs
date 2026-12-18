@@ -75,7 +75,14 @@ type Migration = fn(&mut serde_json::Map<String, serde_json::Value>) -> Result<(
 /// Upgrades, oldest first: each one turns any older file into the format of its version.
 /// Never edit or remove an entry once released; add a new one instead.
 pub const MIGRATIONS: &[((u32, u32, u32), Migration)] =
-    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0), ((0, 14, 0), migrate_to_0_14_0), ((0, 15, 0), migrate_to_0_15_0), ((0, 16, 0), migrate_to_0_16_0), ((0, 17, 0), migrate_to_0_17_0), ((0, 18, 0), migrate_to_0_18_0), ((0, 19, 0), migrate_to_0_19_0), ((0, 20, 0), migrate_to_0_20_0)];
+    &[((0, 1, 0), migrate_to_0_1_0), ((0, 2, 0), migrate_to_0_2_0), ((0, 3, 0), migrate_to_0_3_0), ((0, 4, 0), migrate_to_0_4_0), ((0, 5, 0), migrate_to_0_5_0), ((0, 6, 0), migrate_to_0_6_0), ((0, 7, 0), migrate_to_0_7_0), ((0, 8, 0), migrate_to_0_8_0), ((0, 9, 0), migrate_to_0_9_0), ((0, 10, 0), migrate_to_0_10_0), ((0, 11, 0), migrate_to_0_11_0), ((0, 12, 0), migrate_to_0_12_0), ((0, 13, 0), migrate_to_0_13_0), ((0, 14, 0), migrate_to_0_14_0), ((0, 15, 0), migrate_to_0_15_0), ((0, 16, 0), migrate_to_0_16_0), ((0, 17, 0), migrate_to_0_17_0), ((0, 18, 0), migrate_to_0_18_0), ((0, 19, 0), migrate_to_0_19_0), ((0, 20, 0), migrate_to_0_20_0), ((0, 21, 0), migrate_to_0_21_0)];
+
+/// 0.21.0: fog of war became a choice (off unless asked for). Older games were all played
+/// under it, so they keep it.
+fn migrate_to_0_21_0(save: &mut serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    save.entry("fog").or_insert(true.into());
+    Ok(())
+}
 
 /// 0.20.0: structure kinds of the rules' own (a building's `structure`), and buildings'
 /// numbers from the rules (costs, room, capacity, harvests). Older games' buildings are the
@@ -293,6 +300,9 @@ pub struct SaveGame {
     /// Creative mode (no enemies).
     #[serde(default)]
     creative: bool,
+    /// Fog of war (0.21.0).
+    #[serde(default)]
+    fog: bool,
     /// How the match is won (0.7.0).
     #[serde(default)]
     mode: crate::maps::MatchMode,
@@ -618,6 +628,7 @@ pub fn save(world: &mut World) -> SaveGame {
         map,
         enemy_settings: enemies,
         creative: world.resource::<GameConfig>().creative,
+        fog: world.resource::<GameConfig>().fog,
         mode: world.resource::<GameConfig>().mode,
         teams: world.resource::<GameConfig>().teams.clone(),
         starts: world.resource::<GameConfig>().starts.clone(),
@@ -864,7 +875,7 @@ pub fn config_of(save: &SaveGame) -> Result<GameConfig, String> {
         SavedMap::Painted(d) => MapChoice::Painted(crate::maps::painted_from_digits(d).ok_or("damaged map in save file")?),
     };
     let players = (1 + save.other_players.len()).min(crate::players::MAX_PLAYERS) as u8;
-    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized(), world: save.world.sanitized(), players, creative: save.creative, mode: save.mode, teams: save.teams.clone(), starts: save.starts.clone(), start_seed: save.start_seed, start: Default::default(), rules: save.rules.clone() })
+    Ok(GameConfig { map, enemies: save.enemy_settings.sanitized(), world: save.world.sanitized(), players, creative: save.creative, fog: save.fog, mode: save.mode, teams: save.teams.clone(), starts: save.starts.clone(), start_seed: save.start_seed, start: Default::default(), rules: save.rules.clone() })
 }
 
 /// Read a save file's JSON, upgrading it from older versions of the game.

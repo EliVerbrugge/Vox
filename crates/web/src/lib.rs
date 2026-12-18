@@ -78,8 +78,9 @@ struct State {
     gpu_ms: f32,
     /// Camera focus last sent to the simulation worker (for its meshing order).
     sent_focus: Option<vs_core::glam::Vec3>,
-    /// The map list was opened for a creative game.
+    /// The single-player screen's choices: creative (else survival), and the map.
     creative_pick: bool,
+    map_pick: menus::MapPick,
     /// This state itself, for async work (save files) to come back to.
     me: std::rc::Weak<RefCell<State>>,
     /// Save files listed on the saved-games screen, and where its Back button goes.
@@ -167,6 +168,16 @@ impl State {
         self.reset_views();
     }
 
+    /// The single-player screen, with this map picked.
+    fn show_single(&mut self, pick: menus::MapPick) {
+        self.map_pick = pick;
+        if let Some(d) = doc() {
+            menus::render_maps(&d, &self.saved, pick);
+            menus::render_mode(&d, self.creative_pick);
+        }
+        self.show(menus::Screen::Single);
+    }
+
     /// Show or hide the tech tree.
     fn set_tech_open(&mut self, open: bool) {
         self.tech_open = open;
@@ -176,12 +187,6 @@ impl State {
         if open {
             self.last_tech.clear();
             self.render_tech();
-            // Start with the keep's own level in view (the row scrolls sideways).
-            if let Some(row) = doc().and_then(|d| d.query_selector("#tech-body .tech-tiers").ok().flatten())
-                && let Some(cur) = row.query_selector(".tier.current").ok().flatten().and_then(|c| c.dyn_into::<HtmlElement>().ok())
-            {
-                row.set_scroll_left((cur.offset_left() - 24).max(0));
-            }
         }
     }
 
@@ -193,10 +198,7 @@ impl State {
         let keep = &vs_game::known::my_keep(records);
         let stock = &vs_game::known::stockpile(records);
         let mut html = String::from(r#"<div class="tech-tiers">"#);
-        for (i, t) in vs_game::tech::tiers(world.resource::<vs_game::rules::RuleBook>()).iter().enumerate() {
-            if i > 0 {
-                html.push_str(r#"<div class="tier-arrow">➜</div>"#);
-            }
+        for t in vs_game::tech::tiers(world.resource::<vs_game::rules::RuleBook>()).iter() {
             let (class, state) = match t.level {
                 l if l < keep.level => ("done", "✓ Unlocked".to_string()),
                 l if l == keep.level => ("current", "★ Your keep".to_string()),
@@ -204,14 +206,14 @@ impl State {
                 _ => ("locked", format!("🔒 {}", t.cost.clone().unwrap_or_default())),
             };
             html.push_str(&format!(
-                r#"<div class="tier {class}"><div class="tier-head"><span class="lvl">Level {}</span><b>{}</b><span class="state">{}</span></div><p class="tier-sum">{}</p><ul>"#,
+                r#"<div class="tier {class}"><div class="tier-head" title="{}"><span class="lvl">Level {}</span><b>{}</b><span class="state">{}</span></div><ul>"#,
+                escape(t.summary),
                 t.level,
                 escape(t.name),
-                escape(&state),
-                escape(t.summary)
+                escape(&state)
             ));
             for u in &t.unlocks {
-                html.push_str(&format!(r#"<li title="{}"><span class="icon">{}</span><span class="what"><b>{}</b><small>{}</small></span></li>"#, escape(u.group), u.icon, escape(&u.name), escape(&u.detail)));
+                html.push_str(&format!(r#"<li title="{}"><span class="icon">{}</span><span class="what"><b>{}</b><small>{}</small></span></li>"#, escape(&format!("{}: {}", u.group, u.detail)), u.icon, escape(&u.name), escape(&u.detail)));
             }
             html.push_str("</ul>");
             if t.level == keep.level + 1 {
@@ -236,14 +238,7 @@ impl State {
         if html != self.last_tech
             && let Some(body) = element("tech-body")
         {
-            // Redrawing replaces the row: keep where it was scrolled to.
-            let scrolled = body.query_selector(".tech-tiers").ok().flatten().map(|r| r.scroll_left());
             body.set_inner_html(&html);
-            if let Some(x) = scrolled
-                && let Some(row) = body.query_selector(".tech-tiers").ok().flatten()
-            {
-                row.set_scroll_left(x);
-            }
             self.last_tech = html;
         }
     }
@@ -710,17 +705,31 @@ impl State {
                     self.app.world.resource_mut::<SimControl>().paused = false;
                 }
             }
-            (Some(mode @ ("survival" | "creative")), ..) => {
-                // The same map list for both; creative hides the enemy settings (there are none).
-                self.creative_pick = mode == "creative";
-                set_text("map-menu-title", if self.creative_pick { "Creative · choose a map" } else { "Choose a map" });
-                if let Some(es) = element("enemy-settings") {
-                    let _ = es.style().set_property("display", if self.creative_pick { "none" } else { "" });
-                }
-                self.saved = menus::load_saved();
-                menus::render_survival(&d, &self.saved);
+            (Some("singleplayer"), ..) => {
                 menus::render_enemy_settings(&d, &menus::load_enemy_settings());
-                self.show(menus::Screen::Survival);
+                set_checked("single-fog", load_flag(FOG_KEY));
+                self.saved = menus::load_saved();
+                self.show_single(self.map_pick);
+            }
+            (Some("mode"), Some(mode), _) => {
+                self.creative_pick = mode == "creative";
+                store_flag(CREATIVE_KEY, self.creative_pick);
+                menus::render_mode(&d, self.creative_pick);
+            }
+            (Some("pick"), Some(kind), Some(i)) => {
+                let pick = if kind == "saved" { menus::MapPick::Saved(i) } else { menus::MapPick::Preset(i) };
+                self.show_single(pick);
+            }
+            (Some("start"), ..) => {
+                let map = match self.map_pick {
+                    menus::MapPick::Preset(i) => vs_game::maps::presets().into_iter().nth(i).map(|p| p.map),
+                    menus::MapPick::Saved(i) => self.saved.get(i).and_then(|(_, d)| vs_game::maps::painted_from_digits(d)).map(vs_game::maps::MapChoice::Painted),
+                };
+                let fog = is_checked("single-fog");
+                store_flag(FOG_KEY, fog);
+                if let Some(map) = map {
+                    self.start_game(vs_game::maps::GameConfig { map, enemies: chosen_enemies(&d), creative: self.creative_pick, fog, ..Default::default() });
+                }
             }
             (Some("enemies"), Some(n), _) => {
                 if let Some((_, s)) = n.parse::<usize>().ok().and_then(|i| vs_game::maps::EnemySettings::presets().get(i).copied()) {
@@ -733,16 +742,6 @@ impl State {
                 self.show(menus::Screen::Editor);
                 menus::render_editor(&d, &ed);
                 self.editor = Some(ed);
-            }
-            (Some("play"), Some("preset"), Some(i)) => {
-                if let Some(p) = vs_game::maps::presets().into_iter().nth(i) {
-                    self.start_game(vs_game::maps::GameConfig { map: p.map, enemies: chosen_enemies(&d), creative: self.creative_pick, ..Default::default() });
-                }
-            }
-            (Some("play"), Some("saved"), Some(i)) => {
-                if let Some(m) = self.saved.get(i).and_then(|(_, d)| vs_game::maps::painted_from_digits(d)) {
-                    self.start_game(vs_game::maps::GameConfig { map: vs_game::maps::MapChoice::Painted(m), enemies: chosen_enemies(&d), creative: self.creative_pick, ..Default::default() });
-                }
             }
             (Some("edit"), Some("saved"), Some(i)) => {
                 if let Some((name, digits)) = self.saved.get(i).cloned()
@@ -759,7 +758,13 @@ impl State {
                 if i < self.saved.len() {
                     self.saved.remove(i);
                     menus::store_saved(&self.saved);
-                    menus::render_survival(&d, &self.saved);
+                    // (The maps after it move up one.)
+                    let pick = match self.map_pick {
+                        menus::MapPick::Saved(p) if p == i => menus::MapPick::Preset(0),
+                        menus::MapPick::Saved(p) if p > i => menus::MapPick::Saved(p - 1),
+                        pick => pick,
+                    };
+                    self.show_single(pick);
                 }
             }
             (Some("brush"), Some(b), _) => {
@@ -781,13 +786,17 @@ impl State {
                         name = format!("My map {}", self.saved.len() + 1);
                     }
                     let entry = (name, ed.map.to_digits());
-                    match ed.editing {
-                        Some(i) if i < self.saved.len() => self.saved[i] = entry,
-                        _ => self.saved.push(entry),
+                    let i = ed.editing.filter(|&i| i < self.saved.len()).unwrap_or(self.saved.len());
+                    if i < self.saved.len() {
+                        self.saved[i] = entry;
+                    } else {
+                        self.saved.push(entry);
                     }
                     menus::store_saved(&self.saved);
-                    menus::render_survival(&d, &self.saved);
-                    self.show(menus::Screen::Survival);
+                    // Ready to play it.
+                    menus::render_enemy_settings(&d, &menus::load_enemy_settings());
+                    set_checked("single-fog", load_flag(FOG_KEY));
+                    self.show_single(menus::MapPick::Saved(i));
                 }
             }
             (Some("order"), Some("look"), Some(id)) if !self.in_menu() => {
@@ -949,12 +958,12 @@ async fn run() -> Result<(), String> {
     }
     renderer.set_quality(gfx.quality());
     renderer.set_clock(now);
-    // `?mode=survival[&map=N]` jumps straight into a game; otherwise the menu shows over a
+    // `?mode=survival[&map=N][&fog=1]` jumps straight into a game; otherwise the menu shows over a
     // paused world.
     let shortcut = menus::url_shortcut();
     let config = shortcut
         .and_then(|i| vs_game::maps::presets().into_iter().nth(i))
-        .map(|p| vs_game::maps::GameConfig { map: p.map, enemies: menus::load_enemy_settings(), creative: menus::url_flag("mode").as_deref() == Some("creative"), ..Default::default() })
+        .map(|p| vs_game::maps::GameConfig { map: p.map, enemies: menus::load_enemy_settings(), creative: menus::url_flag("mode").as_deref() == Some("creative"), fog: menus::url_flag("fog").as_deref() == Some("1"), ..Default::default() })
         .unwrap_or_default();
     // (`?bench=busy`: the first wave is a big one.)
     let mut config = config;
@@ -1011,7 +1020,8 @@ async fn run() -> Result<(), String> {
         gpu_queued: 0,
         gpu_ms: 0.0,
         sent_focus: None,
-        creative_pick: false,
+        creative_pick: load_flag(CREATIVE_KEY),
+        map_pick: menus::MapPick::Preset(0),
         me: std::rc::Weak::new(),
         save_files: Vec::new(),
         saves_back: menus::Screen::Main,
@@ -1693,6 +1703,9 @@ struct SimPerf {
 const PERF_KEY: &str = "voxel-siege.perf";
 /// Remembered "always daytime" setting (graphics dialog).
 const DAY_KEY: &str = "voxel-siege-always-day";
+/// The last single-player game set up: creative, and with fog of war.
+const CREATIVE_KEY: &str = "voxel-siege.creative";
+const FOG_KEY: &str = "voxel-siege.fog";
 
 fn load_flag(key: &str) -> bool {
     web_sys::window().and_then(|w| w.local_storage().ok().flatten()).and_then(|s| s.get_item(key).ok().flatten()).is_some_and(|v| v == "1")
@@ -1981,7 +1994,21 @@ fn with_input(state: &Rc<RefCell<State>>, f: impl FnOnce(&mut Input)) {
     });
 }
 
-/// The enemy settings in the survival form; remembered for next time.
+fn checkbox(id: &str) -> Option<web_sys::HtmlInputElement> {
+    element(id)?.dyn_into().ok()
+}
+
+fn is_checked(id: &str) -> bool {
+    checkbox(id).is_some_and(|c| c.checked())
+}
+
+fn set_checked(id: &str, on: bool) {
+    if let Some(c) = checkbox(id) {
+        c.set_checked(on);
+    }
+}
+
+/// The enemy settings in the single-player form; remembered for next time.
 fn chosen_enemies(d: &Document) -> vs_game::maps::EnemySettings {
     let s = menus::read_enemy_settings(d, menus::load_enemy_settings());
     menus::store_enemy_settings(&s);
@@ -2249,7 +2276,7 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
                     ("c", i) => (0, i.parse::<usize>().ok().and_then(|i| st.saved.get(i).cloned())),
                     (_, i) => (i.parse().unwrap_or(0), None),
                 };
-                let msg = vs_net_protocol::ClientMsg::LobbySettings { map: preset, difficulty: small("room-difficulty"), creative: checked("room-creative"), pick_starts: checked("room-pick"), custom_map, start };
+                let msg = vs_net_protocol::ClientMsg::LobbySettings { map: preset, difficulty: small("room-difficulty"), creative: checked("room-creative"), pick_starts: checked("room-pick"), fog: checked("room-fog"), custom_map, start };
                 st.send_lobby(msg);
             });
         })?;

@@ -4,7 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use vs_core::glam::{Mat4, Vec3, Vec4Swizzles};
 use wgpu::util::DeviceExt;
 
-use crate::scene::{GroundMask, Instance, MAX_LIGHTS, MeshData, MeshId, MeshOp, RenderQueue, Vertex};
+use crate::scene::{GroundMask, Instance, MAX_LIGHTS, MaskPatch, MeshData, MeshId, MeshOp, RenderQueue, Vertex};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -516,10 +516,27 @@ impl Renderer {
         self.mask.place = [m.origin[0], m.origin[1], 1.0 / (m.width as f32 * m.texel), 1.0 / (m.height as f32 * m.texel)];
     }
 
+    /// Change part of the ground mask (nothing if it doesn't lie within it).
+    fn patch_mask(&mut self, p: &MaskPatch) {
+        let (w, h) = self.mask.size;
+        if self.mask.place[2] <= 0.0 || p.x + p.width > w || p.y + p.height > h || p.data.len() < (p.width * p.height) as usize {
+            return;
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &self.mask.texture, mip_level: 0, origin: wgpu::Origin3d { x: p.x, y: p.y, z: 0 }, aspect: wgpu::TextureAspect::All },
+            &p.data[..(p.width * p.height) as usize],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(p.width), rows_per_image: None },
+            wgpu::Extent3d { width: p.width, height: p.height, depth_or_array_layers: 1 },
+        );
+    }
+
     /// Apply queued mesh changes, draw everything requested this frame, and clear the requests.
     pub fn render(&mut self, rq: &mut RenderQueue) {
         if let Some(mask) = rq.ground_mask.take() {
             self.set_mask(mask);
+        }
+        for p in rq.mask_patches.drain(..) {
+            self.patch_mask(&p);
         }
         for op in rq.mesh_ops.drain(..) {
             match op {
