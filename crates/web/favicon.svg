@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <!-- A worker in their player's hat, on a 16 by 16 grid: crisp at a tab's size. -->
+  <path fill="#ffcf4a" d="M2 7h12v9H2z"/>
+  <path fill="#d99a2b" d="M12 7h2v9h-2z"/>
+  <path fill="#e0a534" d="M2 7h10v1H2z"/>
+  <path fill="#2a1d10" d="M4 9h2v3H4zM8 9h2v3H8z"/>
+  <path fill="#3f82ee" d="M3 1h10v4H3z"/>
+  <path fill="#6aa5ff" d="M3 1h10v1H3z"/>
+  <path fill="#2a5fbd" d="M11 2h2v3h-2zM0 5h16v2H0z"/>
+  <path fill="#3873d6" d="M0 5h16v1H0z"/>
+</svg>
