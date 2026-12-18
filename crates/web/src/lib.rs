@@ -1318,6 +1318,7 @@ fn frame(s: &mut State) {
     }
 
     draw_minimap(s);
+    slop_achievements(s);
 
     // Selected building card (hidden while an order bubble is up, so they don't overlap).
     let card = s.app.world.resource::<HudState>().building.clone();
@@ -2058,6 +2059,34 @@ fn toast(text: &str) {
         let _ = t.offset_width();
         let _ = t.class_list().add_1("show");
     }
+}
+
+/// Tell the Slop library about an achievement. No-op when it isn't on the page (local play, or
+/// the library is unreachable), and never sent twice.
+fn slop_unlock(id: &str) {
+    thread_local! {
+        static SENT: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(std::collections::HashSet::new());
+    }
+    if !SENT.with(|sent| sent.borrow_mut().insert(id.to_string())) {
+        return;
+    }
+    let Some(w) = web_sys::window() else { return };
+    let Ok(slop) = js_sys::Reflect::get(&w, &"Slop".into()) else { return };
+    if slop.is_undefined() || slop.is_null() {
+        return;
+    }
+    if let Ok(f) = js_sys::Reflect::get(&slop, &"unlock".into()).and_then(|v| v.dyn_into::<js_sys::Function>()) {
+        let _ = f.call1(&slop, &id.into());
+    }
+}
+
+/// Slop achievements: the first wave called, and the waves reached.
+fn slop_achievements(s: &State) {
+    let Some(p) = s.app.world.resource::<vs_game::records::Records>().player.as_ref() else { return };
+    let wave = p.wave.number;
+    if wave >= 1 { slop_unlock("first_wave"); }
+    if wave >= 5 { slop_unlock("wave_5"); }
+    if wave >= 10 { slop_unlock("wave_10"); }
 }
 
 fn alert(text: &str) {
