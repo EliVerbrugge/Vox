@@ -368,10 +368,11 @@ pub fn render_saves(files: &[crate::disk::SaveFile], folder: Option<&str>, note:
     for (i, f) in files.iter().enumerate() {
         let name = f.name.strip_suffix(".json").unwrap_or(&f.name);
         html.push_str(&format!(
-            r#"<div class="save-row"><button class="save-load" data-ui="saves:load:{i}" title="Load this game"><b>{}</b><span>{} · {:.0} KB</span></button><button class="x" data-ui="saves:delete:{i}" title="Delete this save" aria-label="Delete this save">✕</button></div>"#,
+            r#"<div class="save-row"><button class="save-load" data-ui="saves:load:{i}" title="Load this game"><b>{}</b><span>{} · {:.0} KB</span></button><button class="x" data-ui="saves:delete:{i}" title="Delete this save" aria-label="Delete this save">{}</button></div>"#,
             escape(name),
             crate::disk::when(f.modified),
             f.size / 1024.0,
+            crate::icons::icon("close"),
         ));
     }
     if !note.is_empty() {

@@ -13,21 +13,23 @@
   </head>
   <body>
     <canvas id="game"></canvas>
+    <!-- Every icon, drawn by name (see icons.rs). -->
+    <link data-trunk rel="inline" type="svg" href="icons.svg" />
     <div id="select-rect"></div>
     <div id="confirm">
       <div id="confirm-text"></div>
       <div id="confirm-buttons">
-        <button data-key="Up" class="adjust" title="Up: taller wall / shallower dig (↑)">▲</button>
-        <button data-key="Down" class="adjust" title="Down: lower wall / deeper dig (↓)">▼</button>
+        <button data-key="Up" class="adjust" title="Up: taller wall / shallower dig (↑)"><svg class="ico"><use href="#i-up"/></svg></button>
+        <button data-key="Down" class="adjust" title="Down: lower wall / deeper dig (↓)"><svg class="ico"><use href="#i-down"/></svg></button>
         <button data-key="F" id="confirm-steps" title="Leave steps down into the pit, or dig it sheer (F)">Steps: on</button>
-        <button data-key="Enter" id="confirm-yes" title="Confirm (Enter)">✓ Confirm</button>
-        <button data-key="Escape" id="confirm-no" title="Discard (Esc)">✕</button>
+        <button data-key="Enter" id="confirm-yes" title="Confirm (Enter)"><svg class="ico"><use href="#i-check"/></svg> Confirm</button>
+        <button data-key="Escape" id="confirm-no" title="Discard (Esc)"><svg class="ico"><use href="#i-close"/></svg></button>
       </div>
     </div>
 
     <div id="net-status"></div>
     <div id="chat">
-      <button id="chat-toggle" class="panel-toggle">💬 Chat <span id="chat-unread"></span></button>
+      <button id="chat-toggle" class="panel-toggle"><svg class="ico"><use href="#i-chat"/></svg> Chat <span id="chat-unread"></span></button>
       <div id="chat-log"></div>
       <input id="chat-input" type="text" maxlength="240" autocomplete="off" placeholder="Say something… (Enter)" />
     </div>
@@ -45,7 +47,7 @@
         <button data-key="U215" id="bc-repair" class="primary">Repair</button>
         <button data-key="U216" id="bc-rebuild" class="primary">Rebuild</button>
         <button data-key="U211" id="bc-destroy" class="danger">Destroy</button>
-        <button data-key="U212" title="Close (Esc)">✕</button>
+        <button data-key="U212" title="Close (Esc)"><svg class="ico"><use href="#i-close"/></svg></button>
       </div>
     </div>
 
@@ -95,14 +97,14 @@
       <div id="materials" class="panel"></div>
       <div id="bar" class="panel">
         <button id="current-tool" title="Build menu (Space)">
-          <span id="current-icon">👆</span><span id="current-name">Select</span><kbd>Space</kbd>
+          <span id="current-icon"><svg class="ico"><use href="#i-select"/></svg></span><span id="current-name">Select</span><kbd>Space</kbd>
         </button>
-        <button data-key="T" class="action" title="Shift-click: five"><kbd>T</kbd>Train worker</button>
-        <button data-key="R" class="action" id="recall-button"><kbd>R</kbd><span id="recall-label">Recall workers</span></button>
-        <button data-key="V" class="action" id="xray-button" title="See into pits and tunnels: the ground round the cursor is cut away above a level ([ and ] move it)"><kbd>V</kbd><span id="xray-label">X-ray</span></button>
-        <button data-key="N" class="action" id="call-wave"><kbd>N</kbd>Call wave</button>
-        <button data-key="U217" class="action" id="detonate" title="Set off every charge you've placed (everyone close by gets hurt, yours too)"><kbd>X</kbd><span id="detonate-label">Detonate</span></button>
-        <button data-ui="tech:open" class="action" title="Every keep level and what it unlocks"><kbd>K</kbd>Tech tree</button>
+        <button data-key="T" class="action" title="Shift-click: five"><svg class="ico"><use href="#i-worker"/></svg>Train worker<kbd>T</kbd></button>
+        <button data-key="R" class="action" id="recall-button"><svg class="ico"><use href="#i-keep"/></svg><span id="recall-label">Recall workers</span><kbd>R</kbd></button>
+        <button data-key="V" class="action" id="xray-button" title="See into pits and tunnels: the ground round the cursor is cut away above a level ([ and ] move it)"><svg class="ico"><use href="#i-xray"/></svg><span id="xray-label">X-ray</span><kbd>V</kbd></button>
+        <button data-key="N" class="action" id="call-wave"><svg class="ico"><use href="#i-wave"/></svg>Call wave<kbd>N</kbd></button>
+        <button data-key="U217" class="action" id="detonate" title="Set off every charge you've placed (everyone close by gets hurt, yours too)"><svg class="ico"><use href="#i-blast"/></svg><span id="detonate-label">Detonate</span><kbd>X</kbd></button>
+        <button data-ui="tech:open" class="action" title="Every keep level and what it unlocks"><svg class="ico"><use href="#i-tech"/></svg>Tech tree<kbd>K</kbd></button>
       </div>
     </div>
 
@@ -159,6 +161,10 @@
           <label for="gfx-shading">Shading</label>
           <select id="gfx-shading" data-gfx="shading">
             <option value="1">Simple</option><option value="0">Full</option>
+          </select>
+          <label for="gfx-textures">Textures</label>
+          <select id="gfx-textures" data-gfx="textures">
+            <option value="0">Standard</option><option value="1">Fine</option>
           </select>
           <label for="gfx-fps">Frame rate</label>
           <select id="gfx-fps" data-gfx="fps">

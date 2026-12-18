@@ -200,7 +200,7 @@ fn trade_carts_bring_gold_home_from_a_market() {
     run_with_frames(&mut app, 0.1);
     let card = app.world.resource::<vs_game::hud::HudState>().building.clone().expect("card shown");
     let button = card.actions.iter().find(|b| b.code == vs_game::hud::UI_MARKET + i as u8).expect("market button");
-    assert!(button.label.contains(&markets[i].name) && button.label.contains(&format!("{per_trip} 🪙/trip")) && button.available, "{}", button.label);
+    assert!(button.label.contains(&markets[i].name) && button.label.contains(&format!("{per_trip} :gold:/trip")) && button.available, "{}", button.label);
     let gold = p0::<Stockpile>(&app.world).0.get(GOLD);
     send(&mut app, PlayerCommand::SendTradeCart { post, market: i as u8 });
     run(&mut app, 60.0);

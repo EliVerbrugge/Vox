@@ -1,4 +1,3 @@
-use std::fmt::Write;
 
 use bevy_ecs::prelude::*;
 use vs_core::{App, Plugin};
@@ -11,16 +10,18 @@ use crate::resources::{ALL, Stockpile};
 use crate::workers::train_cost;
 
 /// Text and UI state for the platform layer to display. Plain data, so the game doesn't
-/// depend on any UI technology.
+/// depend on any UI technology. Icons go by name (`crates/web/icons.svg`); in a text,
+/// `:name:` stands for one.
 #[derive(Resource, Default)]
 pub struct HudState {
     /// X-ray on, cutting above this level.
     pub xray: Option<i32>,
     /// Units there's still room for (counting those being trained).
     pub room: u32,
-    pub status: String,
-    /// The status in brief for small screens: wave, enemies and the time of day.
-    pub status_short: String,
+    /// The game at a glance: wave, enemies, units, jobs left.
+    pub stats: Vec<ResourceView>,
+    /// Day and time of day.
+    pub clock: String,
     /// Keep hit points (current, max).
     pub keep_hp: (f32, f32),
     pub resources: Vec<ResourceView>,
@@ -332,20 +333,26 @@ fn update_hud(mut hud: ResMut<HudState>, controls: Res<Controls>, menu: Res<Menu
     let my_units: Vec<&crate::view::Unit> = r.units().filter(|u| u.owner == Some(me.0)).collect();
 
     let h = &mut *hud;
-    h.status.clear();
-    let _ = write!(h.status, "Wave {} · Enemies {} · Workers {} · Soldiers {} · Jobs {}", p.wave.number, census.enemies, census.workers, census.soldiers, r.jobs_left());
-    let _ = write!(h.status, " · {}", crate::daylight::clock_text(extra.time.tick));
-    h.status_short = format!("Wave {} · Enemies {} · {}", p.wave.number, census.enemies, crate::daylight::clock_text(extra.time.tick).replacen("Day ", "D", 1));
+    h.stats.clear();
+    let mut stat = |icon, name, value: String| h.stats.push(ResourceView { icon, name, value, warn: false });
+    if !extra.config.creative {
+        stat("wave", "Wave", p.wave.number.to_string());
+        stat("enemy", "Enemies", census.enemies.to_string());
+    }
+    stat("worker", "Workers", census.workers.to_string());
+    stat("soldier", "Soldiers", census.soldiers.to_string());
+    stat("jobs", "Jobs left", r.jobs_left().to_string());
+    h.clock = crate::daylight::clock_text(extra.time.tick);
     h.keep_hp = (p.keep.hp, p.keep.max_hp);
 
     h.resources.clear();
     for (res, name) in ALL {
         h.resources.push(ResourceView { icon: resource_icon(res), name, value: crate::known::stock(r, res).to_string(), warn: false });
     }
-    h.resources.push(ResourceView { icon: "⚡", name: "Power (supply / demand)", value: format!("{}/{}", p.power.supply, p.power.demand), warn: p.power.short });
+    h.resources.push(ResourceView { icon: "power", name: "Power (supply / demand)", value: format!("{}/{}", p.power.supply, p.power.demand), warn: p.power.short });
     let pop = crate::players::population::Population { units: p.population.units, queued: p.population.queued, cap: p.population.cap };
     h.resources.push(ResourceView {
-        icon: "🏠",
+        icon: "house",
         name: "Population (workers and soldiers; +N: being trained; the keep has room for 10, each house 5 more)",
         value: if pop.queued > 0 { format!("{}+{}/{}", pop.units, pop.queued, pop.cap) } else { format!("{}/{}", pop.units, pop.cap) },
         warn: !pop.has_room(),
@@ -368,7 +375,7 @@ fn update_hud(mut hud: ResMut<HudState>, controls: Res<Controls>, menu: Res<Menu
     };
     let full: Vec<&str> = ALL.iter().filter(|(res, _)| my_units.iter().any(|u| u.carrying.is_some_and(|(g, _)| g.id() == *res)) && !room_for(*res)).map(|(_, name)| *name).collect();
     if !full.is_empty() {
-        let msg = format!("No room for {}: build pallets (📦)", full.join(", ").to_lowercase());
+        let msg = format!("No room for {}: build pallets (:pallet:)", full.join(", ").to_lowercase());
         h.banner = if h.banner.is_empty() { msg } else { format!("{msg} · {}", h.banner) };
     }
     h.recalled = p.recall;
@@ -494,7 +501,7 @@ fn update_hud(mut hud: ResMut<HudState>, controls: Res<Controls>, menu: Res<Menu
         } else if let Some(f) = b.smiths {
             let bars = b.store.iter().find(|(g, _)| g.id() == crate::resources::BARS).map_or(0, |(_, n)| *n);
             let more = if f.ordered { " (more on the way)" } else { "" };
-            format!("Smiths {}/{} · iron and wood for {} bars{more} · {bars} 🔩 here", f.assigned, crate::forge::MAX_SMITHS, f.ore)
+            format!("Smiths {}/{} · iron and wood for {} bars{more} · {bars} :bars: here", f.assigned, crate::forge::MAX_SMITHS, f.ore)
         } else if let Some(t) = b.turret {
             let power = match b.powered {
                 Some(false) => " · NO POWER",
@@ -608,7 +615,7 @@ fn update_hud(mut hud: ResMut<HudState>, controls: Res<Controls>, menu: Res<Menu
                 Tool::Wall | Tool::Block | Tool::Shape(_) => ("1 stone or wood per block · pick the material when it's chosen".into(), true),
                 Tool::Stairs | Tool::Door => (per_block.clone(), stock.0.get(wall_r) >= wall_n),
                 Tool::Bridge => (format!("{per_block}, three in ten free"), stock.0.get(wall_r) >= wall_n),
-                Tool::Building(k) if keep.level < k.keep_level() => (format!("🔒 Needs keep level {} · {}", k.keep_level(), k.description()), false),
+                Tool::Building(k) if keep.level < k.keep_level() => (format!(":lock: Needs keep level {} · {}", k.keep_level(), k.description()), false),
                 Tool::Building(k) => (format!("{} · {}", cost_text(&extra.book.cost(k)), k.description()), stock.0.can_afford(&extra.book.cost(k))),
             };
             ToolView { index: i as u8, hotkey: Tool::hotkey(i), icon: t.icon(), name: t.name(), group: t.group(), detail, available }
@@ -619,7 +626,7 @@ fn update_hud(mut hud: ResMut<HudState>, controls: Res<Controls>, menu: Res<Menu
     h.tools.push(ToolView {
         index: UI_TRAIN_WORKER,
         hotkey: None,
-        icon: "👷",
+        icon: "worker",
         name: "Train worker",
         group: "Units",
         detail: if pop.has_room() { format!("{} · T · Shift: 5", cost_text(&tc)) } else { "No room: build houses".to_string() },
@@ -628,7 +635,7 @@ fn update_hud(mut hud: ResMut<HudState>, controls: Res<Controls>, menu: Res<Menu
     h.tools.push(ToolView {
         index: UI_RECRUIT_SOLDIER,
         hotkey: None,
-        icon: "🗡️",
+        icon: "soldier",
         name: "Recruit soldier",
         group: "Units",
         detail: if pop.has_room() { format!("{} · Y · Shift: 5", cost_text(&rc)) } else { "No room: build houses".to_string() },
@@ -638,7 +645,7 @@ fn update_hud(mut hud: ResMut<HudState>, controls: Res<Controls>, menu: Res<Menu
     h.tools.push(ToolView {
         index: UI_RECRUIT_ARCHER,
         hotkey: None,
-        icon: "🏹",
+        icon: "archer",
         name: "Recruit archer",
         group: "Units",
         detail: if pop.has_room() { format!("{} · U · Shift: 5 · shoots from range, frail up close", cost_text(&ac)) } else { "No room: build houses".to_string() },
@@ -660,10 +667,10 @@ fn muster_buttons(picking: bool, set: bool) -> Vec<CardButton> {
     }
     let title = "Soldiers and archers trained at the keep walk there and stand guard (or right-click the ground with the keep selected)";
     if !set {
-        return vec![CardButton { code: UI_KEEP_MUSTER, label: "🚩 Set muster point".into(), title: title.into(), style: "wide", available: true }];
+        return vec![CardButton { code: UI_KEEP_MUSTER, label: ":flag: Set muster point".into(), title: title.into(), style: "wide", available: true }];
     }
     vec![
-        CardButton { code: UI_KEEP_MUSTER, label: "🚩 Move muster point".into(), title: title.into(), style: "half", available: true },
+        CardButton { code: UI_KEEP_MUSTER, label: ":flag: Move muster point".into(), title: title.into(), style: "half", available: true },
         CardButton { code: UI_KEEP_MUSTER_CLEAR, label: "Clear it".into(), title: "New fighters stay by the keep".into(), style: "half", available: true },
     ]
 }
@@ -679,14 +686,14 @@ fn trade_buttons(trades: &[crate::view::Trade], stock: &Stockpile) -> Vec<CardBu
         let a_gold = if g == 1 { "a gold".to_string() } else { format!("{g} gold") };
         v.push(CardButton {
             code: UI_TRADE + i as u8 * 2,
-            label: format!("Sell {sell} {icon} {name} → {g} 🪙"),
+            label: format!("Sell {sell} :{icon}: {name} → {g} :gold:"),
             title: format!("Merchants want {sell} {name} for {a_gold} (more after each sale)"),
             style: "sell",
             available: stock.0.get(r) >= sell,
         });
         v.push(CardButton {
             code: UI_TRADE + i as u8 * 2 + 1,
-            label: format!("Buy {buy} {icon} {name} ← {g} 🪙"),
+            label: format!("Buy {buy} :{icon}: {name} ← {g} :gold:"),
             title: format!("Merchants give {buy} {name} for {a_gold} (fewer after each purchase)"),
             style: "buy",
             available: stock.0.get(gold) >= g,
@@ -715,12 +722,12 @@ fn market_buttons(markets: &crate::markets::NeutralMarkets, records: &crate::rec
                     _ => None,
                 })
                 .collect();
-            let carts = if mine.is_empty() { String::new() } else { format!(" · {} 🛒", mine.len()) };
-            let road = if mine.iter().any(|t| t.blocked) { " · ⚠ no road: bridge the river?" } else { "" };
+            let carts = if mine.is_empty() { String::new() } else { format!(" · {} :trade-cart:", mine.len()) };
+            let road = if mine.iter().any(|t| t.blocked) { " · :warn: no road: bridge the river?" } else { "" };
             let label = if unlocked {
-                format!("🛒 {} · {:.0} away · {gold} 🪙/trip{carts}{road}", m.name, d)
+                format!(":trade-cart: {} · {:.0} away · {gold} :gold:/trip{carts}{road}", m.name, d)
             } else {
-                format!("🛒 {} · 🔒 keep level {}", m.name, crate::keep::INDUSTRY_LEVEL)
+                format!(":trade-cart: {} · :lock: keep level {}", m.name, crate::keep::INDUSTRY_LEVEL)
             };
             CardButton {
                 code: UI_MARKET + i as u8,
@@ -748,11 +755,11 @@ fn center_buttons(stock: &Stockpile, room: bool) -> Vec<CardButton> {
     let (tc, rc) = (train_cost(), crate::military::recruit_cost());
     let why = if room { " · Shift-click: 5" } else { " · no room: build houses" };
     vec![
-        CardButton { code: UI_CENTER_TRAIN, label: format!("👷 Train worker ({})", cost_text(&tc)), title: format!("A worker steps out of the doorway{why}"), style: "half", available: room && stock.0.can_afford(&tc) },
-        CardButton { code: UI_CENTER_RECRUIT, label: format!("🗡️ Recruit soldier ({})", cost_text(&rc)), title: format!("A soldier steps out of the doorway{why}"), style: "half", available: room && stock.0.can_afford(&rc) },
+        CardButton { code: UI_CENTER_TRAIN, label: format!(":worker: Train worker ({})", cost_text(&tc)), title: format!("A worker steps out of the doorway{why}"), style: "half", available: room && stock.0.can_afford(&tc) },
+        CardButton { code: UI_CENTER_RECRUIT, label: format!(":soldier: Recruit soldier ({})", cost_text(&rc)), title: format!("A soldier steps out of the doorway{why}"), style: "half", available: room && stock.0.can_afford(&rc) },
         CardButton {
             code: UI_CENTER_ARCHER,
-            label: format!("🏹 Recruit archer ({})", cost_text(&crate::military::archer_cost())),
+            label: format!(":archer: Recruit archer ({})", cost_text(&crate::military::archer_cost())),
             title: format!("An archer steps out of the doorway{why}"),
             style: "half",
             available: room && stock.0.can_afford(&crate::military::archer_cost()),
@@ -768,21 +775,21 @@ fn route_buttons(route: Option<&crate::view::Ferry>, dest: Option<&str>, picking
     let Some(route) = route else {
         return vec![CardButton {
             code: UI_ROUTE_NEW,
-            label: "➜ Ferry goods from here…".into(),
+            label: ":route: Ferry goods from here…".into(),
             title: "Carts (boats, dock to dock) carry the goods you pick from the stores around here to the stores around another one".into(),
             style: "wide",
             available: true,
         }];
     };
     let mut v = vec![
-        CardButton { code: UI_ROUTE_NEW, label: format!("➜ To {}: change", dest.unwrap_or("?")), title: "Pick another store to ferry to".into(), style: "half", available: true },
+        CardButton { code: UI_ROUTE_NEW, label: format!(":route: To {}: change", dest.unwrap_or("?")), title: "Pick another store to ferry to".into(), style: "half", available: true },
         CardButton { code: UI_ROUTE_STOP, label: "Stop route".into(), title: "Vehicles stop ferrying from here".into(), style: "half", available: true },
     ];
     for (i, (r, name)) in crate::resources::ALL.iter().enumerate() {
         let cap = route.caps.iter().find(|(g, _)| g.id() == *r).map_or(0, |(_, n)| *n);
         v.push(CardButton {
             code: UI_ROUTE_GOOD + i as u8,
-            label: format!("{} {name}: {}", resource_icon(*r), crate::routes::cap_text(cap)),
+            label: format!(":{}: {name}: {}", resource_icon(*r), crate::routes::cap_text(cap)),
             title: "Click to change how much of it to keep at the far end".into(),
             style: "half",
             available: true,
@@ -796,11 +803,11 @@ fn building_upgrade_button(b: &crate::view::Building, keep_level: u8, stock: &St
     use crate::buildings::BuildingKind;
     let cost = b.kind.upgrade_cost()?;
     let (label, available) = if b.upgraded {
-        ("Upgraded ✓".to_string(), false)
+        ("Upgraded :check:".to_string(), false)
     } else if b.upgrading {
         ("Upgrading…".to_string(), false)
     } else if keep_level < BuildingKind::UPGRADE_LEVEL {
-        (format!("Upgrade · 🔒 keep level {}", BuildingKind::UPGRADE_LEVEL), false)
+        (format!("Upgrade · :lock: keep level {}", BuildingKind::UPGRADE_LEVEL), false)
     } else {
         (format!("Upgrade ({})", cost_text(&cost)), stock.0.can_afford(&cost))
     };
@@ -818,7 +825,7 @@ fn upgrade_buttons(upgrades: &crate::workshop::TurretUpgrades, stock: &Stockpile
             let (label, available) = if level >= Upgrade::MAX_LEVEL {
                 (format!("{} {level}/{} · done", u.name(), Upgrade::MAX_LEVEL), false)
             } else if keep_level < Upgrade::keep_level(level + 1) {
-                (format!("{} {}/{} · 🔒 keep level {}", u.name(), level + 1, Upgrade::MAX_LEVEL, Upgrade::keep_level(level + 1)), false)
+                (format!("{} {}/{} · :lock: keep level {}", u.name(), level + 1, Upgrade::MAX_LEVEL, Upgrade::keep_level(level + 1)), false)
             } else {
                 let cost = u.cost(level + 1);
                 (format!("{} {}/{} · {}", u.name(), level + 1, Upgrade::MAX_LEVEL, cost_text(&cost)), stock.0.can_afford(&cost))
@@ -831,13 +838,13 @@ fn upgrade_buttons(upgrades: &crate::workshop::TurretUpgrades, stock: &Stockpile
 pub fn resource_icon(r: vs_economy::ResourceId) -> &'static str {
     use crate::resources::{BARS, FOOD, GOLD, IRON, STONE, WOOD};
     match r {
-        r if r == BARS => "🔩",
-        r if r == STONE => "🪨",
-        r if r == WOOD => "🪵",
-        r if r == IRON => "⛓️",
-        r if r == GOLD => "🪙",
-        r if r == FOOD => "🌾",
-        _ => "•",
+        r if r == BARS => "bars",
+        r if r == STONE => "stone",
+        r if r == WOOD => "wood",
+        r if r == IRON => "iron",
+        r if r == GOLD => "gold",
+        r if r == FOOD => "food",
+        _ => "block",
     }
 }
 

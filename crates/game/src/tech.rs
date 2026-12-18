@@ -20,6 +20,7 @@ pub struct Tier {
 /// Something a tier unlocks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Unlock {
+    /// By name (`crates/web/icons.svg`).
     pub icon: &'static str,
     pub name: String,
     /// Its cost and what it does.
@@ -42,22 +43,22 @@ pub fn tiers(book: &crate::rules::RuleBook) -> Vec<Tier> {
                 .collect();
             if level == 1 {
                 for (icon, name, cost, what) in [
-                    ("👷", "Workers", crate::workers::train_cost(), "Trained at the keep; gather, haul, dig and build"),
-                    ("🗡️", "Soldiers", crate::military::recruit_cost(), "Recruited at the keep; fight, or defend a spot"),
-                    ("🏹", "Archers", crate::military::archer_cost(), "Recruited at the keep; shoot from range, frail up close"),
+                    ("worker", "Workers", crate::workers::train_cost(), "Trained at the keep; gather, haul, dig and build"),
+                    ("soldier", "Soldiers", crate::military::recruit_cost(), "Recruited at the keep; fight, or defend a spot"),
+                    ("archer", "Archers", crate::military::archer_cost(), "Recruited at the keep; shoot from range, frail up close"),
                 ] {
                     unlocks.push(Unlock { icon, name: name.to_string(), detail: format!("{} · {what}", cost_text(&cost)), group: "Units" });
                 }
             }
             if level == crate::keep::LOGISTICS_LEVEL {
                 for (icon, name, cost, what) in [
-                    ("🛒", "Carts", crate::transport::cart_cost(), "Built at a cart depot; haul 40 goods a trip"),
-                    ("⛵", "Boats", crate::transport::boat_cost(), "Built at a dock; ferry 200 goods along the rivers"),
+                    ("cart", "Carts", crate::transport::cart_cost(), "Built at a cart depot; haul 40 goods a trip"),
+                    ("boat", "Boats", crate::transport::boat_cost(), "Built at a dock; ferry 200 goods along the rivers"),
                 ] {
                     unlocks.push(Unlock { icon, name: name.to_string(), detail: format!("{} · {what}", cost_text(&cost)), group: "Units" });
                 }
                 unlocks.push(Unlock {
-                    icon: "➜",
+                    icon: "route",
                     name: "Supply routes".into(),
                     detail: "From a pallet, dock, camp or town center's card: pick goods and how much to keep at the far end; carts ferry them (boats, dock to dock)".into(),
                     group: "Economy",
@@ -72,9 +73,9 @@ pub fn tiers(book: &crate::rules::RuleBook) -> Vec<Tier> {
             }
             if level == crate::keep::INDUSTRY_LEVEL {
                 let (cart, tracks) = (crate::markets::trade_cart_cost(), crate::workshop::Upgrade::Damage.cost(crate::workshop::Upgrade::MAX_LEVEL));
-                unlocks.push(Unlock { icon: "🔩", name: "Metal bars".into(), detail: "Forged at a blacksmith from iron and wood; for blast turrets, top upgrades and trade".into(), group: "Economy" });
-                unlocks.push(Unlock { icon: "🐎", name: "Trade carts".into(), detail: format!("{} · Sent from a trading post to a neutral market; bring gold home every trip", cost_text(&cart)), group: "Units" });
-                unlocks.push(Unlock { icon: "🔧", name: "Turret upgrades 4–5".into(), detail: format!("Up to {} per track, at the workshop", cost_text(&tracks)), group: "Defense" });
+                unlocks.push(Unlock { icon: "bars", name: "Metal bars".into(), detail: "Forged at a blacksmith from iron and wood; for blast turrets, top upgrades and trade".into(), group: "Economy" });
+                unlocks.push(Unlock { icon: "trade-cart", name: "Trade carts".into(), detail: format!("{} · Sent from a trading post to a neutral market; bring gold home every trip", cost_text(&cart)), group: "Units" });
+                unlocks.push(Unlock { icon: "workshop", name: "Turret upgrades 4–5".into(), detail: format!("Up to {} per track, at the workshop", cost_text(&tracks)), group: "Defense" });
             }
             Tier { level, name, summary: up.as_ref().map_or(summary, |(_, s)| s), cost: up.as_ref().map(|(c, _)| cost_text(c)), unlocks }
         })

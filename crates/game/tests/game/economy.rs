@@ -115,7 +115,7 @@ fn trading_posts_swap_goods_for_gold_at_prices_that_shift_and_recover() {
     // (Five goods, then a trade-cart button per neutral market.)
     let markets = app.world.resource::<vs_game::markets::NeutralMarkets>().0.len();
     assert_eq!(trades.len(), 10 + markets);
-    assert_eq!(trades[0].label, "Sell 8 🪵 wood → 1 🪙");
+    assert_eq!(trades[0].label, "Sell 8 :wood: wood → 1 :gold:");
     assert!(trades[0].available && !trades[1].available, "wood to sell, no gold to buy with");
 
     // Three sales of wood: 8, then 9, then 10 wood for a gold each.

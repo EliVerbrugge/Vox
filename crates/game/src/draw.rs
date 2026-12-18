@@ -151,11 +151,12 @@ fn draw_units(
     // In a match everyone's workers and soldiers wear a hat in their player's colour.
     let multiplayer = records.players.len() > 1;
     let colour = |owner: Option<u8>| crate::players::color(crate::players::PlayerId(owner.unwrap_or(0)));
-    let hat = |rq: &mut RenderQueue, c: Vec3, top: f32, owner: Option<u8>| {
+    // (It turns with its wearer.)
+    let hat = |rq: &mut RenderQueue, c: Vec3, top: f32, rot: Quat, owner: Option<u8>| {
         if multiplayer {
             let [r, g, b] = colour(owner);
-            cube(rq, m, c + Vec3::Y * (top + 0.16), Vec3::new(0.58, 0.22, 0.58), Quat::IDENTITY, [r, g, b, 1.0]);
-            cube(rq, m, c + Vec3::Y * (top + 0.04), Vec3::new(0.78, 0.07, 0.78), Quat::IDENTITY, [r * 0.8, g * 0.8, b * 0.8, 1.0]);
+            cube(rq, m, c + Vec3::Y * (top + 0.16), Vec3::new(0.5, 0.22, 0.5), rot, [r, g, b, 1.0]);
+            cube(rq, m, c + Vec3::Y * (top + 0.04), Vec3::new(0.76, 0.07, 0.76), rot, [r * 0.8, g * 0.8, b * 0.8, 1.0]);
         }
     };
     let selected = |u: &crate::view::Unit| controls.selection.contains(&vs_core::NetId(u.id));
@@ -176,9 +177,11 @@ fn draw_units(
                 let tint = look(u, hurt).unwrap_or([1.0, 0.82 * hurt + 0.1, 0.30 * hurt, 1.0]);
                 cube(&mut rq, m, c, half * 2.0, rot, tint);
                 eyes(&mut rq, m, c, half, rot, [0.1, 0.08, 0.06, 1.0]);
-                hat(&mut rq, c, half.y, u.owner);
+                hat(&mut rq, c, half.y, rot, u.owner);
                 if let Some((r, _)) = u.carrying {
-                    cube(&mut rq, m, c + rot * Vec3::new(0.0, half.y + 0.2, 0.0), Vec3::splat(0.4), rot, resource_color(r.id()));
+                    // (On the hat, if there is one.)
+                    let lift = if multiplayer { 0.47 } else { 0.2 };
+                    cube(&mut rq, m, c + Vec3::Y * (half.y + lift), Vec3::splat(0.4), rot, resource_color(r.id()));
                 }
                 if selected(u) {
                     let ring = c - Vec3::Y * (half.y - 0.03);

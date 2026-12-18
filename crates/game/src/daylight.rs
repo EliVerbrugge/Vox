@@ -29,14 +29,14 @@ pub fn day_number(tick: u64) -> u32 {
     (START as f64 + secs / DAY_LENGTH_SECS as f64) as u32 + 1
 }
 
-/// "Day 2 · 18:40 🌅" for the HUD.
+/// "Day 2 · 18:40 :dusk:" for the HUD (`:name:` is an icon).
 pub fn clock_text(tick: u64) -> String {
     let t = time_of_day(tick);
     let minutes = (t * 24.0 * 60.0) as u32;
     let icon = match t {
-        t if !(0.22..0.78).contains(&t) => "🌙",
-        t if t < 0.30 || t > 0.70 => "🌅",
-        _ => "☀️",
+        t if !(0.22..0.78).contains(&t) => ":moon:",
+        t if t < 0.30 || t > 0.70 => ":dusk:",
+        _ => ":sun:",
     };
     format!("Day {} · {:02}:{:02} {icon}", day_number(tick), minutes / 60, minutes % 60)
 }

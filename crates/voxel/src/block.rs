@@ -51,6 +51,21 @@ pub enum Surface {
     Framed,
     /// Vertical bark ridges.
     Bark,
+    /// Natural ground and growth: plain colours, textured only where the finest detail is drawn.
+    /// Grass on top, earth with a grassy lip on the sides.
+    Grass,
+    /// Soil, clay and gravel: crumbs and pebbles.
+    Earth,
+    /// Fine grains (sand, snow).
+    Sand,
+    /// Weathered rock with cracks.
+    Rock,
+    /// Rock with nuggets in it.
+    Ore,
+    /// Leaves.
+    Foliage,
+    /// Big dressed blocks with fine joints.
+    Masonry,
 }
 
 impl BlockDef {

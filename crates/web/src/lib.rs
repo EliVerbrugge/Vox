@@ -7,6 +7,7 @@
 
 mod disk;
 mod graphics;
+mod icons;
 mod menus;
 mod net;
 mod radial;
@@ -200,20 +201,20 @@ impl State {
         let mut html = String::from(r#"<div class="tech-tiers">"#);
         for t in vs_game::tech::tiers(world.resource::<vs_game::rules::RuleBook>()).iter() {
             let (class, state) = match t.level {
-                l if l < keep.level => ("done", "✓ Unlocked".to_string()),
-                l if l == keep.level => ("current", "★ Your keep".to_string()),
-                l if l == keep.level + 1 => ("next", format!("🔒 {}", t.cost.clone().unwrap_or_default())),
-                _ => ("locked", format!("🔒 {}", t.cost.clone().unwrap_or_default())),
+                l if l < keep.level => ("done", ":check: Unlocked".to_string()),
+                l if l == keep.level => ("current", ":star: Your keep".to_string()),
+                l if l == keep.level + 1 => ("next", format!(":lock: {}", t.cost.clone().unwrap_or_default())),
+                _ => ("locked", format!(":lock: {}", t.cost.clone().unwrap_or_default())),
             };
             html.push_str(&format!(
                 r#"<div class="tier {class}"><div class="tier-head" title="{}"><span class="lvl">Level {}</span><b>{}</b><span class="state">{}</span></div><ul>"#,
                 escape(t.summary),
                 t.level,
                 escape(t.name),
-                escape(&state)
+                icons::rich(&state)
             ));
             for u in &t.unlocks {
-                html.push_str(&format!(r#"<li title="{}"><span class="icon">{}</span><span class="what"><b>{}</b><small>{}</small></span></li>"#, escape(&format!("{}: {}", u.group, u.detail)), u.icon, escape(&u.name), escape(&u.detail)));
+                html.push_str(&format!(r#"<li title="{}"><span class="icon">{}</span><span class="what"><b>{}</b><small>{}</small></span></li>"#, escape(&format!("{}: {}", u.group, u.detail)), icons::icon(u.icon), escape(&u.name), escape(&u.detail)));
             }
             html.push_str("</ul>");
             if t.level == keep.level + 1 {
@@ -1347,7 +1348,7 @@ fn frame(s: &mut State) {
                         }
                     }
                 }
-                set_text("bc-detail", if c.moving { "Click where to move it" } else { &c.detail });
+                set_html("bc-detail", &if c.moving { "Click where to move it".to_string() } else { icons::rich(&c.detail) });
                 if let Some(m) = element("bc-move") {
                     let _ = m.style().set_property("display", if c.can_move && !c.moving { "inline-block" } else { "none" });
                 }
@@ -1384,7 +1385,7 @@ fn frame(s: &mut State) {
                             if t.available { "" } else { " disabled" },
                             t.code,
                             escape(&t.title),
-                            escape(&t.label)
+                            icons::rich(&t.label)
                         )
                     })
                     .collect();
@@ -1443,15 +1444,15 @@ fn frame(s: &mut State) {
         for o in &orders {
             let done = o.total.saturating_sub(o.remaining);
             let pct = if o.total > 0 { done as f32 / o.total as f32 * 100.0 } else { 0.0 };
-            let cancel = if o.permanent { String::new() } else { format!(r#"<button class="x" data-ui="order:cancel:{}" title="Cancel">✕</button>"#, o.id) };
+            let cancel = if o.permanent { String::new() } else { format!(r#"<button class="x" data-ui="order:cancel:{}" title="Cancel">{}</button>"#, o.id, icons::icon("close")) };
             let look = if o.focus.is_some() { format!(r#"<button class="eye" data-ui="order:look:{}" title="Show where this job is"><svg viewBox="0 0 24 16" width="16" height="11" aria-hidden="true"><path d="M1 8C4 3 8 1 12 1s8 2 11 7c-3 5-7 7-11 7S4 13 1 8z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="8" r="3.2" fill="currentColor"/></svg></button>"#, o.id) } else { String::new() };
             jobs_html.push_str(&format!(
                 concat!(
-                    r#"<div class="job"><div class="job-head">{look}<b>{label}</b><span class="job-count">{done}/{total}</span></div>"#,
+                    r#"<div class="job"><div class="job-head">{look}<b title="{label}">{label}</b><span class="job-count">{done}/{total}</span>"#,
+                    r#"<span class="arrows"><button data-ui="order:up:{id}" title="Higher priority">{up}</button><button data-ui="order:down:{id}" title="Lower priority">{down}</button>{cancel}</span></div>"#,
                     r#"<div class="job-bar"><div style="width:{pct:.0}%"></div></div>"#,
                     r#"<div class="job-ctrl"><input type="range" class="workers" min="0" max="{all}" step="1" value="{reserved}" data-staff="assign:{id}" title="Workers assigned to this job. More comes from free workers, then from the lowest jobs on the list">"#,
-                    r#"<span class="staff">👷 {reserved}<span class="busy"> · {busy} working</span></span>"#,
-                    r#"<span class="arrows"><button data-ui="order:up:{id}" title="Higher priority">▲</button><button data-ui="order:down:{id}" title="Lower priority">▼</button>{cancel}</span></div></div>"#,
+                    r#"<span class="staff">{worker} {reserved}<span class="busy"> · {busy} working</span></span></div></div>"#,
                 ),
                 label = escape(&o.label),
                 total = o.total,
@@ -1463,6 +1464,9 @@ fn frame(s: &mut State) {
                 reserved = o.reserved,
                 all = all,
                 cancel = cancel,
+                up = icons::icon("up"),
+                down = icons::icon("down"),
+                worker = icons::icon("worker"),
             ));
         }
         // Not while someone is typing a number into the panel (it would be wiped).
@@ -1479,9 +1483,16 @@ fn frame(s: &mut State) {
         }
         let hud = s.app.world.resource::<HudState>();
         let st = s.renderer.stats;
-        set_text("hud-status", &hud.status);
-        set_text("hud-short", &hud.status_short);
-        set_text("hud-banner", &hud.banner);
+        // (Small screens show the brief ones, and the rest when opened: wave and enemies, or in a
+        // creative game the workers, and the time.)
+        let brief = if hud.creative { 1 } else { 2 };
+        let stat = |(i, r): (usize, &vs_game::hud::ResourceView)| {
+            format!(r#"<span class="stat{}" title="{}">{}{}</span>"#, if i < brief { " brief" } else { "" }, escape(r.name), icons::icon(r.icon), escape(&r.value))
+        };
+        let clock = format!(r#"<span class="stat brief">{}</span>"#, icons::rich(&hud.clock));
+        set_html("hud-status", &(hud.stats.iter().enumerate().map(stat).collect::<String>() + &clock));
+        set_html("hud-short", &(hud.stats.iter().enumerate().take(brief).map(stat).collect::<String>() + &clock));
+        set_html("hud-banner", &icons::rich(&hud.banner));
         place_banner();
         let (hp, max) = hud.keep_hp;
         let frac = (hp / max.max(1.0)).clamp(0.0, 1.0);
@@ -1498,7 +1509,7 @@ fn frame(s: &mut State) {
                     r#"<div class="res{}" title="{}"><span class="icon">{}</span><span class="name">{}</span><span class="value">{}</span></div>"#,
                     if r.warn { " warn" } else { "" },
                     escape(r.name),
-                    r.icon,
+                    icons::icon(r.icon),
                     escape(r.name.split(' ').next().unwrap_or(r.name)),
                     escape(&r.value)
                 )
@@ -1517,7 +1528,7 @@ fn frame(s: &mut State) {
             .map(|p| {
                 let [r, g, b] = p.color;
                 format!(
-                    r#"<div class="pl{}{}{}"><span class="dot" style="background:rgb({r},{g},{b})"></span><span class="pname">{}</span>{}<span class="pstat" title="Workers">⚒ {}</span><span class="pstat" title="Soldiers">⚔ {}</span><span class="pstat" title="Wave">🌊 {}</span>{}<div class="pkeep" title="Keep health"><i style="width:{:.0}%"></i></div></div>"#,
+                    r#"<div class="pl{}{}{}"><span class="dot" style="background:rgb({r},{g},{b})"></span><span class="pname">{}</span>{}<span class="pstat" title="Workers">{worker}{}</span><span class="pstat" title="Soldiers">{soldier}{}</span><span class="pstat" title="Wave">{wave}{}</span>{}<div class="pkeep" title="Keep health"><i style="width:{:.0}%"></i></div></div>"#,
                     if p.you { " you" } else { "" },
                     if p.fallen { " fallen" } else { "" },
                     if p.away { " away" } else { "" },
@@ -1526,8 +1537,11 @@ fn frame(s: &mut State) {
                     p.workers,
                     p.soldiers,
                     p.wave,
-                    if p.you || p.fallen { String::new() } else { format!(r#"<button class="ptrade" data-trade="{}" title="Trade or give goods">🤝</button>"#, p.player) },
-                    p.keep * 100.0
+                    if p.you || p.fallen { String::new() } else { format!(r#"<button class="ptrade" data-trade="{}" title="Trade or give goods">{}</button>"#, p.player, icons::icon("trade")) },
+                    p.keep * 100.0,
+                    worker = icons::icon("worker"),
+                    soldier = icons::icon("soldier"),
+                    wave = icons::icon("wave"),
                 )
             })
             .collect();
@@ -1576,7 +1590,7 @@ fn frame(s: &mut State) {
         if let Some(b) = element("detonate") {
             let (placed, lit) = hud.charges;
             let _ = b.style().set_property("display", if placed > 0 { "flex" } else { "none" });
-            set_text("detonate-label", &if lit > 0 { format!("💥 {lit} lit") } else { format!("💥 Detonate {placed}") });
+            set_text("detonate-label", &if lit > 0 { format!("{lit} lit") } else { format!("Detonate {placed}") });
         }
         set_text("recall-label", if hud.recalled { "Send workers out" } else { "Recall workers" });
         set_text("xray-label", &match hud.xray {
@@ -1622,7 +1636,7 @@ fn frame(s: &mut State) {
         if s.last_tool != Some(tool) {
             s.last_tool = Some(tool);
             if let Some(t) = hud.tools.get(tool) {
-                set_text("current-icon", t.icon);
+                set_html("current-icon", &icons::icon(t.icon));
                 set_text("current-name", t.name);
             }
         }
@@ -1664,6 +1678,17 @@ fn set_text(id: &str, text: &str) {
         && el.text_content().as_deref() != Some(text)
     {
         el.set_text_content(Some(text));
+    }
+}
+
+/// Set an element's HTML, if it isn't that already (the browser writes it back its own way, so
+/// what was set is kept beside it).
+fn set_html(id: &str, html: &str) {
+    if let Some(el) = element(id)
+        && el.get_attribute("data-set").as_deref() != Some(html)
+    {
+        el.set_inner_html(html);
+        let _ = el.set_attribute("data-set", html);
     }
 }
 
@@ -2391,7 +2416,7 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
         }
         if let Some(label) = input.next_element_sibling() {
             let busy = label.query_selector(".busy").ok().flatten().map(|b| b.outer_html()).unwrap_or_default();
-            label.set_inner_html(&format!("👷 {}{busy}", input.value()));
+            label.set_inner_html(&format!("{} {}{busy}", icons::icon("worker"), input.value()));
         }
     })?;
 

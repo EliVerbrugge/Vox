@@ -21,11 +21,14 @@ pub struct Quality {
     /// Simple shading (no surface patterns, waves or colour variation): for rendering without
     /// a GPU, where every pixel's instructions count.
     pub simple: bool,
+    /// Fine textures: grain, cracks, blades and leaves on every block up close (not with
+    /// `simple`).
+    pub fine_textures: bool,
 }
 
 impl Default for Quality {
     fn default() -> Self {
-        Self { shadow_size: SHADOW_SIZE, max_lights: MAX_LIGHTS, simple: false }
+        Self { shadow_size: SHADOW_SIZE, max_lights: MAX_LIGHTS, simple: false, fine_textures: true }
     }
 }
 
@@ -40,6 +43,8 @@ struct Globals {
     sky_ambient: [f32; 4],
     ground_ambient: [f32; 4],
     fog: [f32; 4],
+    /// x = 1 / shadow map size; y = 1 with fine textures; z = blocks a pixel covers, per block
+    /// of distance.
     shadow_params: [f32; 4],
     /// x = number of point lights in use.
     light_info: [f32; 4],
@@ -603,7 +608,12 @@ impl Renderer {
             sky_ambient: rgb(l.sky_ambient),
             ground_ambient: rgb(l.ground_ambient),
             fog: [sky[0], sky[1], sky[2], 1.0 / (cam.far * 0.6)],
-            shadow_params: [1.0 / self.shadow_map_size as f32, 0.0, 0.0, 0.0],
+            shadow_params: [
+                1.0 / self.shadow_map_size as f32,
+                if self.quality.fine_textures { 1.0 } else { 0.0 },
+                2.0 * (cam.fov_y_radians * 0.5).tan() / self.config.height.max(1) as f32,
+                0.0,
+            ],
             light_info: [lights.len() as f32, 0.0, 0.0, 0.0],
             light_pos,
             light_color,

@@ -365,3 +365,37 @@ fn replay_capture() {
 
 
 
+
+/// Every icon the game, its texts and the page name is in the page's icon sheet.
+#[test]
+fn every_icon_is_in_the_sheet() {
+    let sheet = include_str!("../../../web/icons.svg");
+    let mut named: Vec<String> = vs_game::controls::Tool::ALL.iter().map(|t| t.icon().to_string()).collect();
+    named.extend(vs_game::tech::tiers(&vs_game::rules::RuleBook::default()).iter().flat_map(|t| &t.unlocks).map(|u| u.icon.to_string()));
+    named.extend(vs_game::resources::ALL.iter().map(|(r, _)| vs_game::hud::resource_icon(*r).to_string()));
+    let is_name = |n: &&str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+    // What stands between `open` and `close` in a source, where it can be an icon's name.
+    let mut scan = |source: &str, open: &str, close: char| {
+        let found = source.split(open).skip(1).filter_map(|s| s.split(close).next()).filter(is_name).map(str::to_string).collect::<Vec<_>>();
+        named.extend(found);
+    };
+    let hud = include_str!("../../src/hud.rs");
+    scan(hud, "icon: \"", '"');
+    scan(hud, "stat(\"", '"');
+    scan(include_str!("../../../web/src/lib.rs"), "icon(\"", '"');
+    scan(include_str!("../../../web/index.html"), "#i-", '"');
+    for source in [hud, include_str!("../../src/daylight.rs"), include_str!("../../../web/src/lib.rs")] {
+        // `:name:` in string literals (a path's `::` leaves nothing between the colons).
+        for line in source.lines().filter(|l| l.contains('"') && !l.trim_start().starts_with("//")) {
+            let parts: Vec<&str> = line.split(':').collect();
+            for w in parts.windows(3).filter(|w| is_name(&w[1])) {
+                // (Not a path, `a::name::b`, or an action, `order:cancel:3`.)
+                if !w[0].is_empty() && !w[2].is_empty() && !w[0].ends_with(|c: char| c.is_alphanumeric()) {
+                    named.push(w[1].to_string());
+                }
+            }
+        }
+    }
+    let missing: std::collections::BTreeSet<&String> = named.iter().filter(|n| !sheet.contains(&format!("id=\"i-{n}\""))).collect();
+    assert!(named.len() > 80 && missing.is_empty(), "{} icons named; not in the sheet: {missing:?}", named.len());
+}

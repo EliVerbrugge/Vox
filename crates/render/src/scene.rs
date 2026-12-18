@@ -25,6 +25,14 @@ pub enum Pattern {
     Cobbles = 4,
     Framed = 5,
     Bark = 6,
+    // Drawn only with fine textures ([`crate::Quality::fine_textures`]); else plain.
+    Grass = 7,
+    Earth = 8,
+    Sand = 9,
+    Rock = 10,
+    Ore = 11,
+    Foliage = 12,
+    Masonry = 13,
 }
 
 impl Pattern {

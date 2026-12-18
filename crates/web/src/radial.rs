@@ -3,18 +3,22 @@
 //! (Construction, Shapes, Economy, Defense, Units) that open a sub-ring. Choosing a tool taps its
 //! `Key::Ui` code, so the game sees the same input as a keyboard user.
 
+use crate::{escape, icons};
 use vs_game::hud::ToolView;
 use wasm_bindgen::JsCast;
 use web_sys::{Document, HtmlElement};
 
-const RADIUS: f32 = 140.0;
+/// The ring's radius with few entries; more push it out, so they never crowd each other.
+const RADIUS: f32 = 132.0;
+/// Room for one entry along the ring.
+const SPACING: f32 = 88.0;
 /// Pointer this close to the centre selects nothing.
 const DEAD_ZONE: f32 = 36.0;
 /// Releasing Space after holding at least this long picks the pointed-at entry.
 const HOLD_MS: f64 = 220.0;
 
 /// Groups that get their own sub-ring, with their icon. Other groups sit on the top level.
-const GROUPS: [(&str, &str); 5] = [("Construction", "🧱"), ("Shapes", "🏛️"), ("Economy", "🌾"), ("Defense", "🛡️"), ("Units", "⚔️")];
+const GROUPS: [(&str, &str); 5] = [("Construction", "construction"), ("Shapes", "shapes"), ("Economy", "economy"), ("Defense", "defense"), ("Units", "units")];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -38,7 +42,11 @@ struct Item {
 #[derive(Default)]
 pub struct Radial {
     pub open: bool,
+    /// Where it was opened, and where it's drawn (far enough in that the whole ring shows).
+    asked: (f32, f32),
     center: (f32, f32),
+    viewport: (f32, f32),
+    radius: f32,
     opened_at: f64,
     hovered: Option<usize>,
     items: Vec<Item>,
@@ -51,17 +59,11 @@ fn el(doc: &Document, id: &str) -> Option<HtmlElement> {
     doc.get_element_by_id(id)?.dyn_into::<HtmlElement>().ok()
 }
 
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-}
-
 impl Radial {
     pub fn open_at(&mut self, doc: &Document, tools: &[ToolView], active: usize, x: f32, y: f32, viewport: (f32, f32), now: f64) {
-        let margin = RADIUS + 52.0;
-        let cx = x.clamp(margin.min(viewport.0 * 0.5), (viewport.0 - margin).max(viewport.0 * 0.5));
-        let cy = y.clamp(margin.min(viewport.1 * 0.5), (viewport.1 - margin).max(viewport.1 * 0.5));
         self.open = true;
-        self.center = (cx, cy);
+        self.asked = (x, y);
+        self.viewport = viewport;
         self.opened_at = now;
         self.tools = tools.to_vec();
         self.active = active;
@@ -116,7 +118,7 @@ impl Radial {
                     }
                     items.push(Item {
                         icon: icon.to_string(),
-                        name: format!("{g} ▸"),
+                        name: g.to_string(),
                         detail: members.iter().map(|t| t.name).collect::<Vec<_>>().join(", "),
                         hotkey: None,
                         available: true,
@@ -128,7 +130,7 @@ impl Radial {
             }
             Some(g) => {
                 let mut items = vec![Item {
-                    icon: "↩".into(),
+                    icon: "back".into(),
                     name: "Back".into(),
                     detail: "All tools".into(),
                     hotkey: None,
@@ -143,13 +145,19 @@ impl Radial {
         self.render(doc);
     }
 
-    fn render(&self, doc: &Document) {
-        let (cx, cy) = self.center;
+    fn render(&mut self, doc: &Document) {
         let n = self.items.len().max(1) as f32;
-        let mut html = String::new();
+        // As big as its entries need, within what the screen has.
+        let (vw, vh) = self.viewport;
+        self.radius = (n * SPACING / std::f32::consts::TAU).max(RADIUS).min((vw.min(vh) * 0.5 - 44.0).max(96.0));
+        let margin = self.radius + 48.0;
+        let keep_in = |v: f32, size: f32| v.clamp(margin.min(size * 0.5), (size - margin).max(size * 0.5));
+        self.center = (keep_in(self.asked.0, vw), keep_in(self.asked.1, vh));
+        let ((cx, cy), radius) = (self.center, self.radius);
+        let mut html = format!(r#"<div class="radial-track" style="left:{cx}px;top:{cy}px;width:{0}px;height:{0}px"></div>"#, radius * 2.0);
         for (i, it) in self.items.iter().enumerate() {
             let a = (-90.0 + i as f32 * 360.0 / n).to_radians();
-            let (px, py) = (cx + a.cos() * RADIUS, cy + a.sin() * RADIUS);
+            let (px, py) = (cx + a.cos() * radius, cy + a.sin() * radius);
             let mut class = String::from("radial-item");
             if !it.available {
                 class.push_str(" unavailable");
@@ -163,7 +171,7 @@ impl Radial {
             let key = it.hotkey.map_or(String::new(), |k| format!("<kbd>{k}</kbd>"));
             html.push_str(&format!(
                 r#"<div class="{class}" style="left:{px}px;top:{py}px"><span class="icon">{}</span><span class="label">{}</span>{key}</div>"#,
-                it.icon,
+                icons::icon(&it.icon),
                 escape(&it.name),
             ));
         }
@@ -193,7 +201,7 @@ impl Radial {
         }
         let (dx, dy) = (x - self.center.0, y - self.center.1);
         let dist = (dx * dx + dy * dy).sqrt();
-        let hovered = if !(DEAD_ZONE..=RADIUS + 60.0).contains(&dist) {
+        let hovered = if !(DEAD_ZONE..=self.radius + 60.0).contains(&dist) {
             // Centre, or well outside the ring: points at nothing (a click just closes).
             None
         } else {
@@ -218,14 +226,14 @@ impl Radial {
 
     fn show_info(&self, doc: &Document, i: Option<usize>) {
         let (name, detail) = match i.and_then(|i| self.items.get(i)) {
-            Some(it) => (it.name.trim_end_matches(" ▸").to_string(), it.detail.clone()),
+            Some(it) => (it.name.clone(), it.detail.clone()),
             None => (self.group.unwrap_or("Build").to_string(), "Point at an entry".to_string()),
         };
         if let Some(e) = el(doc, "radial-name") {
             e.set_text_content(Some(&name));
         }
         if let Some(e) = el(doc, "radial-detail") {
-            e.set_text_content(Some(&detail));
+            e.set_inner_html(&icons::rich(&detail));
         }
     }
 

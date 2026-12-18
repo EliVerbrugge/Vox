@@ -142,24 +142,23 @@ impl Tool {
         }
     }
 
-    /// Small pictogram for menus.
+    /// Its icon, by name (`crates/web/icons.svg`).
     pub fn icon(self) -> &'static str {
         match self {
-            Tool::Select => "👆",
-            Tool::Dig => "⛏️",
-            Tool::Level => "📏",
-            Tool::Chop => "🪓",
-            Tool::Wall => "🧱",
-            // (A stone step: stairs are blocks, not a ladder.)
-            Tool::Stairs => "▟",
-            Tool::Door => "🚪",
-            Tool::Block => "🟫",
-            Tool::Bridge => "🌉",
-            Tool::Tunnel => "🚇",
-            Tool::Dynamite => "🧨",
-            Tool::Ladder => "🪜",
+            Tool::Select => "select",
+            Tool::Dig => "dig",
+            Tool::Level => "level",
+            Tool::Chop => "chop",
+            Tool::Wall => "wall",
+            Tool::Stairs => "stairs",
+            Tool::Door => "door",
+            Tool::Block => "block",
+            Tool::Bridge => "bridge",
+            Tool::Tunnel => "tunnel",
+            Tool::Dynamite => "dynamite",
+            Tool::Ladder => "ladder",
             Tool::Shape(s) => s.icon(),
-            Tool::Deconstruct => "🔨",
+            Tool::Deconstruct => "deconstruct",
             Tool::Building(k) => k.icon(),
         }
     }

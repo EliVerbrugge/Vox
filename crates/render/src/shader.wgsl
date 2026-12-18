@@ -10,7 +10,7 @@ struct Globals {
     ground_ambient: vec4<f32>,
     // rgb = fog colour (linear), a = fog density
     fog: vec4<f32>,
-    // x = 1 / shadow map size
+    // x = 1 / shadow map size, y = 1 with fine textures, z = blocks a pixel covers per block away
     shadow_params: vec4<f32>,
     // x = point lights in use
     light_info: vec4<f32>,
@@ -314,6 +314,106 @@ fn surface_pattern(kind: u32, p: vec3<f32>, n: vec3<f32>) -> f32 {
     }
 }
 
+// A surface up close (fine textures): its colour `c` with grain in texels of a quarter, an
+// eighth and a sixteenth of a block, after its kind: blades, pebbles, cracks, leaves, wood grain. Texels
+// smaller than a pixel fade out, so nothing shimmers far off.
+fn fine_texture(kind: u32, c: vec3<f32>, p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let to_eye = g.camera_pos.xyz - p;
+    let dist = length(to_eye);
+    // How much of a block a pixel covers here, more at a slant.
+    let cover = dist * g.shadow_params.z / clamp(abs(dot(n, to_eye)) / max(dist, 0.001), 0.35, 1.0);
+    let w4 = 1.0 - smoothstep(0.14, 0.30, cover);
+    if (w4 <= 0.0) {
+        return c;
+    }
+    let w8 = 1.0 - smoothstep(0.08, 0.17, cover);
+    let w16 = 1.0 - smoothstep(0.045, 0.09, cover);
+    let a = abs(n);
+    let top = a.y > a.x && a.y > a.z;
+    var uv = vec2<f32>(p.x, p.y);
+    if (top) {
+        uv = p.xz;
+    } else if (a.x > a.z) {
+        uv = vec2<f32>(p.z, p.y);
+    }
+    // (Different on each layer and side, so neighbouring faces don't repeat each other.)
+    let salt = floor(dot(p, a)) * 13.0;
+    let r4 = (hash2(floor(uv * 4.0) + salt + 9.0) - 0.5) * w4;
+    let t8 = floor(uv * 8.0);
+    let t16 = floor(uv * 16.0);
+    let r8 = hash2(t8 + salt) - 0.5;
+    let r16 = hash2(t16 + salt + 5.0) - 0.5;
+    // Where this texel is, for patterns with a shape of their own.
+    let at = (t16 + 0.5) / 16.0;
+    var m = 1.0;
+    switch kind {
+        case 1u, 3u, 4u, 5u: {
+            // Dressed stone and brick: pitted.
+            m += r4 * 0.05 + r8 * 0.09 * w8 + (r16 * 0.13 - step(0.45, r16) * 0.14) * w16;
+        }
+        case 2u, 6u: {
+            // Wood: grain in long streaks along the board (up the trunk for bark).
+            var along = vec2<f32>(floor(uv.x * 3.0 + hash2(vec2<f32>(t16.y, 1.0)) * 3.0), t16.y);
+            if (kind == 6u && !top) {
+                along = vec2<f32>(t16.x, floor(uv.y * 3.0 + hash2(vec2<f32>(t16.x, 1.0)) * 3.0));
+            }
+            m += (hash2(along + salt) - 0.5) * 0.24 * w16 + r8 * 0.05 * w8;
+        }
+        case 7u: {
+            let blades = vec2<f32>(t16.x, floor(uv.y * 8.0 + hash2(vec2<f32>(t16.x, 2.0))));
+            let blade = hash2(blades) - 0.5;
+            if (top) {
+                // Grass: short blades over soft clumps.
+                m += (vnoise(uv * 0.8) - 0.5) * 0.22 * w4 + r4 * 0.11 + r8 * 0.12 * w8 + (blade * 0.20 + step(0.44, blade) * 0.20) * w16;
+            } else {
+                // Its earth, with the turf hanging over the edge.
+                let hang = 0.10 + 0.14 * hash2(vec2<f32>(t16.x, salt));
+                if (fract(uv.y) > 1.0 - hang) {
+                    return mix(c, vec3<f32>(0.15, 0.33, 0.062) * (1.0 + blade * 0.3), w8);
+                }
+                m += r4 * 0.12 + r8 * 0.18 * w8 + r16 * 0.18 * w16;
+            }
+        }
+        case 8u: {
+            // Earth: crumbs, and a pebble here and there.
+            m += r4 * 0.12 + r8 * 0.18 * w8 + (r16 * 0.18 + step(0.47, r16) * 0.28) * w16;
+        }
+        case 9u: {
+            // Sand, snow: faint ripples and fine grains.
+            m += sin((at.x * 0.5 + at.y + vnoise(at * 0.7) * 1.8) * 9.0) * 0.035 * w8 + r4 * 0.03 + r8 * 0.04 * w8 + r16 * 0.10 * w16;
+        }
+        case 10u, 11u: {
+            // Rock: weathered patches, and thin cracks where two of them meet.
+            let patches = vnoise(at * 2.1 + salt);
+            let crack = 1.0 - smoothstep(0.0, 0.035, abs(vnoise(at * 1.15 + salt * 1.7) - 0.5));
+            m += (patches - 0.5) * 0.22 * w4 + r4 * 0.06 + r8 * 0.08 * w8 + r16 * 0.11 * w16 - crack * 0.24 * w8;
+            if (kind == 11u) {
+                // Nuggets, catching the light.
+                m += step(0.30, r8) * (0.28 + r16 * 0.3) * w8;
+            }
+        }
+        case 12u: {
+            // Leaves: bright ones over gaps into the shade.
+            m += r4 * 0.26 + r8 * 0.30 * w8 + (r16 * 0.20 - step(0.40, r16) * 0.22) * w16;
+        }
+        case 13u: {
+            // Masonry: half-block courses, every other one offset, each stone its own shade.
+            let row = floor(uv.y * 2.0);
+            let bu = uv.x + 0.5 * (row - 2.0 * floor(row * 0.5));
+            let fu = fract(bu);
+            let fv = fract(uv.y * 2.0);
+            let joint = max(step(fu, 0.0625), step(fv, 0.125));
+            let lit = step(0.875, fv) * (1.0 - joint);
+            m += (hash2(vec2<f32>(floor(bu), row) + salt) - 0.5) * 0.14 * w4 + r8 * 0.06 * w8 + r16 * 0.09 * w16;
+            m += lit * 0.07 * w8 - joint * 0.24 * w8;
+        }
+        default: {
+            m += r4 * 0.04 + r8 * 0.06 * w8 + r16 * 0.09 * w16;
+        }
+    }
+    return c * m;
+}
+
 // Water: a deep blue body that turns turquoise on the wave crests and in shallow-looking
 // grazing views, a little sky reflected towards the horizon (Fresnel), small glints where the
 // waves catch the sun, and pale streaks down falling water.
@@ -368,6 +468,10 @@ fn shade(i: VsOut, variation: f32) -> vec3<f32> {
 
     if (i.pattern > 0.5) {
         albedo *= surface_pattern(u32(i.pattern), i.world_pos - n * 0.01, n);
+    }
+
+    if (g.shadow_params.y > 0.5 && variation > 0.0 && i.water < 0.5) {
+        albedo = fine_texture(u32(i.pattern), albedo, i.world_pos - n * 0.01, n);
     }
 
     let time = g.camera_pos.w;

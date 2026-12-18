@@ -44,7 +44,7 @@ fn a_town_center_trains_units_holds_goods_and_shelters_workers() {
     app.world.resource_mut::<vs_game::controls::Controls>().selected_building = Some(center);
     run_with_frames(&mut app, 0.1);
     let labels: Vec<String> = app.world.resource::<vs_game::hud::HudState>().building.as_ref().expect("card").actions.iter().map(|b| b.label.clone()).collect();
-    assert!(labels.iter().any(|l| l.starts_with("👷 Train worker")) && labels.iter().any(|l| l == "➜ Ferry goods from here…"), "{labels:?}");
+    assert!(labels.iter().any(|l| l.starts_with(":worker: Train worker")) && labels.iter().any(|l| l == ":route: Ferry goods from here…"), "{labels:?}");
     let at = position_of(&mut app, center);
 
     // A worker trained there steps out of its doorway.
@@ -129,7 +129,7 @@ fn carts_ferry_the_chosen_goods_up_to_their_cap() {
     app.world.resource_mut::<vs_game::controls::Controls>().selected_building = Some(near);
     run_with_frames(&mut app, 0.1);
     let labels: Vec<String> = app.world.resource::<vs_game::hud::HudState>().building.as_ref().expect("card").actions.iter().map(|b| b.label.clone()).collect();
-    assert!(labels.iter().any(|l| l == "➜ To Pallet: change") && labels.iter().any(|l| l.ends_with("Stone: up to 100")) && labels.iter().any(|l| l.ends_with("Wood: off")), "{labels:?}");
+    assert!(labels.iter().any(|l| l == ":route: To Pallet: change") && labels.iter().any(|l| l.ends_with("Stone: up to 100")) && labels.iter().any(|l| l.ends_with("Wood: off")), "{labels:?}");
     run(&mut app, 240.0);
     let stone_at = |app: &mut App, ids: &[NetId]| {
         let mut q = app.world.query::<(&NetId, &Store)>();

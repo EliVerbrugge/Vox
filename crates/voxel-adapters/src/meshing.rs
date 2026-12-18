@@ -95,6 +95,13 @@ fn pattern(s: Surface) -> Pattern {
         Surface::Cobbles => Pattern::Cobbles,
         Surface::Framed => Pattern::Framed,
         Surface::Bark => Pattern::Bark,
+        Surface::Grass => Pattern::Grass,
+        Surface::Earth => Pattern::Earth,
+        Surface::Sand => Pattern::Sand,
+        Surface::Rock => Pattern::Rock,
+        Surface::Ore => Pattern::Ore,
+        Surface::Foliage => Pattern::Foliage,
+        Surface::Masonry => Pattern::Masonry,
     }
 }
 

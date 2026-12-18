@@ -23,6 +23,8 @@ pub struct Graphics {
     /// 1: simple shading (no surface patterns, waves or colour variation), for computers
     /// without a graphics card; 0: full.
     pub shading: u32,
+    /// 1: fine textures (grain, blades, cracks up close), for the highest setting; 0: standard.
+    pub textures: u32,
 }
 
 impl Default for Graphics {
@@ -35,9 +37,9 @@ impl Default for Graphics {
 impl Graphics {
     /// For computers without a graphics card (drawn by the CPU) and weak GPUs: no frame cap, so
     /// a fast screen gets every frame it can.
-    pub const LOW: Self = Self { resolution: 50, shadows: 0, lights: 8, fps: 0, shading: 1 };
-    pub const MEDIUM: Self = Self { resolution: 75, shadows: 1024, lights: 16, fps: 60, shading: 0 };
-    pub const HIGH: Self = Self { resolution: 100, shadows: 2048, lights: 48, fps: 0, shading: 0 };
+    pub const LOW: Self = Self { resolution: 50, shadows: 0, lights: 8, fps: 0, shading: 1, textures: 0 };
+    pub const MEDIUM: Self = Self { resolution: 75, shadows: 1024, lights: 16, fps: 60, shading: 0, textures: 0 };
+    pub const HIGH: Self = Self { resolution: 100, shadows: 2048, lights: 48, fps: 0, shading: 0, textures: 1 };
 
     pub fn preset(name: &str) -> Option<Self> {
         match name {
@@ -69,10 +71,15 @@ impl Graphics {
         let mut g = Self::default();
         let saved: Option<serde_json::Value> = storage().and_then(|s| s.get_item(KEY).ok().flatten()).and_then(|raw| serde_json::from_str(&raw).ok());
         if let Some(v) = saved {
-            for field in ["resolution", "shadows", "lights", "fps", "shading"] {
+            // (Saved before there were fine textures: they come with High only.)
+            g.textures = 1;
+            for field in ["resolution", "shadows", "lights", "fps", "shading", "textures"] {
                 if let Some(n) = v[field].as_u64() {
                     g.set(field, n as u32);
                 }
+            }
+            if v["textures"].is_null() && g != Self::HIGH {
+                g.textures = 0;
             }
         }
         g
@@ -80,7 +87,7 @@ impl Graphics {
 
     pub fn store(&self) {
         if let Some(s) = storage() {
-            let raw = serde_json::json!({ "resolution": self.resolution, "shadows": self.shadows, "lights": self.lights, "fps": self.fps, "shading": self.shading });
+            let raw = serde_json::json!({ "resolution": self.resolution, "shadows": self.shadows, "lights": self.lights, "fps": self.fps, "shading": self.shading, "textures": self.textures });
             let _ = s.set_item(KEY, &raw.to_string());
         }
     }
@@ -92,6 +99,7 @@ impl Graphics {
             lights: self.lights.min(vs_render::MAX_LIGHTS as u32),
             fps: if self.fps == 0 { 0 } else { self.fps.clamp(15, 240) },
             shading: self.shading.min(1),
+            textures: self.textures.min(1),
         }
     }
 
@@ -103,13 +111,14 @@ impl Graphics {
             "lights" => self.lights = value,
             "fps" => self.fps = value,
             "shading" => self.shading = value,
+            "textures" => self.textures = value,
             _ => return,
         }
         *self = self.sanitized();
     }
 
     pub fn quality(&self) -> Quality {
-        Quality { shadow_size: self.shadows, max_lights: self.lights as usize, simple: self.shading == 1 }
+        Quality { shadow_size: self.shadows, max_lights: self.lights as usize, simple: self.shading == 1, fine_textures: self.textures == 1 }
     }
 
     /// Device pixels per CSS pixel to render at.
@@ -126,7 +135,7 @@ impl Graphics {
 
     /// Show these settings in the dialog.
     pub fn show(&self, doc: &web_sys::Document) {
-        for (field, value) in [("resolution", self.resolution), ("shadows", self.shadows), ("lights", self.lights), ("fps", self.fps), ("shading", self.shading)] {
+        for (field, value) in [("resolution", self.resolution), ("shadows", self.shadows), ("lights", self.lights), ("fps", self.fps), ("shading", self.shading), ("textures", self.textures)] {
             if let Some(sel) = doc.query_selector(&format!("select[data-gfx=\"{field}\"]")).ok().flatten().and_then(|e| e.dyn_into::<web_sys::HtmlSelectElement>().ok()) {
                 sel.set_value(&value.to_string());
             }

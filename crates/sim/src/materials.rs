@@ -41,11 +41,11 @@ impl Shape {
 
     pub fn icon(self) -> &'static str {
         match self {
-            Shape::Solid => "🧱",
-            Shape::Pillars => "🏛️",
-            Shape::Arches => "🌉",
-            Shape::Battlements => "🏰",
-            Shape::Windows => "🪟",
+            Shape::Solid => "wall",
+            Shape::Pillars => "pillars",
+            Shape::Arches => "arches",
+            Shape::Battlements => "battlements",
+            Shape::Windows => "windows",
         }
     }
 
