@@ -10,9 +10,9 @@
 use bevy_ecs::prelude::*;
 use vs_core::glam::{IVec3, Mat4, Quat, Vec3};
 use vs_core::{App, Plugin};
-use vs_render::{Instance, MeshId, RenderQueue};
+use vs_render::{Instance, MeshData, MeshId, RenderQueue, Vertex};
 
-use crate::models::{BONE, CHAR, CHAR_LIGHT, DARK, EMBER, EYE_GREEN, EYE_YELLOW, HIDE_RED, HIDE_RED_DARK, HIDE_RED_LIGHT, HIDE_VIOLET, HIDE_VIOLET_DARK, IRON, LAVA, MAW, RES, STEEL, Sculpt, WHITE, part};
+use crate::models::{BONE, CHAR, CHAR_LIGHT, DARK, EMBER, EYE_GREEN, EYE_YELLOW, HIDE_RED, HIDE_RED_DARK, HIDE_RED_LIGHT, HIDE_VIOLET, HIDE_VIOLET_DARK, IRON, LAVA, MAW, RES, STEEL, Sculpt, WHITE, colour, part};
 
 /// The enemy kinds' looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,10 +206,83 @@ fn arm(kind: Demon, bow: bool) -> Sculpt {
     s
 }
 
-/// The demons' meshes: per kind, its body, a leg, and its left and right arms.
+/// A demon as seen from afar: a few chunky blocks at rest, keeping what reads at a distance
+/// (horns, glowing eyes, the bow, the lava), each block its six faces and no more.
+fn far(kind: Demon) -> MeshData {
+    let mut boxes: Vec<(IVec3, IVec3, u8)> = Vec::new();
+    let mut one = |lo: IVec3, hi: IVec3, c: u8| boxes.push((lo, hi, c));
+    let both = |lo: IVec3, hi: IVec3, c: u8, one: &mut dyn FnMut(IVec3, IVec3, u8)| {
+        one(lo, hi, c);
+        one(IVec3::new(-hi.x, lo.y, lo.z), IVec3::new(-lo.x, hi.y, hi.z), c);
+    };
+    match kind {
+        Demon::Fiend => {
+            both(v(1, 0, -1), v(4, 10, 2), HIDE_RED_DARK, &mut one);
+            one(v(-4, 10, -2), v(4, 20, 3), HIDE_RED);
+            both(v(4, 9, -1), v(7, 20, 2), HIDE_RED_LIGHT, &mut one);
+            one(v(-3, 18, -6), v(3, 24, -1), HIDE_RED);
+            both(v(1, 21, -7), v(3, 22, -6), EYE_YELLOW, &mut one);
+            one(v(-2, 18, -7), v(2, 20, -6), WHITE);
+            both(v(3, 22, -4), v(5, 27, -2), BONE, &mut one);
+        }
+        Demon::Hexer => {
+            both(v(1, 0, -1), v(3, 10, 1), HIDE_VIOLET_DARK, &mut one);
+            one(v(-3, 10, -2), v(3, 19, 2), HIDE_VIOLET);
+            one(v(-1, 15, -3), v(1, 18, -2), EMBER);
+            both(v(3, 9, -1), v(5, 19, 1), HIDE_VIOLET, &mut one);
+            one(v(5, 4, -3), v(6, 20, -2), BONE);
+            one(v(-2, 19, -3), v(2, 24, 1), HIDE_VIOLET);
+            both(v(1, 22, -4), v(2, 23, -3), EYE_GREEN, &mut one);
+            both(v(2, 23, -1), v(3, 26, 7), BONE, &mut one);
+        }
+        Demon::Hellbrute => {
+            both(v(1, 0, -2), v(5, 12, 2), CHAR_LIGHT, &mut one);
+            one(v(-6, 12, -4), v(6, 26, 4), CHAR);
+            one(v(-2, 15, -5), v(2, 19, -4), LAVA);
+            both(v(7, 10, -2), v(11, 24, 2), CHAR, &mut one);
+            both(v(5, 23, -4), v(9, 27, 4), IRON, &mut one);
+            one(v(-3, 21, -8), v(3, 27, -2), CHAR_LIGHT);
+            both(v(1, 24, -9), v(3, 25, -8), EYE_YELLOW, &mut one);
+            one(v(-2, 21, -9), v(2, 23, -8), LAVA);
+            both(v(3, 25, -8), v(5, 30, -5), BONE, &mut one);
+        }
+    }
+    let mut m = MeshData::default();
+    for (lo, hi, c) in boxes {
+        let colour = colour(c);
+        for a in 0..3 {
+            let (u, w) = ((a + 1) % 3, (a + 2) % 3);
+            for positive in [false, true] {
+                let mut base = lo;
+                if positive {
+                    base[a] = hi[a];
+                }
+                let (mut du, mut dv) = (IVec3::ZERO, IVec3::ZERO);
+                du[u] = hi[u] - lo[u];
+                dv[w] = hi[w] - lo[w];
+                // (u -> v is counter-clockwise seen from the positive side.)
+                let corners = if positive { [base, base + du, base + du + dv, base + dv] } else { [base, base + dv, base + du + dv, base + du] };
+                let mut n = [0i8; 3];
+                n[a] = if positive { 127 } else { -127 };
+                let first = m.vertices.len() as u32;
+                for p in corners {
+                    m.vertices.push(Vertex { position: (p.as_vec3() / RES as f32).into(), normal_ao: [n[0], n[1], n[2], 127], color: colour });
+                }
+                m.indices.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+            }
+        }
+    }
+    m
+}
+
+/// A demon further from the camera than this many times its height is drawn far: one mesh of
+/// a few blocks, still (it's a couple of dozen pixels tall there; the detail wouldn't show).
+const FAR_HEIGHTS: f32 = 40.0;
+
+/// The demons' meshes: per kind, its body, a leg, its left and right arms, and the far model.
 #[derive(Resource)]
 pub struct Demons {
-    meshes: Vec<(Demon, [MeshId; 4])>,
+    meshes: Vec<(Demon, [MeshId; 5])>,
 }
 
 pub struct DemonsPlugin;
@@ -217,14 +290,15 @@ pub struct DemonsPlugin;
 impl Plugin for DemonsPlugin {
     fn build(&self, app: &mut App) {
         let mut rq = app.world.resource_mut::<RenderQueue>();
-        let mut up = |s: Sculpt| {
+        let mut up_mesh = |m: MeshData| {
             let id = rq.alloc_mesh();
-            rq.upload(id, part(s));
+            rq.upload(id, m);
             id
         };
+
         let meshes = [Demon::Fiend, Demon::Hexer, Demon::Hellbrute]
             .into_iter()
-            .map(|k| (k, [up(body(k)), up(leg(k)), up(arm(k, false)), up(arm(k, k == Demon::Hexer))]))
+            .map(|k| (k, [up_mesh(part(body(k))), up_mesh(part(leg(k))), up_mesh(part(arm(k, false))), up_mesh(part(arm(k, k == Demon::Hexer))), up_mesh(far(k))]))
             .collect();
         app.world.insert_resource(Demons { meshes });
     }
@@ -232,10 +306,11 @@ impl Plugin for DemonsPlugin {
 
 impl Demons {
     /// Draws a demon of `kind` standing at `feet`, turned by `rot`, `height` tall, doing `gait`
-    /// (`t` seconds on the clock; `seed` keeps neighbours out of step), tinted `tint`.
+    /// (`t` seconds on the clock; `seed` keeps neighbours out of step), tinted `tint`; far from
+    /// the camera at `eye`, as its far model.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, rq: &mut RenderQueue, kind: Demon, feet: Vec3, rot: Quat, height: f32, gait: Gait, t: f32, seed: f32, tint: [f32; 3]) {
-        let Some((_, [body, leg, left_arm, right_arm])) = self.meshes.iter().find(|(k, _)| *k == kind) else { return };
+    pub fn draw(&self, rq: &mut RenderQueue, kind: Demon, feet: Vec3, rot: Quat, height: f32, gait: Gait, t: f32, seed: f32, tint: [f32; 3], eye: Vec3) {
+        let Some((_, [body, leg, left_arm, right_arm, far])) = self.meshes.iter().find(|(k, _)| *k == kind) else { return };
         let b = kind.build();
         // (Mesh units are 1 / RES; the model's voxels are 1 / H of its height.)
         let k = RES as f32 * height / b.height;
@@ -250,7 +325,12 @@ impl Demons {
             }
         };
         let tint = [tint[0], tint[1], tint[2], 0.0];
-        let base = Mat4::from_scale_rotation_translation(Vec3::splat(k), rot, feet + Vec3::Y * (bob * height / b.height));
+        let lift = feet + Vec3::Y * (bob * height / b.height);
+        if feet.distance_squared(eye) > (height * FAR_HEIGHTS).powi(2) {
+            rq.draw(*far, Instance::new(Mat4::from_scale_rotation_translation(Vec3::splat(k), rot, lift), tint));
+            return;
+        }
+        let base = Mat4::from_scale_rotation_translation(Vec3::splat(k), rot, lift);
         rq.draw(*body, Instance::new(base, tint));
         let at = |p: IVec3, x: i32, a: f32| base * Mat4::from_translation(Vec3::new(x as f32, p.y as f32, p.z as f32) / RES as f32) * Mat4::from_rotation_x(a);
         rq.draw(*leg, Instance::new(at(b.hip, b.hip.x, -swing), tint));
@@ -290,6 +370,19 @@ mod tests {
                 }
             }
         }
+        // The far models, in a row behind.
+        for (i, kind) in [Demon::Fiend, Demon::Hexer, Demon::Hellbrute].into_iter().enumerate() {
+            let height = if kind == Demon::Hellbrute { 3.0 } else { 1.6 };
+            let k = RES as f32 * height / kind.build().height;
+            let at = Mat4::from_scale_rotation_translation(Vec3::splat(k), Quat::from_rotation_y(std::f32::consts::PI), Vec3::new(i as f32 * 3.0, 0.0, -3.0));
+            let m = far(kind);
+            for &i in &m.indices {
+                let vtx = m.vertices[i as usize];
+                let p = at.transform_point3(Vec3::from(vtx.position));
+                let c = vtx.color;
+                out.extend([p.x, p.y, p.z, c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0]);
+            }
+        }
         let bytes: Vec<u8> = out.iter().flat_map(|f| f.to_le_bytes()).collect();
         std::fs::write(path, bytes).unwrap();
     }
@@ -299,7 +392,9 @@ mod tests {
     fn demons_stay_light() {
         for kind in [Demon::Fiend, Demon::Hexer, Demon::Hellbrute] {
             let tris = (part(body(kind)).indices.len() + 2 * part(leg(kind)).indices.len() + 2 * part(arm(kind, true)).indices.len()) / 3;
-            println!("{kind:?}: {tris} triangles");
+            let far = far(kind).indices.len() / 3;
+            println!("{kind:?}: {tris} triangles, far {far}");
+            assert!(far < 200, "{kind:?} far: {far} triangles");
             // (Hellbrutes come a few a wave; the rest by the hundred.)
             let budget = if kind == Demon::Hellbrute { 2000 } else { 1200 };
             assert!(tris < budget, "{kind:?}: {tris} triangles");

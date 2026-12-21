@@ -255,7 +255,8 @@ fn draw_units(
                     if u.effects.contains(&crate::view::UnitEffect::Poisoned) {
                         tint = [tint[0] * 0.7, tint[1] * 1.3, tint[2] * 0.6];
                     }
-                    demons.draw(&mut rq, kind, c - Vec3::Y * half.y, rot, half.y * 2.0, gait, t, (u.id % 97) as f32, tint);
+                    let eye = rq.camera.position;
+                    demons.draw(&mut rq, kind, c - Vec3::Y * half.y, rot, half.y * 2.0, gait, t, (u.id % 97) as f32, tint, eye);
                     if u.hp < u.max_hp && any_selected {
                         health_bar(&mut rq, m, c + Vec3::Y * half.y, &health(u));
                     }

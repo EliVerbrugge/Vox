@@ -152,6 +152,12 @@ const PAINTS: [u8; 5] = [PLASTER, 40, 41, 42, 43];
 /// Marks a voxel as a prop: shown only once the building is finished.
 const PROP: u8 = 0x80;
 
+/// A palette colour as a vertex colour (linear).
+pub(crate) fn colour(c: u8) -> [u8; 4] {
+    let [r, g, b] = PALETTE[c as usize];
+    [linear(r), linear(g), linear(b), 255]
+}
+
 fn linear(c: u8) -> u8 {
     let c = c as f32 / 255.0;
     let l = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
