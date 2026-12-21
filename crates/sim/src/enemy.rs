@@ -116,6 +116,11 @@ pub(crate) const ARCHER_HEALTH: f32 = 0.7;
 pub struct EnemyPlugin;
 
 impl Enemy {
+    /// It struck (a unit, a pillar, the keep, a wall in its way) or shot not long ago.
+    pub fn striking(&self) -> bool {
+        self.attack_cooldown > 0.0
+    }
+
     /// Its kind's numbers (the game's rules).
     fn kind<'a>(&self, book: &'a crate::rules::RuleBook) -> &'a crate::rules::UnitStats {
         book.kind(self.kind)

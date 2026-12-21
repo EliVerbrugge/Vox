@@ -35,7 +35,7 @@ pub const RES: i32 = 8;
 // ---------------------------------------------------------------------------------------------
 // Palette: bright, simple colours (sRGB, as picked). Index 0 is empty.
 
-const PALETTE: [[u8; 3]; 44] = [
+const PALETTE: [[u8; 3]; 56] = [
     [0, 0, 0],       // (empty)
     [244, 232, 204], // PLASTER
     [108, 68, 40],   // TIMBER
@@ -80,6 +80,19 @@ const PALETTE: [[u8; 3]; 44] = [
     [196, 222, 240], // PLASTER_BLUE
     [246, 226, 160], // PLASTER_YELLOW
     [204, 234, 204], // PLASTER_GREEN
+    // The demons (`demons`).
+    [204, 56, 42],   // HIDE_RED
+    [136, 30, 32],   // HIDE_RED_DARK
+    [238, 224, 190], // BONE
+    [255, 238, 96],  // EYE_YELLOW
+    [255, 122, 28],  // LAVA
+    [52, 38, 44],    // CHAR
+    [132, 70, 178],  // HIDE_VIOLET
+    [76, 38, 110],   // HIDE_VIOLET_DARK
+    [160, 255, 120], // EYE_GREEN
+    [236, 118, 108], // MAW
+    [232, 84, 64],   // HIDE_RED_LIGHT
+    [86, 60, 70],    // CHAR_LIGHT
 ];
 
 const PLASTER: u8 = 1;
@@ -94,13 +107,13 @@ const BRICK: u8 = 9;
 const BRASS: u8 = 10;
 const COPPER: u8 = 11;
 const VERDIGRIS: u8 = 12;
-const IRON: u8 = 13;
-const STEEL: u8 = 14;
+pub(crate) const IRON: u8 = 13;
+pub(crate) const STEEL: u8 = 14;
 const GLASS: u8 = 15;
 const GLASS_BLUE: u8 = 16;
 const LEAF: u8 = 17;
 const FLOWER_RED: u8 = 18;
-const FLOWER_YELLOW: u8 = 19;
+pub(crate) const FLOWER_YELLOW: u8 = 19;
 const CLOTH_WHITE: u8 = 20;
 const CLOTH_BLUE: u8 = 21;
 const CLOTH_RED: u8 = 22;
@@ -109,18 +122,30 @@ const DOOR: u8 = 24;
 const CANVAS: u8 = 25;
 const ICE: u8 = 26;
 const FROST: u8 = 27;
-const EMBER: u8 = 28;
+pub(crate) const EMBER: u8 = 28;
 const OLIVE: u8 = 29;
 const NAVY: u8 = 30;
 const BLACK: u8 = 31;
 const TEAM: u8 = 32;
 const ROOF_TEAL: u8 = 33;
 const ROOF_TEAL_DARK: u8 = 34;
-const DARK: u8 = 35;
+pub(crate) const DARK: u8 = 35;
 const BRICK_DARK: u8 = 36;
 const WOOD_DARK: u8 = 37;
-const WHITE: u8 = 38;
+pub(crate) const WHITE: u8 = 38;
 const RED: u8 = 39;
+pub(crate) const HIDE_RED: u8 = 44;
+pub(crate) const HIDE_RED_DARK: u8 = 45;
+pub(crate) const BONE: u8 = 46;
+pub(crate) const EYE_YELLOW: u8 = 47;
+pub(crate) const LAVA: u8 = 48;
+pub(crate) const CHAR: u8 = 49;
+pub(crate) const HIDE_VIOLET: u8 = 50;
+pub(crate) const HIDE_VIOLET_DARK: u8 = 51;
+pub(crate) const EYE_GREEN: u8 = 52;
+pub(crate) const MAW: u8 = 53;
+pub(crate) const HIDE_RED_LIGHT: u8 = 54;
+pub(crate) const CHAR_LIGHT: u8 = 55;
 /// Row houses' walls, one each so neighbours differ.
 const PAINTS: [u8; 5] = [PLASTER, 40, 41, 42, 43];
 
@@ -171,7 +196,7 @@ pub struct Sculpt {
 }
 
 impl Sculpt {
-    fn new(min: IVec3, max: IVec3) -> Self {
+    pub(crate) fn new(min: IVec3, max: IVec3) -> Self {
         let size = max - min;
         Self { min, size, vox: vec![0; (size.x * size.y * size.z) as usize] }
     }
@@ -191,14 +216,14 @@ impl Sculpt {
         self.index(p).map_or(0, |i| self.vox[i])
     }
 
-    fn set(&mut self, p: IVec3, v: u8) {
+    pub(crate) fn set(&mut self, p: IVec3, v: u8) {
         if let Some(i) = self.index(p) {
             self.vox[i] = v;
         }
     }
 
     /// Fill `lo..hi` with what `f` gives each voxel (0 leaves it as it is).
-    fn fill_with(&mut self, lo: IVec3, hi: IVec3, mut f: impl FnMut(IVec3) -> u8) {
+    pub(crate) fn fill_with(&mut self, lo: IVec3, hi: IVec3, mut f: impl FnMut(IVec3) -> u8) {
         for y in lo.y..hi.y {
             for z in lo.z..hi.z {
                 for x in lo.x..hi.x {
@@ -212,7 +237,7 @@ impl Sculpt {
         }
     }
 
-    fn fill(&mut self, lo: IVec3, hi: IVec3, v: u8) {
+    pub(crate) fn fill(&mut self, lo: IVec3, hi: IVec3, v: u8) {
         self.fill_with(lo, hi, |_| v);
     }
 
@@ -1556,7 +1581,7 @@ impl Template {
 }
 
 /// A part with no blocks: everything shown.
-fn part(s: Sculpt) -> MeshData {
+pub(crate) fn part(s: Sculpt) -> MeshData {
     let mats: Vec<Material> = s.vox.iter().map(|&v| (v & !PROP) as Material).collect();
     mesh(&s, &mats).0
 }

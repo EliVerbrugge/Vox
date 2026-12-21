@@ -134,9 +134,13 @@ fn draw_units(
     records: Res<Records>,
     book: Option<Res<crate::rules::RuleBook>>,
     frame: Res<FrameTime>,
+    demons: Option<Res<crate::demons::Demons>>,
     mut facings: Local<Facings>,
 ) {
     let _profile = vs_core::profile::scope("page: draw_units");
+    // (Demons hold still once the game is over.)
+    let over = records.player.as_ref().is_some_and(|p| p.over);
+    let t = if over { 0.0 } else { frame.elapsed as f32 };
     let m = mesh.0;
     let Some(book) = book else { return };
     // A kind of the rules' own is drawn in its colour (paler when hurt), else as the game's
@@ -234,6 +238,29 @@ fn draw_units(
             (None, _) => {
                 let big = half.x > crate::enemy::ENEMY_HALF.x + 0.01;
                 let ranged = s.ranged;
+                // The game's own kinds are demons; a kind of the rules' own with a colour of its
+                // own keeps it, as a block.
+                if let Some(demons) = demons.as_deref().filter(|_| look(u, hurt).is_none()) {
+                    use crate::demons::{Demon, Gait};
+                    let kind = if big { Demon::Hellbrute } else if ranged { Demon::Hexer } else { Demon::Fiend };
+                    let gait = match u.state {
+                        crate::view::UnitState::Fighting => Gait::Striking,
+                        crate::view::UnitState::Idle => Gait::Standing,
+                        _ => Gait::Walking,
+                    };
+                    let mut tint = [1.0, 1.0, 1.0];
+                    if u.effects.contains(&crate::view::UnitEffect::Slowed) {
+                        tint = [0.55, 0.75, 1.3];
+                    }
+                    if u.effects.contains(&crate::view::UnitEffect::Poisoned) {
+                        tint = [tint[0] * 0.7, tint[1] * 1.3, tint[2] * 0.6];
+                    }
+                    demons.draw(&mut rq, kind, c - Vec3::Y * half.y, rot, half.y * 2.0, gait, t, (u.id % 97) as f32, tint);
+                    if u.hp < u.max_hp && any_selected {
+                        health_bar(&mut rq, m, c + Vec3::Y * half.y, &health(u));
+                    }
+                    continue;
+                }
                 // Archers are purple; the rest red.
                 let mut tint = look(u, hurt).unwrap_or(if big {
                     [0.5, 0.1 + 0.2 * (1.0 - hurt), 0.1, 1.0]

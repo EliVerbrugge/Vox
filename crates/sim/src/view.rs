@@ -880,7 +880,13 @@ fn things(world: &mut World) -> Things {
     for (id, p, e, h, b, s) in q.iter(world) {
         let kind = kind_id(e.kind);
         let (hp, max_hp) = hp(h);
-        let state = if moving(b) { UnitState::Moving } else { UnitState::Idle };
+        let state = if moving(b) {
+            UnitState::Moving
+        } else if e.striking() {
+            UnitState::Fighting
+        } else {
+            UnitState::Idle
+        };
         let mut effects = Vec::new();
         if s.is_some_and(|s| s.slowed()) {
             effects.push(UnitEffect::Slowed);

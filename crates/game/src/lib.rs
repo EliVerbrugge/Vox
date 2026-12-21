@@ -14,6 +14,7 @@ pub mod hud;
 pub mod known;
 pub mod menu;
 pub mod minimap;
+pub mod demons;
 pub mod models;
 /// The game as the feeds' records tell it (`vs_net_protocol::client`), which the HUD reads.
 pub use vs_net_protocol::client as records;
@@ -84,6 +85,7 @@ pub(crate) fn build_with(config: &maps::GameConfig, prepare: impl FnOnce(&mut Wo
             .add_plugin(menu::MenuPlugin)
             .add_plugin(draw::DrawPlugin)
             .add_plugin(models::ModelsPlugin)
+            .add_plugin(demons::DemonsPlugin)
             .add_plugin(daylight::DaylightPlugin)
             .add_plugin(hud::HudPlugin)
             .add_plugin(minimap::MinimapPlugin);
