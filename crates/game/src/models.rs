@@ -35,7 +35,7 @@ pub const RES: i32 = 8;
 // ---------------------------------------------------------------------------------------------
 // Palette: bright, simple colours (sRGB, as picked). Index 0 is empty.
 
-const PALETTE: [[u8; 3]; 40] = [
+const PALETTE: [[u8; 3]; 44] = [
     [0, 0, 0],       // (empty)
     [244, 232, 204], // PLASTER
     [108, 68, 40],   // TIMBER
@@ -76,6 +76,10 @@ const PALETTE: [[u8; 3]; 40] = [
     [126, 82, 48],   // WOOD_DARK
     [252, 250, 244], // WHITE
     [210, 60, 60],   // RED
+    [244, 200, 190], // PLASTER_PINK
+    [196, 222, 240], // PLASTER_BLUE
+    [246, 226, 160], // PLASTER_YELLOW
+    [204, 234, 204], // PLASTER_GREEN
 ];
 
 const PLASTER: u8 = 1;
@@ -117,6 +121,8 @@ const BRICK_DARK: u8 = 36;
 const WOOD_DARK: u8 = 37;
 const WHITE: u8 = 38;
 const RED: u8 = 39;
+/// Row houses' walls, one each so neighbours differ.
+const PAINTS: [u8; 5] = [PLASTER, 40, 41, 42, 43];
 
 /// Marks a voxel as a prop: shown only once the building is finished.
 const PROP: u8 = 0x80;
@@ -318,10 +324,17 @@ fn barrel(s: &mut Sculpt, at: IVec3) {
 // ---------------------------------------------------------------------------------------------
 // The models
 
-/// A half-timbered cottage under a red tiled roof, with flower boxes, a door left ajar, a brass
-/// lantern and a drying rack of laundry. Upgraded: a brick chimney and a copper cupola.
-fn house(w: i32, d: i32, upgraded: bool) -> Sculpt {
+/// A half-timbered cottage under a red tiled roof, its door left ajar. With the keep's levels
+/// (`detail`) it gains flower boxes, a lantern and a rain barrel (2), a drying rack of laundry and
+/// a stovepipe (3), attic windows and a weathervane (4). Upgraded: a brick chimney and a copper
+/// cupola. In a row (`row`), the sides joined to a neighbour have no wall and no eaves, so the
+/// walls and roofs run on from house to house, each painted its own colour.
+fn house(w: i32, d: i32, upgraded: bool, detail: u8, row: Row) -> Sculpt {
     let (ww, dd) = (w * RES, d * RES);
+    let plaster = PAINTS[row.paint as usize % PAINTS.len()];
+    // How far walls (`-1..`), and roofs (`-3..`), reach out at each end: not at all where joined.
+    let (wl, wr) = (if row.left { 0 } else { -1 }, if row.right { ww } else { ww + 1 });
+    let (rl, rr) = (if row.left { 0 } else { -3 }, if row.right { ww } else { ww + 3 });
     let (mx, mz, fx, fz) = (w / 2, d / 2, w - 1, d - 1);
     let k = if d <= 4 { 1.0 } else { 0.75 };
     // Distance from the nearest eave (which overhangs the walls by three voxels), and the roof's
@@ -332,16 +345,23 @@ fn house(w: i32, d: i32, upgraded: bool) -> Sculpt {
     let mut s = Sculpt::new(IVec3::new(-12, 0, -12), IVec3::new(ww + 12, peak + 24, dd + 12));
 
     // A stone plinth, then plaster walls in a timber frame.
-    s.fill_with(IVec3::new(-1, 0, -1), IVec3::new(ww + 1, 3, dd + 1), stone);
+    s.fill_with(IVec3::new(wl, 0, -1), IVec3::new(wr, 3, dd + 1), stone);
     for side in Side::ALL {
+        if (side == Side::Left && row.left) || (side == Side::Right && row.right) {
+            continue;
+        }
         let len = side.length(ww, dd);
-        for u in -1..len + 1 {
+        let along = |u: &i32| !matches!(side, Side::Front | Side::Back) || (wl..wr).contains(u);
+        for u in (-1..len + 1).filter(along) {
             for y in 3..24 {
-                s.set(side.at(ww, dd, u, y, 0), frame(u, y, len));
+                s.set(side.at(ww, dd, u, y, 0), match frame(u, y, len) {
+                    PLASTER => plaster,
+                    c => c,
+                });
             }
         }
-        // Corner posts, standing a little proud.
-        for u in [-1, 0, len - 1, len] {
+        // Corner posts, standing a little proud (one shared post where two houses meet).
+        for u in [-1, 0, len - 1, len].into_iter().filter(along) {
             for y in 0..24 {
                 s.set(side.at(ww, dd, u, y, 1), TIMBER);
             }
@@ -352,10 +372,10 @@ fn house(w: i32, d: i32, upgraded: bool) -> Sculpt {
             if side == Side::Front && bay == mx {
                 continue;
             }
-            window(&mut s, ww, dd, side, bay * RES);
+            window(&mut s, ww, dd, side, bay * RES, detail >= 2);
         }
         if bays == 2 {
-            window(&mut s, ww, dd, side, 0);
+            window(&mut s, ww, dd, side, 0, detail >= 2);
         }
     }
 
@@ -381,13 +401,15 @@ fn house(w: i32, d: i32, upgraded: bool) -> Sculpt {
     s.fill_with(IVec3::new(u0, 0, 1), IVec3::new(u0 + 1, 15, 8), |p| if p.y == 3 || p.y == 11 { IRON } else { DOOR });
     s.set(IVec3::new(u0 + 1, 7, 6), BRASS);
     // The lantern: a warm glass box under a brass cap, on a bracket.
-    front(&mut s, u0 + RES + 3..u0 + RES + 4, 14..15, 1..3, TIMBER);
-    front(&mut s, u0 + RES + 2..u0 + RES + 5, 11..13, 2..5, GLASS);
-    front(&mut s, u0 + RES + 2..u0 + RES + 5, 13..14, 2..5, BRASS);
-    front(&mut s, u0 + RES + 3..u0 + RES + 4, 10..11, 3..4, BRASS);
+    if detail >= 2 {
+        front(&mut s, u0 + RES + 3..u0 + RES + 4, 14..15, 1..3, TIMBER);
+        front(&mut s, u0 + RES + 2..u0 + RES + 5, 11..13, 2..5, GLASS);
+        front(&mut s, u0 + RES + 2..u0 + RES + 5, 13..14, 2..5, BRASS);
+        front(&mut s, u0 + RES + 3..u0 + RES + 4, 10..11, 3..4, BRASS);
+    }
 
     // The roof: tiles in rows, plaster gables, timber under the eaves.
-    for x in -3..ww + 3 {
+    for x in rl..rr {
         for z in -3..dd + 3 {
             let hz = h(z);
             let inside = (-1..ww + 1).contains(&x) && (-1..dd + 1).contains(&z);
@@ -396,7 +418,7 @@ fn house(w: i32, d: i32, upgraded: bool) -> Sculpt {
                 let c = if y >= hz - 2 {
                     if (eave(z) / 2) % 2 == 0 { ROOF } else { ROOF_DARK }
                 } else if inside {
-                    if y == 24 || z == dd / 2 { TIMBER } else { PLASTER }
+                    if y == 24 || z == dd / 2 { TIMBER } else { plaster }
                 } else {
                     TIMBER
                 };
@@ -404,8 +426,9 @@ fn house(w: i32, d: i32, upgraded: bool) -> Sculpt {
             }
         }
     }
-    // A round attic window in each gable.
-    for x in [-1, ww] {
+    // A round attic window in each gable (that shows).
+    let gables = [(-1, !row.left), (ww, !row.right)];
+    for x in gables.into_iter().filter(|g| g.1 && detail >= 4).map(|g| g.0) {
         for (z, y) in [(dd / 2 - 2, 27), (dd / 2 + 1, 27), (dd / 2 - 2, 28), (dd / 2 + 1, 28)] {
             if y < h(z) - 3 {
                 s.set(IVec3::new(x, y, z), GLASS);
@@ -437,7 +460,7 @@ fn house(w: i32, d: i32, upgraded: bool) -> Sculpt {
             s.fill(IVec3::new(px - 1 + i, y, pz - 1 + i), IVec3::new(px + 9 - i, y + 1, pz + 9 - i), VERDIGRIS);
         }
         s.fill(IVec3::new(px + 3, 45, pz + 3), IVec3::new(px + 5, 49, pz + 5), BRASS);
-    } else {
+    } else if detail >= 3 {
         // A copper stovepipe through the roof.
         let (cx, cz) = (fx * RES + 3, fz * RES + 2);
         let top = h(cz) + 6;
@@ -445,6 +468,21 @@ fn house(w: i32, d: i32, upgraded: bool) -> Sculpt {
         s.fill(IVec3::new(cx - 1, top, cz - 1), IVec3::new(cx + 3, top + 1, cz + 3), IRON | PROP);
     }
 
+    if detail >= 4 {
+        // A weathervane on the ridge: a brass arrow on an iron rod.
+        let x = ww - 5;
+        s.fill(IVec3::new(x, ridge - 1, dd / 2), IVec3::new(x + 1, ridge + 7, dd / 2 + 1), IRON | PROP);
+        s.fill(IVec3::new(x - 3, ridge + 5, dd / 2), IVec3::new(x + 4, ridge + 6, dd / 2 + 1), BRASS | PROP);
+        s.fill(IVec3::new(x + 3, ridge + 4, dd / 2), IVec3::new(x + 4, ridge + 7, dd / 2 + 1), BRASS | PROP);
+    }
+    if detail >= 2 {
+        // A rain barrel by the door.
+        barrel(&mut s, IVec3::new(u0 - 8, 0, -7));
+    }
+    // (In a row, the rack would stand in the next yard: only the row's last house has one.)
+    if detail < 3 || row.right {
+        return s;
+    }
     // The drying rack out in front of the back wall's right-hand end (facing the camera when it
     // looks north), hung with a sheet, a shirt and a pair of socks, a laundry basket under it.
     let z = dd + 6;
@@ -459,8 +497,6 @@ fn house(w: i32, d: i32, upgraded: bool) -> Sculpt {
         s.fill(IVec3::new(x, 10, z), IVec3::new(x + 1, 14, z + 1), CLOTH_RED | PROP);
     }
     s.fill_with(IVec3::new(ww - 6, 0, z + 2), IVec3::new(ww - 2, 3, z + 5), |p| if p.y == 2 { CLOTH_WHITE | PROP } else { WOOD_LIGHT | PROP });
-    // A rain barrel by the door.
-    barrel(&mut s, IVec3::new(u0 - 8, 0, -7));
     s
 }
 
@@ -480,9 +516,9 @@ fn frame(u: i32, y: i32, len: i32) -> u8 {
     PLASTER
 }
 
-/// A window in the bay starting `u0` along `side`: lit glass with a timber cross and frame, and a
-/// flower box below.
-fn window(s: &mut Sculpt, w: i32, d: i32, side: Side, u0: i32) {
+/// A window in the bay starting `u0` along `side`: lit glass with a timber cross and frame, and
+/// (`flowers`) a flower box below.
+fn window(s: &mut Sculpt, w: i32, d: i32, side: Side, u0: i32, flowers: bool) {
     for u in u0 + 1..u0 + 7 {
         for y in 6..14 {
             let border = u == u0 + 1 || u == u0 + 6 || y == 6 || y == 13;
@@ -491,6 +527,9 @@ fn window(s: &mut Sculpt, w: i32, d: i32, side: Side, u0: i32) {
             } else {
                 s.set(side.at(w, d, u, y, 0), if u == u0 + 4 || y == 10 { TIMBER } else { GLASS });
             }
+        }
+        if !flowers {
+            continue;
         }
         for y in 4..6 {
             for out in 1..3 {
@@ -506,8 +545,9 @@ fn window(s: &mut Sculpt, w: i32, d: i32, side: Side, u0: i32) {
 /// The tinkerer's workshop: a stone-footed plank shed with brass portholes and a double door, a
 /// teal copper roof with a Tesla coil on it, a brick chimney, a steam pipe with a pressure gauge,
 /// a boiler out at the side and a crate of parts. (A gear turns on the wall and a toy car drives
-/// round out front: see [`Parts`].)
-fn workshop(w: i32, d: i32) -> Sculpt {
+/// round out front: see [`Parts`].) Built from keep level 2; the pipe, the crate and the car
+/// come at `detail` 3, the boiler and the coil at 4.
+fn workshop(w: i32, d: i32, detail: u8) -> Sculpt {
     let (ww, dd) = (w * RES, d * RES);
     let k = if w <= 3 { 1.0 } else { 0.75 };
     let eave = |x: i32| (x + 3).min(ww + 2 - x);
@@ -583,8 +623,11 @@ fn workshop(w: i32, d: i32) -> Sculpt {
     s.fill(IVec3::new(-1, 38, -1), IVec3::new(0, 48, 0), IRON);
     s.fill(IVec3::new(0, 44, -1), IVec3::new(5, 48, 0), TEAM);
 
-    // A copper steam pipe up the right wall, into it near the top, with a pressure gauge.
     let zc = dd / 2;
+    if detail < 3 {
+        return s;
+    }
+    // A copper steam pipe up the right wall, into it near the top, with a pressure gauge.
     s.fill(IVec3::new(ww + 1, 1, zc - 1), IVec3::new(ww + 3, 21, zc + 1), COPPER);
     s.fill(IVec3::new(ww, 19, zc - 1), IVec3::new(ww + 1, 21, zc + 1), COPPER);
     s.fill(IVec3::new(ww + 1, 6, zc - 1), IVec3::new(ww + 3, 7, zc + 1), BRASS);
@@ -592,6 +635,20 @@ fn workshop(w: i32, d: i32) -> Sculpt {
     s.fill(IVec3::new(ww + 3, 12, zc - 1), IVec3::new(ww + 4, 14, zc + 1), WHITE);
     s.set(IVec3::new(ww + 3, 13, zc - 1), RED);
 
+    // A crate of parts at the front corner, a brass cog on the lid.
+    let (cx, cz) = (ww - 2, dd + 1);
+    s.fill_with(IVec3::new(cx, 0, cz), IVec3::new(cx + 5, 5, cz + 4), |p| {
+        let ex = p.x == cx || p.x == cx + 4;
+        let ey = p.y == 0 || p.y == 4;
+        let ez = p.z == cz || p.z == cz + 3;
+        if (ex as u8 + ey as u8 + ez as u8) >= 2 { TIMBER | PROP } else { WOOD_LIGHT | PROP }
+    });
+    s.fill(IVec3::new(cx + 1, 5, cz + 1), IVec3::new(cx + 4, 6, cz + 3), BRASS | PROP);
+    s.set(IVec3::new(cx + 2, 5, cz + 1), IRON | PROP);
+    s.fill(IVec3::new(cx + 3, 6, cz + 2), IVec3::new(cx + 4, 8, cz + 3), STEEL | PROP);
+    if detail < 4 {
+        return s;
+    }
     // Props: the boiler at the left, piped into the wall.
     cylinder(&mut s, (-5.0, zc as f32), 3.4, 0..14, |p| if p.y == 3 || p.y == 10 { BRASS | PROP } else { COPPER | PROP });
     cylinder(&mut s, (-5.0, zc as f32), 2.4, 14..16, |_| COPPER | PROP);
@@ -606,17 +663,6 @@ fn workshop(w: i32, d: i32) -> Sculpt {
         let cap = p.y != base + 8;
         if corner && cap { 0 } else { STEEL | PROP }
     });
-    // A crate of parts at the front corner, a brass cog on the lid.
-    let (cx, cz) = (ww - 2, dd + 1);
-    s.fill_with(IVec3::new(cx, 0, cz), IVec3::new(cx + 5, 5, cz + 4), |p| {
-        let ex = p.x == cx || p.x == cx + 4;
-        let ey = p.y == 0 || p.y == 4;
-        let ez = p.z == cz || p.z == cz + 3;
-        if (ex as u8 + ey as u8 + ez as u8) >= 2 { TIMBER | PROP } else { WOOD_LIGHT | PROP }
-    });
-    s.fill(IVec3::new(cx + 1, 5, cz + 1), IVec3::new(cx + 4, 6, cz + 3), BRASS | PROP);
-    s.set(IVec3::new(cx + 2, 5, cz + 1), IRON | PROP);
-    s.fill(IVec3::new(cx + 3, 6, cz + 2), IVec3::new(cx + 4, 8, cz + 3), STEEL | PROP);
     s
 }
 
@@ -660,8 +706,8 @@ fn door(s: &mut Sculpt, w: i32, d: i32, u0: i32) {
 
 /// The windmill: a wide tower, stone below and boards above, banded in brass, under a red cap
 /// with a pennant; an axle out to the front (+z) for the sails, a door at the side and a dynamo at
-/// its foot.
-fn windmill(upgraded: bool) -> Sculpt {
+/// its foot. Built from keep level 2; the windows and the sacks come at `detail` 3, the dynamo at 4.
+fn windmill(upgraded: bool, detail: u8) -> Sculpt {
     let top = if upgraded { 6 } else { 4 } * RES;
     let mut s = Sculpt::new(IVec3::new(-14, 0, -14), IVec3::new(22, top + 24, 22));
     let octagon = |p: IVec3, r: f32| {
@@ -699,25 +745,31 @@ fn windmill(upgraded: bool) -> Sculpt {
     s.paint(IVec3::NEG_X, 2..6, 0..9, |z, y| if y == 8 && (z == 2 || z == 5) { 0 } else if y < 8 && (z == 2 || z == 5) { TIMBER } else { DOOR });
     s.fill(IVec3::new(11, 0, 2), IVec3::new(13, 1, 6), STONE_DARK);
     let wy = top * 3 / 5;
-    for dir in [IVec3::NEG_X, IVec3::X, IVec3::Z] {
+    for dir in [IVec3::NEG_X, IVec3::X, IVec3::Z].into_iter().filter(|_| detail >= 3) {
         s.paint(dir, 2..6, wy..wy + 6, |a, y| if a == 2 || a == 5 || y == wy || y == wy + 5 { TIMBER } else { GLASS });
     }
     // The axle the sails turn on, out of the front.
     let hub = top - 4;
     s.fill(IVec3::new(3, hub, 8), IVec3::new(5, hub + 2, 13), IRON);
     s.fill(IVec3::new(2, hub - 1, 8), IVec3::new(6, hub + 3, 10), BRASS);
-    // Props: a dynamo at its foot (copper windings between iron end caps), cabled to the tower,
-    // and flour sacks at the back.
+    if detail < 3 {
+        return s;
+    }
+    // Props: flour sacks at the back, and a dynamo at its foot (copper windings between iron end
+    // caps), cabled to the tower.
+    for (x, z) in [(0, -8), (4, -7)] {
+        s.fill(IVec3::new(x, 0, z), IVec3::new(x + 3, 3, z + 3), CANVAS | PROP);
+        s.set(IVec3::new(x + 1, 3, z + 1), TIMBER | PROP);
+    }
+    if detail < 4 {
+        return s;
+    }
     s.fill_with(IVec3::new(-7, 0, 2), IVec3::new(-3, 4, 7), |p| match p.z {
         2 | 6 => IRON | PROP,
         z if z % 2 == 0 => BRASS | PROP,
         _ => COPPER | PROP,
     });
     s.fill(IVec3::new(-3, 3, 4), IVec3::new(-1, 4, 5), BLACK | PROP);
-    for (x, z) in [(0, -8), (4, -7)] {
-        s.fill(IVec3::new(x, 0, z), IVec3::new(x + 3, 3, z + 3), CANVAS | PROP);
-        s.set(IVec3::new(x + 1, 3, z + 1), TIMBER | PROP);
-    }
     s
 }
 
@@ -725,8 +777,9 @@ fn windmill(upgraded: bool) -> Sculpt {
 /// band in the owner's colour. Bolt: a timber watchtower under a red banner. Frost: a round white
 /// spire crowned with ice. Blast: a squat dark bastion striped orange and black. Sniper: a slim
 /// green tower in a cross-braced frame, with a tall mast. Naval: a lighthouse-striped mount on a raft.
+/// The banner (keep level 2), the icicles and the mast (3) and the lifebuoy (4) come with `detail`.
 /// (The blocks are 0..8 across and 0..16 up; the skin is the voxel layer round them.)
-fn turret(kind: TurretKind) -> Sculpt {
+fn turret(kind: TurretKind, detail: u8) -> Sculpt {
     let mut s = Sculpt::new(IVec3::new(-14, 0, -14), IVec3::new(22, 34, 22));
     let mut props = Sculpt::new(IVec3::new(-14, 0, -14), IVec3::new(22, 34, 22));
     let (lo, hi) = (IVec3::new(-1, 0, -1), IVec3::new(9, 0, 9));
@@ -745,7 +798,7 @@ fn turret(kind: TurretKind) -> Sculpt {
                 s.fill(IVec3::new(x, 0, z), IVec3::new(x + 2, 19, z + 2), TIMBER);
             }
             // One big red banner down the front, swallow-tailed.
-            for x in 2..6 {
+            for x in (2..6).filter(|_| detail >= 2) {
                 for y in 4..12 {
                     if y == 4 && (x == 3 || x == 4) {
                         continue;
@@ -768,7 +821,9 @@ fn turret(kind: TurretKind) -> Sculpt {
                 let (x, z) = ((4.0 + 5.6 * a.cos()).floor() as i32, (4.0 + 5.6 * a.sin()).floor() as i32);
                 let h = [3, 2, 3, 1][i % 4];
                 props.fill(IVec3::new(x, 17, z), IVec3::new(x + 1, 17 + h, z + 1), ICE);
-                props.fill(IVec3::new(x, 11 + i as i32 % 2, z), IVec3::new(x + 1, 14, z + 1), ICE);
+                if detail >= 3 {
+                    props.fill(IVec3::new(x, 11 + i as i32 % 2, z), IVec3::new(x + 1, 14, z + 1), ICE);
+                }
             }
         }
         TurretKind::Blast => {
@@ -816,6 +871,10 @@ fn turret(kind: TurretKind) -> Sculpt {
                 }
             }
             // A tall mast with a green pennant: the one you see from across the map.
+            if detail < 3 {
+                s.stamp(&props.into_props());
+                return s;
+            }
             props.fill(IVec3::new(fl.x, 17, fl.z), IVec3::new(fl.x + 1, 32, fl.z + 1), TIMBER);
             props.set(IVec3::new(fl.x, 32, fl.z), BRASS);
             for x in 0..6 {
@@ -831,7 +890,7 @@ fn turret(kind: TurretKind) -> Sculpt {
                 s.fill_with(a, b, |p| if p.y == 8 { WOOD_LIGHT } else { WOOD });
             }
             // A lifebuoy on the front end.
-            for x in 0..9 {
+            for x in (0..9).filter(|_| detail >= 4) {
                 for y in 1..10 {
                     let (dx, dy) = (x as f32 + 0.5 - 4.5, y as f32 + 0.5 - 5.5);
                     let r = (dx * dx + dy * dy).sqrt();
@@ -1000,42 +1059,63 @@ fn gear() -> Sculpt {
 // ---------------------------------------------------------------------------------------------
 // Templates and baking
 
-/// The kinds of building drawn with a model, and what decides its shape.
+/// The kinds of building drawn with a model, and what decides its shape. `detail` is the owner's
+/// keep level: buildings gain their fun details as it rises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Shape {
-    House { w: i32, d: i32, upgraded: bool },
-    Workshop { w: i32, d: i32 },
-    Windmill { upgraded: bool },
-    Turret(TurretKind),
+    House { w: i32, d: i32, upgraded: bool, detail: u8, row: Row },
+    Workshop { w: i32, d: i32, detail: u8 },
+    Windmill { upgraded: bool, detail: u8 },
+    Turret(TurretKind, u8),
+}
+
+/// A house's place in a row of houses: whether it's joined to one at its left (-x) and its right
+/// (+x), and the colour it's painted (0: plain plaster, for a house on its own).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Row {
+    pub left: bool,
+    pub right: bool,
+    pub paint: u8,
 }
 
 impl Shape {
-    /// The model for a building of `kind` with a footprint of `size`, if it has one.
-    pub fn of(kind: BuildingKind, size: IVec2, upgraded: bool) -> Option<Shape> {
+    /// The model for a building of `kind` with a footprint of `size` at keep level `detail`, if it
+    /// has one (a house on its own).
+    pub fn of(kind: BuildingKind, size: IVec2, upgraded: bool, detail: u8) -> Option<Shape> {
+        let detail = detail.clamp(1, crate::keep::MAX_LEVEL);
         match kind {
-            BuildingKind::House => Some(Shape::House { w: size.x, d: size.y, upgraded }),
-            BuildingKind::Workshop => Some(Shape::Workshop { w: size.x, d: size.y }),
-            BuildingKind::Windmill => Some(Shape::Windmill { upgraded }),
-            BuildingKind::Turret(k) => Some(Shape::Turret(k)),
+            BuildingKind::House => Some(Shape::House { w: size.x, d: size.y, upgraded, detail, row: Row::default() }),
+            BuildingKind::Workshop => Some(Shape::Workshop { w: size.x, d: size.y, detail }),
+            BuildingKind::Windmill => Some(Shape::Windmill { upgraded, detail }),
+            BuildingKind::Turret(k) => Some(Shape::Turret(k, detail)),
             _ => None,
         }
     }
 
     fn kind(self) -> (BuildingKind, IVec2, bool) {
         match self {
-            Shape::House { w, d, upgraded } => (BuildingKind::House, IVec2::new(w, d), upgraded),
-            Shape::Workshop { w, d } => (BuildingKind::Workshop, IVec2::new(w, d), false),
-            Shape::Windmill { upgraded } => (BuildingKind::Windmill, IVec2::ONE, upgraded),
-            Shape::Turret(k) => (BuildingKind::Turret(k), IVec2::ONE, false),
+            Shape::House { w, d, upgraded, .. } => (BuildingKind::House, IVec2::new(w, d), upgraded),
+            Shape::Workshop { w, d, .. } => (BuildingKind::Workshop, IVec2::new(w, d), false),
+            Shape::Windmill { upgraded, .. } => (BuildingKind::Windmill, IVec2::ONE, upgraded),
+            Shape::Turret(k, _) => (BuildingKind::Turret(k), IVec2::ONE, false),
+        }
+    }
+
+    /// The sides of its footprint joined to a neighbour (its blocks' faces there don't show).
+    #[cfg(test)]
+    fn joined(self) -> (bool, bool) {
+        match self {
+            Shape::House { row, .. } => (row.left, row.right),
+            _ => (false, false),
         }
     }
 
     fn sculpt(self) -> Sculpt {
         match self {
-            Shape::House { w, d, upgraded } => house(w, d, upgraded),
-            Shape::Workshop { w, d } => workshop(w, d),
-            Shape::Windmill { upgraded } => windmill(upgraded),
-            Shape::Turret(k) => turret(k),
+            Shape::House { w, d, upgraded, detail, row } => house(w, d, upgraded, detail, row),
+            Shape::Workshop { w, d, detail } => workshop(w, d, detail),
+            Shape::Windmill { upgraded, detail } => windmill(upgraded, detail),
+            Shape::Turret(k, detail) => turret(k, detail),
         }
     }
 
@@ -1261,6 +1341,22 @@ fn draw_models(mut models: ResMut<Models>, records: Res<Records>, world: Res<Vox
     let t = if over { 0.0 } else { time.elapsed as f32 };
     let mut bakes = BAKES_PER_FRAME;
     let mut alive = HashSet::new();
+    // Each player's keep level (their buildings' detail), and the finished houses, by the row
+    // they could join (owner, floor, their z extent) and their x extent.
+    let mut levels: HashMap<u8, u8> = records.players.iter().filter(|p| p.level > 0).map(|p| (p.player, p.level)).collect();
+    if let Some(me) = &records.player {
+        levels.entry(me.player).or_insert(me.keep.level);
+    }
+    // (Owner, floor, z from, z to, x.)
+    type Edge = (u8, i32, i32, i32, i32);
+    let (mut starts, mut ends) = (HashSet::<Edge>::new(), HashSet::<Edge>::new());
+    for (b, _) in records.buildings() {
+        if b.kind == BuildingKind::House && b.stage == Stage::Done {
+            let (o, f, z0, z1) = (b.owner, b.floor, b.area.min[1], b.area.max[1]);
+            starts.insert((o, f, z0, z1, b.area.min[0]));
+            ends.insert((o, f, z0, z1, b.area.max[0]));
+        }
+    }
     for (b, _) in records.buildings() {
         // Fortress guns get the heads of their kinds, bigger.
         if let Some(parts) = &models.parts {
@@ -1270,7 +1366,19 @@ fn draw_models(mut models: ResMut<Models>, records: Res<Records>, world: Res<Vox
             }
         }
         let (lo, hi) = known::footprint(b);
-        let Some(shape) = Shape::of(b.kind, hi - lo + IVec2::ONE, b.upgraded) else { continue };
+        let detail = levels.get(&b.owner).copied().unwrap_or(crate::keep::MAX_LEVEL);
+        let Some(mut shape) = Shape::of(b.kind, hi - lo + IVec2::ONE, b.upgraded, detail) else { continue };
+        if let Shape::House { row, .. } = &mut shape
+            && b.stage == Stage::Done
+        {
+            // Finished houses side by side along x, in line, join into a row.
+            let (o, f, z0, z1) = (b.owner, b.floor, lo.y, hi.y);
+            row.left = ends.contains(&(o, f, z0, z1, lo.x - 1));
+            row.right = starts.contains(&(o, f, z0, z1, hi.x + 1));
+            if row.left || row.right {
+                row.paint = 1 + (b.id % (PAINTS.len() as u32 - 1)) as u8;
+            }
+        }
         if b.stage == Stage::Blueprint {
             continue;
         }
@@ -1323,7 +1431,7 @@ fn draw_models(mut models: ResMut<Models>, records: Res<Records>, world: Res<Vox
         if let Some(head) = b.turret.filter(|_| b.stage != Stage::Ruin) {
             let m = Mat4::from_rotation_translation(known::yaw(head.aim), known::vec(head.pos));
             rq.draw(parts.head(match shape {
-                Shape::Turret(k) => k,
+                Shape::Turret(k, _) => k,
                 _ => TurretKind::Bolt,
             }), Instance::new(m, [1.0, 1.0, 1.0, MODEL_VARIATION]));
         }
@@ -1332,19 +1440,22 @@ fn draw_models(mut models: ResMut<Models>, records: Res<Records>, world: Res<Vox
         }
         let o = origin.as_vec3();
         match shape {
-            Shape::Windmill { upgraded } => {
+            Shape::Windmill { upgraded, .. } => {
                 // An upgraded mill is two blocks taller, with longer sails; they face +z.
                 let (height, len) = if upgraded { (5.6, 1.45) } else { (3.6, 1.0) };
                 let hub = o + Vec3::new(0.5, height, 13.5 / RES as f32);
                 let m = Mat4::from_scale_rotation_translation(Vec3::splat(len), Quat::from_rotation_z(t * 1.6), hub);
                 rq.draw(parts.sails, Instance::new(m, [1.0, 1.0, 1.0, MODEL_VARIATION]));
             }
-            Shape::Workshop { w, d } => {
-                // The gear on the back wall's last bay, turning; and the toy car, driving round
-                // and round out front.
+            Shape::Workshop { w, d, detail } => {
+                // The gear on the back wall's last bay, turning; and (from keep level 3) the toy
+                // car, driving round and round out front.
                 let gx = if w > 1 { (w - 1) as f32 + 0.5 } else { 0.5 };
                 let gear_at = o + Vec3::new(gx, 15.0 / RES as f32, d as f32 + 1.5 / RES as f32);
                 rq.draw(parts.gear, Instance::new(Mat4::from_rotation_translation(Quat::from_rotation_z(-t * 0.8), gear_at), [1.0, 1.0, 1.0, MODEL_VARIATION]));
+                if detail < 3 {
+                    continue;
+                }
                 let a = t * 1.3 + b.id as f32;
                 let centre = o + Vec3::new(w as f32 * 0.4, 0.0, d as f32 + 9.0 / RES as f32);
                 let at = centre + Vec3::new(a.cos(), 0.0, -a.sin()) * 0.45;
@@ -1377,20 +1488,24 @@ mod tests {
 
     fn shapes() -> Vec<Shape> {
         let mut v = Vec::new();
-        for w in 3..=7 {
-            for d in 3..=7 {
-                for upgraded in [false, true] {
-                    v.push(Shape::House { w, d, upgraded });
+        for detail in [1, 4] {
+            for w in 3..=7 {
+                for d in 3..=7 {
+                    for upgraded in [false, true] {
+                        for (left, right) in [(false, false), (true, false), (false, true), (true, true)] {
+                            v.push(Shape::House { w, d, upgraded, detail, row: Row { left, right, paint: 1 } });
+                        }
+                    }
                 }
             }
-        }
-        for w in 2..=6 {
-            for d in 2..=6 {
-                v.push(Shape::Workshop { w, d });
+            for w in 2..=6 {
+                for d in 2..=6 {
+                    v.push(Shape::Workshop { w, d, detail });
+                }
             }
+            v.extend([Shape::Windmill { upgraded: false, detail }, Shape::Windmill { upgraded: true, detail }]);
+            v.extend(TurretKind::ALL.map(|k| Shape::Turret(k, detail)));
         }
-        v.extend([Shape::Windmill { upgraded: false }, Shape::Windmill { upgraded: true }]);
-        v.extend(TurretKind::ALL.map(Shape::Turret));
         v
     }
 
@@ -1404,7 +1519,12 @@ mod tests {
             let t = shape.template(&blocks);
             let cells: HashSet<IVec3> = t.cells.iter().map(|(p, _)| *p).collect();
             let (_, size, _) = shape.kind();
+            let (left, right) = shape.joined();
             let covered = |n: IVec3| {
+                // (Against a neighbour in a row.)
+                if (left && n.x < 0) || (right && n.x >= size.x) {
+                    return true;
+                }
                 let inside = n.x >= 0 && n.z >= 0 && n.x < size.x && n.z < size.y;
                 inside && cells.iter().any(|c| c.x == n.x && c.z == n.z && c.y > n.y)
             };
@@ -1437,7 +1557,7 @@ mod tests {
     #[test]
     fn a_missing_block_takes_its_voxels_with_it() {
         let blocks = blocks();
-        let t = Shape::House { w: 3, d: 3, upgraded: false }.template(&blocks);
+        let t = Shape::House { w: 3, d: 3, upgraded: false, detail: 4, row: Row::default() }.template(&blocks);
         let all = vec![true; t.cells.len()];
         let (whole, team) = t.bake(&all, true);
         assert!(!whole.is_empty() && !team.is_empty());
@@ -1456,7 +1576,8 @@ mod tests {
     #[test]
     fn models_stay_light() {
         let blocks = blocks();
-        for shape in [Shape::House { w: 3, d: 3, upgraded: false }, Shape::House { w: 7, d: 7, upgraded: true }, Shape::Workshop { w: 2, d: 2 }, Shape::Windmill { upgraded: true }, Shape::Turret(TurretKind::Naval)] {
+        let house = |w, d, upgraded| Shape::House { w, d, upgraded, detail: 4, row: Row::default() };
+        for shape in [house(3, 3, false), house(7, 7, true), Shape::Workshop { w: 2, d: 2, detail: 4 }, Shape::Windmill { upgraded: true, detail: 4 }, Shape::Turret(TurretKind::Naval, 4)] {
             let t = shape.template(&blocks);
             let (m, team) = t.bake(&vec![true; t.cells.len()], true);
             let tris = (m.indices.len() + team.indices.len()) / 3;
@@ -1486,20 +1607,21 @@ mod tests {
             }
         };
         let team = [0.04, 0.17, 0.89];
-        let scene: Vec<(Shape, IVec3)> = vec![
-            (Shape::House { w: 3, d: 3, upgraded: false }, IVec3::new(0, 0, 0)),
-            (Shape::House { w: 3, d: 3, upgraded: true }, IVec3::new(6, 0, 0)),
-            (Shape::House { w: 5, d: 4, upgraded: false }, IVec3::new(12, 0, 0)),
-            (Shape::Workshop { w: 2, d: 2 }, IVec3::new(0, 0, 8)),
-            (Shape::Workshop { w: 3, d: 3 }, IVec3::new(5, 0, 8)),
-            (Shape::Windmill { upgraded: false }, IVec3::new(12, 0, 8)),
-            (Shape::Windmill { upgraded: true }, IVec3::new(16, 0, 8)),
-            (Shape::Turret(TurretKind::Bolt), IVec3::new(0, 0, 15)),
-            (Shape::Turret(TurretKind::Frost), IVec3::new(4, 0, 15)),
-            (Shape::Turret(TurretKind::Blast), IVec3::new(8, 0, 15)),
-            (Shape::Turret(TurretKind::Sniper), IVec3::new(12, 0, 15)),
-            (Shape::Turret(TurretKind::Naval), IVec3::new(17, 0, 15)),
-        ];
+        let house = |w, d, upgraded, detail, left, right, paint| Shape::House { w, d, upgraded, detail, row: Row { left, right, paint } };
+        // Row 1: a house at each keep level. Row 2: a row of four. Then the workshop and the
+        // windmill at their first level and the last, and the turrets.
+        let mut scene: Vec<(Shape, IVec3)> = (1..=4).map(|l| (house(3, 3, false, l, false, false, 0), IVec3::new((l as i32 - 1) * 5, 0, 0))).collect();
+        scene.extend([
+            (house(3, 3, false, 4, false, true, 1), IVec3::new(0, 0, 7)),
+            (house(4, 3, true, 4, true, true, 2), IVec3::new(3, 0, 7)),
+            (house(3, 3, false, 4, true, true, 3), IVec3::new(7, 0, 7)),
+            (house(3, 3, false, 4, true, false, 4), IVec3::new(10, 0, 7)),
+            (Shape::Workshop { w: 3, d: 2, detail: 2 }, IVec3::new(0, 0, 14)),
+            (Shape::Workshop { w: 3, d: 2, detail: 4 }, IVec3::new(5, 0, 14)),
+            (Shape::Windmill { upgraded: false, detail: 2 }, IVec3::new(11, 0, 14)),
+            (Shape::Windmill { upgraded: false, detail: 4 }, IVec3::new(15, 0, 14)),
+        ]);
+        scene.extend(TurretKind::ALL.iter().enumerate().map(|(i, &k)| (Shape::Turret(k, 4), IVec3::new(i as i32 * 4, 0, 21))));
         for (shape, o) in scene {
             let t = shape.template(&blocks);
             let (m, tm) = t.bake(&vec![true; t.cells.len()], true);
@@ -1508,18 +1630,18 @@ mod tests {
             put(&tm, at, team);
             let ov = o.as_vec3();
             match shape {
-                Shape::Windmill { upgraded } => {
+                Shape::Windmill { upgraded, .. } => {
                     let (height, len) = if upgraded { (5.6, 1.45) } else { (3.6, 1.0) };
                     let hub = ov + Vec3::new(0.5, height, 13.5 / RES as f32);
                     put(&part(sails()), Mat4::from_scale_rotation_translation(Vec3::splat(len), Quat::from_rotation_z(0.3), hub), [1.0; 3]);
                 }
-                Shape::Workshop { w, d } => {
+                Shape::Workshop { w, d, .. } => {
                     let gx = (w - 1) as f32 + 0.5;
                     put(&part(gear()), Mat4::from_translation(ov + Vec3::new(gx, 15.0 / RES as f32, d as f32 + 1.5 / RES as f32)), [1.0; 3]);
                     let c = ov + Vec3::new(w as f32 * 0.4, 0.0, d as f32 + 9.0 / RES as f32) + Vec3::new(0.45, 0.0, 0.0);
                     put(&part(car()), Mat4::from_scale_rotation_translation(Vec3::splat(0.75), Quat::from_rotation_y(FRAC_PI_2), c), [1.0; 3]);
                 }
-                Shape::Turret(k) => {
+                Shape::Turret(k, _) => {
                     put(&part(head(k)), Mat4::from_rotation_translation(Quat::from_rotation_y(-0.6), ov + Vec3::new(0.5, 2.5, 0.5)), [1.0; 3]);
                 }
                 _ => {}

@@ -364,6 +364,9 @@ pub struct PlayerSummary {
     pub workers: u32,
     pub soldiers: u32,
     pub wave: u32,
+    /// Their keep's level (their buildings show more detail as it rises).
+    #[serde(default)]
+    pub level: u8,
 }
 
 /// A job on a player's board, where it is.
@@ -1156,6 +1159,7 @@ fn summaries(world: &mut World) -> Vec<PlayerSummary> {
                 workers: counts[p.index()].0,
                 soldiers: counts[p.index()].1,
                 wave: w.map_or(0, |w| w.wave),
+                level: k.level,
             }
         })
         .collect()

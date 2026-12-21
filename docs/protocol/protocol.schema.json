@@ -4543,6 +4543,14 @@
           "description": "Their keep: its tiles, floor, height and hit points.",
           "$ref": "#/$defs/Rect"
         },
+        "level": {
+          "description": "Their keep's level (their buildings show more detail as it rises).",
+          "type": "integer",
+          "format": "uint8",
+          "default": 0,
+          "maximum": 255,
+          "minimum": 0
+        },
         "max_hp": {
           "type": "number",
           "format": "float"
