@@ -721,117 +721,132 @@ fn windmill(upgraded: bool) -> Sculpt {
     s
 }
 
-/// A turret's pillar: dressed stone on a plinth, a band in the owner's colour, a banner in its
-/// kind's, a plank platform with an iron rim and merlons at the corners, and its kind's props.
-/// The naval turret's stands on a raft.
+/// A turret's tower: each kind its own shape and colours, so they tell apart at a glance, with a
+/// band in the owner's colour. Bolt: a timber watchtower under a red banner. Frost: a round white
+/// spire crowned with ice. Blast: a squat dark bastion striped orange and black. Sniper: a slim
+/// green tower in a cross-braced frame, with a tall mast. Naval: a lighthouse-striped mount on a raft.
+/// (The blocks are 0..8 across and 0..16 up; the skin is the voxel layer round them.)
 fn turret(kind: TurretKind) -> Sculpt {
-    let mut s = Sculpt::new(IVec3::new(-14, 0, -14), IVec3::new(22, 32, 22));
-    let naval = kind == TurretKind::Naval;
-    if naval {
-        // The raft: a plus of logs under a plank deck, lashed with rope.
-        let arms = [(IVec3::new(-9, 0, -1), IVec3::new(17, 9, 9)), (IVec3::new(-1, 0, -9), IVec3::new(9, 9, 17))];
-        for (lo, hi) in arms {
-            s.fill_with(lo, hi, |p| match p.y {
-                8 => {
-                    if (p.x + p.z).rem_euclid(3) == 0 { WOOD } else { WOOD_LIGHT }
-                }
-                _ if (p.x - 4).abs() % 6 == 5 || (p.z - 4).abs() % 6 == 5 => CANVAS,
-                _ => WOOD,
-            });
-        }
-        // A lifebuoy on the front end, and barrels at two corners.
-        for x in 0..9 {
-            for y in 1..10 {
-                let (dx, dy) = (x as f32 + 0.5 - 4.5, y as f32 + 0.5 - 5.5);
-                let r = (dx * dx + dy * dy).sqrt();
-                if (2.2..=4.2).contains(&r) {
-                    let quarter = (dx > 0.0) == (dy > 0.0);
-                    s.set(IVec3::new(x, y, 17), if quarter { CLOTH_RED | PROP } else { CLOTH_WHITE | PROP });
-                }
-            }
-        }
-        barrel(&mut s, IVec3::new(-8, 2, -8));
-        barrel(&mut s, IVec3::new(12, 2, 12));
-    } else {
-        s.fill_with(IVec3::new(-2, 0, -2), IVec3::new(10, 3, 10), |p| if stone(p) == STONE_LIGHT { STONE } else { STONE_DARK });
-    }
-    s.fill_with(IVec3::new(-1, if naval { 9 } else { 3 }, -1), IVec3::new(9, 14, 9), |p| {
-        let corner = (p.x == -1 || p.x == 8) && (p.z == -1 || p.z == 8);
-        if corner && !naval {
-            0
-        } else if p.y == 12 {
-            TEAM
-        } else {
-            stone(p)
-        }
-    });
-    s.fill_with(IVec3::new(-2, 14, -2), IVec3::new(10, 17, 10), |p| {
-        let rim = p.x == -2 || p.x == 9 || p.z == -2 || p.z == 9;
-        if rim && p.y < 16 {
-            IRON
-        } else if p.x.rem_euclid(3) == 0 {
-            WOOD
-        } else {
-            WOOD_LIGHT
-        }
-    });
-    for (x, z) in [(-2, -2), (8, -2), (-2, 8), (8, 8)] {
-        s.fill_with(IVec3::new(x, 17, z), IVec3::new(x + 2, 19, z + 2), stone);
-    }
-    // Banners in the kind's colour on the front and the right, swallow-tailed.
-    let cloth = match kind {
-        TurretKind::Bolt => CLOTH_RED,
-        TurretKind::Frost => FROST,
-        TurretKind::Blast => EMBER,
-        TurretKind::Sniper => OLIVE,
-        TurretKind::Naval => NAVY,
-    };
-    let low = if naval { 10 } else { 5 };
-    for (side, u0) in [(Side::Back, 2), (Side::Right, 2)] {
-        for u in u0..u0 + 4 {
-            for y in low..12 {
-                if y == low && (u == u0 + 1 || u == u0 + 2) {
-                    continue;
-                }
-                s.set(side.at(8, 8, u, y, 1), if y == 11 { BRASS } else { cloth });
-            }
-        }
-    }
-    // Each kind's props at its foot.
-    let mut props = Sculpt::new(IVec3::new(-14, 0, -14), IVec3::new(22, 32, 22));
+    let mut s = Sculpt::new(IVec3::new(-14, 0, -14), IVec3::new(22, 34, 22));
+    let mut props = Sculpt::new(IVec3::new(-14, 0, -14), IVec3::new(22, 34, 22));
+    let (lo, hi) = (IVec3::new(-1, 0, -1), IVec3::new(9, 0, 9));
+    let at = |y: i32| (IVec3::new(lo.x, y, lo.z), IVec3::new(hi.x, y, hi.z));
+    let grow = |n: i32, y0: i32, y1: i32| (IVec3::new(lo.x - n, y0, lo.z - n), IVec3::new(hi.x + n, y1, hi.z + n));
     match kind {
         TurretKind::Bolt => {
-            // A basket of spare bolts.
-            props.fill(IVec3::new(10, 0, 1), IVec3::new(13, 2, 6), TIMBER);
-            for z in [2, 3, 4] {
-                props.fill(IVec3::new(11, 0, z), IVec3::new(12, 6 + z % 2, z + 1), WOOD_LIGHT);
-                props.set(IVec3::new(11, 6 + z % 2, z), IRON);
+            let (a, b) = grow(1, 0, 2);
+            s.fill(a, b, STONE);
+            // Upright planks, every third darker, and stout corner posts that rise past the deck.
+            let (a, _) = at(2);
+            s.fill_with(a, IVec3::new(hi.x, 14, hi.z), |p| if p.y == 12 { TEAM } else if (p.x + p.z).rem_euclid(3) == 0 { WOOD_DARK } else { WOOD });
+            let (a, b) = grow(1, 14, 17);
+            s.fill_with(a, b, |p| if p.y < 16 && (p.x == a.x || p.z == a.z || p.x == b.x - 1 || p.z == b.z - 1) { TIMBER } else { WOOD_LIGHT });
+            for (x, z) in [(-2, -2), (8, -2), (-2, 8), (8, 8)] {
+                s.fill(IVec3::new(x, 0, z), IVec3::new(x + 2, 19, z + 2), TIMBER);
+            }
+            // One big red banner down the front, swallow-tailed.
+            for x in 2..6 {
+                for y in 4..12 {
+                    if y == 4 && (x == 3 || x == 4) {
+                        continue;
+                    }
+                    s.set(IVec3::new(x, y, 9), if y == 11 { BRASS } else { CLOTH_RED });
+                }
             }
         }
         TurretKind::Frost => {
-            // Ice crystals growing out of the ground.
-            for (x, z, hgt) in [(10, 2, 4), (11, 4, 6), (10, 5, 3), (-4, 3, 5), (-3, 5, 3)] {
-                props.fill(IVec3::new(x, 0, z), IVec3::new(x + 1, hgt, z + 1), ICE);
-                props.fill(IVec3::new(x, 0, z), IVec3::new(x + 2, hgt / 2, z + 1), FROST);
+            cylinder(&mut s, (4.0, 4.0), 6.8, 0..2, |_| STONE_LIGHT);
+            cylinder(&mut s, (4.0, 4.0), 5.9, 2..14, |p| match p.y {
+                12 => TEAM,
+                6 => ICE,
+                _ => WHITE,
+            });
+            cylinder(&mut s, (4.0, 4.0), 6.6, 14..17, |p| if p.y == 16 { ICE } else { FROST });
+            // A crown of ice spikes round the deck, and icicles under its rim.
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::TAU / 8.0 + 0.4;
+                let (x, z) = ((4.0 + 5.6 * a.cos()).floor() as i32, (4.0 + 5.6 * a.sin()).floor() as i32);
+                let h = [3, 2, 3, 1][i % 4];
+                props.fill(IVec3::new(x, 17, z), IVec3::new(x + 1, 17 + h, z + 1), ICE);
+                props.fill(IVec3::new(x, 11 + i as i32 % 2, z), IVec3::new(x + 1, 14, z + 1), ICE);
             }
         }
         TurretKind::Blast => {
-            // A pyramid of cannonballs, and a powder keg.
-            for (x, y, z) in [(10, 0, 2), (12, 0, 2), (10, 0, 4), (12, 0, 4), (11, 2, 3)] {
+            // Squat and wide: a broad dark footing, a dark body, a deck striped like a warning.
+            let (a, b) = grow(2, 0, 5);
+            s.fill_with(a, b, |p| if p.y == 4 { IRON } else { STONE_DARK });
+            let (a, _) = at(5);
+            s.fill_with(a, IVec3::new(hi.x, 14, hi.z), |p| if p.y == 12 { TEAM } else { IRON });
+            let (a, b) = grow(2, 14, 17);
+            s.fill_with(a, b, |p| if p.y == 16 { IRON } else if (p.x + p.z + p.y).rem_euclid(4) < 2 { EMBER } else { BLACK });
+            // Glowing vents in the front and the sides.
+            for (side, u) in [(Side::Back, 3), (Side::Left, 3), (Side::Right, 3)] {
+                for y in 7..10 {
+                    for du in 0..2 {
+                        s.set(side.at(8, 8, u + du, y, 0), EMBER);
+                    }
+                }
+            }
+            // Cannonballs stacked at its foot.
+            for (x, y, z) in [(11, 0, 2), (13, 0, 2), (11, 0, 4), (13, 0, 4), (12, 2, 3)] {
                 props.fill(IVec3::new(x, y, z), IVec3::new(x + 2, y + 2, z + 2), BLACK);
             }
-            props.fill_with(IVec3::new(-6, 0, 2), IVec3::new(-3, 4, 5), |p| if p.y == 1 { BLACK } else { RED });
         }
         TurretKind::Sniper => {
-            // A ladder up the left side.
-            for z in [1, 6] {
-                props.fill(IVec3::new(-3, 0, z), IVec3::new(-2, 17, z + 1), WOOD);
+            let (a, b) = grow(0, 0, 2);
+            s.fill(a, b, STONE);
+            let (a, _) = at(2);
+            s.fill_with(a, IVec3::new(hi.x, 17, hi.z), |p| match p.y {
+                12 => TEAM,
+                16 => WOOD_DARK,
+                _ => OLIVE,
+            });
+            // A cross-braced frame round it, a step out, corner posts and all.
+            let (fl, fh) = (lo - IVec3::new(1, 0, 1), hi);
+            for (x, z) in [(fl.x, fl.z), (fh.x, fl.z), (fl.x, fh.z), (fh.x, fh.z)] {
+                props.fill(IVec3::new(x, 0, z), IVec3::new(x + 1, 17, z + 1), WOOD_DARK);
             }
-            for y in (2..16).step_by(3) {
-                props.fill(IVec3::new(-3, y, 2), IVec3::new(-2, y + 1, 6), WOOD_LIGHT);
+            for y in 0..16 {
+                let u = y * 10 / 16;
+                for v in [u, 9 - u] {
+                    props.set(IVec3::new(fl.x + 1 + v, y, fl.z), WOOD_LIGHT);
+                    props.set(IVec3::new(fl.x + 1 + v, y, fh.z), WOOD_LIGHT);
+                    props.set(IVec3::new(fl.x, y, fl.z + 1 + v), WOOD_LIGHT);
+                    props.set(IVec3::new(fh.x, y, fl.z + 1 + v), WOOD_LIGHT);
+                }
+            }
+            // A tall mast with a green pennant: the one you see from across the map.
+            props.fill(IVec3::new(fl.x, 17, fl.z), IVec3::new(fl.x + 1, 32, fl.z + 1), TIMBER);
+            props.set(IVec3::new(fl.x, 32, fl.z), BRASS);
+            for x in 0..6 {
+                for y in 27 + x / 2..32 - x / 2 {
+                    props.set(IVec3::new(fl.x + 1 + x, y, fl.z), LEAF);
+                }
             }
         }
-        TurretKind::Naval => {}
+        TurretKind::Naval => {
+            // The raft: a plus of logs under a plank deck, round the mount.
+            let arms = [(IVec3::new(-9, 0, -1), IVec3::new(17, 9, 9)), (IVec3::new(-1, 0, -9), IVec3::new(9, 9, 17))];
+            for (a, b) in arms {
+                s.fill_with(a, b, |p| if p.y == 8 { WOOD_LIGHT } else { WOOD });
+            }
+            // A lifebuoy on the front end.
+            for x in 0..9 {
+                for y in 1..10 {
+                    let (dx, dy) = (x as f32 + 0.5 - 4.5, y as f32 + 0.5 - 5.5);
+                    let r = (dx * dx + dy * dy).sqrt();
+                    if (2.2..=4.2).contains(&r) {
+                        let quarter = (dx > 0.0) == (dy > 0.0);
+                        props.set(IVec3::new(x, y, 17), if quarter { CLOTH_RED } else { CLOTH_WHITE });
+                    }
+                }
+            }
+            // The mount, striped like a lighthouse.
+            let (a, _) = at(9);
+            s.fill_with(a, IVec3::new(hi.x, 14, hi.z), |p| if p.y == 12 { TEAM } else if p.y.div_euclid(2) % 2 == 0 { NAVY } else { WHITE });
+            let (a, b) = grow(1, 14, 17);
+            s.fill_with(a, b, |p| if p.y == 16 { WOOD_LIGHT } else { NAVY });
+        }
     }
     s.stamp(&props.into_props());
     s
@@ -867,104 +882,78 @@ fn sails() -> Sculpt {
     s
 }
 
-/// A turret's head, centred on its middle, aiming along +x.
+/// A turret's head, centred on its middle, aiming along +x: one bold piece each, in its kind's
+/// colours, on an iron turntable.
 fn head(kind: TurretKind) -> Sculpt {
-    let mut s = Sculpt::new(IVec3::new(-10, -6, -10), IVec3::new(18, 10, 10));
-    // A turntable under every head.
+    let mut s = Sculpt::new(IVec3::new(-10, -6, -10), IVec3::new(18, 12, 10));
     cylinder(&mut s, (0.0, 0.0), 3.5, -4..-3, |_| IRON);
     match kind {
         TurretKind::Bolt => {
-            // A ballista: a stock on a post, a bow, a bolt laid ready and a crank wheel.
+            // A big crossbow: a stock on a post, a wide bow, a bolt laid ready.
             s.fill(IVec3::new(-1, -3, -1), IVec3::new(1, -1, 1), TIMBER);
-            s.fill(IVec3::new(-4, -1, -1), IVec3::new(4, 1, 1), WOOD);
-            s.fill(IVec3::new(2, 0, -6), IVec3::new(3, 1, 6), WOOD_LIGHT);
-            for z in [-6, 5] {
-                s.set(IVec3::new(1, 0, z), WOOD_LIGHT);
+            s.fill(IVec3::new(-6, -1, -1), IVec3::new(5, 1, 1), WOOD);
+            for z in -7i32..7 {
+                let back = (z.abs() - 3).max(0) / 2;
+                s.fill(IVec3::new(4 - back, -1, z), IVec3::new(5 - back, 1, z + 1), CLOTH_RED);
             }
-            for t in 0..6 {
-                let (x, z) = (1 - t * 3 / 5, -5 + t);
-                s.set(IVec3::new(x, 0, z), CLOTH_WHITE);
-                s.set(IVec3::new(x, 0, -1 - z), CLOTH_WHITE);
+            for z in -6i32..6 {
+                s.set(IVec3::new(3 - (6 - z.abs()) * 5 / 6, 0, z), CLOTH_WHITE);
             }
-            s.fill(IVec3::new(-2, 1, 0), IVec3::new(6, 2, 1), WOOD_LIGHT);
-            s.fill(IVec3::new(6, 1, 0), IVec3::new(8, 2, 1), IRON);
-            s.fill(IVec3::new(-2, 2, 0), IVec3::new(0, 3, 1), CLOTH_RED);
-            for x in -5..0 {
-                for y in -3..3 {
-                    let (dx, dy) = (x as f32 + 0.5 + 2.5, y as f32 + 0.5);
-                    let r = (dx * dx + dy * dy).sqrt();
-                    if r <= 0.8 {
-                        s.set(IVec3::new(x, y, -2), IRON);
-                    } else if r <= 2.6 && (r >= 1.6 || dx.abs() < 0.6 || dy.abs() < 0.6) {
-                        s.set(IVec3::new(x, y, -2), BRASS);
-                    }
-                }
-            }
+            s.fill(IVec3::new(-4, 1, 0), IVec3::new(7, 2, 1), WOOD_LIGHT);
+            s.fill(IVec3::new(7, 1, 0), IVec3::new(9, 2, 1), STEEL);
         }
         TurretKind::Frost => {
-            // A brass tank with a band of ice glass, a steel nozzle, an ice crystal on top.
-            s.fill_with(IVec3::new(-4, -4, -4), IVec3::new(4, 4, 4), |p| {
-                let c = p.as_vec3() + Vec3::splat(0.5);
-                if c.length_squared() > 10.5 {
+            // An ice crystal in a brass collar, its point aimed.
+            cylinder(&mut s, (0.0, 0.0), 3.2, -3..-1, |_| BRASS);
+            s.fill_with(IVec3::new(-6, -2, -5), IVec3::new(6, 11, 5), |p| {
+                let (x, y, z) = (p.x as f32 + 0.5, p.y as f32 + 0.5 - 4.0, p.z as f32 + 0.5);
+                let d = x.abs() / 5.5 + y.abs() / 6.0 + z.abs() / 4.0;
+                if d > 1.0 {
                     0
-                } else if p.y == 0 {
+                } else if (p.x + p.y).rem_euclid(5) == 0 {
+                    WHITE
+                } else if x > 1.0 {
                     ICE
                 } else {
-                    BRASS
+                    FROST
                 }
             });
-            s.fill_with(IVec3::new(3, -1, -1), IVec3::new(8, 1, 1), |p| if p.x == 5 { FROST } else { STEEL });
-            s.fill(IVec3::new(8, -2, -2), IVec3::new(9, 2, 2), FROST);
-            s.fill(IVec3::new(8, -1, -1), IVec3::new(9, 1, 1), ICE);
-            s.fill(IVec3::new(-1, 3, -1), IVec3::new(1, 5, 1), ICE);
-            s.fill(IVec3::new(-1, 5, -1), IVec3::new(0, 7, 0), ICE);
-            s.fill(IVec3::new(-5, -2, 0), IVec3::new(-3, 3, 1), FROST);
         }
         TurretKind::Blast => {
-            // A mortar: a fat iron barrel banded in orange on a brass carriage with wheels.
-            s.fill(IVec3::new(-3, -3, -3), IVec3::new(2, -1, 3), BRASS);
-            for z in [-4, 3] {
-                for x in -3..3 {
-                    for y in -4..2 {
-                        let (dx, dy) = (x as f32 + 0.5, y as f32 + 0.5 + 1.0);
-                        let r = (dx * dx + dy * dy).sqrt();
-                        if r <= 0.8 {
-                            s.set(IVec3::new(x, y, z), IRON);
-                        } else if r <= 2.6 && (r >= 1.8 || dx.abs() < 0.6 || dy.abs() < 0.6) {
-                            s.set(IVec3::new(x, y, z), WOOD);
-                        }
-                    }
+            // A fat mortar, banded in orange, on a black block.
+            s.fill(IVec3::new(-3, -3, -3), IVec3::new(3, -1, 3), BLACK);
+            s.fill_with(IVec3::new(-4, -1, -3), IVec3::new(7, 5, 3), |p| {
+                let (dy, dz) = (p.y as f32 + 0.5 - 2.0, p.z as f32 + 0.5);
+                let r = (dy * dy + dz * dz).sqrt();
+                if r > 3.0 {
+                    0
+                } else if p.x == 5 && r < 1.8 {
+                    DARK
+                } else if p.x == 0 || p.x == 4 {
+                    EMBER
+                } else {
+                    IRON
                 }
-            }
-            s.fill_with(IVec3::new(-3, -1, -2), IVec3::new(5, 3, 2), |p| if p.x == 0 || p.x == 3 { EMBER } else { IRON });
-            s.fill(IVec3::new(5, -2, -3), IVec3::new(7, 4, 3), IRON);
-            s.fill(IVec3::new(6, 0, -1), IVec3::new(7, 2, 1), DARK);
-            s.fill(IVec3::new(-5, 0, -1), IVec3::new(-3, 2, 1), IRON);
-            s.set(IVec3::new(-2, 3, 0), RED);
+            });
+            s.fill(IVec3::new(6, -1, -3), IVec3::new(7, 5, 3), 0);
         }
         TurretKind::Sniper => {
-            // A long rifle: an olive stock, a thin steel barrel with brass bands, a scope.
-            s.fill(IVec3::new(-4, -2, -1), IVec3::new(2, 1, 1), OLIVE);
-            s.fill(IVec3::new(-6, -2, -1), IVec3::new(-4, 0, 1), WOOD);
-            s.fill(IVec3::new(2, 0, 0), IVec3::new(15, 1, 1), STEEL);
-            for x in [6, 11] {
-                s.fill(IVec3::new(x, -1, -1), IVec3::new(x + 1, 2, 2), BRASS);
-                s.fill(IVec3::new(x, 0, 0), IVec3::new(x + 1, 1, 1), STEEL);
-            }
-            s.fill(IVec3::new(14, -1, -1), IVec3::new(16, 2, 2), IRON);
-            s.fill(IVec3::new(-1, 2, 0), IVec3::new(5, 3, 1), BRASS);
-            s.set(IVec3::new(-1, 2, 0), GLASS_BLUE);
-            s.set(IVec3::new(4, 2, 0), GLASS_BLUE);
-            s.set(IVec3::new(1, 1, 0), TIMBER);
+            // A long rifle: a green stock, a steel barrel, a brass scope.
+            s.fill(IVec3::new(-1, -3, -1), IVec3::new(1, -1, 1), TIMBER);
+            s.fill(IVec3::new(-7, -1, -1), IVec3::new(2, 1, 1), OLIVE);
+            s.fill(IVec3::new(-7, -2, -1), IVec3::new(-5, -1, 1), OLIVE);
+            s.fill(IVec3::new(2, 0, 0), IVec3::new(16, 1, 1), STEEL);
+            s.fill(IVec3::new(15, -1, -1), IVec3::new(17, 2, 1), IRON);
+            s.fill(IVec3::new(-2, 1, -1), IVec3::new(5, 3, 1), BRASS);
+            s.fill(IVec3::new(5, 1, -1), IVec3::new(6, 3, 1), GLASS_BLUE);
         }
         TurretKind::Naval => {
-            // A deck gun: navy barrel with brass rings behind a riveted shield.
+            // A deck gun: a navy barrel behind a white shield.
             s.fill(IVec3::new(-3, -3, -3), IVec3::new(3, -1, 3), NAVY);
-            s.fill_with(IVec3::new(-2, -1, -1), IVec3::new(8, 2, 2), |p| if p.x == 2 || p.x == 6 { BRASS } else { NAVY });
-            s.fill(IVec3::new(8, -2, -2), IVec3::new(9, 3, 3), IRON);
-            s.fill(IVec3::new(8, 0, 0), IVec3::new(9, 1, 1), DARK);
-            s.fill(IVec3::new(-4, -1, -1), IVec3::new(-2, 2, 2), IRON);
-            s.fill_with(IVec3::new(1, -2, -4), IVec3::new(2, 4, 4), |p| if (p.y == -2 || p.y == 3) && (p.z == -4 || p.z == 3) { BRASS } else { NAVY });
+            s.fill(IVec3::new(-4, -1, -1), IVec3::new(9, 2, 2), NAVY);
+            s.fill(IVec3::new(8, -1, -1), IVec3::new(9, 2, 2), BRASS);
+            s.fill(IVec3::new(1, -2, -4), IVec3::new(2, 5, 5), WHITE);
+            s.fill(IVec3::new(1, 4, -4), IVec3::new(2, 5, 5), NAVY);
         }
     }
     s
