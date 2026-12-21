@@ -273,28 +273,10 @@ fn draw_units(
     facings.forget_unseen();
 }
 
-fn draw_turrets(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, records: Res<Records>, projectiles: Query<(&Projectile, &Position)>) {
+fn draw_turrets(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, projectiles: Query<(&Projectile, &Position)>) {
     let _profile = vs_core::profile::scope("page: draw_turrets");
     let m = mesh.0;
-    for (b, _) in records.buildings() {
-        // Fortress guns: bigger heads in their kind's colour, a heavy barrel.
-        for g in &b.guns {
-            let (p, yaw) = (known::vec(g.pos), known::yaw(g.aim));
-            cube(&mut rq, m, p, Vec3::splat(1.1), yaw, g.kind.color());
-            let barrel = p + known::heading(g.aim) * 0.9 + Vec3::Y * 0.15;
-            cube(&mut rq, m, barrel, Vec3::new(1.4, 0.32, 0.32), yaw, [0.22, 0.22, 0.26, 1.0]);
-        }
-        let (Some(t), crate::buildings::BuildingKind::Turret(kind)) = (&b.turret, b.kind) else { continue };
-        if b.stage == crate::view::Stage::Ruin {
-            continue;
-        }
-        let (p, yaw) = (known::vec(t.pos), known::yaw(t.aim));
-        cube(&mut rq, m, p, Vec3::splat(0.9), yaw, kind.color());
-        // Snipers get a long, thin barrel.
-        let (reach, size) = if kind == crate::turrets::TurretKind::Sniper { (1.1, Vec3::new(1.9, 0.14, 0.14)) } else { (0.6, Vec3::new(0.9, 0.25, 0.25)) };
-        let barrel = p + known::heading(t.aim) * reach + Vec3::Y * 0.1;
-        cube(&mut rq, m, barrel, size, yaw, [0.25, 0.25, 0.3, 1.0]);
-    }
+    // (Turret heads and fortress guns are models: `models`.)
     for (proj, p) in &projectiles {
         let (size, tint) = if proj.aoe_radius > 0.0 { (0.4, [1.0, 0.6, 0.2, 1.0]) } else { (0.22, [0.7, 0.95, 1.0, 1.0]) };
         cube(&mut rq, m, p.0, Vec3::splat(size), Quat::IDENTITY, tint);
@@ -455,13 +437,10 @@ pub fn ray_aabb(origin: Vec3, dir: Vec3, b: &Aabb) -> Option<f32> {
     (tmax >= tmin.max(0.0)).then_some(tmin.max(0.0))
 }
 
-fn draw_buildings(mesh: Res<UnitMesh>, time: Res<FrameTime>, mut rq: ResMut<RenderQueue>, records: Res<Records>, world: Res<vs_voxel::VoxelWorld>, blocks: Res<crate::world::Blocks>) {
+fn draw_buildings(mesh: Res<UnitMesh>, mut rq: ResMut<RenderQueue>, records: Res<Records>, world: Res<vs_voxel::VoxelWorld>, blocks: Res<crate::world::Blocks>) {
     let _profile = vs_core::profile::scope("page: draw_buildings");
     use crate::buildings::BuildingKind as B;
     let m = mesh.0;
-    // (Still once the game is over: nothing runs any more.)
-    let over = records.player.as_ref().is_some_and(|p| p.over);
-    let spin = if over { 0.0 } else { time.elapsed as f32 * 1.6 };
     for (b, _) in records.buildings() {
         let (lo, hi) = known::footprint(b);
         let origin = IVec3::new(lo.x, b.floor, lo.y);
@@ -488,17 +467,6 @@ fn draw_buildings(mesh: Res<UnitMesh>, time: Res<FrameTime>, mut rq: ResMut<Rend
                     }
                 }
             }
-        }
-        if b.kind == B::Windmill && b.stage == crate::view::Stage::Done {
-            // An upgraded mill is two blocks taller, with longer sails.
-            let (height, len) = if b.upgraded { (5.6, 1.45) } else { (3.6, 1.0) };
-            let hub = origin.as_vec3() + Vec3::new(0.5, height, -0.15);
-            for i in 0..4 {
-                let rot = Quat::from_rotation_z(spin + i as f32 * std::f32::consts::FRAC_PI_2);
-                let blade = hub + rot * Vec3::new(1.1 * len, 0.0, 0.0);
-                cube(&mut rq, m, blade, Vec3::new(2.0 * len, 0.35 * len.sqrt(), 0.08), rot, [0.92, 0.90, 0.85, 1.0]);
-            }
-            cube(&mut rq, m, hub, Vec3::splat(0.3), Quat::IDENTITY, [0.35, 0.25, 0.18, 1.0]);
         }
         if let Some(t) = b.turret.filter(|t| !t.enabled) {
             cube(&mut rq, m, known::vec(t.pos) + Vec3::Y * 0.9, Vec3::splat(0.25), Quat::IDENTITY, [1.0, 0.15, 0.1, 1.0]);

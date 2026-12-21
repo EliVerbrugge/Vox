@@ -145,6 +145,10 @@ pub struct Instance {
     pub tint: [f32; 4],
 }
 
+/// The tint alpha for detailed models of things built in the world: cut away and masked like
+/// the world, but without its per-block colour variation (they carry their own detail).
+pub const MODEL_VARIATION: f32 = 0.75;
+
 impl Instance {
     pub fn new(model: Mat4, tint: [f32; 4]) -> Self {
         Self { model: model.to_cols_array_2d(), tint }

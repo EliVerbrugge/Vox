@@ -460,8 +460,13 @@ fn shade(i: VsOut, variation: f32) -> vec3<f32> {
     let n = normalize(i.normal);
     var albedo = i.color;
 
+    // Detailed models of things built in the world (variation 0.75: `MODEL_VARIATION`) are
+    // cut away and masked as the world is, but carry their own detail: no per-block variation
+    // or fine texture.
+    let detailed = variation > 0.6 && variation < 0.9;
+
     // Subtle per-block colour variation so large flat areas don't look like plastic.
-    if (variation > 0.0) {
+    if (variation > 0.0 && !detailed) {
         let cell = floor(i.world_pos - n * 0.01);
         albedo *= 1.0 + (hash3(cell) - 0.5) * 0.14 * variation;
     }
@@ -470,7 +475,7 @@ fn shade(i: VsOut, variation: f32) -> vec3<f32> {
         albedo *= surface_pattern(u32(i.pattern), i.world_pos - n * 0.01, n);
     }
 
-    if (g.shadow_params.y > 0.5 && variation > 0.0 && i.water < 0.5) {
+    if (g.shadow_params.y > 0.5 && variation > 0.0 && !detailed && i.water < 0.5) {
         albedo = fine_texture(u32(i.pattern), albedo, i.world_pos - n * 0.01, n);
     }
 

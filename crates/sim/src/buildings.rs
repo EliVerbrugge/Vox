@@ -200,6 +200,17 @@ impl BuildingKind {
     /// The keep level upgrades need.
     pub const UPGRADE_LEVEL: u8 = crate::keep::LOGISTICS_LEVEL;
 
+    /// The blocks it's built of (no foundation), relative to its footprint's minimum corner at
+    /// floor level, for a footprint of `size`, with its upgrade's additions if `upgraded`: what
+    /// its drawing is made round.
+    pub fn shape(self, b: &Blocks, size: IVec2, upgraded: bool) -> Vec<(IVec3, BlockId)> {
+        let mut out = self.layout(b, size);
+        if upgraded {
+            out.extend(self.upgrade_layout(b, size));
+        }
+        out
+    }
+
     /// The blocks an upgrade adds, relative to the footprint's minimum corner at floor level.
     /// They go where the building has nothing yet (workers build into empty cells).
     fn upgrade_layout(self, b: &Blocks, size: IVec2) -> Vec<(IVec3, BlockId)> {
