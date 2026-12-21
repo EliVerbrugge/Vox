@@ -1057,6 +1057,343 @@ fn gear() -> Sculpt {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The other buildings: each block clad in a skin of its own material, then each kind's details.
+
+/// The colour of the skin over a block of `block` (at `cell`) at voxel `p`: boards for planks
+/// (along x on top, in courses up the sides), dressed stone, bricks, tiles, lit glass.
+fn block_paint(blocks: &Blocks, block: BlockId, cell: IVec3, p: IVec3) -> u8 {
+    let top = p.y >= (cell.y + 1) * RES;
+    let boards = |light: u8, dark: u8| if (if top { p.z } else { p.y }).rem_euclid(4) == 3 { dark } else { light };
+    if block == blocks.beam {
+        TIMBER
+    } else if block == blocks.planks {
+        boards(WOOD, WOOD_DARK)
+    } else if block == blocks.dark_planks {
+        boards(WOOD_DARK, TIMBER)
+    } else if block == blocks.birch_planks {
+        boards(WOOD_LIGHT, WOOD)
+    } else if block == blocks.dark_bricks {
+        brick(p)
+    } else if block == blocks.roof_tiles {
+        if p.z.rem_euclid(4) < 2 { ROOF } else { ROOF_DARK }
+    } else if block == blocks.lamp {
+        GLASS
+    } else {
+        stone(p)
+    }
+}
+
+/// Clads every block of `cells` in a box of voxels one bigger all round, coloured by `paint`.
+fn clad(s: &mut Sculpt, cells: &[(IVec3, BlockId)], paint: impl Fn(BlockId, IVec3, IVec3) -> u8) {
+    for &(c, block) in cells {
+        let lo = c * RES - IVec3::ONE;
+        s.fill_with(lo, lo + IVec3::splat(RES + 2), |p| paint(block, c, p));
+    }
+}
+
+/// A pennant in the owner's colour on an iron pole standing on `at`.
+fn pennant(s: &mut Sculpt, at: IVec3) {
+    s.fill(at, at + IVec3::new(1, 11, 1), IRON);
+    s.fill(at + IVec3::new(1, 7, 0), at + IVec3::new(6, 11, 1), TEAM);
+    s.fill(at + IVec3::new(6, 8, 0), at + IVec3::new(7, 10, 1), TEAM);
+}
+
+/// A lantern hung from a bracket off a post's side at `at` (the bracket's root), facing -z.
+fn lantern(s: &mut Sculpt, at: IVec3) {
+    s.fill(at + IVec3::new(0, 0, -3), at + IVec3::new(1, 1, 0), TIMBER | PROP);
+    s.fill(at + IVec3::new(-1, -4, -5), at + IVec3::new(2, -1, -2), GLASS | PROP);
+    s.fill(at + IVec3::new(-1, -1, -5), at + IVec3::new(2, 0, -2), BRASS | PROP);
+}
+
+/// A log lying along x from `at` (its minimum corner), `len` long.
+fn log(s: &mut Sculpt, at: IVec3, len: i32) {
+    s.fill_with(at, at + IVec3::new(len, 3, 3), |p| {
+        let end = p.x == at.x || p.x == at.x + len - 1;
+        let corner = (p.y - at.y != 1) && (p.z - at.z != 1);
+        if corner { 0 } else if end { WOOD_LIGHT | PROP } else { TIMBER | PROP }
+    });
+}
+
+/// A crate, `n` voxels a side, at `at`.
+fn crate_box(s: &mut Sculpt, at: IVec3, n: i32) {
+    s.fill_with(at, at + IVec3::splat(n), |p| {
+        let q = p - at;
+        let e = [q.x, q.y, q.z].iter().filter(|&&v| v == 0 || v == n - 1).count();
+        if e >= 2 { TIMBER | PROP } else { WOOD_LIGHT | PROP }
+    });
+}
+
+/// Eaves: a lip of `c` round a flat roof whose top is at `y`, `out` voxels past the blocks.
+fn eaves(s: &mut Sculpt, ww: i32, dd: i32, y: i32, out: i32, c: u8) {
+    for x in -out..ww + out {
+        for z in -out..dd + out {
+            let inside = (0..ww).contains(&x) && (0..dd).contains(&z);
+            if !inside {
+                s.fill(IVec3::new(x, y - 2, z), IVec3::new(x + 1, y, z + 1), c);
+            }
+        }
+    }
+}
+
+/// The buildings without a model of their own above, clad and given their details. `detail` is
+/// the keep level (each starts at the level that unlocks it).
+fn other(kind: BuildingKind, w: i32, d: i32, detail: u8, blocks: &Blocks, cells: &[(IVec3, BlockId)]) -> Sculpt {
+    let (ww, dd) = (w * RES, d * RES);
+    let (mx, mz) = (w / 2, d / 2);
+    let top = cells.iter().map(|(c, _)| c.y + 1).max().unwrap_or(1) * RES;
+    let mut s = Sculpt::new(IVec3::new(-16, 0, -16), IVec3::new(ww + 16, top + 24, dd + 16));
+    let paint = |block, cell, p| block_paint(blocks, block, cell, p);
+    match kind {
+        BuildingKind::CartDepot => {
+            // A shed on two posts under a teal copper roof, a lip of eaves round it.
+            clad(&mut s, cells, |block, cell: IVec3, p: IVec3| if cell.y == 1 && p.y >= 2 * RES { if p.x.rem_euclid(4) == 0 { ROOF_TEAL_DARK } else { ROOF_TEAL } } else { paint(block, cell, p) });
+            eaves(&mut s, ww, dd, 2 * RES + 1, 2, ROOF_TEAL_DARK);
+            pennant(&mut s, IVec3::new(1, 2 * RES + 1, 1));
+            // A spare cart wheel leaning on the front post, a bale of hay at the back.
+            for x in -1..8 {
+                for y in 0..9 {
+                    let (dx, dy) = (x as f32 + 0.5 - 3.5, y as f32 + 0.5 - 4.5);
+                    let r = (dx * dx + dy * dy).sqrt();
+                    if r <= 0.9 || (2.6..=4.0).contains(&r) || (r < 4.0 && (dx.abs() < 0.5 || dy.abs() < 0.5)) {
+                        s.set(IVec3::new(x, y, -3), if r <= 0.9 { IRON | PROP } else { WOOD | PROP });
+                    }
+                }
+            }
+            s.fill_with(IVec3::new(ww - 9, 0, dd + 2), IVec3::new(ww - 2, 5, dd + 6), |p| if p.x == ww - 6 { WOOD_LIGHT | PROP } else { FLOWER_YELLOW | PROP });
+            if detail >= 4 {
+                lantern(&mut s, IVec3::new(ww - 4, RES - 2, -1));
+                barrel(&mut s, IVec3::new(ww + 1, 0, 2));
+            }
+        }
+        BuildingKind::Dock => {
+            clad(&mut s, cells, paint);
+            let deck = 2 * RES + 1;
+            pennant(&mut s, IVec3::new(0, deck, 0));
+            // Bollards along the front and back edges, a coil of rope by one.
+            for x in [3, ww - 5] {
+                for z in [1, dd - 3] {
+                    s.fill_with(IVec3::new(x, deck, z), IVec3::new(x + 2, deck + 3, z + 2), |p| if p.y == deck + 2 { STEEL | PROP } else { IRON | PROP });
+                }
+            }
+            cylinder(&mut s, (7.0, 4.0), 2.0, deck..deck + 1, |p| if (p.x + p.z) % 2 == 0 { CANVAS | PROP } else { WOOD_LIGHT | PROP });
+            if detail >= 4 {
+                // A crate in a corner, a lantern post at the far one and a lifebuoy on the side.
+                crate_box(&mut s, IVec3::new(0, deck, dd - 8), 4);
+                s.fill(IVec3::new(ww - 2, deck, dd - 2), IVec3::new(ww - 1, deck + 12, dd - 1), TIMBER | PROP);
+                lantern(&mut s, IVec3::new(ww - 2, deck + 11, dd - 2));
+                for z in 0..9 {
+                    for y in 0..9 {
+                        let (dz, dy) = (z as f32 + 0.5 - 4.5, y as f32 + 0.5 - 4.5);
+                        let r = (dz * dz + dy * dy).sqrt();
+                        if (2.2..=4.2).contains(&r) {
+                            s.set(IVec3::new(ww + 1, RES + y - 6, dd / 2 - 4 + z), if (dz > 0.0) == (dy > 0.0) { CLOTH_RED | PROP } else { CLOTH_WHITE | PROP });
+                        }
+                    }
+                }
+            }
+        }
+        BuildingKind::LumberCamp | BuildingKind::MiningCamp => {
+            // Four posts under a plank roof with eaves.
+            let roof = 3 * RES + 1;
+            clad(&mut s, cells, paint);
+            eaves(&mut s, ww, dd, roof, 2, TIMBER);
+            pennant(&mut s, IVec3::new(1, roof, 1));
+            let lumber = kind == BuildingKind::LumberCamp;
+            // Out the right side: a pile of logs, or a heap of stone with ore in it.
+            if lumber {
+                for (y, z) in [(0, 0), (0, 3), (0, 6), (2, 1), (2, 4), (4, 3)] {
+                    log(&mut s, IVec3::new(ww + 1, y, z + dd / 2 - 4), 12);
+                }
+            } else {
+                s.fill_with(IVec3::new(ww + 1, 0, dd / 2 - 5), IVec3::new(ww + 10, 7, dd / 2 + 5), |p| {
+                    let (dx, dz) = ((p.x - ww - 5) as f32, (p.z - dd / 2) as f32);
+                    if (dx * dx + dz * dz).sqrt() + p.y as f32 * 0.9 > 5.0 {
+                        0
+                    } else if hash(p).is_multiple_of(9) {
+                        BRASS | PROP
+                    } else if hash(p).is_multiple_of(5) {
+                        STONE_DARK | PROP
+                    } else {
+                        STONE | PROP
+                    }
+                });
+            }
+            if detail >= 2 {
+                // A stump with an axe in it, or a pickaxe leant on the front post.
+                if lumber {
+                    cylinder(&mut s, (-4.0, 4.0), 2.2, 0..4, |p| if p.y == 3 { WOOD_LIGHT | PROP } else { TIMBER | PROP });
+                    s.fill(IVec3::new(-5, 4, 3), IVec3::new(-4, 9, 4), WOOD_LIGHT | PROP);
+                    s.fill(IVec3::new(-6, 4, 3), IVec3::new(-3, 5, 4), STEEL | PROP);
+                } else {
+                    s.fill(IVec3::new(4, 0, -2), IVec3::new(5, 10, -1), WOOD_LIGHT | PROP);
+                    s.fill(IVec3::new(1, 9, -2), IVec3::new(8, 10, -1), STEEL | PROP);
+                }
+            }
+            if detail >= 3 {
+                // A sawhorse with a log on it, or a mine cart of ore.
+                let (x, z) = (ww / 2 - 4, dd + 2);
+                if lumber {
+                    for dx in [0, 7] {
+                        s.fill(IVec3::new(x + dx, 0, z), IVec3::new(x + dx + 1, 4, z + 3), WOOD | PROP);
+                    }
+                    log(&mut s, IVec3::new(x - 2, 4, z), 12);
+                } else {
+                    s.fill(IVec3::new(x - 2, 0, z + 1), IVec3::new(x + 10, 1, z + 2), IRON | PROP);
+                    s.fill_with(IVec3::new(x, 1, z), IVec3::new(x + 8, 6, z + 4), |p| if p.y == 5 { STONE | PROP } else { IRON | PROP });
+                    s.fill(IVec3::new(x + 2, 6, z + 1), IVec3::new(x + 4, 7, z + 3), BRASS | PROP);
+                }
+            }
+            if detail >= 4 {
+                lantern(&mut s, IVec3::new(ww - 4, 2 * RES - 2, -1));
+            }
+        }
+        BuildingKind::TradingPost => {
+            // A striped awning on four posts, its front and back hung with a scalloped valance.
+            let stripe = |p: IVec3| if p.x.div_euclid(4).rem_euclid(2) == 0 { CLOTH_RED } else { CLOTH_WHITE };
+            clad(&mut s, cells, |block, cell: IVec3, p: IVec3| if cell.y == 2 { stripe(p) } else { paint(block, cell, p) });
+            for x in -1..ww + 1 {
+                for z in [-2, dd + 1] {
+                    let hang = if x.rem_euclid(4) < 2 { 4 } else { 2 };
+                    s.fill(IVec3::new(x, 2 * RES - hang, z), IVec3::new(x + 1, 2 * RES + 2, z + 1), stripe(IVec3::new(x, 0, z)));
+                }
+            }
+            pennant(&mut s, IVec3::new(ww / 2, 3 * RES + 1, dd / 2));
+            // (Between the front posts, clear of their skins: a stall three wide or more.)
+            if detail >= 3 && w >= 3 {
+                // A counter along the front with sacks, pots and a wheel of cheese on it.
+                s.fill(IVec3::new(10, 0, 2), IVec3::new(ww - 10, 6, 5), WOOD | PROP);
+                s.fill(IVec3::new(10, 6, 1), IVec3::new(ww - 10, 7, 6), WOOD_LIGHT | PROP);
+                for (i, x) in (11..ww - 13).step_by(5).enumerate() {
+                    let c = [CANVAS, BRICK, FLOWER_YELLOW, LEAF][i % 4];
+                    s.fill(IVec3::new(x, 7, 2), IVec3::new(x + 3, 10, 5), c | PROP);
+                }
+            }
+            if detail >= 4 && w >= 3 {
+                // Brass scales on the counter, and a sign with a gold coin over the front.
+                let x = ww - 13;
+                s.fill(IVec3::new(x, 7, 3), IVec3::new(x + 1, 12, 4), BRASS | PROP);
+                s.fill(IVec3::new(x - 2, 12, 3), IVec3::new(x + 3, 13, 4), BRASS | PROP);
+                s.fill(IVec3::new(x - 3, 10, 3), IVec3::new(x - 1, 11, 4), BRASS | PROP);
+                s.fill(IVec3::new(x + 2, 10, 3), IVec3::new(x + 4, 11, 4), BRASS | PROP);
+                s.fill(IVec3::new(ww / 2 - 3, 2 * RES + 2, -2), IVec3::new(ww / 2 + 3, 2 * RES + 8, -1), WOOD | PROP);
+                s.fill(IVec3::new(ww / 2 - 1, 2 * RES + 4, -3), IVec3::new(ww / 2 + 1, 2 * RES + 6, -2), FLOWER_YELLOW | PROP);
+            }
+        }
+        BuildingKind::Blacksmith => {
+            // (From keep level 4: all its details from the start.) The forge glowing in the back
+            // wall, an anvil on the floor, a quench barrel, a chimney with a pennant.
+            clad(&mut s, cells, paint);
+            s.fill(IVec3::new(3, 3, 2 * RES - 1), IVec3::new(13, 8, 2 * RES), EMBER);
+            s.fill(IVec3::new(4, 4, 2 * RES - 1), IVec3::new(12, 7, 2 * RES), FLOWER_YELLOW);
+            s.fill(IVec3::new(2 * RES + 1, 4 * RES + 1, 2 * RES + 1), IVec3::new(3 * RES - 1, 4 * RES + 2, 3 * RES - 1), DARK);
+            pennant(&mut s, IVec3::new(2 * RES - 1, 4 * RES + 1, 3 * RES));
+            s.fill(IVec3::new(9, 0, 7), IVec3::new(13, 3, 10), IRON | PROP);
+            s.fill(IVec3::new(7, 3, 7), IVec3::new(15, 5, 10), IRON | PROP);
+            s.fill(IVec3::new(15, 4, 8), IVec3::new(17, 5, 9), IRON | PROP);
+            barrel(&mut s, IVec3::new(17, 0, 2));
+            s.fill(IVec3::new(18, 6, 3), IVec3::new(21, 7, 5), FROST | PROP);
+        }
+        BuildingKind::TownCenter => {
+            // A hall: stone footing, plaster in a timber frame (posts at every block), windows,
+            // a tiled roof with eaves, and a belfry on top.
+            clad(&mut s, cells, |block, cell: IVec3, p: IVec3| {
+                if block == blocks.planks || block == blocks.beam {
+                    let q = p - cell * RES;
+                    let along = if q.x < 0 || q.x >= RES { q.z } else { q.x };
+                    if !(1..RES - 1).contains(&along) || q.y <= 0 || q.y >= RES - 1 { TIMBER } else { PLASTER }
+                } else if block == blocks.lamp {
+                    if p.y >= (cell.y + 1) * RES { ROOF } else if (p.x + p.z).rem_euclid(3) == 0 { BRASS } else { GLASS }
+                } else {
+                    paint(block, cell, p)
+                }
+            });
+            eaves(&mut s, ww, dd, 4 * RES + 1, 3, ROOF_DARK);
+            let (w0, d0) = (w - 1, d - 1);
+            for &(c, block) in cells.iter().filter(|(c, _)| c.y == 1 && (c.x + c.z) % 2 == 1) {
+                if block != blocks.planks {
+                    continue;
+                }
+                let side = if c.z == 0 { Side::Front } else if c.z == d0 { Side::Back } else if c.x == 0 { Side::Left } else if c.x == w0 { Side::Right } else { continue };
+                let u0 = if matches!(side, Side::Front | Side::Back) { c.x * RES } else { c.z * RES };
+                for u in u0 + 2..u0 + 6 {
+                    for y in RES + 2..2 * RES - 1 {
+                        s.set(side.at(ww, dd, u, y, 0), GLASS);
+                    }
+                }
+                if detail >= 4 {
+                    for u in u0 + 1..u0 + 7 {
+                        s.set(side.at(ww, dd, u, RES + 1, 1), WOOD | PROP);
+                        s.set(side.at(ww, dd, u, RES + 2, 1), [FLOWER_RED, LEAF, FLOWER_YELLOW][(u % 3) as usize] | PROP);
+                    }
+                }
+            }
+            // The belfry's pyramid cap, its pennant; a door frame round the doorway.
+            let (bx, bz) = (mx * RES, mz * RES);
+            for (i, y) in (6 * RES + 1..6 * RES + 6).enumerate() {
+                let i = i as i32;
+                s.fill(IVec3::new(bx - 2 + i, y, bz - 2 + i), IVec3::new(bx + 10 - i, y + 1, bz + 10 - i), ROOF_DARK);
+            }
+            pennant(&mut s, IVec3::new(bx + 4, 6 * RES + 6, bz + 4));
+            let u0 = mx * RES;
+            for y in 0..2 * RES {
+                for u in [u0 - 1, u0, u0 + RES - 1, u0 + RES] {
+                    s.set(IVec3::new(u, y, -1), TIMBER);
+                }
+            }
+            s.fill(IVec3::new(u0 - 1, 2 * RES - 2, -2), IVec3::new(u0 + RES + 1, 2 * RES, 0), TIMBER);
+            if detail >= 4 {
+                // A clock on the belfry's front, and banners in the owner's colour by the door.
+                for x in 0..8 {
+                    for y in 0..8 {
+                        let (dx, dy) = (x as f32 - 3.5, y as f32 - 3.5);
+                        if dx * dx + dy * dy <= 12.5 {
+                            let hand = (x == 3 && y >= 3) || (y == 3 && (3..6).contains(&x));
+                            s.set(IVec3::new(bx + x, 4 * RES + y, bz - 1), if hand { DARK } else { WHITE });
+                        }
+                    }
+                }
+                for u in [u0 - 6, u0 + RES + 2] {
+                    s.fill(IVec3::new(u, 4, -2), IVec3::new(u + 4, 2 * RES + 4, -1), TEAM);
+                    s.fill(IVec3::new(u, 2 * RES + 3, -2), IVec3::new(u + 4, 2 * RES + 4, -1), BRASS);
+                }
+            }
+        }
+        BuildingKind::Fortress => {
+            // (From keep level 4.) Dressed stone, darker towers, banners in the owner's colour
+            // on each tower and a gate painted on the front.
+            clad(&mut s, cells, |block, cell: IVec3, p| if cell.y >= 4 && block == blocks.dark_bricks { if stone(p) == STONE_LIGHT { STONE } else { STONE_DARK } } else { stone(p) });
+            let (w0, d0) = (w - 1, d - 1);
+            for (x, z) in [(0, 0), (w0, 0), (0, d0), (w0, d0)] {
+                let side = if z == 0 { Side::Front } else { Side::Back };
+                for u in x * RES + 2..x * RES + 6 {
+                    for y in 2 * RES..5 * RES {
+                        let tail = y == 2 * RES && (u - x * RES == 3 || u - x * RES == 4);
+                        if !tail {
+                            s.set(side.at(ww, dd, u, y, 0), if y >= 5 * RES - 2 { BRASS } else { TEAM });
+                        }
+                    }
+                }
+                // (On the tower's outer corner, clear of its gun.)
+                let (px, pz) = (if x == 0 { -1 } else { ww }, if z == 0 { -1 } else { dd });
+                pennant(&mut s, IVec3::new(px, 6 * RES + 1, pz));
+            }
+            let u0 = mx * RES - 4;
+            for u in u0..u0 + 16 {
+                for y in 0..20 {
+                    let (du, dy) = ((u - u0) as f32 - 7.5, y as f32);
+                    if dy < 12.0 || du * du + (dy - 12.0) * (dy - 12.0) <= 64.0 {
+                        let edge = (dy >= 12.0 && du * du + (dy - 12.0) * (dy - 12.0) > 42.0) || du.abs() > 6.0;
+                        s.set(Side::Front.at(ww, dd, u, y, 0), if edge { STONE_LIGHT } else if y % 5 == 2 { IRON } else { DOOR });
+                    }
+                }
+            }
+        }
+        _ => clad(&mut s, cells, paint),
+    }
+    s
+}
+
+// ---------------------------------------------------------------------------------------------
 // Templates and baking
 
 /// The kinds of building drawn with a model, and what decides its shape. `detail` is the owner's
@@ -1067,6 +1404,8 @@ pub enum Shape {
     Workshop { w: i32, d: i32, detail: u8 },
     Windmill { upgraded: bool, detail: u8 },
     Turret(TurretKind, u8),
+    /// Cart depots, docks, camps, trading posts, the blacksmith, town centers and fortresses.
+    Other { kind: BuildingKind, w: i32, d: i32, detail: u8 },
 }
 
 /// A house's place in a row of houses: whether it's joined to one at its left (-x) and its right
@@ -1088,6 +1427,16 @@ impl Shape {
             BuildingKind::Workshop => Some(Shape::Workshop { w: size.x, d: size.y, detail }),
             BuildingKind::Windmill => Some(Shape::Windmill { upgraded, detail }),
             BuildingKind::Turret(k) => Some(Shape::Turret(k, detail)),
+            BuildingKind::CartDepot
+            | BuildingKind::Dock
+            | BuildingKind::LumberCamp
+            | BuildingKind::MiningCamp
+            | BuildingKind::TradingPost
+            | BuildingKind::Blacksmith
+            | BuildingKind::TownCenter
+            | BuildingKind::Fortress => Some(Shape::Other { kind, w: size.x, d: size.y, detail }),
+            // (Farms and pallets are their crops and goods; a lamp post's skin would be thicker
+            // than the post.)
             _ => None,
         }
     }
@@ -1098,6 +1447,7 @@ impl Shape {
             Shape::Workshop { w, d, .. } => (BuildingKind::Workshop, IVec2::new(w, d), false),
             Shape::Windmill { upgraded, .. } => (BuildingKind::Windmill, IVec2::ONE, upgraded),
             Shape::Turret(k, _) => (BuildingKind::Turret(k), IVec2::ONE, false),
+            Shape::Other { kind, w, d, .. } => (kind, IVec2::new(w, d), false),
         }
     }
 
@@ -1110,8 +1460,9 @@ impl Shape {
         }
     }
 
-    fn sculpt(self) -> Sculpt {
+    fn sculpt(self, blocks: &Blocks, cells: &[(IVec3, BlockId)]) -> Sculpt {
         match self {
+            Shape::Other { kind, w, d, detail } => other(kind, w, d, detail, blocks, cells),
             Shape::House { w, d, upgraded, detail, row } => house(w, d, upgraded, detail, row),
             Shape::Workshop { w, d, detail } => workshop(w, d, detail),
             Shape::Windmill { upgraded, detail } => windmill(upgraded, detail),
@@ -1121,7 +1472,8 @@ impl Shape {
 
     pub fn template(self, blocks: &Blocks) -> Template {
         let (kind, size, upgraded) = self.kind();
-        Template::new(self.sculpt(), kind.shape(blocks, size, upgraded))
+        let cells = kind.shape(blocks, size, upgraded);
+        Template::new(self.sculpt(blocks, &cells), cells)
     }
 }
 
@@ -1486,6 +1838,16 @@ mod tests {
         crate::world::register_blocks(&mut vs_voxel::BlockRegistry::new())
     }
 
+    /// The other kinds with a model, and the sizes they come in.
+    fn others() -> Vec<(BuildingKind, std::ops::RangeInclusive<i32>)> {
+        use BuildingKind as B;
+        let sized = |k| {
+            let (_, _, lo, hi) = *crate::rules::RESIZABLE.iter().find(|r| r.0 == k).expect("resizable");
+            (k, lo as i32..=hi as i32)
+        };
+        vec![sized(B::CartDepot), sized(B::Dock), sized(B::LumberCamp), sized(B::MiningCamp), sized(B::TradingPost), (B::Blacksmith, 3..=3), sized(B::TownCenter), sized(B::Fortress)]
+    }
+
     fn shapes() -> Vec<Shape> {
         let mut v = Vec::new();
         for detail in [1, 4] {
@@ -1505,6 +1867,13 @@ mod tests {
             }
             v.extend([Shape::Windmill { upgraded: false, detail }, Shape::Windmill { upgraded: true, detail }]);
             v.extend(TurretKind::ALL.map(|k| Shape::Turret(k, detail)));
+            for (kind, sizes) in others() {
+                for w in sizes.clone() {
+                    for d in sizes.clone() {
+                        v.push(Shape::Other { kind, w, d, detail });
+                    }
+                }
+            }
         }
         v
     }
@@ -1577,7 +1946,17 @@ mod tests {
     fn models_stay_light() {
         let blocks = blocks();
         let house = |w, d, upgraded| Shape::House { w, d, upgraded, detail: 4, row: Row::default() };
-        for shape in [house(3, 3, false), house(7, 7, true), Shape::Workshop { w: 2, d: 2, detail: 4 }, Shape::Windmill { upgraded: true, detail: 4 }, Shape::Turret(TurretKind::Naval, 4)] {
+        let other = |kind, w| Shape::Other { kind, w, d: w, detail: 4 };
+        for shape in [
+            house(3, 3, false),
+            house(7, 7, true),
+            Shape::Workshop { w: 2, d: 2, detail: 4 },
+            Shape::Windmill { upgraded: true, detail: 4 },
+            Shape::Turret(TurretKind::Naval, 4),
+            other(BuildingKind::Dock, 8),
+            other(BuildingKind::TownCenter, 9),
+            other(BuildingKind::Fortress, 11),
+        ] {
             let t = shape.template(&blocks);
             let (m, team) = t.bake(&vec![true; t.cells.len()], true);
             let tris = (m.indices.len() + team.indices.len()) / 3;
@@ -1622,6 +2001,14 @@ mod tests {
             (Shape::Windmill { upgraded: false, detail: 4 }, IVec3::new(15, 0, 14)),
         ]);
         scene.extend(TurretKind::ALL.iter().enumerate().map(|(i, &k)| (Shape::Turret(k, 4), IVec3::new(i as i32 * 4, 0, 21))));
+        // The others, at their first level (front row) and the last (behind).
+        use BuildingKind as B;
+        let others = [(B::CartDepot, 2, 3, 0), (B::Dock, 4, 3, 5), (B::LumberCamp, 3, 1, 12), (B::MiningCamp, 3, 1, 18), (B::TradingPost, 3, 2, 24), (B::Blacksmith, 3, 4, 30), (B::TownCenter, 5, 3, 36), (B::Fortress, 7, 4, 44)];
+        for (kind, n, first, x) in others {
+            for (detail, z) in [(first, 34), (4, 26)] {
+                scene.push((Shape::Other { kind, w: n, d: n, detail }, IVec3::new(x, 0, z)));
+            }
+        }
         for (shape, o) in scene {
             let t = shape.template(&blocks);
             let (m, tm) = t.bake(&vec![true; t.cells.len()], true);
