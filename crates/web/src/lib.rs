@@ -130,6 +130,7 @@ impl State {
 
     fn show(&mut self, screen: menus::Screen) {
         self.screen = screen;
+        slop_playing(screen == menus::Screen::None);   // playtime counts in the game, not the menus
         if let Some(d) = doc() {
             menus::show(&d, screen);
             // The in-game HUD hides behind front-end screens.
@@ -2082,8 +2083,38 @@ fn slop_unlock(id: &str) {
     }
 }
 
+thread_local! {
+    /// Playtime: in the game (true) or in a menu, and what the SDK last heard.
+    static SLOP_PLAYING: std::cell::Cell<(bool, Option<bool>)> = const { std::cell::Cell::new((false, None)) };
+}
+
+/// Whether the player is in the game, for the Slop library's playtime (index.html's
+/// data-playtime="game"): only time in the game counts, not in the menus.
+fn slop_playing(on: bool) {
+    SLOP_PLAYING.with(|p| p.set((on, p.get().1)));
+    slop_tell_playing();
+}
+
+/// Tells the SDK when that changed, once it is on the page (it loads after the game may start).
+fn slop_tell_playing() {
+    let (want, told) = SLOP_PLAYING.with(|p| p.get());
+    if told == Some(want) {
+        return;
+    }
+    let Some(w) = web_sys::window() else { return };
+    let Ok(slop) = js_sys::Reflect::get(&w, &"Slop".into()) else { return };
+    if slop.is_undefined() || slop.is_null() {
+        return;
+    }
+    if let Ok(f) = js_sys::Reflect::get(&slop, &"playing".into()).and_then(|v| v.dyn_into::<js_sys::Function>()) {
+        let _ = f.call1(&slop, &JsValue::from_bool(want));
+        SLOP_PLAYING.with(|p| p.set((want, Some(want))));
+    }
+}
+
 /// Slop achievements: the first wave called, and the waves reached.
 fn slop_achievements(s: &State) {
+    slop_tell_playing();
     let Some(p) = s.app.world.resource::<vs_game::records::Records>().player.as_ref() else { return };
     let wave = p.wave.number;
     if wave >= 1 { slop_unlock("first_wave"); }

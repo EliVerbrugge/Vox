@@ -377,7 +377,8 @@
 
     <div id="overlay">Loading…</div>
 
-    <!-- Slop: playtime and achievements (slop.json says which). No-op when the library can't be reached. -->
-    <script src="https://slop.eliverbrugge.dev/sdk/sdk.js" data-game="vox" defer></script>
+    <!-- Slop: playtime and achievements (slop.json says which). No-op when the library can't be reached.
+         Playtime counts only in the game, not in the menus (slop_playing in src/lib.rs). -->
+    <script src="https://slop.eliverbrugge.dev/sdk/sdk.js" data-game="vox" data-playtime="game" defer></script>
   </body>
 </html>
