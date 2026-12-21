@@ -11,6 +11,7 @@
     <link data-trunk rel="icon" type="image/svg+xml" href="favicon.svg" />
     <!-- The menus' backdrop: a screenshot of the game. -->
     <link data-trunk rel="copy-file" href="menu.webp" />
+    <link data-trunk rel="copy-file" href="slop.json" /><!-- what can be earned here: the Slop library reads it -->
   </head>
   <body>
     <canvas id="game"></canvas>
@@ -376,7 +377,7 @@
 
     <div id="overlay">Loading…</div>
 
-    <!-- Slop: playtime and achievements. No-op when the library can't be reached. -->
-    <script src="https://slop.eliverbrugge.dev/sdk/sdk.js" data-game="vox"></script>
+    <!-- Slop: playtime and achievements (slop.json says which). No-op when the library can't be reached. -->
+    <script src="https://slop.eliverbrugge.dev/sdk/sdk.js" data-game="vox" defer></script>
   </body>
 </html>

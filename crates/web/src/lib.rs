@@ -2061,13 +2061,14 @@ fn toast(text: &str) {
     }
 }
 
-/// Tell the Slop library about an achievement. No-op when it isn't on the page (local play, or
-/// the library is unreachable), and never sent twice.
+/// Tell the Slop library about an achievement (the list is crates/web/slop.json). The SDK keeps
+/// it while signed out or offline and sends it once; this only saves asking it every frame. No-op
+/// when the SDK isn't on the page (local play): then it is asked again next frame.
 fn slop_unlock(id: &str) {
     thread_local! {
         static SENT: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(std::collections::HashSet::new());
     }
-    if !SENT.with(|sent| sent.borrow_mut().insert(id.to_string())) {
+    if SENT.with(|sent| sent.borrow().contains(id)) {
         return;
     }
     let Some(w) = web_sys::window() else { return };
@@ -2077,6 +2078,7 @@ fn slop_unlock(id: &str) {
     }
     if let Ok(f) = js_sys::Reflect::get(&slop, &"unlock".into()).and_then(|v| v.dyn_into::<js_sys::Function>()) {
         let _ = f.call1(&slop, &id.into());
+        SENT.with(|sent| sent.borrow_mut().insert(id.to_string()));
     }
 }
 

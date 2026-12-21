@@ -1,0 +1,9 @@
+{
+  "$schema": "https://slop.eliverbrugge.dev/sdk/slop.schema.json",
+  "game": "vox",
+  "achievements": [
+    { "id": "first_wave", "name": "Here They Come", "desc": "Call the first wave." },
+    { "id": "wave_5", "name": "Holding the Line", "desc": "Reach wave 5." },
+    { "id": "wave_10", "name": "Ten and Counting", "desc": "Reach wave 10.", "hidden": true }
+  ]
+}
