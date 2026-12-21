@@ -1941,7 +1941,7 @@ fn is_touch() -> bool {
 
 /// The hint line worded for fingers: no right button, no keys.
 fn touch_hint(hint: &str) -> String {
-    hint.replace("Right-click", "Hold").replace("right-click", "hold a finger down").replace("Click or drag", "Tap or drag").replace("Click ", "Tap ").replace(" · Space: build menu", " · tap the tool below for the build menu").replace("Esc or ", "")
+    hint.replace(" · Space or hold right-click: build menu", " · tap the tool below for the build menu").replace("Right-click", "Hold").replace("right-click", "hold a finger down").replace("Click or drag", "Tap or drag").replace("Click ", "Tap ").replace("Esc or ", "")
 }
 
 fn show_overlay(text: &str) {
@@ -1996,6 +1996,22 @@ fn map_data_key(k: &str) -> Option<Key> {
         Ok(d) => Some(Key::Digit(d)),
         Err(_) => k.chars().next().map(|c| Key::Char(c.to_ascii_uppercase())),
     }
+}
+
+/// The right button held this long without moving opens the radial menu.
+const RIGHT_HOLD_MS: i32 = 450;
+/// Moving the mouse further than this (CSS pixels) while holding it makes it a plain right-click.
+const RIGHT_HOLD_PIXELS: f32 = 9.0;
+
+/// A right button press waiting to become a click or a hold.
+#[derive(Default)]
+struct RightHold {
+    /// Where it went down, until it's a click (let go or moved) or a hold (the menu opened).
+    start: Option<(f32, f32)>,
+    /// The hold opened the radial menu: letting go there may pick an entry.
+    opened: bool,
+    /// Bumped on every press and release, so a stale timer can tell it's out of date.
+    generation: u32,
 }
 
 fn map_button(b: i16) -> Option<MouseButton> {
@@ -2257,10 +2273,22 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
     let s = state.clone();
     listen(&window, "blur", move |_: web_sys::Event| with_input(&s, |i| i.release_all()))?;
 
-    let s = state.clone();
+    // Right button: a click acts when it's let go; held still a moment, it opens the radial
+    // menu where it is (then point at an entry and let go, or let go and click one).
+    let hold: Rc<RefCell<RightHold>> = Rc::default();
+    let (s, h) = (state.clone(), hold.clone());
     listen(&window, "mousemove", move |e: MouseEvent| {
+        let (x, y) = (e.client_x() as f32, e.client_y() as f32);
+        // Moved away while held (before the menu opened): an ordinary right-click after all.
+        let moved = {
+            let mut hh = h.borrow_mut();
+            let far = hh.start.is_some_and(|(sx, sy)| (x - sx).hypot(y - sy) > RIGHT_HOLD_PIXELS);
+            far && hh.start.take().is_some()
+        };
+        if moved {
+            with_input(&s, |i| i.press_button(MouseButton::Right));
+        }
         with_state(&s, |st| {
-            let (x, y) = (e.client_x() as f32, e.client_y() as f32);
             if st.radial.open
                 && let Some(d) = doc()
             {
@@ -2273,10 +2301,47 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             i.mouse_delta.y += e.movement_y() as f32;
         });
     })?;
-    let s = state.clone();
+    let (s, h) = (state.clone(), hold.clone());
     listen(canvas_target, "mousedown", move |e: MouseEvent| {
         if e.button() == 1 {
             e.prevent_default(); // no auto-scroll on middle click
+        }
+        if e.button() == 2 {
+            let (x, y) = (e.client_x() as f32, e.client_y() as f32);
+            with_input(&s, |i| {
+                i.cursor.x = x;
+                i.cursor.y = y;
+            });
+            let generation = {
+                let mut hh = h.borrow_mut();
+                hh.generation = hh.generation.wrapping_add(1);
+                hh.start = Some((x, y));
+                hh.opened = false;
+                hh.generation
+            };
+            let (s2, h2) = (s.clone(), h.clone());
+            let fire = Closure::once_into_js(move || {
+                let at = {
+                    let mut hh = h2.borrow_mut();
+                    if hh.generation != generation {
+                        return;
+                    }
+                    let at = hh.start.take();
+                    hh.opened = at.is_some();
+                    at
+                };
+                if let Some((x, y)) = at {
+                    with_state(&s2, |st| {
+                        if !st.in_menu() && !st.radial.open && st.app.world.resource::<HudState>().menu.is_none() {
+                            st.open_radial(x, y);
+                        }
+                    });
+                }
+            });
+            if let Some(w) = web_sys::window() {
+                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(fire.unchecked_ref(), RIGHT_HOLD_MS);
+            }
+            return;
         }
         if let Some(b) = map_button(e.button()) {
             with_input(&s, |i| {
@@ -2286,8 +2351,27 @@ fn install_input(document: &Document, canvas: &HtmlCanvasElement, state: Rc<RefC
             });
         }
     })?;
-    let s = state.clone();
+    let (s, h) = (state.clone(), hold);
     listen(&window, "mouseup", move |e: MouseEvent| {
+        if e.button() == 2 {
+            let (tap, opened) = {
+                let mut hh = h.borrow_mut();
+                hh.generation = hh.generation.wrapping_add(1);
+                (hh.start.take().is_some(), std::mem::take(&mut hh.opened))
+            };
+            if tap {
+                // Let go before the menu opened: a right-click.
+                with_input(&s, |i| i.press_button(MouseButton::Right));
+            } else if opened {
+                // Let go over an entry of the menu the hold opened: pick it.
+                with_state(&s, |st| {
+                    if st.radial.open && st.radial.hovered_action().is_some() {
+                        st.choose_radial();
+                    }
+                });
+                return;
+            }
+        }
         if let Some(b) = map_button(e.button()) {
             with_input(&s, |i| i.release_button(b));
         }

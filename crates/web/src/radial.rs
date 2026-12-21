@@ -1,4 +1,4 @@
-//! Radial build menu (HTML). Opens around the cursor with Space; pick an entry by clicking it,
+//! Radial build menu (HTML). Opens around the cursor with Space (or the right button held); pick an entry by clicking it,
 //! or hold Space, point and release. The top level holds everyday tools plus groups
 //! (Construction, Shapes, Economy, Defense, Units) that open a sub-ring. Choosing a tool taps its
 //! `Key::Ui` code, so the game sees the same input as a keyboard user.

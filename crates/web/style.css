@@ -1,20 +1,25 @@
 :root {
-  --gold: #e3c27e;
-  --line: #e3c27e40;
+  /* Dusk sky over deep water: twilight-blue glass panels, lagoon-aqua lines and highlights,
+     cloud-white titles. (`--gold` is the accent's old name, kept for what still says it.) */
+  --gold: #9fe6f2;
+  --line: #a8e6ff45;
   --serif: "Palatino Linotype", Palatino, "Book Antiqua", "URW Palladio L", "P052", Georgia, serif;
-  --panel: #15110dde;
-  --panel-solid: #15110df5;
-  --panel-border: #e3c27e38;
-  --text: #f4f6fa;
-  --muted: #cbc3b4;
-  --accent: #e3c27e;
-  /* What's chosen: a gold wash. */
-  --active: #e3c27e30;
+  --panel: linear-gradient(180deg, #20446ce0 0%, #0f2746e8 100%);
+  --panel-solid: #0f2746f5;
+  --panel-border: #a8e6ff3a;
+  --sheen: inset 0 1px 0 #d4f4ff2e;
+  --title: #eaf7ff;
+  --deep: #0e2240;
+  --text: #f3f8fd;
+  --muted: #b8cde0;
+  --accent: #9fe6f2;
+  /* What's chosen: a wash of lagoon. */
+  --active: #9fe6f230;
   --button: #ffffff12;
   --button-hover: #ffffff24;
-  --danger: #c94545;
-  --ok: #2f8f4e;
-  --shadow: 0 6px 22px #000a;
+  --danger: #d9556a;
+  --ok: #2f9a72;
+  --shadow: 0 6px 22px #020a1ab0;
 }
 
 html,
@@ -37,15 +42,15 @@ body {
 .panel {
   background: var(--panel);
   border: 1px solid var(--panel-border);
-  border-radius: 3px;
-  box-shadow: var(--shadow);
+  border-radius: 8px;
+  box-shadow: var(--shadow), var(--sheen);
 }
 
 kbd {
   font: 11px ui-monospace, Consolas, monospace;
   padding: 0 5px;
   border: 1px solid #ffffff24;
-  border-radius: 2px;
+  border-radius: 4px;
   background: #0000004d;
   color: var(--muted);
 }
@@ -100,7 +105,7 @@ kbd {
   height: 16px;
   margin-top: 6px;
   min-width: 200px;
-  border-radius: 3px;
+  border-radius: 6px;
   background: #00000080;
   overflow: hidden;
 }
@@ -132,7 +137,7 @@ kbd {
   transform: translateX(-50%);
   max-width: calc(100vw - 32px);
   padding: 6px 14px;
-  border-radius: 3px;
+  border-radius: 6px;
   background: var(--panel);
   color: var(--accent);
   font-size: 15px;
@@ -208,7 +213,7 @@ kbd {
 .job-bar {
   height: 4px;
   margin: 4px 0;
-  border-radius: 2px;
+  border-radius: 4px;
   background: #00000070;
   overflow: hidden;
 }
@@ -237,7 +242,7 @@ kbd {
   color: var(--text);
   background: #ffffff16;
   border: 1px solid transparent;
-  border-radius: 3px;
+  border-radius: 6px;
   cursor: pointer;
 }
 
@@ -280,7 +285,7 @@ kbd {
   max-width: calc(100vw - 20px);
   padding: 6px 8px;
   box-sizing: border-box;
-  border-radius: 3px;
+  border-radius: 6px;
   background: #000000b0;
   color: #e8e8e8;
   font: 11px/1.45 ui-monospace, Consolas, monospace;
@@ -317,8 +322,8 @@ body.perf #hud-perf {
 #hud-hint {
   max-width: 900px;
   padding: 4px 12px;
-  border-radius: 3px;
-  background: #0f0c09a8;
+  border-radius: 6px;
+  background: #0a1a30a8;
   color: var(--muted);
   font-size: 14px;
   text-align: center;
@@ -352,7 +357,7 @@ body.perf #hud-perf {
   color: var(--text);
   background: #ffffff10;
   border: 1px solid transparent;
-  border-radius: 3px;
+  border-radius: 6px;
   cursor: pointer;
 }
 
@@ -368,7 +373,7 @@ body.perf #hud-perf {
 #materials button.mat span {
   width: 14px;
   height: 14px;
-  border-radius: 3px;
+  border-radius: 6px;
   box-shadow: inset 0 0 0 1px #00000055;
 }
 
@@ -390,7 +395,7 @@ body.perf #hud-perf {
   color: var(--text);
   background: #ffffff12;
   border: 1px solid transparent;
-  border-radius: 3px;
+  border-radius: 6px;
   cursor: pointer;
 }
 
@@ -408,7 +413,7 @@ body.perf #hud-perf {
 }
 
 #bar #current-tool {
-  color: #f3e6c8;
+  color: var(--title);
   background: var(--active);
   border-color: var(--accent);
   font-weight: 600;
@@ -428,7 +433,7 @@ body.perf #hud-perf {
   padding: 9px 11px;
   background: var(--panel-solid);
   border: 1px solid var(--panel-border);
-  border-radius: 3px;
+  border-radius: 6px;
   box-shadow: var(--shadow);
   text-align: center;
 }
@@ -461,7 +466,7 @@ body.perf #hud-perf {
   color: var(--text);
   background: #ffffff18;
   border: 1px solid transparent;
-  border-radius: 3px;
+  border-radius: 6px;
   cursor: pointer;
 }
 
@@ -502,7 +507,7 @@ body.perf #hud-perf {
   padding: 9px 11px;
   background: var(--panel-solid);
   border: 1px solid var(--panel-border);
-  border-radius: 3px;
+  border-radius: 6px;
   box-shadow: var(--shadow);
   text-align: center;
 }
@@ -510,7 +515,7 @@ body.perf #hud-perf {
 #bc-name {
   font-family: var(--serif);
   font-size: 18px;
-  color: #f3e6c8;
+  color: var(--title);
 }
 
 #bc-detail {
@@ -531,7 +536,7 @@ body.perf #hud-perf {
   color: var(--text);
   background: #ffffff18;
   border: 1px solid transparent;
-  border-radius: 3px;
+  border-radius: 6px;
   cursor: pointer;
 }
 
@@ -540,7 +545,7 @@ body.perf #hud-perf {
 }
 
 #building-card button.primary {
-  color: #21170a;
+  color: var(--deep);
   background: var(--gold);
   font-weight: 600;
 }
@@ -606,7 +611,7 @@ body.perf #hud-perf {
   box-sizing: border-box;
   border: 1px solid var(--line);
   border-radius: 50%;
-  box-shadow: 0 0 0 30px #15110d66;
+  box-shadow: 0 0 0 30px #0e224066;
 }
 
 #radial-center {
@@ -622,7 +627,7 @@ body.perf #hud-perf {
   box-sizing: border-box;
   text-align: center;
   /* (Dark behind the words, gone by the ring.) */
-  background: radial-gradient(closest-side, #15110de6 55%, transparent);
+  background: radial-gradient(closest-side, #0e2240e6 55%, transparent);
   pointer-events: none;
 }
 
@@ -630,7 +635,7 @@ body.perf #hud-perf {
   font-family: var(--serif);
   font-size: 19px;
   line-height: 1.15;
-  color: #f3e6c8;
+  color: var(--title);
   text-shadow: 0 1px 4px #000;
 }
 
@@ -678,13 +683,13 @@ body.perf #hud-perf {
   top: 0;
   right: 0;
   padding: 0 5px;
-  background: #15110d;
+  background: var(--deep);
   border-color: var(--panel-border);
 }
 
 /* Opens a ring of its own: a second rim. */
 .radial-item.group {
-  box-shadow: inset 0 0 0 3px #15110d, inset 0 0 0 4px var(--line), 0 4px 14px #0008;
+  box-shadow: inset 0 0 0 3px var(--deep), inset 0 0 0 4px var(--line), 0 4px 14px #0008;
 }
 
 .radial-item.active {
@@ -701,7 +706,7 @@ body.perf #hud-perf {
 }
 
 .radial-item.hover {
-  background: #43331c;
+  background: #24557a;
   border-color: var(--accent);
   transform: scale(1.1);
 }
@@ -750,9 +755,9 @@ body.perf #hud-perf {
   overflow-y: auto;
   padding: 24px 26px;
   box-sizing: border-box;
-  background: #15110df2;
+  background: #0f2746f2;
   border: 1px solid var(--line);
-  border-radius: 3px;
+  border-radius: 6px;
   box-shadow: 0 16px 60px #000c;
   text-align: center;
 }
@@ -765,7 +770,7 @@ body.perf #hud-perf {
   margin: 0;
   font-family: var(--serif);
   font-weight: 400;
-  color: #f3e6c8;
+  color: var(--title);
 }
 
 :where(.screen, #start-pick) h2 {
@@ -806,7 +811,7 @@ body.perf #hud-perf {
   color: var(--text);
   background: #ffffff12;
   border: 1px solid #ffffff1c;
-  border-radius: 2px;
+  border-radius: 4px;
   cursor: pointer;
 }
 
@@ -827,14 +832,14 @@ body.perf #hud-perf {
 }
 
 .screen button.primary {
-  color: #21170a;
+  color: var(--deep);
   background: var(--gold);
   border-color: var(--gold);
   font-weight: 600;
 }
 
 .screen button.primary:hover {
-  background: #f2d698;
+  background: #c9f3f8;
 }
 
 .screen button.danger {
@@ -864,11 +869,11 @@ body.perf #hud-perf {
   color: var(--text);
   background: #0000005c;
   border: 1px solid #ffffff26;
-  border-radius: 2px;
+  border-radius: 4px;
 }
 
 .screen select option {
-  background: #15110d;
+  background: var(--deep);
 }
 
 .screen :is(input[type="checkbox"], input[type="range"]) {
@@ -909,7 +914,7 @@ body.perf #hud-perf {
 
 .screen .segments button.active {
   color: var(--gold);
-  background: #e3c27e24;
+  background: #9fe6f224;
   box-shadow: inset 0 -2px var(--gold);
 }
 
@@ -917,7 +922,7 @@ body.perf #hud-perf {
 
 .screen.front {
   padding: 0;
-  background: linear-gradient(#0c0906d9, #0c0906d9), url("menu.webp") center / cover #0c0906;
+  background: linear-gradient(#061326d9, #061326d9), url("menu.webp") center / cover #061326;
 }
 
 #main-menu {
@@ -925,7 +930,7 @@ body.perf #hud-perf {
   align-items: flex-start;
   gap: clamp(20px, 5vh, 52px);
   padding: 24px clamp(24px, 7vw, 120px);
-  background: linear-gradient(90deg, #0c0906e0, #0c090699 28%, #0c090600 62%), url("menu.webp") 62% center / cover #0c0906;
+  background: linear-gradient(90deg, #061326e0, #06132699 28%, #06132600 62%), url("menu.webp") 62% center / cover #061326;
 }
 
 #main-menu h1 {
@@ -946,7 +951,7 @@ body.perf #hud-perf {
   font-family: var(--serif);
   font-size: clamp(21px, 3.4vh, 29px);
   line-height: 1.25;
-  color: #efe6d4;
+  color: #e3f2fb;
   background: none;
   border: none;
   text-shadow: 0 1px 10px #000;
@@ -1109,7 +1114,7 @@ body.perf #hud-perf {
 
 .screen .map-pick.active {
   border-color: var(--gold);
-  background: #e3c27e1c;
+  background: #9fe6f21c;
   box-shadow: inset 0 0 0 1px var(--gold);
 }
 
@@ -1124,7 +1129,7 @@ body.perf #hud-perf {
 .screen .map-edit button {
   padding: 3px 9px;
   font-size: 13px;
-  background: #15110de0;
+  background: #0f2746e0;
 }
 
 /* Enemy settings. */
@@ -1165,7 +1170,7 @@ body.perf #hud-perf {
   min-width: 0;
   background: #ffffff0e;
   border: 1px solid #ffffff14;
-  border-radius: 2px;
+  border-radius: 4px;
 }
 
 .lobby-row {
@@ -1264,7 +1269,7 @@ body.perf #hud-perf {
 
 .screen button.brush.active {
   border-color: var(--gold);
-  background: #e3c27e1c;
+  background: #9fe6f21c;
 }
 
 .swatch {
@@ -1368,7 +1373,7 @@ body.perf #hud-perf {
 /* Narrow windows: one column, and the page scrolls as a whole. */
 @media (max-width: 760px) {
   #main-menu {
-    background: linear-gradient(90deg, #0c0906d9, #0c090673), url("menu.webp") 70% center / cover #0c0906;
+    background: linear-gradient(90deg, #061326d9, #06132673), url("menu.webp") 70% center / cover #061326;
   }
 
   .screen.front:not(#main-menu) {
@@ -1411,7 +1416,7 @@ body.perf #hud-perf {
     bottom: 0;
     margin-top: auto;
     padding-bottom: 12px;
-    background: #0f0c09;
+    background: var(--deep);
   }
 
   .page-foot button {
@@ -1570,7 +1575,7 @@ body.in-menu #building-card {
     transform: none;
     max-width: calc(100vw - 250px);
     top: 96px;
-    border-radius: 3px;
+    border-radius: 6px;
     font-size: 14px;
     text-align: left;
   }
@@ -1604,8 +1609,8 @@ body.in-menu #building-card {
   left: 10px;
   width: 200px;
   height: 200px;
-  border-radius: 3px;
-  border: 1px solid #e3c27e70;
+  border-radius: 6px;
+  border: 1px solid #9fe6f270;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
   background: #1a1d22;
   cursor: crosshair;
@@ -1614,12 +1619,12 @@ body.in-menu #building-card {
 body.in-menu #minimap { display: none; }
 
 /* Multiplayer connection status, bottom left. */
-#net-status { position: fixed; left: 10px; bottom: 10px; font-size: 11px; color: #e8eef6; background: rgba(0,0,0,0.45); padding: 3px 8px; border-radius: 3px; z-index: 5; pointer-events: none; }
+#net-status { position: fixed; left: 10px; bottom: 10px; font-size: 11px; color: #e8eef6; background: rgba(0,0,0,0.45); padding: 3px 8px; border-radius: 6px; z-index: 5; pointer-events: none; }
 #net-status:empty { display: none; }
 
 /* Job panel: the eye button that looks at a job. */
 .job-head .eye { background: none; border: none; padding: 0 5px 0 0; cursor: pointer; color: #fff; opacity: 0.85; display: inline-flex; align-items: center; }
-.job-head .eye:hover { opacity: 1; color: #ffe9a8; }
+.job-head .eye:hover { opacity: 1; color: #dcf7ff; }
 
 /* Job panel: a slider per job for the workers assigned to it. The panel never
    scrolls sideways. */
@@ -1669,7 +1674,7 @@ body.in-menu #minimap { display: none; }
   padding: 8px 14px;
   background: var(--panel-solid);
   border: 1px solid var(--panel-border);
-  border-radius: 3px;
+  border-radius: 6px;
   font-size: 13px;
   pointer-events: none;
   opacity: 0;
@@ -1695,7 +1700,7 @@ body.in-menu #minimap { display: none; }
   padding: 10px 12px;
   background: var(--panel-solid);
   border: 1px solid var(--panel-border);
-  border-radius: 3px;
+  border-radius: 6px;
   box-shadow: 0 6px 24px #0008;
   font-size: 13px;
   pointer-events: none;
@@ -1709,7 +1714,7 @@ body.in-menu #upgrade-toast {
 }
 #upgrade-toast .ut-bar {
   height: 6px;
-  border-radius: 3px;
+  border-radius: 6px;
   background: #00000070;
   overflow: hidden;
 }
@@ -1743,7 +1748,7 @@ body.in-menu #upgrade-toast {
   gap: 4px 18px;
   padding: 10px 12px;
   border: 1px solid #ffffff1c;
-  border-radius: 3px;
+  border-radius: 6px;
 }
 /* (The level, its sum and its button down the left; what it unlocks beside them.) */
 .tier > * {
@@ -2034,7 +2039,7 @@ html, body {
     transform: none;
     max-width: calc(100vw - 124px - 200px);
     font-size: 12px;
-    border-radius: 3px;
+    border-radius: 6px;
     text-align: left;
   }
 }
@@ -2116,7 +2121,7 @@ html, body {
 #players .pkeep {
   flex: 1 0 100%;
   height: 4px;
-  border-radius: 2px;
+  border-radius: 4px;
   background: #00000080;
   overflow: hidden;
 }
@@ -2154,7 +2159,7 @@ html, body {
   position: fixed;
   transform: translate(-50%, -100%);
   padding: 3px 9px;
-  border-radius: 3px;
+  border-radius: 6px;
   border: 2px solid #fff;
   background: #000000b8;
   color: var(--text);
@@ -2193,7 +2198,7 @@ body.mp #chat {
 
 #chat-log .msg {
   padding: 3px 8px;
-  border-radius: 3px;
+  border-radius: 6px;
   background: #000000a0;
   color: var(--text);
   overflow-wrap: anywhere;
@@ -2224,7 +2229,7 @@ body.mp #chat {
   margin-top: 4px;
   padding: 6px 9px;
   box-sizing: border-box;
-  border-radius: 3px;
+  border-radius: 6px;
   border: 1px solid #ffffff33;
   background: #000000c0;
   color: var(--text);
@@ -2242,15 +2247,15 @@ body.mp #chat {
 
 /* Lobby: teams in a last-keep-standing match. */
 .lobby-team { font-size: 12px; opacity: 0.8; }
-#mp-team { padding: 4px 6px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.3); color: inherit; font: inherit; }
-#players .pteam { font-size: 11px; padding: 0 5px; border-radius: 3px; background: #ffffff22; color: var(--muted); }
+#mp-team { padding: 4px 6px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.3); color: inherit; font: inherit; }
+#players .pteam { font-size: 11px; padding: 0 5px; border-radius: 6px; background: #ffffff22; color: var(--muted); }
 
 /* ---- Trading between players --------------------------------------------------------------- */
 
 #players .ptrade {
   padding: 0 4px;
   border: none;
-  border-radius: 3px;
+  border-radius: 6px;
   background: #ffffff1a;
   color: var(--text);
   cursor: pointer;
@@ -2270,7 +2275,7 @@ body.mp #chat {
 
 #offers .offer {
   padding: 7px 9px;
-  border-radius: 3px;
+  border-radius: 6px;
   background: var(--panel-solid, #15181f);
   border: 1px solid var(--panel-border);
   font-size: 13px;
@@ -2288,7 +2293,7 @@ body.mp #chat {
 #offers .offer button {
   margin: 5px 6px 0 0;
   padding: 3px 9px;
-  border-radius: 3px;
+  border-radius: 6px;
   border: 1px solid transparent;
   background: #ffffff1a;
   color: var(--text);
@@ -2297,7 +2302,7 @@ body.mp #chat {
 }
 
 #offers .offer button.primary {
-  color: #21170a;
+  color: var(--deep);
   background: var(--gold);
 }
 
@@ -2329,7 +2334,7 @@ body.mp #chat {
 #trade-dialog input,
 #trade-dialog select {
   padding: 4px 6px;
-  border-radius: 3px;
+  border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.2);
   background: rgba(0, 0, 0, 0.3);
   color: inherit;
@@ -2349,7 +2354,7 @@ body.mp #chat {
 
 #trade-dialog .trade-buttons button {
   padding: 6px 12px;
-  border-radius: 3px;
+  border-radius: 6px;
   border: 1px solid transparent;
   background: #ffffff1a;
   color: var(--text);
@@ -2358,7 +2363,7 @@ body.mp #chat {
 }
 
 #trade-dialog .trade-buttons button.primary {
-  color: #21170a;
+  color: var(--deep);
   background: var(--gold);
 }
 
@@ -2366,7 +2371,7 @@ body.mp #chat {
 .mp-only { display: none !important; }
 body.mp .mp-only { display: flex !important; }
 body.mp .sp-only { display: none !important; }
-#room-settings select { padding: 4px 6px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.3); color: inherit; font: inherit; }
+#room-settings select { padding: 4px 6px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.3); color: inherit; font: inherit; }
 
 /* Multiplayer: picking starts before the match. */
 /* ---- Small screens: panels fold away ---------------------------------------------------- */
@@ -2381,7 +2386,7 @@ body.mp .sp-only { display: none !important; }
     width: 100%;
     padding: 4px 8px;
     border: 1px solid var(--panel-border);
-    border-radius: 3px;
+    border-radius: 6px;
     background: var(--panel);
     color: var(--muted);
     font: inherit;
@@ -2426,7 +2431,7 @@ body.mp .sp-only { display: none !important; }
 
   #chat-unread {
     padding: 0 6px;
-    border-radius: 3px;
+    border-radius: 6px;
     background: var(--accent);
     color: #000;
     font-weight: 700;

@@ -294,3 +294,26 @@ fn the_page_s_records_are_the_game_s_as_its_player_sees_it() {
     assert_eq!(c.workers, workers);
     assert!(records.jobs_left() > 0, "the chop's trees are still being felled");
 }
+
+/// A unit's record gives its feet, as the protocol says (not its body's middle, which drew
+/// every unit half its height up in the air), walking or standing.
+#[test]
+fn units_records_stand_on_their_feet() {
+    let mut app = vs_game::build_app();
+    crate::support::send(&mut app, vs_game::commands::PlayerCommand::Designate { kind: vs_game::commands::DesignationKind::Chop, min: vs_core::glam::IVec2::splat(-30), max: vs_core::glam::IVec2::splat(30) });
+    crate::support::run(&mut app, 6.0);
+    let view = vs_game::view::full(&mut app.world, vs_game::players::PlayerId(0));
+    let mut q = app.world.query::<(&vs_core::NetId, &vs_physics::CharacterBody)>();
+    let feet: std::collections::BTreeMap<u32, f32> = q.iter(&app.world).map(|(id, b)| (id.0, b.position.y)).collect();
+    let mut walking = 0;
+    for t in &now_units(&view) {
+        let y = feet[&t.id];
+        assert!((t.pos[1] - y).abs() < 0.011, "unit {} recorded at {} with its feet at {y}", t.id, t.pos[1]);
+        walking += usize::from(t.state != vs_game::view::UnitState::Idle);
+    }
+    assert!(walking > 0, "some were on the move");
+}
+
+fn now_units(view: &vs_game::view::State) -> Vec<vs_game::view::Unit> {
+    view.spawned.iter().filter_map(|t| if let vs_game::view::Thing::Unit(u) = t { Some(u.clone()) } else { None }).collect()
+}

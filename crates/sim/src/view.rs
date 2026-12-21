@@ -842,12 +842,14 @@ fn things(world: &mut World) -> Things {
     let mut out = Things::default();
     let hp = |h: Option<&vs_combat::Health>| h.map_or((0.0, 0.0), |h| (round(h.hp, 10.0), round(h.max, 10.0)));
     let moving = |b: Option<&vs_physics::CharacterBody>| b.is_some_and(|b| b.velocity.x * b.velocity.x + b.velocity.z * b.velocity.z > 0.01);
+    // A unit's position is its feet (its `Position` is its body's middle).
+    let feet = |p: &Position, b: Option<&vs_physics::CharacterBody>| pos(b.map_or(p.0, |b| b.position));
 
-    let mut q = world.query::<(&NetId, &Position, &crate::workers::Worker, &Owner, Option<&vs_combat::Health>)>();
+    let mut q = world.query::<(&NetId, &Position, &crate::workers::Worker, &Owner, Option<&vs_combat::Health>, Option<&vs_physics::CharacterBody>)>();
     let jobs = world.resource::<PerPlayer<crate::workers::Jobs>>();
     let ids: Vec<String> = world.resource::<crate::rules::RuleBook>().kinds.iter().map(|k| k.id.clone()).collect();
     let kind_id = |k: crate::rules::Kind| ids.get(k.0 as usize).cloned().unwrap_or_default();
-    for (id, p, w, o, h) in q.iter(world) {
+    for (id, p, w, o, h, b) in q.iter(world) {
         let state = match w.task {
             _ if w.sheltered => UnitState::Sheltered,
             Task::Idle => UnitState::Idle,
@@ -857,7 +859,7 @@ fn things(world: &mut World) -> Things {
             Task::Deliver => UnitState::Carrying,
         };
         let (hp, max_hp) = hp(h);
-        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind: kind_id(w.kind), owner: Some(o.0.0), pos: pos(p.0), hp, max_hp, state, carrying: w.carrying.and_then(amount), effects: Vec::new(), guard: None }));
+        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind: kind_id(w.kind), owner: Some(o.0.0), pos: feet(p, b), hp, max_hp, state, carrying: w.carrying.and_then(amount), effects: Vec::new(), guard: None }));
     }
     let mut q = world.query::<(&NetId, &Position, &crate::military::Soldier, &Owner, Option<&vs_combat::Health>, Option<&vs_physics::CharacterBody>)>();
     for (id, p, s, o, h, b) in q.iter(world) {
@@ -869,7 +871,7 @@ fn things(world: &mut World) -> Things {
             UnitState::Idle
         };
         let (hp, max_hp) = hp(h);
-        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind: kind_id(s.kind), owner: Some(o.0.0), pos: pos(p.0), hp, max_hp, state, carrying: None, effects: Vec::new(), guard: s.guard.map(pos) }));
+        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind: kind_id(s.kind), owner: Some(o.0.0), pos: feet(p, b), hp, max_hp, state, carrying: None, effects: Vec::new(), guard: s.guard.map(pos) }));
     }
     let mut q = world.query::<(&NetId, &Position, &crate::enemy::Enemy, Option<&vs_combat::Health>, Option<&vs_physics::CharacterBody>, Option<&vs_combat::Status>)>();
     for (id, p, e, h, b, s) in q.iter(world) {
@@ -883,7 +885,7 @@ fn things(world: &mut World) -> Things {
         if s.is_some_and(|s| s.poisoned()) {
             effects.push(UnitEffect::Poisoned);
         }
-        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind, owner: None, pos: pos(p.0), hp, max_hp, state, carrying: None, effects, guard: None }));
+        out.insert(id.0, Thing::Unit(Unit { id: id.0, kind, owner: None, pos: feet(p, b), hp, max_hp, state, carrying: None, effects, guard: None }));
     }
 
     // Goods still wanted by each blueprint (by its id).

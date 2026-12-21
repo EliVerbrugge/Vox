@@ -430,7 +430,7 @@ fn update_hud(mut hud: ResMut<HudState>, controls: Res<Controls>, menu: Res<Menu
 
     h.tool = Tool::ALL.iter().position(|&t| t == controls.tool).unwrap_or(0);
     let train = cost_text(&train_cost());
-    h.hint = format!("{} · T: train worker ({train}) · Space: build menu", controls.tool.hint());
+    h.hint = format!("{} · T: train worker ({train}) · Space or hold right-click: build menu", controls.tool.hint());
     h.xray = controls.xray;
     if let Tool::Building(k) = controls.tool {
         h.hint = format!("{} · {} · costs {}", k.description(), controls.tool.hint(), cost_text(&book.cost(k)));
